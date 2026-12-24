@@ -61,6 +61,20 @@
 <p>Las órdenes que se han dado, y cómo deshacerlas, están en <a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a>.</p>
 {{ m.errores_de(errores) }}
 {{ por_visto("Todo se queda como está ahora y el aviso se cierra.") }}
+{% elif a.clase == "cierre_copiado" %}
+{% set publicada = a.elemento.id in paginas %}
+<h1>Una identidad quedó {{ "cerrada" if publicada else "retirada" }} por lo que se decidió de otra</h1>
+{% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
+<p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
+<p>{% if publicada %}Sigue publicada, y tan cerrada como aquella.{% else %}Ahora no está publicada: en las fichas no se dice.{% endif %}</p>
+<h2>Por qué</h2>
+<p>{{ a.ocultacion_es }}</p>
+{% if publicada %}
+<h2>Si no debería estar cerrada</h2>
+<p><a href="{{ boveda.enlace("/clasificar/equivalencia_identidad/" ~ a.elemento.id) }}">Cambiar quién puede verla</a></p>
+{% endif %}
+{{ m.errores_de(errores) }}
+{{ por_visto("La identidad se queda como está ahora y el aviso se cierra.") }}
 {% else %}
 <h1>{{ "Una fuente con otro nivel" if a.clase == "nivel" else "Una fuente que da otro dato" }}</h1>
 <p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>

@@ -24,6 +24,8 @@ from . import modelo as M, resolucion
 from .contexto import Contexto, NoAplicable, canonica, claves_de, sustituir_ids, volcar
 from .estado import Borrador, Registro
 from .lectura import sostenida, version_completa
+from .niveles import asentar
+from .ocultacion import libre
 from .quien import quien_ordena
 from .resolucion import referidos_de
 
@@ -57,8 +59,9 @@ def _seguir_en_apoyos(cx: Contexto, afirmacion_id: str, mapa: dict[str, str]) ->
             continue
 
 
-def clave_par(a: str, b: str, ambito_id: str) -> str:
-    return M.huella("par", ambito_id, *sorted([a, b]))
+def clave_par(a: str, b: str, ambito_id: str, nota: Iterable[str] | None = None) -> str:
+    """`nota`: los documentos de la nota personal que lo dice. Como la de las afirmaciones (`claves_de`), es solo suya."""
+    return M.huella("par", ambito_id, *sorted([a, b]), *(["nota", *nota] if nota else []))
 
 
 def orden_apoyo(a: Registro) -> tuple:
@@ -227,17 +230,27 @@ def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
         b.cambiar(M.PARTICIPACION, p["id"], entidad_id=superviviente)
     for q in b.buscar(M.EQUIVALENCIA, "entidades", [absorbida]):
         par = sorted(mapa.get(i, i) for i in q["entidades"])
-        clave = clave_par(*par, q["ambito_id"])
+        if q["estado"] != "vigente" and not q.get("clave_par"):
+            if par[0] != par[1]:                             # ya es parte de otra: la sigue, pero no vuelve a ocupar su lugar
+                b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par)
+            continue
+        clave = clave_par(*par, q["ambito_id"], q.get("nota_de"))
         otra = next((o for o in b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if o["id"] != q["id"]), None)
         if par[0] == par[1] or otra is not None:
             aparte = _se_aparta(cx, q, otra) if otra is not None else None
             se_va, queda = (otra, q) if otra is not None and aparte is otra else (q, otra)
+            # Lo que alguien retiró no sostiene a la que queda.
+            retirada = se_va["estado"] != "vigente"
             b.cambiar(M.EQUIVALENCIA, se_va["id"], estado="retractada", clave_par=None,
                       motivo_estado="absorbida_por_una_fusion", absorbida_en=queda["id"] if queda is not None else None,
-                      union_revision=cx.revision + 1, union_aparte=True if aparte is not None else None)
-            if queda is not None and aparte is None:
-                cx.restringir(M.EQUIVALENCIA, queda["id"], [N(q["nivel"])], aunque_humano=True)
-                cx.restringir_por_fusion(M.EQUIVALENCIA, queda["id"], absorbida)
+                      union_revision=cx.revision + 1, union_aparte=True if aparte is not None else None,
+                      union_retirada=retirada or None)
+            if queda is not None and aparte is None and libre(q) and libre(queda):
+                asentar(cx, M.EQUIVALENCIA, queda["id"])                     # con los apoyos de las dos: ninguna cierra lo que sostiene la otra
+            elif queda is not None and aparte is None and not retirada:
+                # Sin apuntarle la fusión: es la otra la que habla de la absorbida, y ya cuenta mientras siga unida (`Contexto.unidas`).
+                suyo = N(q["nivel"])
+                cx.restringir(M.EQUIVALENCIA, queda["id"], [suyo, *cx.que_cierran(suyo, [b.nodo(M.ENTIDAD, absorbida)])], aunque_humano=True)
             if queda is not q:
                 continue
         b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par, clave_par=clave)
@@ -245,13 +258,10 @@ def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
 
 
 def _se_aparta(cx: Contexto, una: Registro, otra: Registro) -> Registro | None:
-    """De dos equivalencias que pasan a decir lo mismo, la que no puede cerrar ni retirar a la otra: la que no ve quien ordena o, si ve
-    las dos, la que solo es la nota de una persona."""
+    """De dos equivalencias que pasan a decir lo mismo, la que no puede cerrar ni retirar a la otra: la que no ve quien ordena."""
     quien = quien_ordena(cx)
-    for cuenta in (lambda q: quien.ve(M.EQUIVALENCIA, q["id"]), lambda q: q["nivel"] != N.usuario.value):
-        if cuenta(una) != cuenta(otra):
-            return otra if cuenta(una) else una
-    return None
+    ve_una, ve_otra = (quien.ve(M.EQUIVALENCIA, q["id"]) for q in (una, otra))
+    return None if ve_una == ve_otra else otra if ve_una else una
 
 
 def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:

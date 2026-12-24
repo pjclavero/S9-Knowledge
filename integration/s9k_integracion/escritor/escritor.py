@@ -69,6 +69,11 @@ class EscritorCanonico:
     def __init__(self, almacen: Almacen, reloj: Callable[[], datetime] = _reloj) -> None:
         self._almacen, self._reloj = almacen, reloj
 
+    @property
+    def almacen(self) -> Almacen:
+        """Para leer lo publicado por el mismo camino que el escritor (`leer_con`). Escribir, solo con las órdenes de aquí."""
+        return self._almacen
+
     # ------------------------------------------------------------- KnowledgeWriter
     #: `publish` acepta el texto de toda la versión. Quien publica un documento por partes debe pasarlo.
     admite_version = True
@@ -113,10 +118,13 @@ class EscritorCanonico:
             cx.lectores = quien
             efecto = alcance.planificar_correccion(cx, correction)
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
-            suyas = alcance.sustituidas(cx)
-            return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=suyas) if suyas else r
+            suyo = dict(decisiones_sustituidas=alcance.sustituidas(cx), equivalencias=efecto.equivalencias,
+                        identidad_revelada=efecto.identidad_revelada, sin_clasificar=alcance.quedan_sin_clasificar(cx),
+                        copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan)
+            return ReciboCorreccion(**r.model_dump(), **suyo)
         r = self._orden(correction.vault_id, correction.correction_id, planificar, correccion=correction)
-        return ReciboCorreccion(**{**r.model_dump(), "sin_lectores": True}) if quien is None else r
+        # Siempre con los mismos campos, también rechazada o repetida: que faltara uno ya diría algo.
+        return ReciboCorreccion(**{**r.model_dump(), "sin_lectores": quien is None})
 
     def alcance_de(self, correction: Correction, *, lectores: Sequence[ContextoLector] | None = None) -> alcance.Alcance:
         """Qué haría hoy esa corrección, sin escribir nada: por elemento, cómo está y cómo quedaría (`ElementoAfectado`); y, si no
@@ -125,10 +133,10 @@ class EscritorCanonico:
         enseñar nada. Con ellos (como en `apply_correction`), solo lo que ve."""
         return self._alcance(correction.vault_id, lambda _: correction, lectores)
 
-    def alcance_de_deshacer(self, vault_id: str, correction_id: str, *,
+    def alcance_de_deshacer(self, vault_id: str, correction_id: str, *, copias: Sequence[str] = (),
                             lectores: Sequence[ContextoLector] | None = None) -> alcance.Alcance:
-        """`alcance_de` la orden de deshacer esa corrección."""
-        return replace(self._alcance(vault_id, lambda hoy: alcance.deshacer_de(hoy, correction_id), lectores), correction_id=correction_id)
+        """`alcance_de` la orden de deshacer esa corrección, recuperando esas `copias`."""
+        return replace(self._alcance(vault_id, lambda hoy: alcance.deshacer_de(hoy, correction_id, copias), lectores), correction_id=correction_id)
 
     def _alcance(self, vault_id: str, orden: Callable[[Contexto], Correction],
                  lectores: Sequence[ContextoLector] | None) -> alcance.Alcance:

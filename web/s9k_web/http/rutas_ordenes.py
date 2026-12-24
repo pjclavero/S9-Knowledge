@@ -21,7 +21,7 @@ from .. import textos
 from ..consultas import paginar
 from ..errores import (AplicadaEnParte, DeshacerAntesOtra, DeshacerSinVer, HayMasPorDecidir, NoEncontrado, OrdenNoAplicable,
                        PeticionInvalida, VistaCambiada)
-from ..vistas import AlcanceView, AvisoView, FragmentoView, NombreLegibleView
+from ..vistas import AlcanceView, AvisoView, CierreDescripcionView, FragmentoView, NombreLegibleView
 from . import etiquetas
 from .nucleo import LIMITE, Boveda, Web, entero, falta_motivo, formulario, ir
 from .rutas_boveda import BASE
@@ -31,7 +31,7 @@ from .sesion import Formulario
 UNA_A_UNA = 120
 FRAGMENTOS = 20
 #: Avisos que no piden un nivel: se cierran sin cambiar nada.
-SE_DA_POR_VISTO = ("contradiccion", "sin_verlo")
+SE_DA_POR_VISTO = ("contradiccion", "sin_verlo", "cierre_copiado")
 NOMBRES = (T.nombre, T.alias)
 #: Lo que se clasifica desde su propia página. Un fragmento, con sus citas.
 AQUI_SE_CLASIFICA = (*NOMBRES, T.descripcion, T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.documento, T.evidencia)
@@ -59,6 +59,7 @@ class Propuesta:
     nivel: NivelVisibilidad
     cierre: AlcanceView | None = None
     lectura: NombreLegibleView | None = None
+    descripcion: CierreDescripcionView | None = None          # la que cambia y las que se cierran con ella
     vista: str = ""
 
     @property
@@ -160,12 +161,15 @@ def registrar(app: FastAPI, web: Web) -> None:
             except NoEncontrado:                              # el nombre lo está viendo en la ficha: no se le descubre nada
                 raise NombreEnOtroAmbito from None
             return Propuesta(nivel, lectura=v, vista=huella(x.model_dump_json() for x in v.piezas))
+        if e.tipo == T.descripcion:
+            d = b.ordenar("que_cambia_descripcion", e, nivel.value)
+            return Propuesta(nivel, descripcion=d, vista=d.huella)
         return Propuesta(nivel)
 
     def argumentos(p: Propuesta, f: Formulario) -> dict[str, Any]:
         """Lo que se ha elegido para lo que se enseñó. Si ya no es lo que hay, no se manda nada."""
         if p.lectura is None:
-            return {"vista": f.texto("vista") or None} if p.cierre is not None else {}
+            return {"vista": f.texto("vista") or None} if p.cierre is not None or p.descripcion is not None else {}      # la comprueba el servicio
         if f.texto("vista") != p.vista:
             raise VistaCambiada
         todas = f.texto("todas") or p.nivel.value
@@ -295,7 +299,7 @@ def registrar(app: FastAPI, web: Web) -> None:
     def su_pagina(request: Request, b: Boveda, e: ElementoRef) -> str | None:
         """Lo que cambió una orden puede no estar ya publicado: entonces no hay página a la que ir."""
         try:
-            return como_se_lee(request, b, e)[2] if e.tipo in (T.afirmacion, T.entidad, T.evento, T.documento) else None
+            return como_se_lee(request, b, e)[2] if e.tipo in (T.afirmacion, T.entidad, T.evento, T.documento, T.equivalencia_identidad) else None
         except NoEncontrado:
             return None
 

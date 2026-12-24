@@ -26,7 +26,11 @@
 <h2>Es la misma identidad que</h2>
 <ul>
   {% for q in iguales %}{% for i in q.entidades %}{% if i != f.entity_id %}
-  <li>{{ m.extremo(boveda, i, q.nombres[loop.index0], None) }}</li>
+  <li>{{ m.extremo(boveda, i, q.nombres[loop.index0], None) }}{% if q.evidences %}
+    <details>
+      <summary>{{ q.evidences|length|cuantos("cita", "citas") }}</summary>
+      {{ m.citas(q.evidences, boveda) }}
+    </details>{% endif %}</li>
   {% endif %}{% endfor %}{% endfor %}
 </ul>
 {% endif %}

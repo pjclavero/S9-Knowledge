@@ -14,7 +14,7 @@ from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.revelaciones import generacion_libre
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_de, estado_para, evidencias_para, ver_afirmacion, visible
 from test_escritor import _activar, _lote_revelado, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar, ve  # noqa: F401
-from test_escritor_ambito import _escritor_en_memoria
+from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MAR, NUEVA, OTRA, V1, CANTA, avisados, cita_de, revision, version
 from test_escritor_reingesta import clasificador
 
@@ -110,7 +110,7 @@ def test_la_respuesta_es_la_misma_con_y_sin_lo_que_no_ve(caso):
             "editarlo hasta decir lo mismo": ("editar", canta, {"cambios": {
                 "predicate": {"code": "silba", "label_es": "silba"}, "predicate_original": "silba"}}),
             "retractar": ("retractar", ent("Dora"), {}),
-            "fusionar": ("fusionar", ent("Eva"), {"superviviente": ent("Dora")}),
+            "fusionar": ("fusionar", ent("Eva"), {"superviviente": ent("Dora"), "revela_identidad": True}),
             "separar": ("separar", ent("Dora"), {"nombre": "Dora la menor", "tipo": PERSONA, "afirmaciones": [canta]}),
             "ocultar el documento": ("cambiar_visibilidad", doc, {"nivel": "director"})}[caso.split(",")[0]]
         o, antes, hay = orden(op, [objetivo], {**payload, "vista": visto}), secretos(w), quienes[0] == "Dora"
@@ -140,7 +140,7 @@ def test_deshacer_no_dice_que_lo_impide_algo_que_no_ve(esc, caso):  # noqa: F811
     silba, espia = reservado(esc, "Dora", "Eva")
     lectores = quien_dirige_sin_secretos(esc)
     op, objetivo, payload = {
-        "otra persona lo editó": ("fusionar", ent("Eva"), {"superviviente": ent("Dora")}),
+        "otra persona lo editó": ("fusionar", ent("Eva"), {"superviviente": ent("Dora"), "revela_identidad": True}),
         "otra fuente habló de ella": ("separar", ent("Dora"), {"nombre": "Dora la menor", "tipo": PERSONA}),
         "otra persona lo dejó igual": ("editar", canta, {"cambios": {"polarity": "negativa"}})}[caso]
     o = orden(op, [objetivo], payload)
@@ -280,6 +280,69 @@ def lo_que_se_lee(esc, lectores):  # noqa: F811
     return sorted((e, "" if e == M.NOMBRE else i, str(x)) for (e, i), x in lo_que_ve(esc, lectores).items())
 
 
+ORDENES_CON_NOTA = {
+    "cerrar el documento": lambda a, cita: ("cambiar_visibilidad", [a.doc], {"nivel": "secreto"}),
+    "cerrar la cita": lambda a, cita: ("cambiar_visibilidad", [cita], {"nivel": "secreto"}),
+    "fundir": lambda a, cita: ("fusionar", [ent("Eva")], {"superviviente": ent("Dora"), "revela_identidad": True}),
+    "retirar": lambda a, cita: ("retractar", [ent("Eva")], {})}
+
+
+@pytest.mark.parametrize("cuando", ["antes", "entre medias"])
+@pytest.mark.parametrize("con_otra", [True, False])          # otra fuente de la partida también habla de ella
+@pytest.mark.parametrize("caso", ORDENES_CON_NOTA)
+def test_la_nota_de_otra_persona_no_cambia_una_orden_ni_deshacerla(caso, con_otra, cuando):
+    """Todo igual, hable la nota de Eva o de otra: lo que se consulta, lo que se responde, lo que queda y lo que vuelve al deshacer."""
+    con, sin = _orden_con_nota(caso, con_otra, cuando, "Eva"), _orden_con_nota(caso, con_otra, cuando, "Zoe")
+    for paso, (a, b) in enumerate(zip(con, sin)):
+        assert a == b, f"paso {paso}"
+
+
+def _orden_con_nota(caso, con_otra, cuando, de_quien):
+    esc = _escritor_en_memoria()  # noqa: F811
+    docs = []
+    for doc, hace in (("uno", "canta"), ("dos", "baila"))[:1 + con_otra]:
+        docs.append(l := Lote(doc, ambito=P1, nivel="partida", doc=doc))
+        cita = l.frase(f"Eva {hace} de noche con Dora")
+        l.entidad("Dora", cita)
+        l.afirma(l.entidad("Eva", cita), hace, "de noche", cita)
+        publicar(esc, l)
+    n = Lote("nota", ambito=P1, nivel="usuario", doc="nota")
+    e = n.frase(f"{de_quien} me da miedo")
+    n.afirma(n.entidad(de_quien, e), "da", "miedo", e)
+    if cuando == "antes":
+        publicar(esc, n)
+    lectores = quien_dirige_sin_secretos(esc)
+    op, objetivos, payload = ORDENES_CON_NOTA[caso](docs[0], next(iter(docs[0].evs)))
+    o = orden(op, objetivos, payload)
+
+    def pasos(c):
+        a = esc.alcance_de(c, lectores=lectores)
+        r = esc.apply_correction(c, lectores=lectores)
+        assert r.state == "publicado", r.rejected
+        niveles = sorted((x["id"], x["nivel"], x["estado"]) for e in (M.ENTIDAD, M.NOMBRE) for x in nodos(esc, e) if x["nivel"] != "usuario")
+        return [[(x.etiqueta, x.id, x.niveles, x.cambio) for x in a.elementos], r.model_dump(exclude={"published_at"}),
+                lo_que_se_lee(esc, lectores), niveles]
+    al_principio, hechos = lo_que_se_lee(esc, lectores), pasos(o)
+    if caso == "cerrar el documento":
+        assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == ("partida" if con_otra else "secreto")
+    if cuando != "antes":
+        esc.publish(*n.lote())
+    vuelta = pasos(orden("deshacer", objetivos, undo_of=o.correction_id))
+    assert vuelta[2] == al_principio
+    return [al_principio, *hechos, *vuelta]
+
+
+def test_llevarse_un_documento_a_otra_partida_no_cierra_lo_que_queda_por_una_nota(esc):  # noqa: F811
+    docs = []
+    for doc, nivel, hace in (("uno", "partida", "canta"), ("dos", "partida", "baila"), ("nota", "usuario", "miente")):
+        docs.append(l := Lote(doc, ambito=P1, nivel=nivel, doc=doc))
+        l.afirma(l.entidad("Eva", e := l.frase(f"Eva {hace} de noche")), hace, "de noche", e)
+        publicar(esc, l)
+    mover(esc, docs[0], P2)
+    assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == "partida"
+    assert {r["nivel"] for r in nodos(esc, M.NOMBRE, titular_id=ent("Eva"), ambito_id=P1.ambito_id)} == {"partida"}
+
+
 @pytest.mark.parametrize("notas_antes", [True, False])
 def test_una_nota_personal_nunca_se_une_con_lo_que_dice_la_partida(esc, notas_antes):  # noqa: F811
     """Ni al publicarla, en cualquier orden, ni al fundir las entidades de las que hablan, ni con la nota de otra persona."""
@@ -298,7 +361,7 @@ def test_una_nota_personal_nunca_se_une_con_lo_que_dice_la_partida(esc, notas_an
     if notas_antes:
         _, canta = poblar(esc)
     ids = [n.claims[0]["claim_id"] for n in notas]
-    corregir(esc, "fusionar", [eva], {"superviviente": dora})
+    corregir(esc, "fusionar", [eva], {"superviviente": dora, "revela_identidad": True})
     publica = nodo(esc, M.AFIRMACION, canta)
     assert (publica["nivel"], publica["estado"]) == ("partida", "vigente")
     for _ in range(2):                                       # y volver a leerlas las encuentra
@@ -314,11 +377,10 @@ def test_fundir_la_entidad_que_nacio_en_una_nota_no_cierra_lo_que_dicen_los_dema
     for nota_antes in (True, False):
         w = _escritor_en_memoria()
 
-        def dice(doc, nivel, frase, verbo, alias=None, **de_ella):
+        def dice(doc, nivel, frase, verbo, alias=None):
             l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
             e = l.frase(frase)
-            de_ella |= dict(alias=[(alias, [e])]) if alias else {}
-            de_ella |= dict(description_evidence_ids=[e]) if de_ella.get("description_es") else {}
+            de_ella = dict(alias=[(alias, [e])], description_es=f"La del {doc}", description_evidence_ids=[e]) if alias else {}
             l.afirma(l.entidad("Eva", e, **de_ella), verbo, "de noche", e, clave=doc)
             publicar(w, l)
         una = Lote("una", ambito=P1, nivel="partida", doc="una")
@@ -328,12 +390,12 @@ def test_fundir_la_entidad_que_nacio_en_una_nota_no_cierra_lo_que_dicen_los_dema
         for p in pasos if nota_antes else pasos[::-1]:
             dice(*p)
         assert nodo(w, M.ENTIDAD, ent("Eva"))["nivel"] == ("usuario" if nota_antes else "partida")
-        corregir(w, "fusionar", [ent("Eva")], {"superviviente": dora})
-        dice("relato", "partida", "Eva, la Grulla, baila de noche", "baila", "la Grulla", description_es="La del relato")
+        corregir(w, "fusionar", [ent("Eva")], {"superviviente": dora, "revela_identidad": True})
+        dice("relato", "partida", "Eva, la Grulla, baila de noche", "baila", "la Grulla")
         res.append(sorted((r["nivel"], r["estado"], r.get("texto") or r["predicado_codigo"], r.get("titular_id") or r["sujeto_id"])
                           for e in (M.AFIRMACION, M.NOMBRE, M.DESCRIPCION) for r in nodos(w, e) if r.get("texto") not in ("Dora", "Eva")))
     assert res[0] == sorted([("usuario", "vigente", "canta", dora)] + [("partida", "vigente", x, dora) for x in (
-        "rie", "baila", "la Garza", "la Grulla", "La del relato")])
+        "rie", "baila", "la Garza", "la Grulla", "La del cuento", "La del relato")])
     assert res[1] == res[0]
 
 
@@ -356,7 +418,7 @@ def test_fundir_una_entidad_que_alguien_cerro_para_una_persona_no_abre_lo_suyo(e
     assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == nacio
     corregir(esc, "cambiar_visibilidad", [ent("Eva")], {"nivel": "usuario"})
     if funde == "una persona":
-        corregir(esc, "fusionar", [ent("Eva")], {"superviviente": dora})
+        corregir(esc, "fusionar", [ent("Eva")], {"superviviente": dora, "revela_identidad": True})
     else:
         l = Lote("dos", ambito=P1, nivel="general", doc="dos")
         e = l.frase("Eva es Dora")
@@ -382,7 +444,7 @@ def test_fundir_una_entidad_general_que_alguien_cerro_a_la_partida_cierra_la_not
     n = Lote("nota", ambito=P1, nivel="usuario", doc="nota")
     canta = n.afirma(n.entidad("Eva", e := n.frase("Eva canta de noche")), "canta", "de noche", e)
     publicar(esc, n)
-    corregir(esc, "fusionar", [eva], {"superviviente": dora})
+    corregir(esc, "fusionar", [eva], {"superviviente": dora, "revela_identidad": True})
     assert nodo(esc, M.AFIRMACION, canta)["nivel"] == ("pendiente_clasificacion" if cerrada else "usuario")
 
 
@@ -402,7 +464,7 @@ def test_fusionar_no_cierra_una_equivalencia_por_lo_que_dice_una_nota_personal(e
     poblar(esc)
     publica = iguala(esc, "pares", "partida", "Dora" if de_la_nota == "Eva" else "Eva")
     nota = iguala(esc, "nota", "usuario", de_la_nota)
-    corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora")})
+    corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora"), "revela_identidad": True})
     r = nodo(esc, M.EQUIVALENCIA, publica)
     assert (r["nivel"], r["estado"], r["entidades"]) == ("partida", "vigente", sorted([ent("Dora"), ent("Gil")]))
     corregir(esc, "deshacer", [ent("Eva")], undo_of=derive_id("cor", V, "fusionar", "1"))

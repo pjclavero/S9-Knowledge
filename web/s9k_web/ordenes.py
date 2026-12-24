@@ -15,6 +15,7 @@ import json
 import re
 import sqlite3
 import uuid
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
@@ -50,7 +51,7 @@ from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as Regreso
 from s9k_integracion.escritor import EscritorCanonico, catalogo, modelo as M
 from s9k_integracion.escritor.alcance import Alcance
 from s9k_integracion.escritor.catalogo import YA_EXISTE
-from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, Contexto, NoAplicable, clave_elemento, ref_de, volcar
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de, volcar
 from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EDITABLES, EN_OTRO_AMBITO
 from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
@@ -71,16 +72,16 @@ from .errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, Amb
                       FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, OrdenNoAplicable, OtraParada, PeticionInvalida,
                       RegresoCambiado, RevelacionNoAdmitida, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia, VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
-from .proyeccion import Proyeccion, es_deshacible, vista_ambito
+from .proyeccion import DE_LO_QUE_PASO, Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIGNAR_DIRECCION,
-                     CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS,
-                     PRIMERA_SESION, REVELADO_SIGUE,
+                     CIERRE_DOCUMENTO, FUSION_APARTE, FUSION_REVELA, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS,
+                     PRIMERA_SESION, QUEDA_SIN_CLASIFICAR, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, GrupoView,
-                     IncidenciaView, LlegaView, RegistrarView, RevelarView, SesionView,
+                     CierreDescripcionView, IncidenciaView, LlegaView, RegistrarView, RevelarView, SesionView,
                      NombreLegibleView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaView, ProcesarView, ProgresoBovedaView,
                      ProgresoDocumentoView, RegresoView, TrabajoView)
 
@@ -234,7 +235,7 @@ class _PorMandar(NamedTuple):
 _PorRegistrar = Callable[[_Contexto, Contexto], tuple[Any, tuple[Any, ...]]]
 _ORDEN_MAXIMO = 1_000_000
 
-#: Hasta que el escritor trate la fusión sobre citas que no ven todos.
+#: Desactivado: se activa quitándolo de aquí, cuando lo aprueben la revisión y la segunda parte de la prueba del Equipo A.
 _SOLO_VISTA_PREVIA = frozenset({CorrectionOp.fusionar})
 
 
@@ -243,7 +244,6 @@ class _PorCorregir(NamedTuple):
     payload: dict[str, Any]
     vista: CambiosView
     revision: int
-    une_nota: bool
 
 
 def _es_la_que_vio(version: str | None, hay: bool, ahora: str | None) -> None:
@@ -364,7 +364,7 @@ class ServicioOrdenes(DesdeUnaVista):
         r = self._ejecutar(cx, lambda: self._escritor.apply_correction(c, lectores=lectores), M.CORRECCION, c.correction_id)
         if op == CorrectionOp.cambiar_visibilidad:
             cx.tras.append(c.correction_id)
-        cx.sustituidas |= set((r.get("decisiones_sustituidas") if isinstance(r, dict) else getattr(r, "decisiones_sustituidas", None)) or ())
+        cx.sustituidas |= {*((r.get("decisiones_sustituidas") or ()) if isinstance(r, dict) else r.decisiones_sustituidas)}      # type: ignore[union-attr]
 
     def _lectores(self, cx: _Contexto) -> list[ContextoLector]:
         """Con qué ojos mira quien ordena. A quien ya se ha autorizado nunca le falta al menos uno: que no haya es un fallo nuestro, no algo que
@@ -507,6 +507,8 @@ class ServicioOrdenes(DesdeUnaVista):
         cierre = self._al_cerrar(cx, e.id, n) if e.tipo == T.documento else None
         if cierre is not None and cierre.cerradas and vista != cierre.huella:
             raise CierreSinVer
+        if e.tipo == T.descripcion and vista != self._al_cambiar_descripcion(cx, e, n).huella:
+            raise VistaCambiada
 
         def mirar(c: _Contexto) -> Vista:
             v = self._mirar(c, e)
@@ -543,15 +545,15 @@ class ServicioOrdenes(DesdeUnaVista):
         cerradas, refs = [], set()
         for x in a.elementos:
             r = x.antes
-            if x.etiqueta not in _CON_NIVEL or r is None or x.nivel_antes == x.nivel_despues:
-                continue
+            if x.etiqueta not in _CON_NIVEL or r is None or x.nivel_visto_antes in (None, x.nivel_visto_despues):
+                continue                                     # None: se lo revelaron, y no ve nada de lo que la sostiene
             if not cx.p.ve_registro(x.etiqueta, x.id):       # aunque vea lo mismo en otro ámbito: ni su nivel ni que existe
                 continue
             e = ref_de(r)
             refs.add(clave_elemento(e))
             for v in cx.p.visibles([e]):
-                cerradas.append(PiezaCerradaView(elemento=e, texto_es=v.texto_es, ambito_id=r["ambito_id"], nivel_actual=x.nivel_antes,
-                                                 nivel_nuevo=x.nivel_despues))
+                cerradas.append(PiezaCerradaView(elemento=e, texto_es=v.texto_es, ambito_id=r["ambito_id"], nivel_actual=x.nivel_visto_antes,
+                                                 nivel_nuevo=x.nivel_visto_despues or n.value))     # None: solo ve la que se cierra
         cerradas.sort(key=lambda x: (x.elemento.tipo.value, x.texto_es, x.model_dump_json()))
         suyas = self._sustituidas(cx, a.decisiones_sustituidas)
         siguen = {r.revelacion_id: r for _, p in self._alcances(cx) for r in p.revelaciones      # también en las partidas que cuelgan de él
@@ -568,6 +570,32 @@ class ServicioOrdenes(DesdeUnaVista):
         if not isinstance(document_id, str) or not cx.p.ve_elemento(ElementoRef(tipo=T.documento, id=document_id), ambito_id):
             raise NoEncontrado
         return self._al_cerrar(cx, document_id, n) or AlcanceView()
+
+    @de_una_boveda
+    def que_cambia_descripcion(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> CierreDescripcionView:
+        """La descripción que cambiaría pasar esa a `nivel` y las OTRAS que se cerrarían. Solo las que ve; que haya más no se nota. Su `huella` se
+        devuelve en `clasificar`."""
+        n = self._nivel(nivel)
+        if not isinstance(elemento, ElementoRef) or elemento.tipo != T.descripcion:
+            raise PeticionInvalida
+        cx = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar)
+        if not cx.p.ve_elemento(elemento, ambito_id):
+            raise NoEncontrado
+        return self._al_cambiar_descripcion(cx, elemento, n)
+
+    def _al_cambiar_descripcion(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> CierreDescripcionView:
+        """Según el propio escritor. De las otras, las que quien ordena vería cambiar: ni las que ve igual aunque cambien, ni las que no ve."""
+        suya = cx.p.la_que_cambiaria(e, cx.ambito_id, n)
+        with _sin_detalles():
+            a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [e.id], {
+                "nivel": n.value, "elementos": [e.model_dump(mode="json")], "ambito_id": cx.ambito_id})
+        if a.codigo is not None:
+            raise _rechazo([a.codigo])
+        otras = sorted(x.antes["texto"] for x in a.elementos if x.etiqueta == M.DESCRIPCION and x.antes is not None and x.id != suya["id"]
+                       and cx.p.ve_registro(x.etiqueta, x.id) and x.nivel_visto_antes != x.nivel_visto_despues)
+        return CierreDescripcionView(
+            huella=M.huella("descripcion", clave_elemento(e), cx.ambito_id, n.value, cx.p.nivel_visto(M.DESCRIPCION, suya), suya["texto"], *otras),
+            texto_es=suya["texto"], otras=[ElementoVisible(elemento=e, texto_es=x) for x in otras])
 
     # ............................................................. un nombre y todo aquello en lo que se lee
     def _alcances(self, cx: _Contexto) -> Iterator[tuple[Any, Proyeccion]]:
@@ -593,7 +621,8 @@ class ServicioOrdenes(DesdeUnaVista):
                 cadena = (cx.b.nodo(M.AMBITO, suyo) or {}).get("cadena") or []
                 puede = x.entera and any(Permiso.clasificar in lector.ctx.permisos_por_ambito.get(i, ()) for i in [*cadena, suyo])
                 que = (r["document_id"], r["cita"]) if e.tipo == T.evidencia else clave_elemento(e)
-                grupos.setdefault((e.tipo, suyo, que, puede), []).append((x, p.por_decidir(ETIQUETA_DE[e.tipo], r)))
+                visto = replace(x, registro={**r, "nivel": p.nivel_visto(ETIQUETA_DE[e.tipo], r)})       # el suyo puede ser de algo que no ve
+                grupos.setdefault((e.tipo, suyo, que, puede), []).append((visto, p.por_decidir(ETIQUETA_DE[e.tipo], r)))
         res = {}
         for (tipo, suyo, _, puede), pares in grupos.items():
             xs = [x for x, _ in pares]
@@ -679,7 +708,8 @@ class ServicioOrdenes(DesdeUnaVista):
                    piezas: Mapping[str, str] | None = None, vista: str | None = None) -> NombreLegibleView | AlcanceView:
         """Clasifica lo que está en cuarentena o cambia el nivel de lo ya clasificado. `ambito_id`: el del elemento.
         Un nombre o alias se decide con las `piezas` (clave -> nivel) que enseña `donde_se_lee`; devuelve
-        las que quedan abiertas. Un documento más reservado cierra otras cosas: exige en `vista` la huella de `que_cierra`."""
+        las que quedan abiertas. Un documento más reservado cierra otras cosas: exige en `vista` la huella de `que_cierra`.
+        De una descripción, exige la de `que_cambia_descripcion`: sin ella, o si ya no cambiaría lo mismo, `VistaCambiada`."""
         n, motivo = self._nivel(nivel), motivo_valido(motivo)
         if elemento.tipo not in _CLASIFICABLES:
             raise PeticionInvalida
@@ -730,14 +760,14 @@ class ServicioOrdenes(DesdeUnaVista):
                        piezas: Mapping[str, str] | None = None, vista: str | None = None,
                        vistos: Collection[str] = ()) -> NombreLegibleView | AlcanceView | None:
         """De nivel: elige el del elemento avisado (el publicado, el de la fuente nueva u otro). De contradicción: sin
-        nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. «Sin verlo»: igual, sin nivel. `piezas` y `vista`: como en
+        nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. Las de `DE_LO_QUE_PASO`: igual, sin nivel. `piezas` y `vista`: como en
         `clasificar`. Por decidir: un nivel para todos los fragmentos que esperan, y en `vistos` los ids de los que se enseñaron, los de
         `elementos` y los de `uno_a_uno`; estos últimos no se abren así, sino uno a uno: un fragmento con `decidir_fragmento`; una cita, con `clasificar`."""
         n, motivo = self._nivel(nivel) if nivel is not None else None, motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id, motivo=motivo,
                          nivel=n.value if n else None) as cx:
             a = next((x for x in cx.p.avisos if x.aviso_id == aviso_id and x.ambito_id == ambito_id), None)
-            if a is None or (a.clase != SIN_VERLO and not cx.p.ve_elemento(a.elemento, ambito_id)):
+            if a is None or (a.clase not in DE_LO_QUE_PASO and not cx.p.ve_elemento(a.elemento, ambito_id)):
                 raise NoEncontrado
             if (a.clase in ("nivel", POR_DECIDIR)) != (n is not None):
                 raise PeticionInvalida
@@ -787,10 +817,6 @@ class ServicioOrdenes(DesdeUnaVista):
             if a.revision != cx.b.revision:                  # se ha publicado algo entretanto
                 cx = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, _DE_CORREGIR)
                 continue
-            if permiso == Permiso.dirigir:
-                a, une = cx.p.sin_notas_ajenas(a)
-                if une:
-                    raise NoSePuedeDeshacer
             if not cx.p.ve_afectados(a, permiso):
                 raise NoSePuedeDeshacer                      # antes de esto no se dice nada, tampoco qué lo impide
             if a.codigo is not None:
@@ -859,8 +885,6 @@ class ServicioOrdenes(DesdeUnaVista):
             if x.vista.huella != huella:
                 raise VistaCambiada
             for _ in range(REENVIOS + 1):
-                if x.une_nota:
-                    raise self._no_se_puede([])
                 payload = {**x.payload, "vista": {"revision": x.revision}}
                 if op in _SOLO_VISTA_PREVIA or not self._admite_vista(cx, op, x.objetivos, payload):
                     raise SoloVistaPrevia
@@ -903,16 +927,22 @@ class ServicioOrdenes(DesdeUnaVista):
                 ahora = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, Permiso.dirigir)
                 cx.b, cx.p = ahora.b, ahora.p
                 continue
-            a, une = cx.p.sin_notas_ajenas(a)
             if not cx.p.ve_afectados(a, Permiso.dirigir) or a.codigo is not None:
                 raise self._no_se_puede([a.codigo] if a.codigo is not None else [])
+            parejas = [cx.p.pareja(a.registros.get((M.EQUIVALENCIA, i)) or cx.b.nodo(M.EQUIVALENCIA, i)) for i in a.equivalencias]
+            parejas.sort(key=lambda x: (x.nombres, x.entidades))
+            # La que nacería sale ahí y no en las listas: aún no existe, y no se puede pedir por su id.
+            a = replace(a, elementos=[x for x in a.elementos if x.antes is not None or x.id not in a.equivalencias])
             v = cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas))
+            fusion = {"no_se_funden": parejas, "identidad_revelada": a.identidad_revelada, "sin_clasificar": cx.p.quedan_sin_clasificar(a)}
             datos = {k: getattr(v, k) for k in type(v).model_fields} | {
                 "huella": M.huella("corregir", op.value, *objetivos, json.dumps(payload, sort_keys=True, ensure_ascii=False), v.huella,
-                                 *(x.model_dump_json() for x in arrastra)),
-                "arrastra": arrastra,
-                "aviso_es": " ".join([*([SUSTITUYE_DECISIONES] if v.sustituidas else []), NOTAS_AJENAS])}
-            return _PorCorregir(objetivos, payload, CambiosView(**datos), a.revision, une)
+                                 *(x.model_dump_json() for x in arrastra), "fusión", str(a.identidad_revelada),
+                                 *(x.model_dump_json() for x in parejas), "sin clasificar", *(x.model_dump_json() for x in fusion["sin_clasificar"])),
+                "arrastra": arrastra, **fusion,
+                "aviso_es": " ".join([*(t for t, hay in ((FUSION_APARTE, parejas), (FUSION_REVELA, a.identidad_revelada), (
+                    QUEDA_SIN_CLASIFICAR, fusion["sin_clasificar"]), (SUSTITUYE_DECISIONES, v.sustituidas)) if hay), NOTAS_AJENAS])}
+            return _PorCorregir(objetivos, payload, CambiosView(**datos), a.revision)
         raise NoDisponible
 
     @de_una_boveda
@@ -977,8 +1007,12 @@ class ServicioOrdenes(DesdeUnaVista):
 
     @de_una_boveda
     def fusionar(self, persona_id: str, vault_id: str, ambito_id: str, superviviente_id: str, absorbidas: Collection[str], motivo: str, *,
-                 huella: str | None = None) -> CambiosView:
-        """Varias entidades son la misma: queda la primera, con los nombres y las afirmaciones de todas. Se puede deshacer."""
+                 revela_identidad: bool = False, huella: str | None = None) -> CambiosView:
+        """Varias entidades son la misma: queda la primera, con los nombres y las afirmaciones de todas. Se puede deshacer. Las que al fundirse
+        revelarían a alguien que son la misma no se funden (`no_se_funden`), salvo con `revela_identidad`, que se confirma aparte: cambia la
+        huella, así que antes hay que volver a mirar."""
+        if type(revela_identidad) is not bool:
+            raise PeticionInvalida
         if not isinstance(absorbidas, (list, tuple, set, frozenset)) or not all(isinstance(i, str) for i in (superviviente_id, *absorbidas)):
             raise PeticionInvalida
         otras = sorted(set(absorbidas) - {superviviente_id})
@@ -988,7 +1022,9 @@ class ServicioOrdenes(DesdeUnaVista):
         def preparar(cx: _Contexto) -> _Preparada:
             if not {superviviente_id, *otras} <= cx.p.entidades.keys():
                 raise NoEncontrado
-            return [superviviente_id, *otras], {"superviviente": superviviente_id}, []
+            if not all(cx.p.dirige(cx.p.entidades[i].ambito_id) for i in otras):      # aunque no se fundan, se diría algo de ellas en su ámbito
+                raise self._no_se_puede([])
+            return [superviviente_id, *otras], {"superviviente": superviviente_id, **({"revela_identidad": True} if revela_identidad else {})}, []
         return self._corrige(persona_id, vault_id, ambito_id, CorrectionOp.fusionar, "fusionar", ",".join([superviviente_id, *otras]), preparar,
                              motivo, huella)
 

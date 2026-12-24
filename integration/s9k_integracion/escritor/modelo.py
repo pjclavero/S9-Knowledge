@@ -23,7 +23,7 @@ FRAGMENTO = "S9KFragmento"
 EVIDENCIA = "S9KEvidencia"
 ENTIDAD = "S9KEntidad"
 NOMBRE = "S9KNombre"                      # nombre preferido y alias: un elemento por texto y ámbito
-DESCRIPCION = "S9KDescripcion"            # una por nivel de visibilidad
+DESCRIPCION = "S9KDescripcion"            # todas las que den las fuentes; cuál se enseña se elige al leer
 AFIRMACION = "S9KAfirmacion"
 APOYO = "S9KApoyo"                        # (afirmación, evidencia) con la afirmación original del lote
 EVENTO = "S9KEvento"
@@ -105,7 +105,7 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     APOYO: {"afirmacion_id": False, "document_id": False, "afirmacion_origen_id": False},
     EVENTO: {"entidad_id": False, "referidos": True},
     PARTICIPACION: {"evento_id": False, "entidad_id": False, "afirmacion_id": False},
-    EQUIVALENCIA: {"clave_par": False, "entidades": True},
+    EQUIVALENCIA: {"clave_par": False, "entidades": True, "entidades_ingesta": True},
     CONTRADICCION: {"afirmaciones": True},
     CLASIFICACION: {"elemento_clave": False},
     ENTIDAD: {"ambito_id": False},
@@ -127,8 +127,12 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 
 #: Versión de lo que el escritor guarda de cada pieza (`S9KBoveda.formato`, puesta con la primera escritura y nunca después).
 #: Súbela cuando se dependa de un dato que lo ya publicado no tenga: lo escrito con otra versión solo se puede leer. También si cambia
-#: una clave por la que la ingesta reconoce lo publicado. 3: clave propia de las notas, y qué registro se clasificó o se reveló.
-FORMATO = 3
+#: una clave por la que la ingesta reconoce lo publicado. 3: clave propia de las notas, y qué registro se clasificó o se reveló. 4: los
+#: apoyos de cada equivalencia y de cada descripción (`niveles`), y todas las descripciones.
+FORMATO = 4
+
+#: Lo que lleva `aportes`: su nivel es el de sus apoyos (`niveles`).
+CON_APOYOS = (EQUIVALENCIA, DESCRIPCION)
 
 
 def huella(*partes: str | None) -> str:

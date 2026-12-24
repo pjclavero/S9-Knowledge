@@ -259,7 +259,7 @@ def test_dos_registros_de_la_misma_persona_son_un_participante():
         {"entity_id": derive_id("ent", V, "Anita"), "role": {"code": "firmante", "label_es": "firmante"}, "claim_id": c}]})
     w.lote(l)
     assert {"Anita", "Ana"} < {p.label for p in abrir(w, "anónimo").evento(TREGUA).participantes}
-    corregir(w, "fusionar", [ANA, derive_id("ent", V, "Anita")], {"superviviente": ANA})
+    corregir(w, "fusionar", [ANA, derive_id("ent", V, "Anita")], {"superviviente": ANA, "revela_identidad": True})
     ps = [(p.label, p.rol.code, p.claim_id) for p in abrir(w, "anónimo").evento(TREGUA).participantes]
     assert len(ps) == len(set(ps)) and "Anita" not in {x[0] for x in ps}
 
@@ -390,7 +390,7 @@ def test_fusion_deja_una_sola_ficha_y_conserva_los_nombres():
     l.afirma(l.entidad("Anita", e), "vive_en", l.referir(PUERTO), e, clave="anita-puerto")
     w.lote(l)
     anita = derive_id("ent", V, "Anita")
-    corregir(w, "fusionar", [ANA, anita], {"superviviente": ANA})
+    corregir(w, "fusionar", [ANA, anita], {"superviviente": ANA, "revela_identidad": True})
     q = abrir(w, "anónimo")
     with pytest.raises(NoEncontrado):
         q.ficha(anita)
@@ -646,14 +646,88 @@ def test_todo_valor_visible_tiene_texto_en_castellano():
 
 
 # ----------------------------------------------------------------- una pieza visible que depende de otra que no lo es
-def test_una_descripcion_exige_ver_todas_las_citas_que_resume():
-    """Se cierra una cita y nada más: la descripción sigue siendo general, y lo que resume ya no se ve entero."""
+def test_una_descripcion_exige_ver_todas_las_citas_de_alguna_de_sus_fuentes():
+    """Se cierra una cita y nada más: por esa fuente ya no se lee entera. Por otra que dice lo mismo, sí."""
     w = Mundo(sin={"secreto", "correccion"})
     cita, = [r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Ana vive en Puerto"]
     lee = lambda quien: b"Vecina de Puerto" in abrir(w, quien).exportar()  # noqa: E731
     assert lee("anónimo")
     corregir(w, "cambiar_visibilidad", [cita], {"nivel": "secreto"}, "solo la cita")
     assert ANA in abrir(w, "anónimo")._p.entidades and not lee("anónimo") and lee("dirección general")
+    l = Lote("eco", doc="eco")
+    a, b = l.frase("Ana es vecina de Puerto"), l.frase("Ana paga allí sus impuestos")
+    l.entidad("Ana", a, b, description_es="Vecina de Puerto", description_evidence_ids=[a, b])
+    w.lote(l)
+    assert lee("anónimo")
+    corregir(w, "cambiar_visibilidad", [b], {"nivel": "secreto"}, "la mitad de lo que resume la otra")
+    assert ANA in abrir(w, "anónimo")._p.entidades and not lee("anónimo") and lee("dirección general")
+
+
+def iguales(nombre, nivel, *citas):
+    """Una fuente de P1 que dice que Eva y la Dama son la misma."""
+    l = Lote(nombre, ambito=P1, nivel=nivel, doc=nombre)
+    l.opera("equivalencia", [l.referir(EVA), l.referir(derive_id("ent", V, "la Dama"))], *map(l.frase, citas))
+    return l
+
+
+@pytest.mark.parametrize("antes", [True, False])
+def test_una_identidad_se_ve_por_la_fuente_que_se_ve_y_no_se_nota_que_hay_otra(antes):
+    """Llegue antes o después la secreta: ni otra entrada, ni otro orden, ni otro nombre."""
+    w, l = Mundo(), Lote("dama", ambito=P1, nivel="partida", doc="dama")
+    l.entidad("la Dama", l.frase("La Dama canta en la plaza"))
+    w.lote(l)
+    ve = lambda quien: [sorted(x.nombres) for x in abrir(w, quien).equivalencias(EVA)]  # noqa: E731
+    publica, secreta = iguales("carta", "partida", "Eva es la Dama"), iguales("informe", "secreto", "Bajo la capa de la Dama está Eva")
+    if antes:
+        w.lote(secreta)
+        assert ve("jugador sin personaje") == [] and ve("directora de P1") == [["Eva", "la Dama"]]
+    w.lote(publica)
+    solo_una = abrir(w, "jugador sin personaje").exportar()
+    if not antes:
+        w.lote(secreta)
+    assert ve("jugador sin personaje") == ve("directora de P1") == [["Eva", "la Dama"]]
+    leido = abrir(w, "jugador sin personaje").exportar()
+    assert leido == solo_una and b"capa de la Dama" not in leido
+    citas = lambda quien: sorted(e.quote for x in abrir(w, quien).equivalencias(EVA) for e in x.evidences)  # noqa: E731
+    assert citas("jugador sin personaje") == ["Eva es la Dama"] and len(citas("directora de P1")) == 2
+    # Una tercera lo dice con dos citas juntas: si no ve una, la otra no sale como si lo dijera.
+    w.lote(iguales("firmas", "partida", "Eva firma con una rosa", "La Dama firma con la misma rosa"))
+    assert len(citas("jugador sin personaje")) == 3
+    una, = [r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Eva firma con una rosa"]
+    corregir(w, "cambiar_visibilidad", [una], {"nivel": "secreto"}, "solo la cita")
+    assert citas("jugador sin personaje") == ["Eva es la Dama"] and len(citas("directora de P1")) == 4
+
+
+def test_una_identidad_no_sale_a_quien_no_ve_ningun_nombre_de_una_de_las_dos():
+    """Se cierra solo el nombre: la entidad, la identidad y su cita siguen a la vista, y decir que son la misma diría que hay otra."""
+    w, l = Mundo(), Lote("dama", ambito=P1, nivel="partida", doc="dama")
+    dama = l.entidad("la Dama", l.frase("La Dama canta en la plaza"))
+    w.lote(l)
+    w.lote(iguales("carta", "partida", "Eva es la Dama"))
+    ve = lambda quien: [sorted(x.nombres) for x in abrir(w, quien).equivalencias(EVA)]  # noqa: E731
+    assert ve("jugador sin personaje") == [["Eva", "la Dama"]] and abrir(w, "jugador sin personaje").buscar("Dama").total
+    corregir(w, "cambiar_visibilidad", [dama], {"nivel": "secreto", "ambito_id": P1_,
+                                                "elementos": [elemento("nombre", dama, "la Dama").model_dump(mode="json")]}, "el nombre de la Dama")
+    juega = abrir(w, "jugador sin personaje")
+    idn, = (r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EQUIVALENCIA and dama in r["entidades"])
+    assert juega._p.ve_registro(M.EQUIVALENCIA, idn) and dama not in juega._p.entidades                  # si no, no se prueba nada
+    assert ve("jugador sin personaje") == [] and ve("directora de P1") == [["Eva", "la Dama"]]
+    todo = en_bytes(juega, [])                                 # ni en listas, ni en el buscador, ni preguntando por ella
+    assert not juega.buscar("Dama").total and dama.encode() not in todo and idn.encode() not in todo and b"la Dama" not in todo
+    assert dama not in {n.entity_id for n in juega.vecindad(EVA).nodes}
+    for f in (juega.ficha, juega.vecindad):
+        with pytest.raises(NoEncontrado):
+            f(dama)
+
+
+def test_la_identidad_que_puso_una_persona_no_lleva_citas_y_la_ve_quien_dirige():
+    w, l = Mundo(), Lote("dama", ambito=P1, nivel="partida", doc="dama")
+    dama = l.entidad("la Dama", l.frase("La Dama canta en la plaza"))
+    w.lote(l)
+    corregir(w, "fusionar", [EVA, dama], {"superviviente": EVA}, "son la misma")       # sin confirmar que se revela: no se funden
+    x, = abrir(w, "directora de P1").equivalencias(EVA)
+    assert sorted(x.nombres) == ["Eva", "la Dama"] and not x.evidences and abrir(w, "jugador sin personaje").equivalencias(EVA) == []
+    assert abrir(w, "jugador sin personaje").ficha(dama).preferred_label == "la Dama"
 
 
 def test_una_afirmacion_que_se_situa_por_otra_sale_solo_si_la_otra_se_muestra():

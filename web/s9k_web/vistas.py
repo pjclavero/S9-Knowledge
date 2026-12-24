@@ -322,6 +322,14 @@ class AlcanceView(Modelo):
     aviso_es: str | None = None
 
 
+class CierreDescripcionView(Modelo):
+    """La descripción que cambiaría la orden y las otras que se cerrarían con ella: se llaman igual en el contrato. Solo las que ve quien ordena."""
+
+    huella: str = Field(description="Se devuelve con la orden: si ya no fuera esa, o no fueran esas, no se hace.")
+    texto_es: str
+    otras: list[ElementoVisible]
+
+
 class PiezaConNombreView(Modelo):
     """Una cita, una afirmación o una descripción abierta en la que se lee un nombre que se quiere ocultar. La misma cita en varias
     versiones del documento sale una vez."""
@@ -381,6 +389,15 @@ class EquivalenciaView(Modelo):
     equivalencia_id: ObjId
     entidades: list[ObjId] = Field(min_length=2, max_length=2)
     nombres: list[str] = Field(min_length=2, max_length=2)
+    evidences: list[EvidenceView] = Field(default_factory=list, description="De las fuentes por las que la ve. Si la puso una persona, puede no "
+                                          "haber ninguna.")
+
+
+class ParejaView(Modelo):
+    """Dos entidades de las que se diría que son la misma, sin fundirlas."""
+
+    entidades: list[ObjId] = Field(min_length=2, max_length=2)
+    nombres: list[str] = Field(min_length=2, max_length=2)
 
 
 class ContradiccionView(Modelo):
@@ -402,8 +419,9 @@ class AvisoView(Modelo):
     document_id: ObjId | None = Field(default=None, description="Si el aviso es de un documento, un fragmento o una cita, el suyo.")
     clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
                                    "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`. "
-                                   "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel.")
-    afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo», todo lo que cambió, publicado o no. "
+                                   "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel. "
+                                   "cierre_copiado: una identidad sigue cerrada o retirada por lo que se decidió de otra; igual.")
+    afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo» y «cierre_copiado», de qué habla, publicado o no. "
                                              "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
     uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
@@ -484,6 +502,10 @@ class CambiosView(DeshacerView):
     """Lo que cambia al editar, retirar o fusionar. La `huella` vale para esa misma orden."""
 
     arrastra: list[ElementoVisible] = Field(default_factory=list, description="Al retirar una entidad: lo que deja de mostrarse con ella.")
+    no_se_funden: list[ParejaView] = Field(default_factory=list, description="Al fusionar: las que NO se fundirían, porque revelaría que son la "
+                                           "misma. Quedaría dicho que lo son; para fundirlas se confirma aparte (`revela_identidad`).")
+    identidad_revelada: bool = Field(default=False, description="Al fusionar: se ha confirmado que se revela, y se revelaría.")
+    sin_clasificar: list[ElementoVisible] = Field(default_factory=list, description="Dejaría de verse hasta que alguien lo clasifique.")
 
 
 class AristaView(GraphEdge):

@@ -24,13 +24,14 @@ from s9k_contrato.web import ContextoLector, ids_referidos
 
 from . import modelo as M
 from .estado import Borrador, Registro
-from .ocultacion import heredado, restringe
+from .ocultacion import heredado, libre, restringe
 from .resolucion import ANULADA, referidos_de, sustituir_ids
 
 N = NivelVisibilidad
 ESCRITOR = "escritor"
 AVISO_NO_APLICABLE = "AVISO_NO_APLICABLE"
 FORMATO_ANTERIOR = "FORMATO_ANTERIOR"
+CIERRE_COPIADO = "cierre_copiado"                            # y esta: una pieza quedó cerrada o retirada por lo que alguien decidió sobre otra
 SIN_VERLO = "sin_verlo"                                      # clase de aviso: lo que una orden hizo a algo que quien la dio no ve
 POR_DECIDIR = "por_decidir"                                  # clase de aviso: textos que podrían ser lo que se ocultó
 _LISTA = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}         # dónde los apunta
@@ -116,6 +117,8 @@ class Contexto:
         self.repasados: set[str] = set()
         #: Lo que dice lo mismo que deja escrito esta orden y se ha quedado aparte porque quien la da no lo ve.
         self.sin_unir: set[tuple[str, str]] = set()
+        #: Los registros que nombra la orden sin que se sepa cuáles por sus objetivos (un nombre, una descripción): solo los que ve quien la da.
+        self.nombradas: set[tuple[str, str]] = set()
 
     @property
     def instante(self) -> str:
@@ -137,7 +140,7 @@ class Contexto:
         return [*a.cadena, ambito_id]
 
     # ------------------------------------------------------------- clasificación
-    def _registrar(self, r: Registro, origen: OrigenClasificacion, por: str) -> None:
+    def registrar_nivel(self, r: Registro, origen: OrigenClasificacion, por: str) -> None:
         c = Clasificacion(elemento=ref_de(r), nivel=N(r["nivel"]), ambito_id=r["ambito_id"], origen=origen,
                           decidida_por=por, registrada_en=self.ahora)
         self._n += 1
@@ -169,7 +172,7 @@ class Contexto:
             r = self.b.cambiar(etiqueta, ident, **{k: None for k in previo if k not in ("id", "vault_id")} | todas)
         else:
             r = self.b.crear(etiqueta, ident, **todas)
-        self._registrar(r, origen, por)
+        self.registrar_nivel(r, origen, por)
         return r
 
     def restringir(self, etiqueta: str, ident: str, niveles: Iterable[NivelVisibilidad], *,
@@ -190,7 +193,7 @@ class Contexto:
                 return self.b.cambiar(etiqueta, ident, niveles_origen=origenes)
             return r
         r = self.b.cambiar(etiqueta, ident, nivel=nuevo.value, niveles_origen=origenes)
-        self._registrar(r, OrigenClasificacion.humano if por else OrigenClasificacion.fuente, por or ESCRITOR)
+        self.registrar_nivel(r, OrigenClasificacion.humano if por else OrigenClasificacion.fuente, por or ESCRITOR)
         return r
 
     def cerrar(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, hereda_de: str | None = None) -> bool:
@@ -254,7 +257,7 @@ class Contexto:
     def por_sus_fusiones(self, etiqueta: str, r: Registro, desde: int = -1) -> list[Registro]:
         """Las entidades absorbidas de las que hablaba su fuente, o de las que hablaba cuando se absorbieron porque una
         persona la editó o la separó. También cierran lo que alguien decidió por su nombre."""
-        return [*self.absorbidas(self._de_ingesta(etiqueta, r), desde), *self._fundidas(r, desde)]
+        return [*self.absorbidas(self._de_ingesta(etiqueta, r), desde), *self.fundidas(r, desde)]
 
     def restringir_por_fusion(self, etiqueta: str, ident: str, absorbida: str) -> None:
         # Al deshacer puede volver a colgar de una que ya se había absorbido antes: con la revisión de entonces.
@@ -264,7 +267,7 @@ class Contexto:
         r = self.b.cambiar(etiqueta, ident, fundida_con=sorted(marcas))
         self.restringir(etiqueta, ident, self.que_cierran(N(r["nivel"]), [self.b.nodo(M.ENTIDAD, absorbida)]), aunque_humano=True)
 
-    def _fundidas(self, r: Registro, desde: int) -> list[Registro]:
+    def fundidas(self, r: Registro, desde: int = -1) -> list[Registro]:
         res = []
         for ident, revision in (x.split() for x in r.get("fundida_con") or []):
             e = self.b.nodo(M.ENTIDAD, ident)
@@ -277,7 +280,9 @@ class Contexto:
         if etiqueta == M.AFIRMACION:
             suyas = self.b.buscar(M.AFIRMACION, "unida_a", [r["id"]])
         elif etiqueta == M.EQUIVALENCIA:
-            suyas = [q for q in self.b.buscar(M.EQUIVALENCIA, "entidades", r["entidades"]) if q.get("absorbida_en") == r["id"]]
+            # Si el nivel de las dos es el de sus apoyos, los de la otra ya cuentan como suyos (`niveles`): no la cierran.
+            suyas = [q for q in self.b.buscar(M.EQUIVALENCIA, "entidades", r["entidades"])
+                     if q.get("absorbida_en") == r["id"] and not q.get("union_retirada") and not (libre(q) and libre(r))]
         else:
             return []
         res = []
@@ -379,7 +384,7 @@ class Contexto:
         a = self.b.nodo(M.AVISO, aviso_id)
         if not autor.strip() or not motivo.strip():
             raise NoAplicable(AVISO_NO_APLICABLE, "resolver un aviso se firma: faltan autor o motivo")
-        if a is None or a["clase"] not in ("contradiccion", SIN_VERLO):
+        if a is None or a["clase"] not in ("contradiccion", SIN_VERLO, CIERRE_COPIADO):
             raise NoAplicable(AVISO_NO_APLICABLE, "no consta ese aviso de contradicción o de una orden dada sin ver; uno de nivel se resuelve cambiando "
                                                   "la visibilidad")
         if a["estado"] != "pendiente":
@@ -408,18 +413,27 @@ class Contexto:
                     if r.get(h)}
         r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None,
                            en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}))
-        self._registrar(r, OrigenClasificacion.humano, por)
+        self.registrar_nivel(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
             if a.get("registro_id") == r["id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":
                 self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
+        self.ya_no_es_copia(etiqueta, r)
         if etiqueta in _LISTA:
             self.ya_no_espera(etiqueta, r)
+
+    def ya_no_es_copia(self, etiqueta: str, r: Registro) -> None:
+        """Alguien ha decidido sobre ella: ya no está cerrada o retirada por lo que se decidió sobre otra (`equivalencias`)."""
+        if r.get("copia_de"):
+            self.b.cambiar(etiqueta, r["id"], copia_de=None, copia_revision=None, antes_de_copiar=None)
+            for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
+                if (a["clase"], a["estado"], a.get("registro_id")) == (CIERRE_COPIADO, "pendiente", r["id"]):
+                    self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
 
     def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
         """Deshacer un cambio de nivel también queda en el historial de clasificación. El aviso de una fuente que
         tiene ya el mismo nivel que el elemento deja de tener objeto."""
         r = self.b.nodo(etiqueta, ident)
-        self._registrar(r, OrigenClasificacion.humano, por)
+        self.registrar_nivel(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
             if (a.get("registro_id"), a["estado"], a["clase"], a["nivel_fuente"]) == (r["id"], "pendiente", "nivel", r["nivel"]):
                 self.b.cambiar(M.AVISO, a["id"], estado="resuelto")

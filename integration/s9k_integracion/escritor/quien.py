@@ -20,14 +20,19 @@ from s9k_contrato.publicacion import Correction, CorrectionOp
 from s9k_contrato.web import ContextoLector, decidir_visibilidad
 
 from . import modelo as M
+from .apoyos import sin_notas
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
-from .lectura import estado_de
+from .lectura import concedida, estado_de
+from .niveles import _ORDEN, apoyos_vistos, sostenida_para
+from .ocultacion import libre
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
                         "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "union_revision",
-                        "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", *M.DE_REPASO})
+                        "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes", "union_retirada",
+                        "copia_de", "copia_revision", "antes_de_copiar", "dicha_siendo_una",
+                        *M.DE_REPASO})
 #: Tampoco se leen, y pueden cambiar por otra pieza que no se ve (se le une, se liga a ella).
 DE_OTRAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores", "clave_par", "precisa_a"})
 _ELEMENTOS = frozenset(ETIQUETA_DE.values())
@@ -45,6 +50,9 @@ class QuienOrdena:
     @property
     def consta(self) -> bool:
         return self._lectores is not None
+
+    def registro(self, etiqueta: str, ident: str) -> Registro | None:
+        return self._b.nodo(etiqueta, ident)
 
     def ve(self, etiqueta: str, ident: str) -> bool:
         """Por su nivel y por el de aquello sin lo que no se le enseñaría. No mira si sigue vigente: que se retire también lo nota."""
@@ -68,6 +76,10 @@ class QuienOrdena:
             return self.ve(M.EVENTO, r["evento_id"]) and self.ve(M.ENTIDAD, r["entidad_id"]) and self._alguna(r)
         if etiqueta == M.CONTRADICCION:
             return all(self.ve(M.AFIRMACION, i) for i in r["afirmaciones"]) and self._alguna(r)
+        if etiqueta in M.CON_APOYOS:                         # por cualquiera de sus apoyos
+            return self._referidos(r.get("entidades") or [r["titular_id"]]) and (
+                any(concedida(self._b, r, x) for x in self._lectores or ())
+                or sostenida_para(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)))
         if etiqueta not in _ELEMENTOS or not self._alcanza(r):     # la contabilidad del escritor no se le enseña a nadie
             return False
         if etiqueta == M.ENTIDAD:
@@ -75,11 +87,19 @@ class QuienOrdena:
         if etiqueta == M.AFIRMACION:
             apoyos = self.apoyos(r)
             return self._referidos(r["referidos"]) and (not apoyos or any(self._todas(a["evidencias_conjuntas"]) for a in apoyos))
-        if etiqueta in (M.NOMBRE, M.DESCRIPCION):
+        if etiqueta == M.NOMBRE:
             return self.ve(M.ENTIDAD, r["titular_id"])
-        if etiqueta in (M.EVENTO, M.EQUIVALENCIA):
-            return self._referidos(r["referidos" if etiqueta == M.EVENTO else "entidades"]) and self._alguna(r)
+        if etiqueta == M.EVENTO:
+            return self._referidos(r["referidos"]) and self._alguna(r)
         return True
+
+    def nivel_visto(self, etiqueta: str, r: Registro | None) -> str | None:
+        """El nivel con que se le puede enseñar. El de lo que se sostiene en sus apoyos puede venir de uno que no ve: para quien ordena
+        es el del menos cerrado de los que ve; None, si no ve ninguno (se lo revelaron)."""
+        if r is None or not self.consta or etiqueta not in M.CON_APOYOS or not libre(r):
+            return (r or {}).get("nivel")
+        vistos = apoyos_vistos(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i))
+        return min((a.nivel for a in vistos), key=_ORDEN.index).value if vistos else None
 
     def ve_propuesta(self, p: Registro) -> bool:
         """Como se le enseña: todo lo que propone revelar, a quién y todas sus citas."""
@@ -90,7 +110,8 @@ class QuienOrdena:
             etiqueta = ETIQUETA_DE.get(e.tipo)
             if etiqueta is None:
                 return False
-            ids = [r["id"] for r in self._b.buscar(etiqueta, "elemento_clave", [clave_elemento(e)])] \
+            ids = p["registros"] if etiqueta == M.DESCRIPCION and p.get("registros") is not None else [
+                r["id"] for r in self._b.buscar(etiqueta, "elemento_clave", [clave_elemento(e)])] \
                 if etiqueta in (M.NOMBRE, M.DESCRIPCION) else [e.id]
             if not any(self.ve(etiqueta, i) for i in ids):
                 return False
@@ -154,7 +175,7 @@ def _reserva(b: Borrador, etiqueta: str, r: Registro) -> N:
         if (x := entidad or b.nodo(M.AFIRMACION, i)) is not None:
             niveles.append(N(x["nivel"]))
         if entidad is not None and (nombres := _nombres(b, entidad)):
-            niveles.append(mas_permisivo(N(n["nivel"]) for n in nombres))
+            niveles.append(mas_permisivo(N(n["nivel"]) for n in sin_notas(b, entidad, nombres) or nombres))
     return combinar_restrictivo(*niveles)
 
 

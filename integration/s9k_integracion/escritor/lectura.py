@@ -27,8 +27,9 @@ from s9k_contrato.web import (
 )
 
 from . import modelo as M
-from .contexto import ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
+from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
+from .niveles import apoyos_vistos, elegir_descripcion, sostenida_para
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
 
@@ -121,6 +122,12 @@ def registros_del_elemento(b: Borrador, e: ElementoRef) -> list[Registro]:
     return [r for r in rs if r["estado"] in ("vigente", "reemplazada")]
 
 
+def registros_propuestos(b: Borrador, p: Registro, e: ElementoRef) -> list[Registro]:
+    """Los de un elemento de una propuesta. Varias descripciones comparten id de contrato: solo la que dio la fuente que lo propone."""
+    rs = registros_del_elemento(b, e)
+    return [r for r in rs if r["id"] in p["registros"]] if e.tipo == TipoElemento.descripcion and p.get("registros") is not None else rs
+
+
 def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     """Avisos de clasificación pendientes. Un aviso revela que existe otra fuente: solo lo ve quien puede
     clasificar y ver LOS DOS niveles, con la regla de la cuarentena de `decidir_visibilidad`, y además alcanza el
@@ -133,6 +140,8 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
             continue
         if a["clase"] == SIN_VERLO and not all(             # habla de piezas concretas: además, hay que verlas
                 (r := b.nodo(*x.split())) is not None and decidir_visibilidad(estado_de(b, r), ctx).visible for x in a["afectados"]):
+            continue
+        if a["clase"] == CIERRE_COPIADO and not _veria(b, b.nodo(M.EQUIVALENCIA, a["registro_id"]), ctx):       # type: ignore[arg-type]
             continue
         ambito = ambito_ref(b, a["ambito_id"])
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
@@ -197,14 +206,32 @@ def visible(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool
         etiqueta != M.ENTIDAD or any(_alcanza(b, M.NOMBRE, n["id"], ctx) for n in b.buscar(M.NOMBRE, "titular_id", [ident])))
 
 
+def concedida(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
+    """¿Se lo reveló alguien? Con sesión o sin ella, y aunque además alcance la pieza por su nivel: lo revelado no exige ver sus citas."""
+    estado = estado_de(b, r)
+    return bool(estado.concesiones) and decidir_visibilidad(estado, ctx).visible and decidir_visibilidad(
+        estado.model_copy(update={"nivel": NivelVisibilidad.usuario}), ctx).visible        # ese solo lo abre una concesión
+
+
 def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
     """Sin mirar si la entidad tiene nombre: para no quitarle a nadie lo que dicen SUS fuentes de una que ya no lo tiene."""
     r = b.nodo(etiqueta, ident)
     if r is None or r["estado"] not in ("vigente", "reemplazada"):
         return False
     decision = decidir_visibilidad(estado_de(b, r), ctx)
-    return decision.visible and con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx),
-                                            revelado=decision.revelada_desde_sesion is not None)
+    revelado = concedida(b, r, ctx)
+    if etiqueta in M.CON_APOYOS:
+        if not all(_alcanza(b, M.ENTIDAD, i, ctx) for i in r.get("entidades") or ()):
+            return False
+        if not revelado:                                     # la ve quien ve alguno de sus apoyos, con sus citas
+            return sostenida_para(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
+    return decision.visible and con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx), revelado=revelado)
+
+
+def _veria(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
+    """¿La vería, si no la hubieran retirado?"""
+    return r["estado"] != ANULADA and all(_alcanza(b, M.ENTIDAD, i, ctx) for i in r["entidades"]) and (concedida(b, r, ctx) or sostenida_para(
+        b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx)))
 
 
 def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, revelado: bool = False) -> bool:
@@ -217,7 +244,19 @@ def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, reve
 
 def evidencias_para(b: Borrador, r: Registro, ctx: ContextoLector) -> list[str]:
     """Citas de un elemento que ve este lector: la lista completa delataría cuántas fuentes no ve."""
+    if r.get("aportes"):                                     # ni se le dan las de lo que alguien cerró y hoy es parte de ella
+        vistos = apoyos_vistos(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
+        return sorted({i for a in vistos for i in a.citas})
     return [i for i in r.get("evidencias") or [] if visible(b, M.EVIDENCIA, i, ctx)]
+
+
+def descripciones_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Registro]:
+    """Todas las que ve este lector, primero la que se le enseña donde solo cabe una."""
+    quedan, res = [r for r in b.buscar(M.DESCRIPCION, "titular_id", [entidad_id]) if visible(b, M.DESCRIPCION, r["id"], ctx)], []
+    while (r := elegir_descripcion(quedan, ctx.cadena())) is not None:
+        quedan.remove(r)
+        res.append(r)
+    return res
 
 
 #: Lo que se da en lugar de un tipo que este lector no puede conocer.
