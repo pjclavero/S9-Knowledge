@@ -136,6 +136,7 @@ class RevelacionView(Modelo):
     destinatario_es: str | None = None
     estado: EstadoRevelacion | None = None
     nota_es: str | None = None
+    sin_palabras: list[ElementoVisible] = Field(default_factory=list, description="No consta con qué palabras se contaron: hay que volver a revelarlos.")
 
 
 class LlegaView(Modelo):
@@ -451,9 +452,11 @@ class AvisoView(Modelo):
     clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
                                    "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`. "
                                    "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel. "
-                                   "cierre_copiado: una identidad sigue cerrada o retirada por lo que se decidió de otra; igual.")
+                                   "cierre_copiado: algo sigue cerrado o retirado por lo que se decidió de otra cosa cuando eran una; igual.")
     afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo» y «cierre_copiado», de qué habla, publicado o no. "
                                              "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
+    copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad o hecho.")
+    retirada: bool = Field(default=False, description="En «cierre_copiado»: no quedó cerrado, sino retirado.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
     uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
     campo: str | None = None

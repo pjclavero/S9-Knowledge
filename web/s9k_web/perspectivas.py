@@ -13,11 +13,11 @@ from s9k_contrato.publicacion import Beneficiario, Concesion, TipoBeneficiario, 
 from s9k_contrato.web import ContextoLector, decidir_visibilidad
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, clave_elemento, ref_de
-from s9k_integracion.escritor.lectura import efectivas, estado_de, la_abre, registros_del_elemento, visible
-from s9k_integracion.escritor.niveles import abre
+from s9k_integracion.escritor.lectura import efectivas, estado_de, la_abre, palabras_reveladas, registros_del_elemento, texto_para, visible
+from s9k_integracion.escritor.niveles import abre, con_su_id
 
 from .instantanea import Instantanea
-from .proyeccion import Proyeccion
+from .proyeccion import CALLADAS, Proyeccion
 
 
 def sin_notas(b: Instantanea, usuario_id: str) -> Instantanea:
@@ -39,7 +39,8 @@ def clave_lector(ctx: ContextoLector) -> str:
 def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro: ContextoLector, dirigidos: Collection[str]) -> Instantanea:
     """`leida`, con «denegado» en lo que vería `otro` y a quien mira no se le muestra (en `b`, lo publicado): para la proyección es como si
     no estuviera. De un hecho que ven los dos, tampoco los apoyos con cuyas palabras no se le dice a quien mira: `otro` puede leer las de una
-    fuente que solo se le abrió a él. A lo concedido no le hace falta una cita a la vista: por eso se pregunta si se le muestra, no si lo alcanza.
+    fuente que solo se le abrió a él; ni aquellas con que se le reveló, si quien mira no las puede leer. A lo concedido no le hace falta una
+    cita a la vista: por eso se pregunta si se le muestra, no si lo alcanza.
     `dirigidos`: ámbitos que dirige quien mira; en los demás no se le dice en qué sesiones no compartidas estuvo. La misma si no hay nada."""
     concedidas: dict[str, list[dict]] = {}
     for c in leida.todos(M.CONCESION):
@@ -70,10 +71,34 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
     quedan = [a for a in apoyos if a["id"] in leidos or not _se_lee(leida.nodo(M.AFIRMACION, a["afirmacion_id"]))]
     if len(quedan) < len(apoyos):
         cambios[M.APOYO] = quedan
+    calladas = {c["id"] for cs in concedidas.values() for c in _que_no_lee(b, leida, suya, cs, mira, otro)}
+    if calladas:
+        cambios[M.CONCESION] = [{**c, "palabras": None, CALLADAS: True} if c["id"] in calladas else c for c in leida.todos(M.CONCESION)]
     sesiones = [_sin_participante(r, otro.personaje_activo_id) if r["ambito_id"] not in dirigidos else r for r in leida.todos(M.SESION)]
     if sesiones != leida.todos(M.SESION):
         cambios[M.SESION] = sesiones
     return leida.con(cambios) if cambios else leida
+
+
+def _que_no_lee(b: Instantanea, leida: Instantanea, suya: Proyeccion, concesiones: list[dict], mira: ContextoLector, otro: ContextoLector) -> list[dict]:
+    """De las concesiones de un hecho, aquellas cuyas palabras no puede leer quien mira. Las lee si son las que se le dicen a él o las de una
+    fuente que lee, también las que tenía antes de que alguien la editara. De otra fuente, enseñarlas la delataría."""
+    dichas = [c for c in concesiones if c.get("palabras")]
+    ident = ref_de(concesiones[0]).id
+    r = leida.nodo(M.AFIRMACION, ident) if dichas else None
+    if r is None or palabras_reveladas(leida, r, [otro]) in (None, texto_para(b, ident, mira)):
+        return []
+    leidos = suya.con_que_lee(ident)
+    suyas = {con_su_id(b.nodo(M.APOYO, i)["contenido"], ident) for i in leidos}
+    if any(con_su_id(c["palabras"], ident) not in suyas for c in dichas):
+        suyas |= {con_su_id(x, ident) for x in _las_de_antes(b, leidos)}
+    return [c for c in dichas if con_su_id(c["palabras"], ident) not in suyas]
+
+
+def _las_de_antes(b: Instantanea, apoyos: Collection[str]) -> list[str]:
+    """Las que han tenido esos apoyos, según las correcciones."""
+    return [x for o in (b.todos(M.CORRECCION) if apoyos else ()) for etiqueta, i, props in json.loads(o.get("cambios") or "{}").get("cambios", ())
+            if etiqueta == M.APOYO and i in apoyos for x in props.get("contenido", ()) if x]
 
 
 def _se_lee(r: dict | None) -> bool:
@@ -116,6 +141,12 @@ def _lo_comun(suyas: dict[str, list[Concesion]], suyos: dict[str, dict], hasta: 
     return res or None
 
 
+def _las_comunes(suyas: dict[str, list[Concesion]], suyos: dict[str, dict], hasta: int) -> str | None:
+    """Con qué palabras se les reveló a TODOS un hecho, hasta esa sesión. Si a cada uno se le contó con unas, con ninguna."""
+    de_cada = [{suyos[c.concesion_id].get("palabras") for c in cs if _orden(c) <= hasta} - {None} for cs in suyas.values()]
+    return min(set.intersection(*de_cada), default=None)
+
+
 def de_grupo(b: Instantanea, grupo_id: str, miembros: Iterable[str]) -> tuple[Instantanea, str]:
     """Un grupo no sabe nada por sí mismo: lo que sabe es lo que saben TODOS esos miembros, desde que lo supo el último. Devuelve
     también el id del lector con el que se mira, que no es ninguno de ellos: lo propio de uno solo no sale."""
@@ -137,6 +168,7 @@ def de_grupo(b: Instantanea, grupo_id: str, miembros: Iterable[str]) -> tuple[In
         for i, (c, registros) in abre.items():
             nueva = c.model_copy(update={"beneficiario": beneficiario, "concesion_id": concesion_id(i, c.elemento, beneficiario)})
             comunes.append({**suyos[c.concesion_id], "niveles": _lo_comun(suyas, suyos, _orden(c)),
+                            "palabras": _las_comunes(suyas, suyos, _orden(c)),
                             "id": nueva.concesion_id, "beneficiario_id": sujeto, "contenido": nueva.model_dump_json(),
                             "registros": None if registros is None else sorted(registros)})
     return b.con({M.CONCESION: comunes, M.SESION: [_con_participante(r, quienes, sujeto) for r in b.todos(M.SESION)]}), sujeto

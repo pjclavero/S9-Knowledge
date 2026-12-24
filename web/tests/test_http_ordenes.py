@@ -214,7 +214,7 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_
     assert [x.elemento.id for x in a.afectados] == [copia] and "Gala" in a.texto_es and "son la misma identidad" in a.texto_es
     aviso, lista = f"/avisos/{a.aviso_id}", d.ver(f"{B}/avisos{DE_P1}").texto
     p = d.ver(f"{B}{aviso}{DE_P1}").texto
-    assert aviso in lista and "Identidades cerradas o retiradas" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
+    assert aviso in lista and "Cerrado o retirado por lo que se decidió de otra cosa" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
     assert a.texto_es in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
     abrir = f"/clasificar/equivalencia_identidad/{copia}"                      # retirada no se puede: no se ofrece
     assert (abrir in p, "quedó retirada" in p) == ((False, True) if orden == "retractar" else (True, False))

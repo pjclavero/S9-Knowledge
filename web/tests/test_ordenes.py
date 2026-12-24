@@ -763,6 +763,20 @@ def test_editar_y_retirar_ensenan_antes_lo_que_cambia_y_se_deshacen(w):
     assert ve(w, "jugador", "rumor", ambito_id=P1_)
 
 
+def test_quien_solo_conoce_un_hecho_porque_se_lo_revelaron_no_lo_edita(w):
+    """Lo dice una carta secreta de la campaña, que la directora de P1 no ve. Se le dice que no, y nada de la carta."""
+    l, sello = Lote("carta", ambito=CAMPANA, nivel="secreto", doc="carta"), clm("sello")
+    l.afirma(l.referir(ANA), "custodia", "el sello", l.frase("Ana custodia el sello"), clave="sello")
+    w.mundo.lote(l)
+    w.mundo.ok(w.mundo.esc.apply_revelation(revelacion(P1, [af("sello")], Destinatario(tipo="usuario", id=w["directora"]), 2)))
+    w.lectura.publicado(V)
+    v = w.abrir("directora", ambito_id=P1_).afirmacion(sello)
+    assert v.evidences == []
+    clase, texto, _ = error(lambda: w.ordenes.editar_afirmacion(w["directora"], V, P1_, sello, {"polarity": "negativa"}, "m"))
+    assert clase is NoSePuedeCorregir and "carta" not in texto and "fuente" not in texto
+    assert w.abrir("directora", ambito_id=P1_).afirmacion(sello) == v
+
+
 @pytest.mark.parametrize("nota", [False, True])
 def test_quien_retira_algo_lo_sigue_encontrando_en_correcciones(w, nota):
     """El rumor habla de Bruno, que es de la bóveda: la directora de P1 lo lee y no lo dirige."""
