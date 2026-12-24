@@ -86,8 +86,9 @@ def dos_nombres(w, entretanto=lambda nombre: None, nivel="partida"):
     return nombre
 
 
-def abierta_de_una_nota(w, que, veces=2):
-    """Algo que solo dice la nota personal de alguien, y que se abre a la partida: la nota sigue siendo suya. Devuelve las órdenes."""
+def abierta_de_una_nota(w, que, veces=2, antes=0):
+    """Algo que solo dice la nota personal de alguien, y que se abre a la partida: la nota sigue siendo suya. Devuelve las órdenes.
+    `antes`: cuántas veces lo confirma primero como suyo."""
     l = Lote("apunte", ambito=P1, nivel="usuario", sesion=1, doc="apunte")
     e = l.frase("Eva, mi Pelusa, es Bruno")
     if que == "descripcion":
@@ -101,11 +102,11 @@ def abierta_de_una_nota(w, que, veces=2):
     clave, = [k for k in w.almacen.nodos if k[0] == etiqueta and k not in habia]
     assert w.almacen.nodos[clave]["nivel"] == "usuario"
     ordenes = []
-    for n in range(veces):
+    for n, nivel in enumerate(["usuario"] * antes + ["partida"] * veces):
         x = ref_de(w.almacen.nodos[clave])
         suyo = {"ambito_id": P1_, "elementos": [x.model_dump(mode="json")]} if que == "descripcion" else {}
-        ordenes.append(corregir(w, "cambiar_visibilidad", [x.id], {"nivel": "partida", **suyo}, f"Pelusa es cosa mía, {n}"))
-        assert w.almacen.nodos[clave]["nivel"] == "partida"
+        ordenes.append(corregir(w, "cambiar_visibilidad", [x.id], {"nivel": nivel, **suyo}, f"Pelusa es cosa mía, {n}"))
+        assert w.almacen.nodos[clave]["nivel"] == nivel
     return ordenes
 
 

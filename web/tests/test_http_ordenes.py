@@ -228,8 +228,8 @@ def test_antes_de_cerrar_una_descripcion_se_ensenan_las_que_van_con_ella(w):
     otra, = {*las_dos} - {suya.texto_es}
     ve = lambda: [x for x in las_dos if x in j.ver(f"{B}/entidades/{ANA}").texto]  # noqa: E731
     igual, p = (g.ver(f"{B}{ruta}?sub=general&nivel={n}").texto for n in ("general", "referencia"))
-    assert "También se cierra" not in igual and otra not in igual and "solo este elemento" not in igual      # ni que las haya ni que no
-    assert "También se cierra esta otra descripción" in p and otra in p and "solo este elemento" not in p
+    assert "También cambia" not in igual and otra not in igual and "solo este elemento" not in igual      # ni que las haya ni que no
+    assert "También cambia esta otra descripción" in p and otra in p and "solo este elemento" not in p
     datos = {**campos(p, ruta), "motivo": "m"}
     for vista in ("", campos(igual, ruta)["vista"]):
         assert g.enviar(f"{B}{ruta}?sub=general", {**datos, "vista": vista}).estado == 409 and ve()

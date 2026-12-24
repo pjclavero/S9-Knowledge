@@ -705,13 +705,19 @@ def test_una_identidad_no_sale_a_quien_no_ve_ningun_nombre_de_una_de_las_dos():
     w.lote(l)
     w.lote(iguales("carta", "partida", "Eva es la Dama"))
     ve = lambda quien: [sorted(x.nombres) for x in abrir(w, quien).equivalencias(EVA)]  # noqa: E731
-    assert ve("jugador sin personaje") == [["Eva", "la Dama"]]
+    assert ve("jugador sin personaje") == [["Eva", "la Dama"]] and abrir(w, "jugador sin personaje").buscar("Dama").total
     corregir(w, "cambiar_visibilidad", [dama], {"nivel": "secreto", "ambito_id": P1_,
-                                                "elementos": [elemento("nombre", dama, "la Dama").model_dump(mode="json")]}, "solo el nombre")
+                                                "elementos": [elemento("nombre", dama, "la Dama").model_dump(mode="json")]}, "el nombre de la Dama")
     juega = abrir(w, "jugador sin personaje")
     idn, = (r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EQUIVALENCIA and dama in r["entidades"])
     assert juega._p.ve_registro(M.EQUIVALENCIA, idn) and dama not in juega._p.entidades                  # si no, no se prueba nada
     assert ve("jugador sin personaje") == [] and ve("directora de P1") == [["Eva", "la Dama"]]
+    todo = en_bytes(juega, [])                                 # ni en listas, ni en el buscador, ni preguntando por ella
+    assert not juega.buscar("Dama").total and dama.encode() not in todo and idn.encode() not in todo and b"la Dama" not in todo
+    assert dama not in {n.entity_id for n in juega.vecindad(EVA).nodes}
+    for f in (juega.ficha, juega.vecindad):
+        with pytest.raises(NoEncontrado):
+            f(dama)
 
 
 def test_la_identidad_que_puso_una_persona_no_lleva_citas_y_la_ve_quien_dirige():

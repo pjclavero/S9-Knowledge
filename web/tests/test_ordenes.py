@@ -1552,7 +1552,7 @@ def test_el_motivo_de_lo_que_se_decide_de_un_apodo_personal_no_le_llega_a_quien_
             assert [x.motivo_es for x in suyas][-n - 1:] == [f"Eva se llama así, {i}" for i in range(n + 1)]
 
 
-@pytest.mark.parametrize("que, veces", [("descripcion", 2), ("identidad", 2), ("hecho", 1)])
+@pytest.mark.parametrize("que, veces", [("descripcion", 2), ("identidad", 2), ("hecho", 2)])
 def test_el_motivo_de_abrir_lo_que_solo_sale_de_una_nota_personal_no_le_llega_a_quien_dirige(w, que, veces):
     """La pieza dice ya «partida», pero lo único que la sostiene sigue siendo de su dueño. La segunda vez no cambia ningún nivel."""
     suyas = abierta_de_una_nota(w.mundo, que, veces)
@@ -1560,15 +1560,82 @@ def test_el_motivo_de_abrir_lo_que_solo_sale_de_una_nota_personal_no_le_llega_a_
     assert not {*suyas} & {x.correction_id for x in (*q.auditoria(), *q.correcciones())} and b"Pelusa" not in q.exportar()
 
 
-def test_el_motivo_de_abrir_una_nota_no_le_llega_a_quien_dirige_aunque_despues_lo_cuente_otra_fuente(w, monkeypatch):
-    suya, = abierta_de_una_nota(w.mundo, "identidad", 1)
-    monkeypatch.setattr(w.mundo.esc, "_reloj", lambda: T + timedelta(minutes=1))
-    l = Lote("pregón", ambito=P1, nivel="partida", doc="pregón")
-    l.opera("equivalencia", [l.referir(EVA), l.referir(BRUNO)], l.frase("Sépase que Eva y Bruno son la misma persona"))
-    w.mundo.lote(l)
+def ordenes_que_ve(q) -> set[str]:
+    return {x.correction_id for x in (*q.auditoria(), *q.correcciones())}
+
+
+@pytest.mark.parametrize("antes", [0, 1])
+@pytest.mark.parametrize("que", ["descripcion", "identidad", "hecho"])
+def test_por_que_se_abrio_una_nota_no_le_llega_a_quien_dirige_aunque_despues_se_abra_tambien_su_cita(w, que, antes):
+    """Lo confirma como suyo, lo abre, lo confirma abierto y al final abre la cita. Quien dirige ve ya esa misma pieza, y no lo de antes."""
+    suyas = abierta_de_una_nota(w.mundo, que, 2, antes)
+    etiqueta = {"descripcion": M.DESCRIPCION, "identidad": M.EQUIVALENCIA, "hecho": M.AFIRMACION}[que]
+    pieza, = (i for x in w.mundo.almacen.nodos[(M.CORRECCION, V, suyas[0])]["nombradas"] for e, i in [x.split()] if e == etiqueta)
+    cita, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EVIDENCIA and "Pelusa" in r["cita"])
+    pone(w, cita, "partida", "ya lo sabe toda la mesa")
+    w.lectura.publicado(V)
     q = w.abrir("directora", ambito_id=P1_)
-    assert BRUNO in str(q.equivalencias(EVA))                                                              # si no, no se prueba nada
-    assert suya not in [x.correction_id for x in (*q.auditoria(), *q.correcciones())] and b"Pelusa" not in q.exportar()
+    assert q._p.ve_registro(etiqueta, pieza) and q._p.ve_registro(M.EVIDENCIA, cita)                       # si no, no se prueba nada
+    assert que != "identidad" or pieza in [x.equivalencia_id for x in q.equivalencias(EVA)]
+    assert not {*suyas} & ordenes_que_ve(q) and "cosa mía" not in q.exportar().decode()
+
+
+def test_lo_que_se_decidio_de_alguien_cuando_solo_estaba_en_una_nota_no_le_llega_a_quien_dirige_al_abrirlo(w):
+    """La primera orden no cambia su nivel: hoy se ve, y entonces no."""
+    l = Lote("diario de Eva", ambito=P1, nivel="usuario", sesion=1, doc="diario de Eva")
+    rita = l.entidad("Rita", l.frase("Rita me debe dinero"))
+    w.mundo.lote(l)
+    nivel = lambda: w.mundo.almacen.nodos[(M.ENTIDAD, V, rita)]["nivel"]  # noqa: E731
+    suyas = []
+    for n, motivo in (("usuario", "Rita es cosa mía"), ("partida", "Rita ya no es cosa mía")):
+        suyas.append(corregir(w.mundo, "cambiar_visibilidad", [rita], {"nivel": n}, motivo))
+        assert nivel() == n
+    corregir(w.mundo, "cambiar_visibilidad", [rita], {"nivel": "director"}, "Rita, solo para la dirección")
+    w.lectura.publicado(V)
+    q = w.abrir("directora", ambito_id=P1_)
+    assert q._p.ve_registro(M.ENTIDAD, rita) and not {*suyas} & ordenes_que_ve(q)
+    assert "Rita, solo para la dirección" in {x.reason_es for x in q.auditoria()}                           # la que se dio cuando ya la veía, sí
+
+
+def test_lo_decidido_sobre_algo_de_lo_que_ya_no_ve_ninguna_cita_deja_de_constar_en_la_auditoria(w):
+    l = Lote("carta", ambito=P1, nivel="partida", doc="carta")
+    e = l.frase("Eva no es otra que Bruno")
+    l.opera("equivalencia", [l.referir(EVA), l.referir(BRUNO)], e)
+    w.mundo.lote(l)
+    idn, = (r["id"] for (x, _, _), r in w.mundo.almacen.nodos.items() if x == M.EQUIVALENCIA and {*r["entidades"]} == {EVA, BRUNO})
+    pone(w, idn, "secreto", "cierro la identidad")
+    w.lectura.publicado(V)
+    consta = lambda: "cierro la identidad" in {x.reason_es for x in w.abrir("directora", ambito_id=P1_).auditoria()}  # noqa: E731
+    assert consta()
+    pone(w, e, "denegado", "que no la lea nadie")
+    w.lectura.publicado(V)
+    assert w.mundo.almacen.nodos[(M.EQUIVALENCIA, V, idn)]["nivel"] == "secreto" and not consta()
+
+
+def test_dar_de_baja_un_documento_no_quita_de_la_auditoria_lo_que_se_decidio_de_lo_que_sostenia(w):
+    """Ya no se ven la identidad ni la descripción; las órdenes, sí. Lo que salía de una nota personal sigue sin constar."""
+    l = Lote("carta", ambito=P1, nivel="partida", doc="carta")
+    e = l.frase("Eva teje de noche, y es la Dama")
+    dama_ = l.entidad("la Dama", e, description_es="Teje de noche", description_evidence_ids=[e])
+    l.opera("equivalencia", [l.referir(EVA), dama_], e)
+    w.mundo.lote(l)
+    idn, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EQUIVALENCIA and dama_ in r["entidades"])
+    pone(w, l.doc, "director", "cierro la carta")
+    pone(w, idn, "secreto", "cierro la identidad")
+    suya, = (ref_de(r) for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.DESCRIPCION and r["titular_id"] == dama_)
+    corregir(w.mundo, "cambiar_visibilidad", [dama_], {"nivel": "secreto", "ambito_id": P1_, "elementos": [suya.model_dump(mode="json")]},
+             "cierro la descripción")
+    nota = abierta_de_una_nota(w.mundo, "identidad")
+    w.lectura.publicado(V)
+    motivos = {"cierro la carta", "cierro la identidad", "cierro la descripción"}
+    q = w.abrir("directora", ambito_id=P1_)
+    assert motivos <= {x.reason_es for x in q.auditoria()} and q._p.ve_registro(M.EQUIVALENCIA, idn)
+    for doc in (l.doc, derive_id("doc", V, "apunte")):
+        w.mundo.ok(w.mundo.esc.retirar_fuente(V, doc, autor="direccion", motivo="ya no vale"))
+    w.lectura.publicado(V)
+    q = w.abrir("directora", ambito_id=P1_)
+    assert not q._p.ve_registro(M.EQUIVALENCIA, idn)                                                        # si no, no se prueba nada
+    assert motivos <= {x.reason_es for x in q.auditoria()} and not {*nota} & ordenes_que_ve(q)
 
 
 def test_lo_que_no_ve_de_una_entidad_no_impide_retirarla_ni_se_le_dice(w):
