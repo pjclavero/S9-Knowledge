@@ -200,6 +200,38 @@ def test_estado_y_avisos_dependen_de_lo_que_ve_cada_uno(m):
     assert b"revision" not in general.exportar()                             # la revisión del grafo no se muestra
 
 
+def test_lo_que_dice_un_documento_que_no_ve_entero_no_mantiene_vigente_lo_que_lee():
+    """El cuaderno tiene algo secreto, así que nace secreto entero, con una cita suya a la vista. Si por ella el hecho saliera vigente, quien no
+    ve el cuaderno notaría que está."""
+    w = Mundo()
+    l = Lote("cuaderno", doc="cuaderno")
+    l.frase("Bruno lo sabe todo", nivel="secreto", citada=False)
+    l.afirma(l.referir(ANA), "guarda", "la llave", cita := l.frase("Ana guarda aún la llave"))
+    w.lote(l)
+    q = abrir(w, "ana")
+    assert q._p.ve_registro(M.EVIDENCIA, cita) and not q._p.ve_registro(M.DOCUMENTO, l.doc)                # si no, no se prueba nada
+    x = q.afirmacion(clm("guarda-1"))
+    assert (x.state, [c.quote for c in x.evidences]) == ("reemplazada", ["Ana guarda la llave"])
+
+
+def test_un_nombre_que_ya_solo_dice_en_secreto_una_fuente_no_se_ve_aunque_se_vea_su_cita():
+    w, docs, citas = Mundo(), [], []
+    for doc, solo in (("uno", None), ("dos", "secreto")):
+        l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+        eva = l.entidad("Eva", e := l.frase(f"A Eva la llaman la Garza, dice {doc}"))
+        motor = solo and {"nivel": solo, "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
+        l.ents[eva]["aliases"] = [{"text": "la Garza", "kind": "alias", "evidence_ids": [e], "restriccion_propuesta": motor}]
+        w.lote(l)
+        docs.append(l.doc)
+        citas.append(e)
+    garza, = (r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.NOMBRE and r["texto"] == "la Garza")
+    ve = lambda quien: abrir(w, quien)._p.ve_registro(M.NOMBRE, garza)  # noqa: E731
+    assert ve("ana") and ve("directora de P1")
+    w.ok(w.esc.retirar_fuente(V, docs[0], autor="direccion", motivo="no era de aquí"))
+    assert abrir(w, "ana")._p.ve_registro(M.EVIDENCIA, citas[1])                                           # si no, no se prueba nada
+    assert not ve("ana") and ve("directora de P1")
+
+
 def test_participantes_y_contradicciones_por_sus_citas(m):
     """Cada papel lo ve quien ve su afirmación y una cita de la fuente que la coloca en el evento."""
     papeles = lambda q: {(p.label, p.rol.code) for p in q.evento(TREGUA).participantes}  # noqa: E731
@@ -822,7 +854,7 @@ def test_un_hecho_revelado_sin_constar_con_que_palabras_no_se_dice_y_quien_dirig
 
 @pytest.mark.parametrize("retirado", [False, True])
 def test_el_aviso_de_un_hecho_que_sigue_igual_por_lo_que_se_decidio_de_otro_lo_dice_con_lo_que_lee_quien_mira(retirado):
-    """El escritor todavía no los hace de un hecho: se prueba cómo se diría."""
+    """Aunque se le revelara con unas palabras que ya no lee en ninguna fuente, o que no consten."""
     w, hecho = revelado_y_cerrado()
     if retirado:
         corregir(w, "retractar", [hecho], motivo="era falso")

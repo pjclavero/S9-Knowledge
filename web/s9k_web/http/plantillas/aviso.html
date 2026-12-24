@@ -71,6 +71,7 @@
 <p>{% if publicada %}Sigue en las fichas de quien pueda ver lo que está «{{ a.nivel_fuente|es }}».{% else %}Ahora no está publicad{{ o }}: en las fichas no se dice.{% endif %}</p>
 <h2>Por qué</h2>
 <p>{{ a.ocultacion_es }}</p>
+{% if a.correccion_id and not boveda.solo_lectura %}<p><a href="{{ boveda.enlace("/correcciones/" ~ a.correccion_id ~ "/deshacer") }}">Mirar aquella orden y qué cambiaría deshacerla</a></p>{% endif +%}
 {% if publicada %}
 <h2>Si no debería estar {{ como }}</h2>
 <p><a href="{{ boveda.enlace("/clasificar/" ~ a.elemento.tipo.value ~ "/" ~ a.elemento.id) }}">Cambiar quién puede verl{{ o }}</a></p>
