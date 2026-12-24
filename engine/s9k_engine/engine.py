@@ -2391,7 +2391,7 @@ class _Ejecucion:
                 docs = sorted({e.document_id for e in pers.evidences if e.evidence_id not in vis_p})
                 for d in docs:
                     evs = [e for e in pers.evidences if e.evidence_id in vis_p or e.document_id == d]
-                    v = self.version_de_documento(pers, cp, evs)
+                    v = self.version_de_documento(pers, cp, evs, d)
                     if v is not None:
                         enlaces.append((f"personaje|{d}", v))
                 if not docs:
@@ -2416,16 +2416,28 @@ class _Ejecucion:
         return [x for x in out if x[0].entity_id in keep]
 
     @staticmethod
-    def version_de_documento(pers: EntityCandidate, cp: EntityCandidate | None, evs: list) -> EntityCandidate | None:
-        """La candidata como la ve el lector de un documento de personaje o grupo: las citas `evs` (lo de `partida` más
-        lo de su documento), los alias con alguna cita entre ellas y un nombre que vea (revisión de 6794b5bc, A): el de
-        `personaje` solo si lo ve `partida` o aparece en una de esas citas; si no, el de `partida` o el primer alias que
-        quede. Sin ninguno, None (no hay enlace)."""
-        ids_v = {e.evidence_id for e in evs}
-        alias = [a for a in pers.aliases if set(a.evidence_ids) & ids_v]
-        de_partida = {normalizar(t) for t in ((cp.preferred_label, *(a.text for a in cp.aliases)) if cp else ())}
+    def version_de_documento(pers: EntityCandidate, cp: EntityCandidate | None, evs: list, d: str
+                             ) -> EntityCandidate | None:
+        """La candidata como la ve el lector del documento `d` (personaje o grupo): las citas `evs` (lo de `partida` más
+        lo de `d`) y solo los nombres que ve. Una sola regla para el nombre y los alias (revisiones de 6794b5bc, A, y de
+        3047f27f, 1): se conservan si `partida` los ofrece como nombre o alias, o si los respalda una cita PROPIA de `d`
+        (de `d` y no vista por `partida`); el alias, por sus `evidence_ids`; el nombre, por palabra completa, como
+        `_nombrar` de B. Una cita general no respalda un nombre: alguien pudo restringirlo (B lo guarda en el nombre, no
+        en la cita). Si el nombre no queda, el de `partida` o el primer alias que quede; sin ninguno, None (no hay
+        enlace). Una candidata de `partida` vaciada por privacidad no ofrece nada (revisión de 3047f27f, 2)."""
+        if cp is not None and not cp.evidences:
+            cp = None
+        vis_p = {e.evidence_id for e in cp.evidences} if cp is not None else set()
+        propias = [e for e in evs if e.document_id == d and e.evidence_id not in vis_p]
+        ids_p = {e.evidence_id for e in propias}
+        ofrece = {normalizar(t) for t in ((cp.preferred_label, *(a.text for a in cp.aliases)) if cp else ())}
+
+        def respalda(t: str) -> bool:
+            patron = re.compile(rf"(?<!\w){re.escape(normalizar(t))}(?!\w)")
+            return any(patron.search(normalizar(e.quote)) for e in propias)
+        alias = [a for a in pers.aliases if normalizar(a.text) in ofrece or set(a.evidence_ids) & ids_p]
         nombre = pers.preferred_label
-        if normalizar(nombre) not in de_partida and not any(normalizar(nombre) in normalizar(e.quote) for e in evs):
+        if normalizar(nombre) not in ofrece and not respalda(nombre):
             if cp is not None:
                 nombre = cp.preferred_label
             elif alias:

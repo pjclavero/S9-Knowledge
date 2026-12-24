@@ -113,9 +113,13 @@ def medir_enlaces(n: int, frases: int, restringidos: int) -> dict:
             ext += [("entidad", p, {"tipo": "persona"}), ("entidad", l, {"tipo": "ciudad"}),
                     ("afirmacion", f"{p} {v} {l}", {"s": p, "p": v, "o": l, **NAR})]
         return resultado(respuesta_le(ext))
-    uno, dos = chunks[: n // 2], chunks[n // 2:]
+    # Los fragmentos llevan el ámbito del contexto (el contrato rechaza otro: AISLAMIENTO_AMBITO); la misma segunda
+    # mitad sin ámbito, para lo extra, sale de los mismos fragmentos sin él (mismos ids).
+    sin_amb, _, _ = _fragmentos(n, frases, restringidos)
+    uno, dos, dos_sin = chunks[: n // 2], chunks[n // 2:], sin_amb[n // 2:]
     lote1 = MotorIntegrado(analizador=AnalizadorFalso(docs)).process(
-        uno, contexto(GeneradorFalso(generar), VerificadorFalso(identidad=lambda e: "misma"), plazo=1e9))
+        uno, dataclasses.replace(contexto(GeneradorFalso(generar), VerificadorFalso(identidad=lambda e: "misma"),
+                                          plazo=1e9), ambito=P1))
     cands, niveles_ev = publicadas_de(lote1, {c.chunk_id: c for c in chunks})
 
     def una(con_ambito: bool) -> dict:
@@ -124,7 +128,7 @@ def medir_enlaces(n: int, frases: int, restringidos: int) -> dict:
         if con_ambito:
             ctx = dataclasses.replace(ctx, ambito=P1)
         t0 = time.perf_counter()
-        MotorIntegrado(analizador=AnalizadorFalso(docs)).process(dos, ctx)
+        MotorIntegrado(analizador=AnalizadorFalso(docs)).process(dos if con_ambito else dos_sin, ctx)
         ident = [r for r in ver.peticiones if "verificador de identidad" in (r.system or "")]
         return {"consultas_busqueda": len(b.consultas),
                 "consultas_por_nivel": dict(sorted(Counter(str(c[3]) for c in b.consultas).items())),

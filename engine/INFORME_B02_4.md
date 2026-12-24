@@ -983,6 +983,10 @@ Prueba: `test_identidad_compara_cada_par_de_nombres_una_vez` (cuenta llamadas, n
 - *C. Privacidad.* Si B devuelve la candidata vacía, no se consulta `partida` con su nombre (iría a los embeddings) y no hay enlace. La búsqueda simulada vacía la entidad que la privacidad de la consulta no admite, como B. Prueba: `test_candidata_vaciada_por_privacidad_no_se_consulta_con_su_nombre`. Mutación: `VAC`.
 - *Coste.* La consulta de `partida` es una por entidad que solo aparece con `personaje`, como mucho `limite_candidatos` por pieza. `medir_lote --ambito [--restringidos N]` publica la primera mitad y procesa la segunda con ámbito y la búsqueda que aplica el alcance. Da las consultas (por nivel), los elementos y las peticiones de identidad, y lo extra frente a la misma mitad sin ámbito.
 
+**Revisión de 3047f27f.**
+1. *Nombre y alias de la versión `personaje|D`: una sola regla.* Se conservan solo si `partida` los ofrece como nombre o alias, o si los respalda una cita PROPIA de D (de D y no vista por `partida`). El alias se respalda por sus `evidence_ids`; el nombre, por palabra completa, como `_nombrar` de B (`(?<!\w)…(?!\w)` sobre el texto normalizado). Una cita general ya no respalda un nombre: alguien pudo restringirlo, y B lo guarda en el nombre, no en la cita. Pruebas (sobre `version_de_documento`): nombre y alias restringidos a personaje con cita general; «Ana» frente a «mañana», con su contrario. Mutaciones: `NOM` (al día), `NOM2`, `NOM3` y `ALI`.
+2. *Resto de C.* Una candidata de `partida` que B vacía por privacidad y a la que deja el nombre no ofrece nada: la regla está en un solo sitio, al principio de `version_de_documento`. Es lo único que usa esa candidata; sus citas, vacías, no cambian `vis_p`. Prueba: `test_partida_vaciada_por_privacidad_no_ofrece_su_nombre`, con su contrario. Mutación: `VAC2`.
+
 Límites:
 - Las vistas de varias audiencias que no son ni una sola ni todas no tienen pregunta propia. La propiedad se comprueba en ellas con un verificador coherente.
 - Un lote de personaje (un documento por personaje) es ya de varias audiencias.

@@ -401,7 +401,7 @@
  ],
  "NOM_enlace_de_diario_con_el_nombre_de_otro_diario": [
   "engine/s9k_engine/engine.py",
-  "        if normalizar(nombre) not in de_partida and not any(normalizar(nombre) in normalizar(e.quote) for e in evs):",
+  "        if normalizar(nombre) not in ofrece and not respalda(nombre):",
   "        if False:"
  ],
  "SEM_enlace_de_diario_solo_semantico_sin_nombre": [
@@ -413,5 +413,25 @@
   "engine/s9k_engine/engine.py",
   "                    if not pers.evidences:\n",
   "                    if False:\n"
+ ],
+ "NOM2_nombre_respaldado_por_una_cita_general": [
+  "engine/s9k_engine/engine.py",
+  "        propias = [e for e in evs if e.document_id == d and e.evidence_id not in vis_p]",
+  "        propias = list(evs)"
+ ],
+ "NOM3_nombre_por_subcadena": [
+  "engine/s9k_engine/engine.py",
+  "            return any(patron.search(normalizar(e.quote)) for e in propias)",
+  "            return any(normalizar(t) in normalizar(e.quote) for e in propias)"
+ ],
+ "ALI_alias_respaldado_por_una_cita_general": [
+  "engine/s9k_engine/engine.py",
+  "        alias = [a for a in pers.aliases if normalizar(a.text) in ofrece or set(a.evidence_ids) & ids_p]",
+  "        alias = [a for a in pers.aliases if normalizar(a.text) in ofrece or set(a.evidence_ids) & {e.evidence_id for e in evs}]"
+ ],
+ "VAC2_partida_vaciada_ofrece_su_nombre": [
+  "engine/s9k_engine/engine.py",
+  "        if cp is not None and not cp.evidences:\n            cp = None\n",
+  "        if False:\n            cp = None\n"
  ]
 }

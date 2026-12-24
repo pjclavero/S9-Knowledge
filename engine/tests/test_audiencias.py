@@ -919,6 +919,71 @@ def test_el_enlace_de_un_diario_no_lleva_lo_de_otro_diario(dudosa, variante):
     assert all(B_GEN in p for p in preguntas), preguntas
 
 
+def _version(nombre, alias, citas, de_partida, d, *, vaciada=False):
+    """`version_de_documento` del motor con una candidata de `personaje` (`nombre`, `alias` = [(texto, [citas])],
+    `citas` = [(cita, documento)]) y la de `partida` (`de_partida` = (nombre, [citas]) o None) para el documento `d`."""
+    from s9k_engine.engine import _Ejecucion
+    ev = {t: _cita(t, doc) for t, doc in citas}
+    tipo = Etiqueta(code="persona", label_es="persona")
+
+    def cand(n, als, ts):
+        return EntityCandidate(entity_id=derive_id("ent", VAULT, "rev", "v"), preferred_label=n, entity_type=tipo,
+                               aliases=[Alias(text=a, kind=AliasKind.apodo,
+                                              evidence_ids=[ev[t].evidence_id for t in xs]) for a, xs in als],
+                               evidences=[ev[t] for t in ts], retrieved_by=["nombre_exacto"], similarity=0.99,
+                               nivel_visibilidad="general", ambito_id=ambito_raiz(VAULT))
+    pers = cand(nombre, alias, [t for t, _ in citas])
+    cp = None if de_partida is None else cand(de_partida[0], [], [] if vaciada else de_partida[1])
+    vis_p = {ev[t].evidence_id for t in (de_partida[1] if de_partida and not vaciada else [])}
+    evs = [e for e in pers.evidences if e.evidence_id in vis_p or e.document_id == d]
+    return _Ejecucion.version_de_documento(pers, cp, evs, d)
+
+
+G_CUERVO = "Brann, el Cuervo, llegó al puerto."
+CRONICA = derive_id("doc", VAULT, "cronica")
+
+
+def test_nombre_restringido_a_personaje_con_cita_general_no_llega_a_otro_diario():
+    """Revisión de 3047f27f (1): la cita general dice «Brann, el Cuervo», pero el nombre «Cuervo» está restringido a
+    personaje (B lo guarda en el nombre, no en la cita): `partida` ofrece «Brann». La versión del diario 1 no lo
+    conserva (lo respalda una cita general, no una suya); la del diario 2, sí (su propia cita lo dice)."""
+    citas = [(G_CUERVO, CRONICA), (B_D1, DIARIO_1), (B_D2, DIARIO_2)]
+    args = ("Cuervo", [("Brann", [G_CUERVO, B_D1])], citas, ("Brann", [G_CUERVO]))
+    v1, v2 = _version(*args, DIARIO_1), _version(*args, DIARIO_2)
+    assert v1.preferred_label == "Brann" and not v1.aliases, v1
+    assert v2.preferred_label == "Cuervo", v2
+
+
+def test_alias_restringido_a_personaje_con_cita_general_no_llega_a_otro_diario():
+    """Revisión de 3047f27f (1): lo mismo con un alias: «Cuervo» tiene cita general y cita en el diario 2, pero
+    `partida` no lo ofrece. Solo lo conserva la versión del diario 2."""
+    citas = [(G_CUERVO, CRONICA), (B_D1, DIARIO_1), (B_D2, DIARIO_2)]
+    args = ("Brann", [("Cuervo", [G_CUERVO, B_D2])], citas, ("Brann", [G_CUERVO]))
+    v1, v2 = _version(*args, DIARIO_1), _version(*args, DIARIO_2)
+    assert v1.preferred_label == "Brann" and not v1.aliases, v1
+    assert [a.text for a in v2.aliases] == ["Cuervo"], v2
+
+
+def test_nombre_por_palabra_completa_ana_no_sale_de_manana():
+    """Revisión de 3047f27f (1): el nombre se respalda por palabra completa, como `_nombrar` de B: «Ana» no sale de
+    «mañana». El contrario: «Ana» dicho en la propia cita del diario sí."""
+    g, d1_mal, d1_bien = "Brann llegó al puerto.", "Mañana Brann entró en la sala.", "Ana entró en la sala."
+    v = _version("Ana", [("Brann", [g])], [(g, CRONICA), (d1_mal, DIARIO_1)], ("Brann", [g]), DIARIO_1)
+    assert v.preferred_label == "Brann", v
+    v = _version("Ana", [("Brann", [g])], [(g, CRONICA), (d1_bien, DIARIO_1)], ("Brann", [g]), DIARIO_1)
+    assert v.preferred_label == "Ana", v
+
+
+def test_partida_vaciada_por_privacidad_no_ofrece_su_nombre():
+    """Revisión de 3047f27f (2): B puede vaciar la candidata de `partida` (privacidad) y dejar su nombre; vacía, no
+    ofrece nada. Aquí el diario 1 no nombra a Brann: sin lo de `partida`, no hay nombre y no hay enlace. El contrario:
+    con su cita, `partida` lo ofrece."""
+    g, d1 = "Brann llegó al puerto.", "Él entró en la sala."
+    args = ("Brann", [], [(g, CRONICA), (d1, DIARIO_1)], ("Brann", [g]), DIARIO_1)
+    assert _version(*args, vaciada=True) is None
+    assert _version(*args).preferred_label == "Brann"
+
+
 def test_candidata_vaciada_por_privacidad_no_se_consulta_con_su_nombre():
     """Revisión de 6794b5bc (C): B devuelve vacía (sin citas ni alias) la entidad que la privacidad de la consulta no
     admite. Su nombre no va en otra consulta (la de `partida` lo mandaría a los embeddings) y no hay enlace."""
