@@ -225,6 +225,9 @@ jobs:
           # El OCR exige el coordinador de recursos del proyecto: aquí, uno propio del ejecutor.
           mkdir -p "$RUNNER_TEMP/recursos"
           export S9K_RECURSOS_DIR="$RUNNER_TEMP/recursos"
+          # Aquí no hay vigilante del hipervisor: sin esto, el coordinador suspende toda carga pesada y
+          # cada caso agota su plazo esperando. Solo vale en este ejecutor desechable, nunca en el producto.
+          export S9K_SIN_VIGILANCIA=conservador
           PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --parte ${{ matrix.parte }}/8 --comparar-sin-formularios || estado=1
           cat "$RUNNER_TEMP"/ocr/*.md | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${estado:-0}"
