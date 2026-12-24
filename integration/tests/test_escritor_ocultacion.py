@@ -258,6 +258,23 @@ def test_lo_que_no_se_puede_acotar_se_resuelve_con_una_sola_decision(esc):  # no
     assert a_la_vista(esc) == cerrado and avisados(esc) == esperan
 
 
+def test_una_sola_decision_no_abre_el_nombre_que_se_dice_en_secreto(esc):  # noqa: F811
+    """La dirección ya la llamaba así. El pasaje que se decide también, pero según el motor eso es un secreto, aunque su cita se abra."""
+    apodo = "Dora presume del título de Dama entre los marineros"
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "fragmento")
+    aparte = Lote("aparte", ambito=P1, nivel="director", doc="aparte")
+    aparte.entidad("Dora", e := aparte.frase("A Dora la llaman Dama"), alias=[("Dama", [e])])
+    publicar(esc, aparte)
+    l = version(2, [[CANTA], [apodo], [MAR]])
+    l.ents[ent("Dora")]["aliases"] = [{"text": "Dama", "kind": "alias", "evidence_ids": [i for i, n in l.evs.items() if n == 1],
+                                       "restriccion_propuesta": {**MOTOR, "nivel": "secreto"}}]
+    publicar(esc, l)
+    assert apodo not in a_la_vista(esc)[1] and [n["nivel"] for n in nodos(esc, M.NOMBRE, texto="Dama")] == ["director"]
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "partida", "por_decidir": True}, n="todo")
+    assert apodo in a_la_vista(esc)[1] and [n["nivel"] for n in nodos(esc, M.NOMBRE, texto="Dama")] == ["director"]
+
+
 def test_una_sola_decision_no_abre_lo_que_dice_algo_de_lo_ocultado(esc):  # noqa: F811
     """Ocultado «A + S»: vuelven A retocada y S literal, cada una en su fragmento, y además un texto nuevo."""
     publicar(esc, l := version(1, [[CANTA], [NUEVA, SECRETO], [MAR]]))
@@ -767,6 +784,23 @@ def test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_
     corregir(esc, "fusionar", [eva], {"superviviente": ent("Dora"), "revela_identidad": True})
     deshacer(esc, l, "todo", "d")
     assert nodo(esc, M.AFIRMACION, rie)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO, MAR)
+    suyo, = nodos(esc, M.NOMBRE, texto="Eva")                # no sale de sus apoyos, como el hecho: solo lo cierra la fusión
+    assert suyo["nivel"] == "director"
+
+
+def test_lo_que_se_cerro_por_decir_lo_que_alguien_oculto_cierra_a_aquello_con_lo_que_se_une(esc):  # noqa: F811
+    """Nadie nombró «esconde»: nació cerrado porque sale del texto de lo que alguien ocultó."""
+    l = Lote("otra", ambito=P1, nivel="partida", doc="otra")
+    e = l.frase("Eva esconde algo")
+    l.afirma(l.entidad("Eva", e), "esconde", SECRETO, e)
+    for x in (l, version(1, V1)):
+        publicar(esc, x)
+    corregir(esc, "cambiar_visibilidad", [derive_id("clm", V, f"1-{SECRETO}")], {"nivel": "secreto"})
+    publicar(esc, version(2, V1))
+    de_dora, = nodos(esc, M.AFIRMACION, sujeto_id=ent("Dora"), predicado_codigo="esconde")
+    assert de_dora["hereda_de"] and a_la_vista(esc)[0] == hechos(CANTA, MAR) | {("esconde", SECRETO)}      # lo que dice «otra» de Eva
+    corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora"), "revela_identidad": True})
+    assert a_la_vista(esc)[0] == hechos(CANTA, MAR)
 
 
 def test_lo_que_junta_dos_pasajes_ocultos_con_niveles_que_no_se_comparan_vuelve_al_de_su_fuente(esc):  # noqa: F811

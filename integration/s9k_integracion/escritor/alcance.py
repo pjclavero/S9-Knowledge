@@ -14,20 +14,23 @@ from typing import Iterable, Iterator
 from s9k_contrato import CONTRACT_VERSION
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, TipoElemento, comparar_restriccion
 from s9k_contrato.ids import derive_id, prefijo_de
-from s9k_contrato.publicacion import Correction, CorrectionOp
+from s9k_contrato.publicacion import Concesion, Correction, CorrectionOp, TipoBeneficiario
 
-from . import modelo as M, visto
+from . import fundidas, modelo as M, visto
+from .apoyos import apoyado_en
 from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
-from .lectura import abierta_por, la_abre, registros_del_elemento
-from .niveles import Apoyo, abre, apoyos_de, con_el_nivel_de, de_lectura
+from .lectura import abierta_por, efectivas, la_abre, registros_del_elemento, solo_por_revelado, ver_afirmacion
+from .niveles import Apoyo, abre, apoyos_de, con_el_nivel_de, de_lectura, su_acontecimiento
 from .ocultacion import expreso, libre
 from .reclasificacion import reproyectar
 from .quien import DE_CONTROL, DE_OTRAS, QuienOrdena, avisar_de_lo_que_no_ve, puede_nombrarse, quien_ordena
-from .revelaciones import Efecto
+from .revelaciones import Efecto, que_constan, quien_lo_recibe
 
 CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
+#: En `siguen_revelados`, en lugar del id de una persona: a alguna (no se dice si a más) se le reveló de forma directa, y no a un personaje.
+DE_FORMA_DIRECTA = "de_forma_directa"
 _DE_CONTROL = DE_CONTROL                                    # la web aún lo importa con este nombre: pasará a `quien.DE_CONTROL`
 _DE_LEER = frozenset(ETIQUETA_DE.values())
 Clave = tuple[str, str]                                      # (etiqueta, id)
@@ -99,6 +102,8 @@ class Alcance:
     sin_clasificar: list[str] = field(default_factory=list)
     #: Como en `ReciboCorreccion`: lo que se abre y, aun así, no se verá.
     abiertas_sin_cita: dict[str, list[str]] = field(default_factory=dict)
+    #: Como en `ReciboCorreccion`: de lo que se cierra o pierde una fuente, a quién se le reveló y lo sigue leyendo por eso.
+    siguen_revelados: dict[str, list[str]] = field(default_factory=dict)
     #: Como en `ReciboCorreccion`, al deshacer.
     copias_cerradas: list[str] = field(default_factory=list)
     ya_no_estan: list[str] = field(default_factory=list)
@@ -192,12 +197,64 @@ def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
     return res
 
 
+def siguen_revelados(cx: Contexto, editadas: Iterable[str] = ()) -> dict[str, list[str]]:
+    """De lo que la orden cierra, corrige (`editadas`) o deja sin alguna de las fuentes que lo decían, lo que alguien sigue leyendo solo porque
+    se le reveló, ella o un hecho que ya es parte de ese: pieza -> a quiénes. Si es un hecho, como se le contó. Para que deje de leerlo hay que
+    revocárselo. Solo de lo que ve quien ordena: la pieza, la fuente, esa revelación y a quién se hizo; si fue a una persona, quién es solo
+    se le dice a quien ya lo tiene en su lista de revelaciones (`DE_FORMA_DIRECTA`)."""
+    b, plan, res = cx.b, cx.b.plan().cambiar, {}
+    antes, quienes = b.publicado(), (quien_ordena(cx), QuienOrdena(b, cx.lectores))
+
+    def deja_de_verse(etiqueta: str, ident: str) -> bool:
+        r, hoy = antes.nodo(etiqueta, ident), b.nodo(etiqueta, ident)
+        if r is None or r["estado"] not in _PUBLICADO or not quienes[0].ve(etiqueta, ident):
+            return False
+        tenia, tiene = quienes[0].nivel_visto(etiqueta, r), quienes[1].nivel_visto(etiqueta, hoy)
+        return hoy["estado"] not in _PUBLICADO or (tenia is not None and (tiene is None or _mas_reservado(tiene, tenia)))      # type: ignore[index]
+    piezas = {(M.AFIRMACION, i) for i in editadas} | {(e, i) for e in (*M.SE_ABREN, M.ENTIDAD) for i, _ in plan.get(e, ()) if deja_de_verse(e, i)}
+    citas: dict[str, set[str]] = {}
+    for i, _ in plan.get(M.EVIDENCIA, ()):
+        if deja_de_verse(M.EVIDENCIA, i):
+            citas.setdefault(b.nodo(M.EVIDENCIA, i)["document_id"], set()).add(i)                      # type: ignore[index]
+    piezas |= {(e, r["id"]) for d, suyas in citas.items() for e, r, _ in apoyado_en(cx, d, suyas)}
+    rs = [(e, i, r) for e, i in sorted(piezas) if (r := b.nodo(e, i)) is not None and r["estado"] in _PUBLICADO]
+    b.buscar(M.AFIRMACION, "unida_a", {i for e, i, _ in rs if e == M.AFIRMACION})                      # de una vez, como las concesiones
+    con = {i: [r, *(b.nodo(e, u) for u in sorted(fundidas.con_los_unidos(b, r) - {i}))] if e == M.AFIRMACION else [r] for e, i, r in rs}
+
+    def claves(r: Registro) -> set[str]:                     # con un acontecimiento se revelan su lugar y su fecha
+        return {x["elemento_clave"] for x in (r, su_acontecimiento(b, r)) if x is not None}
+    todas = {i for xs in con.values() for x in xs if x for i in claves(x)}
+    reveladas = {c["elemento_clave"] for c in b.buscar(M.CONCESION, "elemento_clave", todas)}
+
+    def sigue(etiqueta: str, r: Registro, x: Registro, c: Concesion) -> bool:
+        """`x`: `r`, o lo que es parte de él; eso no se lee aparte si se lee el entero."""
+        ctx = quien_lo_recibe(cx, c)
+        return solo_por_revelado(b, etiqueta, x, ctx) and (
+            x is r or not ver_afirmacion(b, r["id"], ctx).visible or solo_por_revelado(b, etiqueta, r, ctx))
+
+    def a_quien(c: Concesion) -> str:
+        es_persona = c.beneficiario.tipo == TipoBeneficiario.usuario
+        return DE_FORMA_DIRECTA if es_persona and not quienes[0].administra(c.ambito_id, c.desde_sesion_orden) else c.beneficiario.id
+    for etiqueta, ident, r in rs:
+        if not quienes[0].ve(etiqueta, ident):
+            continue
+        suyas = [(x, c) for x in con[ident] if x is not None and claves(x) & reveladas
+                 for c in efectivas(b, [c for c in que_constan(b, claves(x), quienes[0]) if abierta_por(b, c, x)])]
+        if quien := {a_quien(c) for x, c in suyas if sigue(etiqueta, r, x, c)}:
+            res[ident] = sorted(quien)
+    return res
+
+
 def deshacer_de(cx: Contexto, correccion_id: str, copias: Iterable[str] = ()) -> Correction:
     """La orden de deshacer esa corrección, solo para consultarla."""
     return Correction(schema_version=CONTRACT_VERSION, correction_id=derive_id("cor", cx.vault, "alcance", correccion_id),
                       vault_id=cx.vault, op=CorrectionOp.deshacer, target_ids=_previa(cx.b, correccion_id)["objetivos"],
                       payload={"copias": list(copias)}, reason_es="consulta",
                       author="consulta", undo_of=correccion_id, created_at=cx.ahora)
+
+
+def las_que_edita(c: Correction) -> list[str]:
+    return [i for i in c.target_ids if c.op == CorrectionOp.editar and POR_PREFIJO.get(prefijo_de(i) or "") == M.AFIRMACION]
 
 
 def _previa(b: Borrador, correccion_id: str | None) -> Registro:
@@ -267,7 +324,7 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         return Alcance(c.correction_id, hoy.revision, elementos, motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes))
     return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sustituidas(cx), equivalencias=efecto.equivalencias,
                    identidad_revelada=efecto.identidad_revelada, sin_clasificar=quedan_sin_clasificar(cx),
-                   abiertas_sin_cita=abiertas_sin_cita(cx),
+                   abiertas_sin_cita=abiertas_sin_cita(cx), siguen_revelados=siguen_revelados(cx, las_que_edita(c)),
                    copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan,
                    registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x)
                               and (r := quienes[-1].como_se_le_ensena(x[0], cx.b.nodo(*x))) is not None})

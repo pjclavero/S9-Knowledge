@@ -76,7 +76,6 @@ from .identidad import (
 from .niveles import (
     EDITABLES,
     a_su_manera,
-    apoyos_de,
     apoyos_en_texto,
     asentar,
     de_lectura,
@@ -84,7 +83,7 @@ from .niveles import (
     nivel_por,
     partes,
     poner_palabras,
-    se_apoya,
+    se_dice_con,
 )
 from .ocultacion import en_otras_versiones, expreso, heredado, libre, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
@@ -118,6 +117,10 @@ class ReciboCorreccion(PublicationReceipt):
     #: Lo que alguien abre nombrándolo y no se verá, porque su cita sigue cerrada: pieza -> las citas que habría que abrir también, o revelar
     #: la pieza. Vacío: quien ordena no ve ninguna cita suya.
     abiertas_sin_cita: dict[str, list[str]] = Field(default_factory=dict)
+    #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: pieza -> a quiénes
+    #: (ids o, si no toca decir de qué persona se trata, `alcance.DE_FORMA_DIRECTA`). Un hecho, como se le contó. Para que deje de leerlo hay que
+    #: revocárselo. También al retirar una fuente.
+    siguen_revelados: dict[str, list[str]] = Field(default_factory=dict)
     #: Al deshacer un cierre o una retirada: las equivalencias que recibieron lo mismo al deshacer una fusión, y siguen así hasta que
     #: alguien las clasifique o las recupere (deshacer la misma orden con `copias`); y las que la orden nombró, pero ya no dicen nada
     #: porque lo que las sostenía pasó a otras.
@@ -508,9 +511,7 @@ def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str
         res, ya = [], {i for a in n.get("aportes") or [] for i in partes(a)[0]}
         for r in usos(n["titular_id"], n):
             if r["ambito_id"] == n["ambito_id"]:
-                dichas = [(a.citas, a.nivel) for a in apoyos_de(cx, r) if not a.aparte] if se_apoya(b, r) else [
-                    ((i,), None) for i in r.get("evidencias") or []]
-                for citas_, nivel_ in dichas:
+                for citas_, nivel_ in se_dice_con(cx, r):
                     es = [e for i in citas_ if i not in ya and (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])]
                     res += [nivel_ or n_ for e in sin_notas(b, n, es) for n_ in otras(r, [e])]
         return res
@@ -985,10 +986,11 @@ def _parte(cx: Contexto, r: dict[str, Any], a: dict[str, Any], props: dict[str, 
     niveles = [N(cx.b.nodo(M.EVIDENCIA, e)["nivel"]) for e in a["evidencias_conjuntas"]]
     propuesta = Claim.model_validate_json(a["afirmacion_lote"]).restriccion_propuesta
     # Si se decidió cuando ya eran uno, vale también para ella, y consta en esa orden: se le copia después, y se le quita si se deshace.
-    suya = {"id": ident, "ambito_id": r["ambito_id"], "sujeto_id": props["sujeto_id"], "clave_logica": props["clave_logica"]}
+    suya = {"id": ident, "ambito_id": r["ambito_id"], "sujeto_id": props["sujeto_id"], "clave_logica": props["clave_logica"],
+            "predicado_codigo": props["predicado_codigo"]}
     propio = N(r["nivel"]) if expreso(r) else None
     if propio and fundidas.cierres(cx.b, suya):
-        propio = fundidas.lo_de_antes(cx.b, r, props["clave_logica"])
+        propio = fundidas.lo_de_antes(cx.b, r, suya)
     suyos = [*([propuesta.nivel] if propuesta else []), *([propio] if propio else [])]
     props = props_afirmacion(Claim.model_validate_json(props["contenido"]).model_copy(update={"claim_id": ident}), r["ambito_id"],
                              r.get("nota_de"))
