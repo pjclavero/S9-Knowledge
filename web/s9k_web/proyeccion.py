@@ -59,8 +59,8 @@ from s9k_contrato.web import (
     decidir_visibilidad,
 )
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.alcance import _DE_CONTROL, Alcance
-from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, ambito_ref, clave_elemento, ref_de
+from s9k_integracion.escritor.alcance import Alcance
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     avisos_para,
@@ -71,6 +71,7 @@ from s9k_integracion.escritor.lectura import (
     estado_de,
     estado_para,
     eventos_para,
+    la_abre,
     nombres_para,
     participantes_para,
     registros_del_elemento,
@@ -78,6 +79,7 @@ from s9k_integracion.escritor.lectura import (
     tipo_visible,
     ver_afirmacion,
 )
+from s9k_integracion.escritor.quien import DE_CONTROL
 
 from . import textos
 from .instantanea import ETIQUETAS, Instantanea, Registro
@@ -138,7 +140,7 @@ class Lectura:
     texto_es: str
     contexto_es: str
     registro: Registro
-    entera: bool                                      # ve todos sus registros: puede ordenar sobre ella
+    entera: bool                                      # puede ordenar sobre ella
 
 
 def _en_espera(b: Instantanea, a: Registro) -> tuple[list[str], list[str]]:
@@ -151,13 +153,14 @@ def _en_espera(b: Instantanea, a: Registro) -> tuple[list[str], list[str]]:
 
 
 def avisos_vivos(b: Instantanea) -> list[Registro]:
-    """SIN FILTRAR. Los avisos pendientes sobre algo que sigue publicado: los que alguien tiene que decidir."""
+    """SIN FILTRAR. Los avisos pendientes sobre algo que sigue publicado: los que alguien tiene que decidir. En los de «sin verlo» no hay
+    nada que decidir, y contarlos diría a quien administra, que puede ser quien dio la orden, que tocó algo que no ve."""
     def queda(a: Registro) -> bool:
         if a["clase"] == POR_DECIDIR:
             return any(_en_espera(b, a))
         citas = [b.nodo(M.EVIDENCIA, i) for i in a.get("evidencias") or []]
         return not citas or any(e is not None and e["estado"] in _PUBLICADO for e in citas)
-    return [a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and registros_del_elemento(b, ref_de(a)) and queda(a)]
+    return [a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and a["clase"] != SIN_VERLO and registros_del_elemento(b, ref_de(a)) and queda(a)]
 
 
 def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
@@ -168,6 +171,11 @@ def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
     niveles = {NivelVisibilidad(n) for n in (a.get("nivel_publicado"), a.get("nivel_fuente"), *(r["nivel"] for r in rs)) if n}
     origen = {n for r in rs if r["nivel"] == NivelVisibilidad.pendiente_clasificacion.value for n in r.get("niveles_origen") or ()}
     return NivelVisibilidad.denegado in niveles, NivelVisibilidad.usuario in niveles or NivelVisibilidad.usuario.value in origen
+
+
+def _afectadas(a: Registro) -> list[Clave]:
+    """Las piezas de un aviso de «sin verlo»; de otro, ninguna."""
+    return [(e, i) for x in (a["afectados"] if a["clase"] == SIN_VERLO else ()) for e, i in [x.split()]]
 
 
 def es_deshacible(correccion: Registro) -> bool:
@@ -734,6 +742,12 @@ class Proyeccion:
     def revelaciones(self) -> list[RevelacionView]:
         return [v for _, v in self.reveladas]
 
+    def _ve_lo_revelado(self, e: ElementoRef, concesiones: Iterable[Registro]) -> bool:
+        """El mismo nombre puede constar dos veces: si se reveló uno que no ve, ver el otro no le da a conocer la revelación."""
+        suyas = [c for c in concesiones if c["elemento_clave"] == clave_elemento(e)]
+        return all(c.get("registros") is None for c in suyas) or any(
+            la_abre(c, r) and self._ve(ETIQUETA_DE[e.tipo], r["id"]) for c in suyas for r in registros_del_elemento(self._b, e))
+
     @cached_property
     def reveladas(self) -> list[tuple[int | None, RevelacionView]]:
         """En orden, cada una con el número de su sesión, que solo sirve para ordenar. Las de una sesión que no ve van al final y por su
@@ -753,7 +767,8 @@ class Proyeccion:
                 continue
             if v.session_order is not None and not self._en_tope(v.ambito_id, v.session_order):
                 continue
-            elementos = self._elementos(v.elementos if dirige else concedidos[r["id"]])
+            suyas = self._b.buscar(M.CONCESION, "revelacion_id", [r["id"]])
+            elementos = self._elementos(e for e in (v.elementos if dirige else concedidos[r["id"]]) if self._ve_lo_revelado(e, suyas))
             extra: dict[str, Any] = {}
             if dirige:
                 quien = self._destinatario(v.destinatario.tipo.value, v.destinatario.id)
@@ -803,6 +818,8 @@ class Proyeccion:
         que espera, o no sale. Mira solo lo de ese aviso: no hace falta proyectar la bóveda."""
         if a["id"] not in self._avisados:
             return False
+        if a["clase"] == SIN_VERLO:                          # pueden no estar ya publicadas: basta con que las vea
+            return all(self._alcanza(x, None, (), {}) for x in _afectadas(a))
         esperan, dudosas = _en_espera(self._b, a)
         if a["clase"] == POR_DECIDIR and not esperan and not dudosas:
             return False
@@ -814,6 +831,9 @@ class Proyeccion:
         res = []
         for a in self._avisados.values():
             e = ref_de(a)
+            if a["clase"] == SIN_VERLO:
+                res += [self._aviso_sin_verlo(a)] if self.le_sale(a) else []
+                continue
             esperan, dudosas = _en_espera(self._b, a)
             if self.le_sale(a) and (t := self._texto_elemento(e)) is not None:
                 dicen = [i for i in esperan if self._b.nodo(M.FRAGMENTO, i).get("hereda_de")]
@@ -830,6 +850,15 @@ class Proyeccion:
                                      ocultacion_es=self._ocultacion(e, a["ambito_id"]) if a["clase"] == "nivel" else
                                      textos.espera(nuevos, [*dicen, *dudosas]) if a["clase"] == POR_DECIDIR else None))
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
+
+    def _aviso_sin_verlo(self, a: Registro) -> AvisoView:
+        """Qué cambió una orden de alguien que no lo ve. Solo para quien lo ve todo."""
+        rs = [(x, self._b.nodo(*x)) for x in _afectadas(a)]
+        suyas = {clave_elemento(ref_de(r)): ElementoVisible(elemento=ref_de(r), texto_es=self._texto_tocado(x, r, {})) for x, r in rs}
+        e = ref_de(a)
+        return AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=suyas[clave_elemento(e)].texto_es,
+                         document_id=self._documento_del_aviso(e), nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
+                         clase=a["clase"], afectados=[suyas[k] for k in sorted(suyas)], ocultacion_es=textos.ORDEN_SIN_VERLO)
 
     @cached_property
     def esperas(self) -> list[EsperaDocumentoView]:
@@ -1045,11 +1074,10 @@ class Proyeccion:
         return self._ve(etiqueta, ident)
 
     def ve_elemento(self, e: ElementoRef, ambito_id: str) -> bool:
-        """¿Puede dar una orden sobre este elemento de este ámbito? Tiene que poder mostrarse, y verse TODOS sus
-        registros en el ámbito (una descripción puede tener varios niveles)."""
-        rs = [r for r in registros_del_elemento(self._b, e) if r["ambito_id"] == ambito_id]
-        return bool(rs) and self._texto_elemento(e) is not None and all(
-            self._ve(ETIQUETA_DE[e.tipo], r["id"]) for r in rs)
+        """¿Puede dar una orden sobre este elemento de este ámbito? Tiene que poder mostrarse, y ver ahí alguno de sus registros. Si hay
+        otro que no ve, el escritor no lo toca: negarse por él diría que está."""
+        return self._texto_elemento(e) is not None and any(
+            r["ambito_id"] == ambito_id and self._ve(ETIQUETA_DE[e.tipo], r["id"]) for r in registros_del_elemento(self._b, e))
 
     # ------------------------------------------------------------- auditoría
     def _tocado_visible(self, etiqueta: str, ident: str) -> bool:
@@ -1105,7 +1133,7 @@ class Proyeccion:
         r = self._b.nodo(etiqueta, ident)
         if r is not None and etiqueta == M.CONCESION:
             e = ref_de(r)
-            suyos = [(ETIQUETA_DE[e.tipo], x["id"]) for x in registros_del_elemento(self._b, e)]
+            suyos = [(ETIQUETA_DE[e.tipo], x["id"]) for x in registros_del_elemento(self._b, e) if la_abre(r, x)]
         else:
             suyos = [(e, i) for e, campo in _DE_QUIEN.get(etiqueta, ()) if r is not None
                      for v in [r.get(campo)] for i in (v if isinstance(v, list) else [v]) if i is not None]
@@ -1157,7 +1185,7 @@ class Proyeccion:
                 continue
             if antes is not None and despues is not None:
                 sin = self._sin_unir(antes, despues, ids, unidas, self._le_restringe(antes, a, notas) if x.id in con_nota else None)
-                suyo = any(antes.get(c) != sin.get(c) for c in {*antes, *sin} - _DE_CONTROL)
+                suyo = any(antes.get(c) != sin.get(c) for c in {*antes, *sin} - DE_CONTROL)
                 une = une or sin != despues
                 if not suyo and (sin != despues or por.get(k)) and all(por.get(k, ())):
                     registros.pop(k, None)
@@ -1239,9 +1267,13 @@ class Proyeccion:
 
     @cached_property
     def _correcciones(self) -> dict[str, _Correccion]:
-        """Las que podría haber dado y de las que ve todo lo que tocaron. El permiso se exige donde está lo que cambiaron. Las revelaciones,
-        aparte."""
+        """Las que podría haber dado y de las que ve todo lo que tocaron, sin contar lo que tampoco vio quien las dio: que faltara en su lista
+        se lo diría. El permiso se exige donde está lo que cambiaron. Las revelaciones, aparte."""
         res: dict[str, _Correccion] = {}
+        sin_verlas: dict[str, set[Clave]] = {}
+        for a in self._b.todos(M.AVISO):
+            if a["clase"] == SIN_VERLO:
+                sin_verlas.setdefault(a["correccion_id"], set()).update(_afectadas(a))
         for r in sorted(self._b.todos(M.CORRECCION), key=lambda r: (r["revision"], r["id"])):
             op = CorrectionOp(r["op"])
             if op in (CorrectionOp.revelar, CorrectionOp.revocar_revelacion) or (op == CorrectionOp.deshacer and r["deshace"] not in res):
@@ -1260,7 +1292,9 @@ class Proyeccion:
                 propios |= {(e, i)} if e in _ELEMENTOS else set()
                 for x in self._habla_de(e, i):
                     niveles.setdefault(x, set()).update(n for n in props.get("nivel") or () if n)
-            propios = propios or objetivos
+            sobran = {x for x in sin_verlas.get(r["id"], ()) if x in niveles and not self._alcanza(x, None, niveles[x], {})}
+            niveles = {x: ns for x, ns in niveles.items() if x not in sobran}
+            propios = (propios - sobran) or objetivos
             if all(self._alcanza(x, permiso if x in propios else None, ns, {}) for x, ns in niveles.items()):
                 res[r["id"]] = _Correccion(r, frozenset(niveles), permiso, all(self._dirige(self._b.nodo(*x)["ambito_id"]) for x in propios))
         return res

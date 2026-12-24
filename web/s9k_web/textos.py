@@ -61,6 +61,8 @@ TEXTO_NUEVO_ESPERA = ("Hay texto nuevo en un documento en el que falta algo que 
                       "oculto hasta que lo decidas; puedes hacerlo de una vez.")
 DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Solo se abren uno a uno, después de mirarlos."
 SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
+ORDEN_SIN_VERLO = ("Una orden ha cambiado también esto, que quien la dio no ve, y no se le ha dicho. Míralo: si está bien así, da el aviso por "
+                   "visto; si no, corrígelo o deshaz la orden.")
 SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
              "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")
 SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo abre, así que nadie puede decidirlo ni deshacerlo desde la web."
