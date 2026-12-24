@@ -7,13 +7,13 @@ from itertools import combinations, permutations
 
 import pytest
 
-from escritor_fabrica import P1, RAIZ, V, Lote, elemento, ent, revelacion
+from escritor_fabrica import CAMPANA, P1, RAIZ, V, Lote, elemento, ent, revelacion
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
-from s9k_contrato.web import Permiso, TopeSesion
+from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.lectura import descripciones_para, evidencias_para, visible
+from s9k_integracion.escritor.lectura import contexto_lector, descripciones_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
 from test_escritor_quien import iguala, orden, quien_dirige_sin_secretos
@@ -288,6 +288,61 @@ def test_quien_funde_sabe_lo_que_quedara_sin_clasificar_y_solo_lo_que_ve(esc):  
     assert r.state == "publicado", r.rejected
     assert {nodo(esc, M.AFIRMACION, hechos[x])["nivel"] for x in ("rie", "trama")} == {"pendiente_clasificacion"}
     assert r.sin_clasificar == previsto and hechos["rie"] in previsto and hechos["trama"] not in previsto
+
+
+# ----------------------------------------------------------------- el nivel que sale de los apoyos
+@pytest.mark.parametrize("ambito, suyo, pone, oculto, permisos, queda", [
+    (P1, "partida", "referencia", "secreto", (Permiso.clasificar, Permiso.ver_referencia), None),
+    (RAIZ, "general", "referencia", "campana", (Permiso.ver_referencia,), "referencia"),
+    (RAIZ, "general", "referencia", "partida", (Permiso.dirigir, Permiso.ver_referencia), "referencia"),
+    (RAIZ, "referencia", "denegado", "campana", (Permiso.dirigir, Permiso.ver_referencia), None)])     # la pieza sigue en «campana»
+def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, oculto, permisos, queda):
+    """La misma orden sobre su documento; solo cambia de quién habla el otro, que no ve."""
+    dichos = []
+    for de_ella in (True, False):
+        w = _escritor_en_memoria()
+        l = Lote("raiz", ambito=ambito, nivel="general" if ambito is RAIZ else "partida", doc="raiz")
+        for quien in ("Dora", "Eva", "Gil"):
+            l.entidad(quien, l.frase(f"{quien} calla"))
+        publicar(w, l)
+        docs, dicen_que = {}, {}
+        for doc, nivel, otra in (("propio", suyo, EVA), ("oculto", oculto, EVA if de_ella else GIL)):
+            l = Lote(doc, ambito=ambito, nivel=nivel, doc=doc)
+            dicen_que[doc] = l.opera("equivalencia", [l.referir(DORA), l.referir(otra)], l.frase(f"Son la misma, dice {doc}"))
+            docs[doc] = l.doc
+            publicar(w, l)
+        igual = dicen_que["propio"]
+        lectores = leer(w, lambda b: [contexto_lector(
+            b, ambito.ambito_id, usuario_id=derive_id("usr", V, "p"), acceso_boveda=AccesoBoveda.miembro,
+            permisos_por_ambito={ambito.ambito_id: set(permisos)}, pertenencias=[] if ambito is RAIZ else [CAMPANA.ambito_id, P1.ambito_id],
+            topes={} if ambito is RAIZ else {P1.ambito_id: TopeSesion(estado="valor", valor=99)})])
+        da = orden("cambiar_visibilidad", [docs["propio"]], {"nivel": pone})
+        quita = orden("deshacer", [docs["propio"]], undo_of=da.correction_id)
+        ensayos = [w.alcance_de(da, lectores=lectores)]
+        assert w.apply_correction(da, lectores=lectores).state == "publicado"
+        assert (nodo(w, M.EQUIVALENCIA, igual)["nivel"] == oculto) == de_ella
+        ensayos += [w.alcance_de_deshacer(V, da.correction_id, lectores=lectores), w.alcance_de(quita, lectores=lectores)]
+        assert w.apply_correction(quita, lectores=lectores).state == "publicado"
+        for c in (da, quita):
+            constan = nodo(w, M.CORRECCION, c.correction_id)["niveles_calculados"]
+            assert constan == ([] if de_ella and pone == "denegado" else [f"{M.EQUIVALENCIA} {igual}"])
+        for a, vistos in zip(ensayos, ((suyo, queda), (queda, suyo), (queda, suyo))):
+            suya, = (e for e in a.elementos if e.id == igual)
+            assert (suya.nivel_visto_antes, suya.nivel_visto_despues) == vistos and set(suya.niveles) == {*vistos} - {None}
+        dichos.append([[(e.etiqueta, e.id, e.ambitos, e.niveles, e.cambio, e.nivel_visto_antes, e.nivel_visto_despues) for e in a.elementos]
+                       for a in ensayos])
+    assert dichos[0] == dichos[1]
+
+
+def test_el_nivel_que_decidio_alguien_no_consta_como_calculado(esc):  # noqa: F811
+    tres(esc)
+    dice(esc, "uno", "Dora", "Eva")
+    igual, = nodos(esc, M.EQUIVALENCIA)
+    corregir(esc, "cambiar_visibilidad", [igual["id"]], {"nivel": "director"})
+    cierre = derive_id("cor", V, "cambiar_visibilidad", "1")
+    assert nodo(esc, M.CORRECCION, cierre)["niveles_calculados"] == []
+    suya, = (e for e in esc.alcance_de_deshacer(V, cierre, lectores=quien_dirige_sin_secretos(esc)).elementos if e.id == igual["id"])
+    assert (suya.nivel_visto_antes, suya.nivel_visto_despues, suya.niveles) == ("director", "partida", ("director", "partida"))
 
 
 # ----------------------------------------------------------------- lo que nombra una orden
