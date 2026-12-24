@@ -29,9 +29,10 @@ from s9k_contrato.web import (
     mostrar_afirmacion,
 )
 
-from . import fundidas, modelo as M
+from . import modelo as M
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
+from .fundidas import cierres
 from .niveles import (
     DE_UN_APOYO,
     Apoyo,
@@ -423,7 +424,7 @@ def _retirada(b: Borrador, r: Registro) -> bool:
         if r["nivel"] == NivelVisibilidad.denegado.value and not libre(r):
             return True
     if r["estado"] == "unida":
-        return any(c.directa and c.nivel in (None, NivelVisibilidad.denegado) for c in fundidas.cierres(b, r))
+        return any(c.directa and c.nivel in (None, NivelVisibilidad.denegado) for c in cierres(b, r))
     return r["estado"] in _RETIRADAS
 
 
