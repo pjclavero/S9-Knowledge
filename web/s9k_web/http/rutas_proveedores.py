@@ -17,7 +17,7 @@ from s9k_integracion.errores import ConfiguracionInvalida, ErrorIntegracion
 from s9k_integracion.proveedores import FUNCIONES_GENERATIVAS, Funcion
 
 from ..errores import NoEncontrado, OrdenNoAplicable, PeticionInvalida
-from .nucleo import Web, falta_motivo, formulario, ir, periodo
+from .nucleo import ListaNoDisponible, Web, falta_motivo, formulario, ir, periodo
 from .sesion import Formulario
 
 PROVEEDORES, USO = "/administracion/proveedores", "/administracion/uso"
@@ -139,7 +139,12 @@ def registrar(app: FastAPI, web: Web) -> None:
             costaria = pedir(yo, "coste_maximo_prueba", pid)["coste_max_eur"]
         except ErrorIntegracion:                              # sin límite de coste que valga: hay que corregirlo antes
             costaria = None
-        return web.pagina(request, "proveedor.html", estado, v=v, costaria=costaria, errores=errores or [], prueba=prueba, capacidades=CAPACIDADES, campos=AJUSTES)
+        try:
+            otras = [] if v["local"] else sorted(web.todas() - set(v["bovedas"]))
+        except ListaNoDisponible:                             # se puede desactivar o retirar igual
+            otras = None
+        return web.pagina(request, "proveedor.html", estado, v=v, otras=otras, costaria=costaria, errores=errores or [], prueba=prueba,
+                          capacidades=CAPACIDADES, campos=AJUSTES)
 
     @app.get(UNO, response_model=None)
     def ver(request: Request, proveedor_id: str) -> Response:
@@ -168,6 +173,11 @@ def registrar(app: FastAPI, web: Web) -> None:
                 pedir(yo, "aceptar_privado", pid, confirmacion=f.texto("confirmacion").strip(), motivo=motivo)
             elif que == "retirar_privado":
                 pedir(yo, "retirar_privado", pid, motivo=motivo)
+            elif que in ("autorizar", "retirar"):              # es de la bóveda y consta en su registro
+                vault_id = f.texto("boveda")
+                if vault_id not in (web.todas() if que == "autorizar" else v["bovedas"]):
+                    raise ConfiguracionInvalida("elige qué bóveda")
+                web.ordenes_del_panel().autorizar_externo(yo, vault_id, pid, que == "autorizar", motivo)
             elif que == "probar":
                 try:
                     aceptado = float(f.texto("coste"))
@@ -191,9 +201,12 @@ def registrar(app: FastAPI, web: Web) -> None:
         if por not in AGRUPAR:
             raise PeticionInvalida
         dias, desde = periodo(request)
-        filtro = {"desde": datetime.fromtimestamp(desde, timezone.utc).isoformat(timespec="seconds")} if desde is not None else {}
+        momento = datetime.fromtimestamp(desde, timezone.utc) if desde is not None else None
+        filtro = {"desde": momento.isoformat(timespec="seconds")} if momento is not None else {}
+        # De una bóveda solo se da el consumo de días enteros ya terminados: con menos se sabría cuándo se procesa algo en ella.
+        de_totales = {"desde": momento.date().isoformat()} if momento is not None and por == "vault_id" else filtro
         try:
-            datos = {"disponible": True, "totales": pedir(yo, "resumen_uso", por=por, **filtro), "ultimas": pedir(yo, "uso", limite=50, **filtro)}
+            datos = {"disponible": True, "totales": pedir(yo, "resumen_uso", por=por, **de_totales), "ultimas": pedir(yo, "uso", limite=50, **filtro)}
         except OrdenNoAplicable:
             datos = {"disponible": False}
         return web.pagina(request, "uso.html", por=por, agrupar=AGRUPAR, dias=dias, **datos)

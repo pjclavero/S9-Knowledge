@@ -99,9 +99,16 @@ def test_un_proveedor_externo_exige_su_limite_y_cada_permiso_por_separado(w):
     uno = f"{PROVEEDORES}/fuera"
     x = w.proveedores.ver("fuera")
     assert not x["enabled"] and not x["local"] and not x["allows_private_data"] and x["params"]["coste_max_eur"] == 2.5
-    manda = lambda que, **k: raiz.enviar(uno, {"csrf": alta["csrf"], "motivo": "m", "que": que, **k})  # noqa: E731
+    manda = lambda que, **k: raiz.enviar(uno, {**{"csrf": alta["csrf"], "motivo": "m", "que": que}, **k})  # noqa: E731
     r = manda("activar")
-    assert r.estado == 400 and "no están permitidos" in r.texto and "Autorizar una bóveda" in r.texto
+    assert r.estado == 400 and "no están permitidos" in r.texto
+    w.fichero("algo.txt")                                      # para que la bóveda esté en la carpeta
+    assert manda("autorizar", boveda="no-existe").estado == 400 and w.proveedores.ver("fuera")["bovedas"] == []
+    assert manda("autorizar", boveda=V, motivo=" ").estado == 400 and w.proveedores.ver("fuera")["bovedas"] == []
+    assert manda("autorizar", boveda=V).estado == 303 and w.proveedores.ver("fuera")["bovedas"] == [V]
+    assert "Autorizar que un proveedor externo reciba esta bóveda" in dentro(app, "administradora").ver(f"{B}/registro").texto
+    assert manda("retirar", boveda=V).estado == 303 and w.proveedores.ver("fuera")["bovedas"] == []
+    assert "Sin consumo de ninguna bóveda" in raiz.ver("/administracion/uso?por=vault_id&dias=").texto
     r = manda("credencial", credencial=SECRETA)                # este servidor no tiene con qué cifrarla: se dice, y no vuelve
     assert r.estado == 400 and SECRETA not in r.texto and SECRETA not in repr(w.registro())
     assert manda("privado", confirmacion="otro").estado == 400 and not w.proveedores.ver("fuera")["allows_private_data"]

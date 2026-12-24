@@ -22,10 +22,29 @@
   {% if not v.local %}
   <dt>Gasto</dt><dd>{% if not v.coste or v.coste.error is defined %}{{ v.coste.error if v.coste else "sin dato" }}{% else %}{{ v.coste.gastado_eur|euros }} de {{ v.coste.tope_eur|euros }}, en {{ v.coste.llamadas|cifra }} llamadas{% if v.coste.max_llamadas %} de {{ v.coste.max_llamadas|cifra }}{% endif %}{% endif %}</dd>
   <dt>Material privado</dt><dd>{{ "Puede recibirlo" if v.allows_private_data else "No puede recibirlo" }}. Lo reservado no sale nunca.</dd>
-  <dt>Bóvedas que puede recibir</dt><dd>{{ v.bovedas|join(", ") or "Ninguna" }}</dd>
   {% endif %}
 </dl>
-{% if not v.local %}<p class="pendiente">Autorizar una bóveda para este servicio, o retirarla: todavía no disponible. Se hará desde la propia bóveda.</p>{% endif %}
+{% if not v.local %}
+<section>
+<h2>Bóvedas cuyo texto puede recibir <span class="cuenta">({{ v.bovedas|length }})</span></h2>
+{% for x in v.bovedas %}
+{{ m.orden(aqui, csrf, "Dejar de enviarle " ~ x, [("retirar", "Que no reciba nada más de ella")], "motivo-retirar-" ~ loop.index, {"boveda": x}) }}
+{% else %}
+<p>Ninguna: no recibe nada de ningún documento.</p>
+{% endfor %}
+{% if otras is none %}<p>Ahora mismo no se puede saber qué otras bóvedas hay para autorizar.</p>
+{% elif otras %}
+{% call m.orden(aqui, csrf, "Autorizar una bóveda", [("autorizar", "Autorizarla")], "motivo-autorizar") %}
+<p>El texto de sus documentos podrá salir de los servidores propios hacia este servicio, si además está activo y elegido. Lo que ya se haya enviado no se puede recuperar. Consta en el registro de la bóveda.</p>
+<label for="boveda">Bóveda</label>
+<select id="boveda" name="boveda" required>
+  <option value="">Elige una</option>
+  {% for x in otras %}<option value="{{ x }}">{{ x }}</option>{% endfor %}
+</select>
+{% endcall %}
+{% endif %}
+</section>
+{% endif %}
 <section>
 <h2>Órdenes</h2>
 {% if v.enabled %}{{ m.orden(aqui, csrf, "Desactivarlo", [("desactivar", "Desactivar")], "motivo-activo") }}

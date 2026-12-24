@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -71,10 +72,11 @@ def poblar(w: Puesto) -> None:
     w.ordenes.proveedores(w.raiz, "alta", {"provider_id": "externo", "kind": "openai_compatible", "local": False, "capabilities": ["generacion"], "model": "modelo-externo",
                                            "params": {"coste_max_eur": 5, "precio_entrada_eur_mtok": 1, "precio_salida_eur_mtok": 3}},
                           base_url="https://ia.prueba/v1", motivo="prueba")
-    for estado, codigo in (("enviada", None), ("error", "respuesta_truncada")):
-        w.proveedores.historial.anotar(momento=T.isoformat(timespec="seconds"), quien="worker", vault_id=V, funcion="entidades", tarea="extraer", proveedor_id="propio",
+    for hace, estado, codigo in ((1, "enviada", None), (0, "error", "respuesta_truncada")):
+        w.proveedores.historial.anotar(momento=(T - timedelta(days=hace)).isoformat(timespec="seconds"), quien="worker", vault_id=V, funcion="entidades", tarea="extraer", proveedor_id="propio",
                                        local=True, modelo="modelo-de-prueba", privacidad="privado", estado=estado, codigo=codigo, tokens_entrada=12345,
                                        tokens_salida=678, coste_eur=0.0, pared_s=95.0)
+    w.ordenes.autorizar_externo(w.raiz, V, "externo", True, "prueba")
     w.fichero("carpeta/documento por procesar.txt")
     w.pasadas()
 
@@ -161,6 +163,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("procesamiento", "general", B + "/procesamiento"), Pagina("incidencias", "general", B + "/incidencias"),
         Pagina("registro-ambito", "general", B + "/registro"), Pagina("registro", "raíz", "/administracion/registro"),
         Pagina("cola", "raíz", "/administracion/cola"), Pagina("consumo", "raíz", "/administracion/uso", "?dias="),
+        Pagina("consumo-por-boveda", "raíz", "/administracion/uso", "?dias=&por=vault_id"),
         Pagina("proveedores", "raíz", "/administracion/proveedores"), Pagina("proveedor-propio", "raíz", "/administracion/proveedores/{proveedor_id}"),
         Pagina("proveedor-externo", "raíz", "/administracion/proveedores/{proveedor_id}", ids={"proveedor_id": "externo"}),
         Pagina("conexiones", "raíz", "/administracion/conexiones"), Pagina("conexion", "raíz", "/administracion/conexiones/{conexion}"),

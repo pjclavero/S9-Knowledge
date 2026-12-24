@@ -12,6 +12,8 @@
   {{ m.elegir_periodo(dias) }}
   <button>Ver</button>
 </form>
+{% if por == "vault_id" and not totales %}<p>Sin consumo de ninguna bóveda en ese tiempo.</p>{% endif %}
+{% if totales or ultimas %}
 {% if totales %}
 <div class="tabla"><table>
   <thead><tr><th scope="col">{{ agrupar[por] }}</th>{% if por != "vault_id" %}<th scope="col">Llamadas</th><th scope="col">Con error</th><th scope="col">No enviadas</th>{% endif %}<th scope="col">Tokens de entrada</th><th scope="col">Tokens de salida</th><th scope="col">Coste</th><th scope="col">Tiempo</th></tr></thead>
@@ -25,7 +27,9 @@
   {% endfor %}
   </tbody>
 </table></div>
-{% if por == "vault_id" %}<p class="ayuda">De cada bóveda solo se dice lo que consumió: el número de llamadas contaría documentos que quizá no ves.</p>{% endif %}
+{% endif %}
+{% if por == "vault_id" %}<p class="ayuda">De cada bóveda solo se dice lo que consumió, hasta el final de ayer en UTC: el número de llamadas contaría documentos que quizá no ves.</p>{% endif %}
+{% if ultimas %}
 <h2>Últimas llamadas</h2>
 <div class="tabla"><table>
   <thead><tr><th scope="col">Cuándo</th><th scope="col">Proveedor</th><th scope="col">Para qué</th><th scope="col">Resultado</th><th scope="col">Tokens</th><th scope="col">Coste</th></tr></thead>
@@ -42,7 +46,8 @@
   {% endfor %}
   </tbody>
 </table></div>
-{% else %}
+{% endif %}
+{% elif por != "vault_id" %}
 <p>Ninguna llamada en ese tiempo.</p>
 {% endif %}
 {% endif %}

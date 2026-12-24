@@ -26,4 +26,10 @@
 {% else %}
 <p>No hay nada que puedas ver en este ámbito.</p>
 {% endif %}
+{% if boveda.q.notas_sueltas() %}
+<section>
+<h2>Notas tuyas sobre algo que se ha retirado</h2>
+<ul>{% for n in boveda.q.notas_sueltas() %}<li><bdi>{{ n.texto_es }}</bdi><br><span class="ayuda">{{ n.aviso_es }}</span></li>{% endfor %}</ul>
+</section>
+{% endif %}
 {% endblock %}

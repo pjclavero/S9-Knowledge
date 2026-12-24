@@ -61,8 +61,15 @@ _PALABRAS = {k: v for v in ("contraseña", "bóveda", "ámbito", "sesión", "rev
              for k in ("".join(c for c in unicodedata.normalize("NFKD", v) if not unicodedata.combining(c)),)}
 
 
+#: Los que, palabra por palabra, no dirían lo que pasó.
+_ENTEROS = {"proveedores_autorizar_boveda": "Autorizar que un proveedor externo reciba esta bóveda",
+            "proveedores_retirar_boveda": "Dejar de enviar esta bóveda a un proveedor externo"}
+
+
 def legible(codigo: str) -> str:
     """Un código del registro o de una incidencia, para leerlo."""
+    if codigo in _ENTEROS:
+        return _ENTEROS[codigo]
     t = " ".join(_PALABRAS.get(p, p) for p in codigo.split("_"))
     return t[:1].upper() + t[1:]
 
