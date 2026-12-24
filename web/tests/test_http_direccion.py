@@ -14,7 +14,7 @@ from s9k_web.acceso import Seleccion
 from s9k_web.errores import SoloLectura
 from s9k_web.http import Ajustes, Servicios
 from s9k_web.http.nucleo import Web
-from test_direccion import GRUPO
+from test_direccion import GRUPO, P1, grupo, membresia
 from test_http_lectura import HTTP, dentro
 
 B = f"/bovedas/{V}"
@@ -131,9 +131,16 @@ def test_solo_donde_se_juega_se_habla_de_sesiones_y_personajes(w):
     assert "/partida" not in j.ver(B).texto and "/partida" not in d.ver(B).texto and "Aquí no se juega" in d.ver(f"{B}/partida").texto
     p = d.ver(f"{B}/partida{DE_P1}").texto
     leido = " ".join(a_la_vista(p).split())
+    assert "sin registrar como personaje" not in p.split("Sesiones")[0] and f"/personajes/{EVA}" in p     # Eva está en el grupo y no lo es
     assert f"/partida{DE_P1}" in p and "Ana , jugador" in leido and "Bruno , sin nadie que lo juegue" in leido and "Participan: Ana" in leido
     leido = a_la_vista(j.ver(f"{B}/partida{DE_P1}").texto)     # quien juega ve las sesiones que alcanza, y ni personajes ni grupos ajenos
     assert "Sesiones" in leido and not any(x in leido for x in ("Personajes", "Grupos", "Participan", "todavía no disponible"))
+
+
+def tope_de(w, sujeto: str) -> int | None:
+    with w.base.leer() as c:
+        r = c.execute("SELECT orden FROM topes WHERE sujeto_id=? AND ambito_id=?", (sujeto, P1_)).fetchone()
+    return r["orden"] if r is not None else None
 
 
 def test_un_personaje_se_registra_se_da_a_quien_lo_juega_y_se_le_quita(w):
@@ -147,7 +154,13 @@ def test_un_personaje_se_registra_se_da_a_quien_lo_juega_y_se_le_quita(w):
     assert pedir("registrar", motivo=" ").estado == 400 and pedir("otra").estado == 400 and pedir("vincular", persona_id=w["jugador"]).estado == 404
     assert pedir("registrar").estado == 303 and "Nadie todavía" in d.ver(B + ruta + DE_P1).texto
     assert j.ver(con_eva).estado == 404 and pedir("vincular", persona_id=w["jugador"]).estado == 303 and j.ver(con_eva).estado == 200
-    assert pedir("tope", tope="cuatro").estado == 400 and pedir("tope", tope="4").estado == 303
+    p = d.ver(B + ruta + DE_P1).texto
+    assert campos(p, ruta)["tope"] == "" and '<select id="tope" name="tope" required>' in p     # un clic descuidado no le quita nada
+    for malo in ("cuatro", ""):
+        assert pedir("tope", tope=malo).estado == 400, malo
+    assert pedir("tope", tope="4").estado == 303 and tope_de(w, EVA) == 4
+    assert pedir("tope", tope="").estado == 400 and tope_de(w, EVA) == 4
+    assert pedir("tope", tope="ninguna").estado == 303 and tope_de(w, EVA) is None
     assert j.enviar(B + ruta + DE_P1, {"csrf": j.csrf(), "que": "registrar", "motivo": "m"}).estado == 403
     assert pedir("desvincular", persona_id=w["jugador"]).estado == 303 and j.ver(con_eva).estado == 404
 
@@ -157,11 +170,12 @@ def test_revelar_a_un_personaje_y_anularlo(w):
     d, j = dentro(app, "directora"), dentro(app, "jugador")
     ruta, mirando = f"/revelar/afirmacion/{derive_id('clm', V, 'conoce-nadie')}", f"{DE_P1}&personaje={ANA}"
     assert ruta in d.ver(clm("conoce-nadie") + DE_P1).texto and j.ver(clm("conoce-nadie") + mirando).estado == 404
-    p = d.ver(B + ruta + DE_P1).texto
-    segunda = re.search('value="([^"]+)">2: ', p)[1]
-    datos = {**campos(p, ruta), "motivo": "se lo cuenta Eva", "destinatario": ANA, "sesion": segunda}
+    segunda = re.search('value="([^"]+)">2: ', d.ver(B + ruta + DE_P1).texto)[1]
+    p = d.ver(f"{B}{ruta}{DE_P1}&destinatario={ANA}&en={segunda}").texto
+    assert "Ana : lo juega jugador" in " ".join(a_la_vista(p).split()) and "la verdad" in p and "2: Sesión 2" in p
+    datos = {**campos(p, ruta), "motivo": "se lo cuenta Eva"}
     antes = w.mundo.almacen.escrituras
-    for cambio in ({"motivo": ""}, {"destinatario": ""}, {"destinatario": "sesion", "sesion": ""}, {"destinatario": w["jugador"]}, {"sesion": "otra"}):
+    for cambio in ({"motivo": ""}, {"destinatario": ""}, {"destinatario": "sesion", "en": ""}, {"destinatario": w["jugador"]}, {"en": "otra"}):
         assert d.enviar(B + ruta + DE_P1, {**datos, **cambio}).estado == 400 and w.mundo.almacen.escrituras == antes, cambio
     assert j.enviar(B + ruta + DE_P1, {**datos, "csrf": j.csrf()}).estado == 403
     assert d.enviar(B + ruta + DE_P1, datos).estado == 303 and j.ver(clm("conoce-nadie") + mirando).estado == 200
@@ -172,6 +186,44 @@ def test_revelar_a_un_personaje_y_anularlo(w):
     datos = campos(p, anular)
     assert d.enviar(B + anular + DE_P1, {**datos, "motivo": " "}).estado == 400 and j.ver(clm("conoce-nadie") + mirando).estado == 200
     assert d.enviar(B + anular + DE_P1, {**datos, "motivo": "aún no"}).estado == 303 and j.ver(clm("conoce-nadie") + mirando).estado == 404
+
+
+def test_revelar_a_un_grupo_dice_a_quien_llega_y_no_vale_si_entra_alguien(w):
+    d = dentro(montar(w), "directora")
+    ruta = f"/revelar/afirmacion/{derive_id('clm', V, 'conoce-nadie')}"
+    g = next(x for x in w.abrir("directora", ambito_id=P1_).grupos())
+    segunda = re.search('value="([^"]+)">2: ', d.ver(B + ruta + DE_P1).texto)[1]
+    assert d.ver(f"{B}{ruta}{DE_P1}&destinatario={g.grupo_id}").estado == 400                 # sin sesión no llegaría a nadie
+    mirar = f"{B}{ruta}{DE_P1}&destinatario={g.grupo_id}&en={segunda}"
+    p = d.ver(mirar).texto
+    leido = " ".join(a_la_vista(p).split())
+    assert "Ana : lo juega jugador" in leido and "Bruno , sin nadie que lo juegue" in leido and "Eva , sin nadie" not in leido
+    datos, antes = {**campos(p, ruta), "motivo": "lo leen en voz alta"}, w.mundo.almacen.escrituras
+    w.mundo.ok(w.mundo.esc.registrar_membresia(membresia(grupo(P1), EVA, 1, 9)))
+    con_eva = w.mundo.almacen.escrituras
+    r = d.enviar(B + ruta + DE_P1, datos)
+    assert r.estado == 409 and "Eva , sin nadie" in " ".join(a_la_vista(r.texto).split()) and w.mundo.almacen.escrituras == con_eva > antes
+    assert d.enviar(B + ruta + DE_P1, {**campos(r.texto, ruta), "motivo": "lo leen en voz alta"}).estado == 303
+    assert "Grupo Compañía" in d.ver(f"{B}/revelaciones{DE_P1}").texto
+    p = a_la_vista(d.ver(f"{B}{ruta}{DE_P1}&destinatario=sesion&en={segunda}").texto)
+    assert "Quienes participan en la sesión" in p and "Ana" in p and "Bruno" not in p
+
+
+def test_a_quien_juega_no_se_le_dice_el_numero_de_ninguna_sesion(w):
+    """Los huecos dirían cuántas hay que no ve. El título es de quien lo puso: si lleva un número, se deja."""
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    assert "2: Sesión 2" in " ".join(a_la_vista(d.ver(f"{B}/partida{DE_P1}").texto).split())
+    con_ana = f"{DE_P1}&personaje={ANA}"
+    for ruta in (f"/partida{DE_P1}", f"/partida{con_ana}", f"/revelaciones{con_ana}", f"/entidades/{ANA}{con_ana}", f"/cronologia{con_ana}&dimension=sesion_origen",
+                 f"/cronologia{con_ana}&dimension=revelacion"):
+        r = j.ver(B + ruta)
+        leido = " ".join(a_la_vista(r.texto).split())
+        assert r.estado == 200 and not re.search("[0-9]+: Sesión|sesión [0-9]|Sesión [0-9]+ ·", leido), (ruta, leido)
+    assert "en la sesión «Sesión 3»" in j.ver(f"{B}/revelaciones{con_ana}").texto             # Ana estuvo
+    w.accesos.vincular(w["directora"], V, w["jugador"], BRUNO, P1_, True, "prueba")           # Bruno no estuvo en la 5, donde se le reveló algo
+    p = j.ver(f"{B}/revelaciones{DE_P1}&personaje={BRUNO}").texto
+    assert "Revelado por la dirección</strong>" in p and "Sesión 5" not in p
 
 
 def test_lo_que_cambiaria_una_correccion_se_ensena_y_no_se_puede_confirmar(w):

@@ -66,6 +66,7 @@ def registrar(app: FastAPI, web: Web) -> None:
             raise PeticionInvalida from None
         pagina = b.q.linea_temporal(d, entity_id, entero(request, "desde"), LIMITE)
         sesiones = {s.session_id: s for s in b.q.sesiones()}
+        dirige = b.dirige()                                   # los números dirían a los demás cuántas hay que no ven
         varias = len({s.ambito_id for s in sesiones.values()}) > 1
 
         def titulo(i: TimelineItem) -> str:
@@ -73,7 +74,8 @@ def registrar(app: FastAPI, web: Web) -> None:
             if i.session_order is not None:
                 s = sesiones.get(i.time.session_id or "")
                 donde = b.nombre_ambito(s.ambito_id) if s is not None and varias else None
-                return " · ".join(x for x in (donde, f"Sesión {i.session_order}", s.titulo if s is not None else None) if x)
+                return " · ".join(x for x in (donde, f"Sesión {i.session_order}" if dirige else None,
+                                              s.titulo if s is not None else None if dirige else "Una sesión que no ves") if x)
             c = (i.time.calendar or "").strip()
             return f"Calendario {c}" if c and c != "desconocido" else "Sin calendario conocido"
 

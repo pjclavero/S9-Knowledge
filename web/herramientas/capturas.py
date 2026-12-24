@@ -113,6 +113,8 @@ def lecturas(w: Puesto) -> list[Pagina]:
     trozo = next(v for v in w.ordenes.fragmentos(w["directora"], V, P1_, derive_id("doc", V, "cuaderno")) if v.fragmento.por_decidir)
     clasificar, sub = B + "/clasificar/{tipo}/{elemento_id}", quote(subclave_texto("la Dama Gris"))
     entidad = B + "/entidades/{entity_id}"
+    suya = w.abrir("directora", ambito_id=P1_)
+    grupo, segunda = suya.grupos()[0], next(s.session_id for s in suya.sesiones() if s.ambito_id == P1_ and s.orden == 2)
     return [
         Pagina("entrar", None, "/entrar"), Pagina("poner-contrasena", None, "/codigo"), Pagina("no-existe", "jugador", "/nada", estado=404),
         Pagina("bovedas", "jugador", "/"), Pagina("cuenta", "jugador", "/cuenta"),
@@ -147,6 +149,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("personaje", "directora", B + "/personajes/{entity_id}", DE_P1),
         Pagina("personaje-nuevo", "directora", B + "/personajes/{entity_id}", DE_P1, {"entity_id": EVA}),
         Pagina("revelar", "directora", B + "/revelar/{tipo}/{elemento_id}", DE_P1, {"elemento_id": clm("conoce-nadie")}),
+        Pagina("revelar-a-quien", "directora", B + "/revelar/{tipo}/{elemento_id}", f"{DE_P1}&destinatario={grupo.grupo_id}&en={segunda}", {"elemento_id": clm("conoce-nadie")}),
         Pagina("revelaciones", "directora", B + "/revelaciones", DE_P1), Pagina("lo-revelado", "jugador", B + "/revelaciones", f"{DE_P1}&personaje={ANA}"),
         Pagina("corregir", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=polaridad&valor=negativa", {"elemento_id": clm("rumor")}),
         Pagina("fusionar", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=fusion&busca=bru", {"tipo": "entidad", "elemento_id": EVA}),

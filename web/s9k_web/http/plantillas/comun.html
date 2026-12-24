@@ -71,7 +71,7 @@
 {% for m in ms %}<span class="marca-matiz">{{ m }}</span> {% endfor %}
 {% if c.state != "vigente" %}<span class="marca-estado">{{ c.state|es }}</span> {% endif %}
 {% if c.corrected %}<span class="marca-estado">Corregida por una persona</span> {% endif %}
-{% if c.fuente_revelacion_es %}<span class="marca-estado">{{ c.fuente_revelacion_es }}</span> {% endif %}
+{% if c.fuente_revelacion_es %}<span class="marca-estado">{{ boveda.revelado(c.fuente_revelacion_es) }}</span> {% endif %}
 {% if c.nivel_visibilidad %}{{ nivel(c.nivel_visibilidad) }} {% endif %}
 {% endmacro %}
 
@@ -86,8 +86,8 @@
   {% if otra %}<p class="ayuda">{{ otra }}</p>{% endif %}
   {% if c.valid_time or c.vigencia or c.qualifiers %}
   <ul class="datos">
-    {% if c.valid_time %}<li>Cuándo: {{ c.valid_time|tiempo }}</li>{% endif %}
-    {% if c.vigencia %}<li>Vigencia: {{ c.vigencia|tiempo }}</li>{% endif %}
+    {% if c.valid_time %}<li>Cuándo: {{ c.valid_time|tiempo(boveda) }}</li>{% endif %}
+    {% if c.vigencia %}<li>Vigencia: {{ c.vigencia|tiempo(boveda) }}</li>{% endif %}
     {{ calificadores(boveda, c) }}
   </ul>
   {% endif %}
@@ -101,7 +101,7 @@
 
 {% macro datos_de_evento(boveda, v) %}
 <dl>
-  {% if v.tiempo %}<dt>Cuándo</dt><dd>{{ v.tiempo|tiempo }}</dd>{% endif %}
+  {% if v.tiempo %}<dt>Cuándo</dt><dd>{{ v.tiempo|tiempo(boveda) }}</dd>{% endif %}
   {% if v.lugar %}<dt>Dónde</dt><dd>{{ extremo(boveda, v.lugar_id, v.lugar, None) }}</dd>{% endif %}
   {% if v.participantes %}
   <dt>Quién participa</dt>

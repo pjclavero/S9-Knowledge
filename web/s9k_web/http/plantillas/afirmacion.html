@@ -7,8 +7,8 @@
 <p>{{ m.marcas(boveda, c) }}</p>
 <dl>
   <dt>Estado</dt><dd>{{ c.state|es }}</dd>
-  {% if c.valid_time %}<dt>Cuándo</dt><dd>{{ c.valid_time|tiempo }}</dd>{% endif %}
-  {% if c.vigencia %}<dt>Vigencia</dt><dd>{{ c.vigencia|tiempo }}</dd>{% endif %}
+  {% if c.valid_time %}<dt>Cuándo</dt><dd>{{ c.valid_time|tiempo(boveda) }}</dd>{% endif %}
+  {% if c.vigencia %}<dt>Vigencia</dt><dd>{{ c.vigencia|tiempo(boveda) }}</dd>{% endif %}
   {% if c.qualifiers %}<dt>Detalles</dt><dd><ul>{{ m.calificadores(boveda, c) }}</ul></dd>{% endif %}
   {% if boveda.nombre_ambito(c.ambito_id) %}<dt>Ámbito</dt><dd>{{ boveda.nombre_ambito(c.ambito_id) }}</dd>{% endif %}
   <dt>La aceptó</dt><dd>{{ c.decided_by|quien_decide }}{% if c.auto_accepted %}, sin revisión de una persona{% endif %}</dd>
@@ -25,7 +25,7 @@
 {% endif %}
 <section>
 <h2>Citas <span class="cuenta">({{ c.evidences|length }})</span></h2>
-{% if c.evidences %}{{ m.citas(c.evidences, boveda) }}{% else %}<p>No puedes ver ninguna cita suya. {{ c.fuente_revelacion_es or "" }}</p>{% endif %}
+{% if c.evidences %}{{ m.citas(c.evidences, boveda) }}{% else %}<p>No puedes ver ninguna cita suya. {{ boveda.revelado(c.fuente_revelacion_es) if c.fuente_revelacion_es else "" }}</p>{% endif %}
 </section>
 {% if boveda.puede_clasificar(c.ambito_id) %}
 <p><a href="{{ boveda.enlace("/clasificar/afirmacion/" ~ c.claim_id, ambito=c.ambito_id) }}">Cambiar quién puede verla</a></p>

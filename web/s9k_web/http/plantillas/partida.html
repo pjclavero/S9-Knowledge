@@ -15,7 +15,7 @@
 {% if sesiones %}
 <section>
 <h2>Sesiones <span class="cuenta">({{ sesiones|length }})</span></h2>
-<ol class="lisa">{% for s in sesiones %}<li>{{ s.orden }}: <bdi>{{ s.titulo }}</bdi>{% if s.fecha_juego %}, {{ s.fecha_juego.strftime("%d-%m-%Y") }}{% endif %}{% if s.participantes %}. Participan: {{ s.participantes|join(", ") }}{% endif %}</li>{% endfor %}</ol>
+<ol class="lisa">{% for s in sesiones %}<li>{% if boveda.dirige() %}{{ s.orden }}: {% endif %}<bdi>{{ s.titulo }}</bdi>{% if s.fecha_juego %}, {{ s.fecha_juego.strftime("%d-%m-%Y") }}{% endif %}{% if s.participantes %}. Participan: {{ s.participantes|join(", ") }}{% endif %}</li>{% endfor %}</ol>
 </section>
 {% endif %}
 {% if grupos %}
@@ -23,7 +23,7 @@
 <h2>Grupos <span class="cuenta">({{ grupos|length }})</span></h2>
 {% for g in grupos %}
 <h3><bdi>{{ g.nombre }}</bdi></h3>
-<ul>{% for x in g.miembros %}<li><bdi>{{ x.nombre }}</bdi>, desde la sesión {{ x.desde_sesion_orden }}{% if x.hasta_sesion_orden is not none %} hasta la {{ x.hasta_sesion_orden }}{% endif %}</li>{% else %}<li>Nadie todavía</li>{% endfor %}</ul>
+<ul>{% for x in g.miembros %}<li><bdi>{{ x.nombre }}</bdi>{% if x.personaje_id not in registrados %} (<a href="{{ boveda.enlace("/personajes/" ~ x.personaje_id) }}">sin registrar como personaje</a>){% endif %}, desde la sesión {{ x.desde_sesion_orden }}{% if x.hasta_sesion_orden is not none %} hasta antes de la {{ x.hasta_sesion_orden }}{% endif %}</li>{% else %}<li>Nadie todavía</li>{% endfor %}</ul>
 {% endfor %}
 </section>
 {% endif %}

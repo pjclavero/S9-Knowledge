@@ -15,7 +15,7 @@
 <ol class="cronologia">
   {% for i, c in t.filas %}
   <li>
-    {% if i.session_order is none %}<p class="cuando">{{ i.time|tiempo }}</p>{% endif %}
+    {% if i.session_order is none %}<p class="cuando">{{ i.time|tiempo(boveda) }}</p>{% endif %}
     {% if c %}<p>{{ m.dicho(boveda, c) }} {{ m.marcas(boveda, c) }} <a href="{{ boveda.enlace("/afirmaciones/" ~ c.claim_id) }}">Ver su cita</a></p>
     {% elif i.event_id %}<p><a href="{{ boveda.enlace("/eventos/" ~ i.event_id) }}"><bdi>{{ i.label_es }}</bdi></a> <span class="cuenta">Acontecimiento</span></p>
     {% else %}<p>{{ i.label_es }}</p>{% endif %}

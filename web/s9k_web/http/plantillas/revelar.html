@@ -13,27 +13,49 @@
 {% elif not (personajes or grupos or sesiones) %}
 <p>En {{ boveda.nombre_ambito(boveda.activo) }} todavía no hay a quién: registra antes un personaje desde su ficha.</p>
 {% else %}
+{% if not r %}
 <p>Lo verá quien elijas aunque su nivel no se lo permitiera. Para los demás no cambia nada, y se puede anular después.</p>
-<form method="post" action="{{ boveda.enlace("/revelar/" ~ e.tipo.value ~ "/" ~ e.id, **propios) }}">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
+<form method="get" action="{{ boveda.ruta ~ ruta }}">
+  {% for k, x in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor %}
+  {% for k, x in propios.items() %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor +%}
   <label for="destinatario">A quién</label>
   <select id="destinatario" name="destinatario" required>
     <option value="">Elige a quién</option>
-    {% if personajes %}<optgroup label="Un personaje">{% for v in personajes %}<option value="{{ v.id }}"{% if puesto.destinatario == v.id %} selected{% endif %}>{{ v.nombre }}</option>{% endfor %}</optgroup>{% endif +%}
-    {% if grupos %}<optgroup label="Un grupo">{% for g in grupos %}<option value="{{ g.grupo_id }}"{% if puesto.destinatario == g.grupo_id %} selected{% endif %}>{{ g.nombre }}: {{ g.miembros|map(attribute="nombre")|join(", ") or "nadie todavía" }}</option>{% endfor %}</optgroup>{% endif +%}
-    {% if sesiones %}<optgroup label="Una sesión"><option value="{{ a_la_sesion }}"{% if puesto.destinatario == a_la_sesion %} selected{% endif %}>Quienes participan en la sesión que elijas</option></optgroup>{% endif +%}
+    {% if personajes %}<optgroup label="Un personaje">{% for v in personajes %}<option value="{{ v.id }}"{% if elegido == v.id %} selected{% endif %}>{{ v.nombre }}</option>{% endfor %}</optgroup>{% endif +%}
+    {% if grupos and sesiones %}<optgroup label="Un grupo">{% for g in grupos %}<option value="{{ g.grupo_id }}"{% if elegido == g.grupo_id %} selected{% endif %}>{{ g.nombre }}</option>{% endfor %}</optgroup>{% endif +%}
+    {% if sesiones %}<optgroup label="Una sesión"><option value="{{ a_la_sesion }}"{% if elegido == a_la_sesion %} selected{% endif %}>Quienes participan en la sesión que elijas</option></optgroup>{% endif +%}
   </select>
   {% if sesiones %}
-  <label for="sesion">En qué sesión</label>
-  <select id="sesion" name="sesion" aria-describedby="sesion-ayuda">
-    <option value="">En ninguna en concreto</option>
-    {% for s in sesiones %}<option value="{{ s.session_id }}"{% if puesto.sesion == s.session_id %} selected{% endif %}>{{ s.orden }}: {{ s.titulo }}</option>{% endfor %}
+  <label for="en">En qué sesión</label>
+  <select id="en" name="en" aria-describedby="en-ayuda">
+    <option value="">En ninguna en concreto (solo para un personaje)</option>
+    {% for s in sesiones %}<option value="{{ s.session_id }}"{% if en == s.session_id %} selected{% endif %}>{{ s.orden }}: {{ s.titulo }}</option>{% endfor %}
   </select>
-  <p id="sesion-ayuda" class="ayuda">Quien no haya llegado a esa sesión no lo verá todavía.</p>
+  <p id="en-ayuda" class="ayuda">Quien no haya llegado a esa sesión no lo verá todavía.</p>
   {% endif %}
-  {{ m.motivo("motivo", puesto.motivo) }}
+  <button>Ver a quién llega</button>
+</form>
+{% else %}
+<section aria-labelledby="llega">
+<h2 id="llega">A quién llega</h2>
+<p><strong><bdi>{{ r.a_es }}</bdi></strong>{% if r.sesion %}, en la sesión {{ r.sesion.orden }}: <bdi>{{ r.sesion.titulo }}</bdi>. Quien no haya llegado a ella no lo verá todavía{% endif %}.</p>
+{% if r.llegan %}
+<ul>{% for nombre, personas in r.llegan %}<li><bdi>{{ nombre }}</bdi>{{ ": lo juega " ~ personas|join(" y ") if personas|length == 1 else ": lo juegan " ~ personas|join(", ") if personas else ", sin nadie que lo juegue" }}</li>{% endfor %}</ul>
+<p class="ayuda">Solo se nombra a los personajes que ves. Para los demás no cambia nada, y se puede anular después.</p>
+<form method="post" action="{{ boveda.enlace(ruta, **propios) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="destinatario" value="{{ elegido }}">
+  <input type="hidden" name="en" value="{{ en }}">
+  <input type="hidden" name="vista" value="{{ r.vista }}">
+  {{ m.motivo("motivo", motivo) }}
   <button>Revelar</button>
 </form>
+{% else %}
+<p>A nadie: en esa sesión no había ningún personaje que veas.</p>
+{% endif %}
+<p><a href="{{ boveda.enlace(ruta, **propios) }}">Elegir a otro</a></p>
+</section>
+{% endif %}
 {% endif %}
 </div>
 {% endblock %}

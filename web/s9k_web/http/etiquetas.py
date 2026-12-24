@@ -8,6 +8,7 @@ import unicodedata
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from markupsafe import Markup
 
@@ -18,6 +19,9 @@ from s9k_contrato.web import ClaimView, Permiso
 
 from .. import textos
 from ..vistas import AristaView
+
+if TYPE_CHECKING:
+    from .nucleo import Boveda
 
 _TEXTOS: dict[type[StrEnum], dict[str, str]] = {
     JobState: {"pendiente": "Pendiente", "ejecutando": "En marcha", "parcial": "A medias", "completo": "Completo",
@@ -95,8 +99,8 @@ def quien_decide(valor: str) -> str:
     return _TEXTOS[DecidedBy].get(valor, valor)
 
 
-def tiempo(t: TemporalValue) -> str:
-    """Lo que dice la fuente, sin convertir ni completar nada."""
+def tiempo(t: TemporalValue, boveda: Boveda) -> str:
+    """Lo que dice la fuente, sin convertir ni completar nada. `boveda`: de quien lee depende cómo se nombra una sesión."""
     if t.original_text:
         dicho = textos.cita(t.original_text)
     elif t.start and t.end:
@@ -106,7 +110,7 @@ def tiempo(t: TemporalValue) -> str:
     elif t.end:
         dicho = f"hasta {t.end}"
     elif t.session_order is not None:
-        return f"en la sesión {t.session_order}"
+        return boveda.en_sesion(t.session_order, t.session_id).strip() or es(t.precision)
     elif t.duration is not None:
         dicho = textos.cita(t.duration.original_text)
     else:
