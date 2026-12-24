@@ -108,6 +108,7 @@ class Contexto:
         self.sustituidas: dict[str, str] = {}                # id -> etiqueta
         #: Qué ve quien da la orden (`quien`). None: no consta.
         self.lectores: tuple[ContextoLector, ...] | None = None
+        self.quienes: dict[int | None, Any] = {}             # `quien_ordena`, por la revisión que se le enseñó
         #: Lo que no se restaura al deshacer porque otra orden, que quien deshace no ve, lo cambió después.
         self.sin_restaurar: set[tuple[str, str]] = set()
 
@@ -237,9 +238,10 @@ class Contexto:
         return [*self.absorbidas(self._de_ingesta(etiqueta, r), desde), *self._fundidas(r, desde)]
 
     def restringir_por_fusion(self, etiqueta: str, ident: str, absorbida: str) -> None:
+        # Al deshacer puede volver a colgar de una que ya se había absorbido antes: con la revisión de entonces.
         """Lo que hoy habla de la que se absorbe solo lo ve quien la veía. Queda apuntado con cuál y cuándo: si ya estaba cerrado
         por otro motivo, en el nivel no se nota, y su fuente puede no haberla nombrado nunca."""
-        marcas = {*(self.b.nodo(etiqueta, ident).get("fundida_con") or []), f"{absorbida} {self.revision + 1}"}
+        marcas = {*(self.b.nodo(etiqueta, ident).get("fundida_con") or []), f"{absorbida} {self.b.nodo(M.ENTIDAD, absorbida)['fusion_revision']}"}
         self.b.cambiar(etiqueta, ident, fundida_con=sorted(marcas))
         self.restringir(etiqueta, ident, [N(self.b.nodo(M.ENTIDAD, absorbida)["nivel"])], aunque_humano=True)
 
@@ -261,17 +263,22 @@ class Contexto:
             return []
         res = []
         for u in suyas:
-            if (u.get("union_revision") or 0) > desde:
+            if (u.get("union_revision") or 0) > desde and not u.get("union_aparte"):
                 res += [N(n) for n in (u["nivel"], u.get("nivel_propio")) if n]
                 res += [*self.por_sus_fusiones(etiqueta, u), *self.unidas(etiqueta, u)]
         return res
+
+    @staticmethod
+    def el_primero(afirmacion_id: str, apoyos: Iterable[Registro]) -> Registro:
+        """El apoyo con que se publicó: suyo, aunque se le haya unido otra que se publicó antes."""
+        return min(apoyos, key=lambda a: (a["afirmacion_origen_id"] != afirmacion_id, a["revision"], a["id"]))
 
     def _de_ingesta(self, etiqueta: str, r: Registro) -> list[str | None]:
         """Las entidades de las que hablaba su fuente, antes de cualquier fusión."""
         if etiqueta == M.AFIRMACION:
             campo = "afirmacion_origen_id" if r["estado"] == "unida" else "afirmacion_id"
-            apoyos = sorted(self.b.buscar(M.APOYO, campo, [r["id"]]), key=lambda a: (a["revision"], a["id"]))
-            return list(referidos_de(Claim.model_validate_json(apoyos[0]["contenido_ingesta"]))) if apoyos else []
+            apoyos = self.b.buscar(M.APOYO, campo, [r["id"]])
+            return list(referidos_de(Claim.model_validate_json(self.el_primero(r["id"], apoyos)["contenido_ingesta"]))) if apoyos else []
         if etiqueta in (M.NOMBRE, M.DESCRIPCION):
             return [ref_de(r).id]
         if etiqueta == M.EVENTO:

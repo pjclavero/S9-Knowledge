@@ -316,7 +316,7 @@ class Recalculo:
             f = b.nodo(M.FRAGMENTO, r["chunk_id"])
             niveles += [] if r.get("ya_visible") and heredado(f) else [N(f["nivel"])]                 # type: ignore[arg-type,index]
         elif etiqueta == M.AFIRMACION:
-            primero = min(b.buscar(M.APOYO, "afirmacion_id", [r["id"]]), key=lambda a: (a["revision"], a["id"]))
+            primero = self.cx.el_primero(r["id"], b.buscar(M.APOYO, "afirmacion_id", [r["id"]]))
             niveles += [N(b.nodo(M.EVIDENCIA, i)["nivel"]) for i in primero["evidencias_conjuntas"]]   # type: ignore[index]
         return self.cx.reabrir(etiqueta, r, combinar_restrictivo(*niveles))
 

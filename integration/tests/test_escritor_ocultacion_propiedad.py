@@ -57,7 +57,7 @@ GUIONES = ("guion_espera", "guion_deshacer", "guion_espera", None, "guion_espera
 #: Lo que cada tanda tiene que haber hecho de verdad para que su verde diga algo.
 MINIMOS = {**{f"{c} {q}": 1 for c in CLASES for q in ("cierra", "abre")}, "bloque": 1, "deshacer cierra": 1, "deshacer abre": 1,
            "versión con algo oculto": 5, "textos a la vista": 200, "textos ocultos": 50, "sigue a la vista": 40, "espera": 3, "reservado": 20,
-           "reservado reabierto": 2, "región": 1, "restricción propia": 1, "propia": 1, "baja": 1, "mover": 1, "fundir": 2}
+           "reservado reabierto": 2, "región": 1, "restricción propia": 1, "propia": 1, "baja": 1, "mover": 1, "fundir": 2, "fundir editar": 1, "fundir separar": 1}
 #: Pasos con su propio azar: no cambian el resto de la historia.
 APARTE = ("propia", "fundir")
 
@@ -358,7 +358,8 @@ class Historia:
         self.comprobar()
 
     def fundir(self):
-        """Alguien reservado, de otro documento que dice lo mismo que uno de los hechos de Dora y algo más, resulta ser ella.
+        """Alguien reservado, de otro documento que dice lo mismo que uno de los hechos de Dora y algo más, resulta ser ella. Una
+        persona le ha atribuido además algo que su fuente decía de Dora, editándolo o separándola de ella.
         Cuando se funden, lo uno y lo otro están tapados por una orden que después se deshace."""
         a = self.fusiones
         rs = sorted((r for r in nodos(self.esc, M.AFIRMACION) if r["predicado_codigo"] == "cuenta" and r["estado"] == "vigente" and
@@ -372,23 +373,35 @@ class Historia:
         e = l.frase(f"{nombre} cuenta y calla")
         eva = l.entidad(nombre, e)
         mismo, otro = l.afirma(eva, "cuenta", self.texto_reservado(hecho), e), l.afirma(eva, "calla", nombre, e)
-        self.historia.append(("publica", nombre, mismo, otro))
+        dora, como = hecho["sujeto_id"], ("editar", "separar")[self.cuenta["fundir"] % 2]
+        suyo = l.afirma(l.referir(dora), "saluda", nombre, l.frase(f"Dora saluda, a su modo, a {nombre}"))
+        self.historia.append(("publica", nombre, mismo, otro, suyo, como))
         r = self.esc.publish(*l.lote())
         self.llega(r.state == "publicado", f"no se publica: {r.rejected}")
 
         def orden(op, objetivo, **kw):
             self.llega(self.corrige(op, objetivo, **kw), "no se puede fundir como dice el guion")
             return derive_id("cor", V, str(self.n))
-        orden("cambiar_visibilidad", eva, payload={"nivel": a.choice(CERRADOS)})
+        reservadas = [eva]
+        if como == "editar":
+            orden("editar", suyo, payload={"cambios": {"subject_id": eva}})
+        else:
+            otra = orden("separar", dora, payload={"nombre": f"{nombre} la otra", "tipo": {"code": "persona", "label_es": "persona"},
+                                                   "afirmaciones": [suyo]})
+            reservadas.append(derive_id("ent", V, "separada", otra))
+        for i in reservadas:
+            orden("cambiar_visibilidad", i, payload={"nivel": a.choice(CERRADOS)})
         if a.random() < .7:
             orden("cambiar_visibilidad", otro, payload={"nivel": ABIERTO})
         tapan = [orden("cambiar_visibilidad", i, payload={"nivel": "secreto"}) for i in a.sample([hecho["id"], l.doc], 2)]
-        orden("fusionar", eva, payload={"superviviente": hecho["sujeto_id"]})
+        for i in reservadas:
+            orden("fusionar", i, payload={"superviviente": dora})
         self.llega(any(r["id"] == mismo and r.get("unida_a") == hecho["id"] for r in nodos(self.esc, M.AFIRMACION)), "no se han unido")
         for i in tapan[::-1]:
             orden("deshacer", self.doc, payload={}, undo_of=i)
-        self.fundidas |= {hecho["id"]: "se abre lo que se unió a algo reservado", otro: "se abre lo que una fusión había cerrado"}
-        self.cuenta["fundir"] += 1
+        self.fundidas |= {hecho["id"]: "se abre lo que se unió a algo reservado", otro: "se abre lo que una fusión había cerrado",
+                          suyo: "se abre lo que una persona atribuyó a alguien reservado"}
+        self.cuenta.update(["fundir", f"fundir {como}"])
         self.comprobar()
 
     def baja(self):

@@ -27,7 +27,7 @@ from .lectura import estado_de
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
                         "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "union_revision",
-                        "absorbida_en", "motivo_estado", "fundida_con", "dicha_en"})
+                        "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en"})
 #: Tampoco se leen, y pueden cambiar por otra pieza que no se ve (se le une, se liga a ella).
 DE_OTRAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores", "clave_par", "precisa_a"})
 _ELEMENTOS = frozenset(ETIQUETA_DE.values())
@@ -58,6 +58,10 @@ class QuienOrdena:
         return self._sabido[clave]
 
     def _ve(self, etiqueta: str, r: Registro) -> bool:
+        if etiqueta == M.CLAVE_HISTORICA:                    # estas dos no se le enseñan a nadie, pero hablan de algo que sí
+            return self.ve(M.AFIRMACION, r["registro_id"])
+        if etiqueta == M.BLOQUEO_FUSION:
+            return all(self.ve(M.ENTIDAD, i) for i in r["entidades"])
         if etiqueta == M.APOYO:
             return self.ve(M.AFIRMACION, r["afirmacion_id"]) and self._todas(r["evidencias_conjuntas"])
         if etiqueta == M.PARTICIPACION:
@@ -106,7 +110,9 @@ class QuienOrdena:
 
 def quien_ordena(cx: Contexto, vio: int | None = None) -> QuienOrdena:
     """Sobre lo publicado, sin lo que la orden lleve ya planificado: lo que ella misma cierre o abra no cuenta."""
-    return QuienOrdena(cx.b.publicado() if cx.lectores is not None else cx.b, cx.lectores, vio)
+    if vio not in cx.quienes:
+        cx.quienes[vio] = QuienOrdena(cx.b.publicado() if cx.lectores is not None else cx.b, cx.lectores, vio)
+    return cx.quienes[vio]
 
 
 def _reserva(b: Borrador, etiqueta: str, r: Registro) -> N:
@@ -137,7 +143,7 @@ def avisar_de_lo_que_no_ve(cx: Contexto, c: Correction) -> None:
         if e == M.ENTIDAD and c.op in (CorrectionOp.retractar, CorrectionOp.deshacer) and "estado" in dict(plan.cambiar[e])[i]:
             tocadas |= {(x, r["id"]) for x, campo in ((M.NOMBRE, "titular_id"), *DE_ELLA) for r in cx.b.buscar(x, campo, [i])}
     grupos: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
-    for e, i in sorted(tocadas | cx.sin_restaurar):
+    for e, i in sorted(tocadas | {x for x in cx.sin_restaurar if x[0] in _ELEMENTOS}):
         r = antes.nodo(e, i)
         if r is not None and not quien.ve(e, i):
             hoy = cx.b.nodo(e, i)

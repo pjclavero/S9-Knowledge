@@ -24,6 +24,7 @@ from . import modelo as M, resolucion
 from .contexto import Contexto, NoAplicable, canonica, claves_de, sustituir_ids, volcar
 from .estado import Borrador, Registro
 from .lectura import sostenida, version_completa
+from .quien import quien_ordena
 from .resolucion import referidos_de
 
 
@@ -73,6 +74,11 @@ def _primer_apoyo(cx: Contexto, afirmacion_id: str) -> tuple:
 def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
     """Dos afirmaciones publicadas con la misma clave: sobrevive la del apoyo registrado antes; la otra
     queda `unida_a` con SUS concesiones, su nivel y (por `afirmacion_origen_id`) sus evidencias."""
+    quien = quien_ordena(cx)
+    for suya, otra in ((x, y), (y, x)):
+        if quien.ve(M.AFIRMACION, suya) and not quien.ve(M.AFIRMACION, otra):
+            apartar(cx, suya, otra, clave)
+            return suya
     ganadora, perdedora = sorted([x, y], key=lambda i: (*_primer_apoyo(cx, i), i))
     g, p = cx.b.nodo(M.AFIRMACION, ganadora), cx.b.nodo(M.AFIRMACION, perdedora)
     for a in cx.b.buscar(M.APOYO, "afirmacion_id", [perdedora]):
@@ -90,6 +96,23 @@ def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
     relativas = [r for r in cx.b.buscar(M.AFIRMACION, "referidos", [perdedora]) if r["id"] not in (ganadora, perdedora)]
     reasignar(cx, relativas, {perdedora: ganadora}, None)
     return ganadora
+
+
+def apartar(cx: Contexto, suya: str, otra: str, clave: str) -> None:
+    """Quien da la orden deja `suya` diciendo lo mismo que `otra`, que no ve. Decírselo la delataría: la otra queda unida a la suya
+    con su nivel, sus citas y sus concesiones, y la suya ni se cierra ni cambia de estado. Lo que se sitúa respecto a la otra solo
+    lo veía quien la veía, y sigue así."""
+    b, p = cx.b, cx.b.nodo(M.AFIRMACION, otra)
+    for a in b.buscar(M.APOYO, "afirmacion_id", [otra]):
+        b.cambiar(M.APOYO, a["id"], afirmacion_id=suya)
+    b.cambiar(M.AFIRMACION, otra, estado="unida", unida_a=suya, union_revision=cx.revision + 1, union_aparte=True, clave_logica=None,
+              claves_anteriores=sorted({*(p.get("claves_anteriores") or []), clave}))
+    b.cambiar(M.AFIRMACION, suya, clave_logica=clave)
+    relativas = [r for r in b.buscar(M.AFIRMACION, "referidos", [otra]) if r["id"] not in (suya, otra)]
+    for r in relativas:
+        cx.recordar_propio(M.AFIRMACION, r["id"], p["nivel"])
+        cx.restringir(M.AFIRMACION, r["id"], [N(p["nivel"])], aunque_humano=True)
+    reasignar(cx, relativas, {otra: suya}, None)
 
 
 def recordar_clave(cx: Contexto, r: Registro, *, sustituida: bool = False) -> None:
@@ -174,6 +197,16 @@ def comprobar_fusion(cx: Contexto, absorbida: str, superviviente: str) -> None:
 
 def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
     comprobar_fusion(cx, absorbida, superviviente)
+    absorber(cx, absorbida, superviviente)
+
+
+def absorber(cx: Contexto, absorbida: str, superviviente: str) -> None:
+    cx.b.cambiar(M.ENTIDAD, absorbida, estado="fusionada", fusionada_en=superviviente, fusion_revision=cx.revision + 1)
+    llevar(cx, absorbida, superviviente)
+
+
+def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
+    """Todo lo que cuelga de una entidad absorbida pasa a la que la absorbió. Si ya no cuelga nada, no hace nada."""
     b, mapa = cx.b, {absorbida: superviviente}
     for etiqueta in (M.NOMBRE, M.DESCRIPCION):
         for r in b.buscar(etiqueta, "titular_id", [absorbida]):
@@ -181,7 +214,6 @@ def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
             b.cambiar(etiqueta, r["id"], **cambios)
             cx.restringir_por_fusion(etiqueta, r["id"], absorbida)
     afirmaciones = b.buscar(M.AFIRMACION, "referidos", [absorbida])
-    b.cambiar(M.ENTIDAD, absorbida, estado="fusionada", fusionada_en=superviviente, fusion_revision=cx.revision + 1)
     reasignar(cx, afirmaciones, mapa, absorbida)
     _sustituidas_siguen(cx, b.buscar(M.CLAVE_HISTORICA, "referidos", [absorbida]), mapa)
     for e in b.buscar(M.EVENTO, "referidos", [absorbida]):

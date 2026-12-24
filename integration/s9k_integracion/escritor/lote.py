@@ -540,22 +540,23 @@ class PlanificadorLote:
             nivel, ident = self._nivel_evidencia(i), self._id_cita(e)
             ch = self.chunks.get(e.chunk_id)
             privacidad, region = mas_reservada(ch.privacy if ch else None), self._de_su_region(e)
-            if self.b.nodo(M.EVIDENCIA, ident) is None:
+            nueva = self.b.nodo(M.EVIDENCIA, ident) is None
+            if nueva:
                 h = self._herencia_cita(e)
                 self._origen(e)
                 self.cx.crear_elemento(
                     M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, self._origenes(e.chunk_id, nivel),
-                    propio=region, clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
+                    clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
                     cita=e.quote, inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
                     caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value)
                 self.b.cambiar(M.EVIDENCIA, ident, **(h.marcas() if h else {"ya_visible": h.ya_visible or None}))
                 self.citas_nuevas.add(ident)
-            else:
-                antes = self.b.nodo(M.EVIDENCIA, ident)["nivel"]
-                if region is not None and not expreso(r := self.b.nodo(M.EVIDENCIA, ident)):
-                    self.cx.recordar_propio(M.EVIDENCIA, ident, region)
-                    if heredado(r):                          # aunque lo que heredó fuera menos que esto
-                        self.cx.restringir(M.EVIDENCIA, ident, [region], aunque_humano=True)
+            antes = self.b.nodo(M.EVIDENCIA, ident)["nivel"]
+            if region is not None and not expreso(r := self.b.nodo(M.EVIDENCIA, ident)):
+                self.cx.recordar_propio(M.EVIDENCIA, ident, region)
+                if heredado(r):                              # aunque lo que heredó fuera menos que esto
+                    self.cx.restringir(M.EVIDENCIA, ident, [region], aunque_humano=True)
+            if not nueva:
                 if self.cx.restringir(M.EVIDENCIA, ident, [nivel])["nivel"] != antes:
                     self.citas_nuevas.add(ident)
                 self.b.cambiar(M.EVIDENCIA, ident, privacidad=mas_reservada(
