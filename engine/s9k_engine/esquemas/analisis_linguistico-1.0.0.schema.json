@@ -1,0 +1,517 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "s9k-analisis-linguistico/1.0.0",
+  "title": "Análisis lingüístico precalculado del motor (fase 1)",
+  "description": "Resultado de MotorIntegrado.analizar(chunks): análisis de Stanza por fragmento, con las mismas ventanas que process. Lo consume process(..., analisis_precalculado=...) sin cargar Stanza.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "configuracion",
+    "esquema",
+    "fragmentos",
+    "motor",
+    "stanza",
+    "vault_id",
+    "ventanas",
+    "version_esquema"
+  ],
+  "properties": {
+    "esquema": {
+      "const": "s9k-analisis-linguistico"
+    },
+    "version_esquema": {
+      "const": "1.0.0"
+    },
+    "vault_id": {
+      "type": "string"
+    },
+    "motor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "codigo_sha256",
+        "commit",
+        "nombre",
+        "version",
+        "version_conversion"
+      ],
+      "properties": {
+        "nombre": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "version_conversion": {
+          "type": "string"
+        },
+        "codigo_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "stanza": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "modelos",
+        "modelos_sha256",
+        "version"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "modelos": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "modelos_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "configuracion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "correferencia",
+        "max_caracteres_ventana"
+      ],
+      "properties": {
+        "correferencia": {
+          "type": "boolean"
+        },
+        "max_caracteres_ventana": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "ventanas": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "fragmentos": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "identidad",
+          "resultado"
+        ],
+        "properties": {
+          "identidad": {
+            "$ref": "#/$defs/identidad"
+          },
+          "resultado": {
+            "$ref": "#/$defs/resultado"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "mencion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "aposiciones",
+        "cadena",
+        "chunk_id",
+        "fin",
+        "frase",
+        "inicio",
+        "no_entidad",
+        "nucleo",
+        "origen",
+        "pronominal",
+        "texto",
+        "tipo_le",
+        "tipo_ner",
+        "token_multipalabra"
+      ],
+      "properties": {
+        "chunk_id": {
+          "type": "string"
+        },
+        "inicio": {
+          "type": "integer"
+        },
+        "fin": {
+          "type": "integer"
+        },
+        "texto": {
+          "type": "string"
+        },
+        "origen": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tipo_ner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tipo_le": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cadena": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frase": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pronominal": {
+          "type": "boolean"
+        },
+        "token_multipalabra": {
+          "type": "boolean"
+        },
+        "nucleo": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          ]
+        },
+        "no_entidad": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "aposiciones": {
+          "type": "array",
+          "items": {
+            "type": [
+              "array"
+            ],
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        }
+      }
+    },
+    "cero": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cadena",
+        "chunk_id",
+        "frase",
+        "origen",
+        "verbo_fin",
+        "verbo_inicio"
+      ],
+      "properties": {
+        "chunk_id": {
+          "type": "string"
+        },
+        "cadena": {
+          "type": "string"
+        },
+        "frase": {
+          "type": "integer"
+        },
+        "verbo_inicio": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "verbo_fin": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "origen": {
+          "type": "string"
+        }
+      }
+    },
+    "cadena": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ceros",
+        "clave",
+        "menciones",
+        "representativo"
+      ],
+      "properties": {
+        "clave": {
+          "type": "string"
+        },
+        "menciones": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "representativo": {
+          "type": "string"
+        },
+        "ceros": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cero"
+          }
+        }
+      }
+    },
+    "palabra": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "copula",
+        "deprel",
+        "feats",
+        "fin",
+        "inicio",
+        "lemma",
+        "nucleo",
+        "posesivo",
+        "upos"
+      ],
+      "properties": {
+        "inicio": {
+          "type": "integer"
+        },
+        "fin": {
+          "type": "integer"
+        },
+        "upos": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "posesivo": {
+          "type": "boolean"
+        },
+        "deprel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "copula": {
+          "type": "boolean"
+        },
+        "nucleo": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          ]
+        },
+        "feats": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lemma": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "resultado": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cadenas",
+        "ceros",
+        "degradaciones",
+        "descartes",
+        "frases",
+        "menciones",
+        "omitidas_no_entidad",
+        "palabras",
+        "palabras_pos",
+        "segundos",
+        "ventana"
+      ],
+      "properties": {
+        "menciones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mencion"
+          }
+        },
+        "cadenas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cadena"
+          }
+        },
+        "ceros": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cero"
+          }
+        },
+        "frases": {
+          "type": "array",
+          "items": {
+            "type": [
+              "array"
+            ],
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "degradaciones": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "descartes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "omitidas_no_entidad": {
+          "type": "integer"
+        },
+        "palabras": {
+          "type": "integer"
+        },
+        "segundos": {
+          "type": "number"
+        },
+        "ventana": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "palabras_pos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/palabra"
+          }
+        }
+      }
+    },
+    "identidad": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "char_end",
+        "char_start",
+        "chunking_version",
+        "document_id",
+        "document_revision",
+        "language",
+        "source_hash",
+        "texto_sha256",
+        "vault_id"
+      ],
+      "properties": {
+        "vault_id": {
+          "type": "string"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "document_revision": {
+          "type": "integer"
+        },
+        "source_hash": {
+          "type": "string"
+        },
+        "chunking_version": {
+          "type": "string"
+        },
+        "char_start": {
+          "type": "integer"
+        },
+        "char_end": {
+          "type": "integer"
+        },
+        "language": {
+          "type": "string"
+        },
+        "texto_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}
