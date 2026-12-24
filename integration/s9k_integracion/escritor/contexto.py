@@ -15,15 +15,16 @@ from s9k_contrato.comun import (
     combinar_restrictivo,
     comparar_restriccion,
 )
-from s9k_contrato.conocimiento import Claim
+from s9k_contrato.conocimiento import Claim, TemporalValue
 from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.ids import ambito_raiz
 from s9k_contrato.publicacion import Clasificacion, OrigenClasificacion, clave_logica_afirmacion
+from s9k_contrato.web import ids_referidos
 
 from . import modelo as M
 from .estado import Borrador, Registro
 from .ocultacion import heredado, restringe
-from .resolucion import ANULADA, sustituir_ids
+from .resolucion import ANULADA, referidos_de, sustituir_ids
 
 N = NivelVisibilidad
 ESCRITOR = "escritor"
@@ -136,8 +137,10 @@ class Contexto:
     def crear_elemento(self, etiqueta: str, ident: str, ref: ElementoRef, ambito_id: str,
                        nivel: NivelVisibilidad, origenes: Iterable[NivelVisibilidad], *,
                        origen: OrigenClasificacion = OrigenClasificacion.fuente, por: str = ESCRITOR,
-                       por_fusion: Iterable[NivelVisibilidad] = (), **props: Any) -> Registro:
-        """`por_fusion`: niveles de las entidades absorbidas a las que se refería la fuente. Lo que cuelga de la
+                       por_fusion: Iterable[NivelVisibilidad] = (), propio: NivelVisibilidad | None = None,
+                       **props: Any) -> Registro:
+        """`propio`: lo que la restringe a ella y no a lo que cita (`reabrir`).
+        `por_fusion`: niveles de las entidades absorbidas a las que se refería la fuente. Lo que cuelga de la
         superviviente por una fusión solo lo ve quien veía a la absorbida; `nivel_sin_fusion` permite deshacerlo."""
         por_fusion, origenes = list(por_fusion), list(origenes)
         if por_fusion:
@@ -146,6 +149,8 @@ class Contexto:
         todas = dict(elemento_clave=clave_elemento(ref), ambito_id=ambito_id, nivel=nivel.value,
                      niveles_origen=sorted({n.value for n in [*origenes, *por_fusion]}), nivel_humano=False,
                      **{"estado": "vigente", "registrado_en": self.instante, **props})
+        if propio is not None:
+            todas["nivel_propio"] = propio.value
         previo = self.b.nodo(etiqueta, ident)
         if previo is not None and previo["estado"] == ANULADA:   # lo creó una corrección deshecha: nace de nuevo
             r = self.b.cambiar(etiqueta, ident, **{k: None for k in previo if k not in ("id", "vault_id")} | todas)
@@ -193,6 +198,36 @@ class Contexto:
         elif cambia and not heredado(antes):
             self.b.cambiar(etiqueta, ident, nivel_humano=False)   # lo decidido es sobre el todo, no sobre esta parte
         return cambia
+
+    # ------------------------------------------------------------- volver a abrir
+    def recordar_propio(self, etiqueta: str, ident: str, nivel: NivelVisibilidad | str | None) -> None:
+        """Una restricción de la pieza misma (del motor, de su región visual, de la que se le une): se guarda aparte del nivel
+        porque, si ya estaba cerrada por otro motivo, en el nivel no se nota."""
+        r = self.b.nodo(etiqueta, ident)
+        if nivel is not None:
+            niveles = [NivelVisibilidad(n) for n in (r.get("nivel_propio"), nivel) if n]
+            self.b.cambiar(etiqueta, ident, nivel_propio=combinar_restrictivo(*niveles).value)
+
+    def reabrir(self, etiqueta: str, r: Registro, nivel: NivelVisibilidad, *, fusiones_desde: int = -1) -> NivelVisibilidad:
+        """ÚNICO punto por el que pasa toda pieza que vuelve a abrirse sin que nadie la nombre: al deshacer, al decidir de una vez o
+        siguiendo a sus citas. `nivel`: el que le darían los demás. Nunca menos que el suyo propio ni, si cuelga de una entidad
+        absorbida, que el de ella (`fusiones_desde`: solo las posteriores a esa revisión)."""
+        propio = [NivelVisibilidad(r["nivel_propio"])] if r.get("nivel_propio") else []
+        return combinar_restrictivo(nivel, *propio, *self.absorbidas(self._de_ingesta(etiqueta, r), fusiones_desde))
+
+    def _de_ingesta(self, etiqueta: str, r: Registro) -> list[str | None]:
+        """Las entidades de las que hablaba su fuente, antes de cualquier fusión."""
+        if etiqueta == M.AFIRMACION:
+            campo = "afirmacion_origen_id" if r["estado"] == "unida" else "afirmacion_id"
+            apoyos = sorted(self.b.buscar(M.APOYO, campo, [r["id"]]), key=lambda a: (a["revision"], a["id"]))
+            return list(referidos_de(Claim.model_validate_json(apoyos[0]["contenido_ingesta"]))) if apoyos else []
+        if etiqueta in (M.NOMBRE, M.DESCRIPCION):
+            return [ref_de(r).id]
+        if etiqueta == M.EVENTO:
+            ingesta = json.loads(r["ingesta"])
+            tiempo = TemporalValue.model_validate(ingesta["tiempo"]) if ingesta["tiempo"] else None
+            return [ingesta["entidad"], ingesta["lugar"], *ids_referidos(None, (), tiempo)]
+        return list(r["entidades_ingesta"]) if etiqueta == M.EQUIVALENCIA else []
 
     def otra_fuente(self, etiqueta: str, ident: str, nivel_fuente: NivelVisibilidad, evidencias: Iterable[str]) -> None:
         """ÚNICO punto que decide qué le pasa al nivel de un elemento YA publicado cuando lo menciona otra fuente:
@@ -276,23 +311,26 @@ class Contexto:
         self.b.crear(M.MIGRACION, M.huella("aviso_resuelto", aviso_id, str(self.revision + 1)), clase="aviso_resuelto",
                      aviso_id=aviso_id, autor=autor, motivo_es=motivo, revision=self.revision + 1, registrado_en=self.instante)
 
-    def absorbidas(self, ids: Iterable[str | None]) -> list[NivelVisibilidad]:
-        """Niveles de las entidades fusionadas por las que hay que pasar desde los ids de ingesta."""
+    def absorbidas(self, ids: Iterable[str | None], desde: int = -1) -> list[NivelVisibilidad]:
+        """Niveles de las entidades fusionadas (después de la revisión `desde`) por las que hay que pasar desde los ids de ingesta."""
         res = []
         for i in dict.fromkeys(ids):
             while (r := self.b.nodo(M.ENTIDAD, i)) is not None and r["estado"] == "fusionada":
-                res.append(NivelVisibilidad(r["nivel"]))
+                if (r.get("fusion_revision") or 0) > desde:
+                    res.append(NivelVisibilidad(r["nivel"]))
                 i = r["fusionada_en"]
         return res
 
     def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, *, en_bloque: bool = False) -> None:
-        """`en_bloque`: con una orden que no nombraba esta pieza."""
+        """`en_bloque`: con una orden que no nombraba esta pieza. Si la nombra, manda sobre lo que la restringiera."""
         r = self.b.nodo(etiqueta, ident)
+        if en_bloque:
+            nivel = self.reabrir(etiqueta, r, nivel)
         # Si lo heredaba del texto de otra versión (`ocultacion`), ya está decidido sobre este.
         decidido = {d: sorted({*(r.get(d) or []), *r[h]}) for h, d in (("hereda_de", "decidido_de"), ("cautela_de", "decidido_cautela"))
                     if r.get(h)}
         r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None,
-                           en_bloque=en_bloque or None)
+                           en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}))
         self._registrar(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
             if a["ambito_id"] == r["ambito_id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":

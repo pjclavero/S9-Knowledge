@@ -73,7 +73,7 @@ from .identidad import (
     reemplazar,
 )
 from .lectura import sostenida
-from .ocultacion import Herencia, Seguimiento, heredado, huella_de, texto_de
+from .ocultacion import Herencia, Seguimiento, expreso, heredado, huella_de, texto_de
 from .resolucion import id_elemento, referidos_de
 from .revelaciones import evaluar_propuesta, hay_concesiones
 
@@ -209,20 +209,25 @@ class PlanificadorLote:
                 h.hereda_de |= suya.hereda_de
         return h
 
+    def _de_su_region(self, e: Evidence) -> N | None:
+        """Lo que restringe a la cita la región visual de la que sale, si es más que su fragmento."""
+        ch = self.chunks.get(e.chunk_id)
+        region = next((x for x in ch.visual_regions if x.region_id == e.region_id), None) if ch and e.region_id else None
+        return region.visibilidad if region else None
+
     def _nivel_evidencia(self, evidence_id: str) -> N:
         e = self.evs[evidence_id]
         r = self.b.nodo(M.EVIDENCIA, self._id_cita(e))
         if r is not None and r["nivel_humano"]:
             return N(r["nivel"])
-        ch = self.chunks.get(e.chunk_id)
-        region = next((x for x in ch.visual_regions if x.region_id == e.region_id), None) if ch and e.region_id else None
+        region = self._de_su_region(e)
         h = self._herencia_cita(e) if r is None else None
         f = self.b.nodo(M.FRAGMENTO, e.chunk_id)
         # Idéntica y a la vista en la versión anterior: sigue a la vista aunque el resto de su fragmento quede restringido
         # por lo que se ocultó entonces. No si una persona ocultó ESTE fragmento.
         aparte = (h.ya_visible if h is not None else bool(r.get("ya_visible"))) and (f is None or heredado(f))
         niveles = [self._nivel_declarado(e.chunk_id) if aparte else self._nivel_fragmento(e.chunk_id),
-                   *([region.visibilidad] if region and region.visibilidad else []), *(h.niveles if h is not None else [N(r["nivel"])])]
+                   *([region] if region else []), *(h.niveles if h is not None else [N(r["nivel"])])]
         return combinar_restrictivo(*niveles)
 
     def _niveles(self, ids: Iterable[str]) -> list[N]:
@@ -231,11 +236,13 @@ class PlanificadorLote:
     def _contaminada(self, ids: Iterable[str]) -> Motivo | None:
         return next((self.contaminados[self.evs[i].chunk_id] for i in ids if self.evs[i].chunk_id in self.contaminados), None)
 
-    def _consolidar(self, etiqueta: str, ident: str, nivel: N, origenes: list[N], ids: list[str], previas: Iterable[str]) -> None:
+    def _consolidar(self, etiqueta: str, ident: str, nivel: N, origenes: list[N], ids: list[str], previas: Iterable[str],
+                    propio: N | None = None) -> None:
         """Otra aparición de algo que ya existe. Si nace en este mismo lote, lo más restrictivo; si ya estaba
         publicado, su nivel está fijado: la cita conserva el suyo y la diferencia queda como aviso."""
         if (etiqueta, ident) in self.nacidas:
             self.cx.restringir(etiqueta, ident, origenes, aunque_humano=True)   # aquí, lo que heredó de otra versión
+            self.cx.recordar_propio(etiqueta, ident, propio)
         elif nuevas := [i for i in ids if i in self.citas_nuevas or i not in previas]:
             self.cx.otra_fuente(etiqueta, ident, nivel, nuevas)
 
@@ -260,6 +267,10 @@ class PlanificadorLote:
         if r is None:
             return base, niveles, OrigenClasificacion.fuente
         return combinar_restrictivo(base, r.nivel), [*niveles, r.nivel], OrigenClasificacion.motor
+
+    @staticmethod
+    def _propio(r: RestriccionPropuesta | None) -> N | None:
+        return r.nivel if r is not None else None
 
     # ------------------------------------------------------------- secuencia
     def ejecutar(self) -> PublicationReceipt:
@@ -527,19 +538,23 @@ class PlanificadorLote:
             e = self.evs[i]
             nivel, ident = self._nivel_evidencia(i), self._id_cita(e)
             ch = self.chunks.get(e.chunk_id)
-            privacidad = mas_reservada(ch.privacy if ch else None)
+            privacidad, region = mas_reservada(ch.privacy if ch else None), self._de_su_region(e)
             if self.b.nodo(M.EVIDENCIA, ident) is None:
                 h = self._herencia_cita(e)
                 self._origen(e)
                 self.cx.crear_elemento(
                     M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, self._origenes(e.chunk_id, nivel),
-                    clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
+                    propio=region, clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
                     cita=e.quote, inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
                     caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value)
                 self.b.cambiar(M.EVIDENCIA, ident, **(h.marcas() if h else {"ya_visible": h.ya_visible or None}))
                 self.citas_nuevas.add(ident)
             else:
                 antes = self.b.nodo(M.EVIDENCIA, ident)["nivel"]
+                if region is not None and not expreso(r := self.b.nodo(M.EVIDENCIA, ident)):
+                    self.cx.recordar_propio(M.EVIDENCIA, ident, region)
+                    if heredado(r):                          # aunque lo que heredó fuera menos que esto
+                        self.cx.restringir(M.EVIDENCIA, ident, [region], aunque_humano=True)
                 if self.cx.restringir(M.EVIDENCIA, ident, [nivel])["nivel"] != antes:
                     self.citas_nuevas.add(ident)
                 self.b.cambiar(M.EVIDENCIA, ident, privacidad=mas_reservada(
@@ -590,7 +605,8 @@ class PlanificadorLote:
         elif resolucion.publicado(self.b, M.ENTIDAD, ident) is None:  # nueva, o se fue con un documento reclasificado
             nivel, origenes, origen = self._con_restriccion(mas_permisivo(niveles), niveles, e.restriccion_propuesta)
             self.cx.crear_elemento(M.ENTIDAD, ident, ElementoRef(tipo=T.entidad, id=ident), self.ambito_id, nivel, origenes,
-                                   origen=origen, tipo_codigo=e.entity_type.code, tipo_es=e.entity_type.label_es,
+                                   propio=self._propio(e.restriccion_propuesta), origen=origen,
+                                   tipo_codigo=e.entity_type.code, tipo_es=e.entity_type.label_es,
                                    tipo_apoyos=[" ".join(ids)], es_evento=e.is_event, evidencias=ids, decision=volcar(e.decision),
                                    lote_id=self.lote.batch_id)
             self.nacidas.add((M.ENTIDAD, ident))
@@ -619,13 +635,14 @@ class PlanificadorLote:
                 continue
             ns = self._niveles(suyas)
             nivel, origenes, origen = self._con_restriccion(mas_permisivo(ns), ns, a.restriccion_propuesta)
-            self._nombre(e.entity_id, T.alias, a.text, a.kind.value, nivel, origenes, self._evidencias(suyas), origen)
+            self._nombre(e.entity_id, T.alias, a.text, a.kind.value, nivel, origenes, self._evidencias(suyas), origen,
+                         self._propio(a.restriccion_propuesta))
         if e.description_es:
             self._descripcion(e, ident)
         self._contar(M.ENTIDAD, ident)
 
     def _nombre(self, entity_id: str, tipo: T, texto: str, clase: str, nivel: N, origenes: list[N], evidencias: list[str],
-                origen: OrigenClasificacion) -> None:
+                origen: OrigenClasificacion, propio: N | None = None) -> None:
         """Un registro por entidad DE INGESTA y ámbito: lo que una partida añade a una entidad general no pasa a sus
         hermanas, y lo que aportó una entidad absorbida sigue siendo suyo."""
         titular = self.cx.resolver(entity_id)
@@ -635,7 +652,7 @@ class PlanificadorLote:
         if r is None:
             preferido = tipo == T.nombre and not any(
                 x.get("preferido") and x["ambito_id"] == self.ambito_id for x in self.b.buscar(M.NOMBRE, "titular_id", [titular]))
-            self.cx.crear_elemento(M.NOMBRE, ident, ref, self.ambito_id, nivel, origenes, origen=origen, titular_id=titular,
+            self.cx.crear_elemento(M.NOMBRE, ident, ref, self.ambito_id, nivel, origenes, origen=origen, propio=propio, titular_id=titular,
                                    por_fusion=self.cx.absorbidas([entity_id]), texto=texto, clase=clase, preferido=preferido,
                                    evidencias=evidencias)
             self.nacidas.add((M.NOMBRE, ident))
@@ -669,7 +686,8 @@ class PlanificadorLote:
             ident = ya["id"]
         else:
             self.cx.crear_elemento(M.DESCRIPCION, ident, ref, self.ambito_id, nivel, origenes, origen=origen,
-                                   por_fusion=self.cx.absorbidas([e.entity_id]), titular_id=titular, texto=e.description_es, evidencias=citas,
+                                   propio=self._propio(e.restriccion_propuesta), por_fusion=self.cx.absorbidas([e.entity_id]),
+                                   titular_id=titular, texto=e.description_es, evidencias=citas,
                                    lote_id=self.lote.batch_id)
         self._contar(M.DESCRIPCION, ident)
 
@@ -717,12 +735,14 @@ class PlanificadorLote:
                 continue
             if ya:
                 ident = ya[0]["id"]
-                self._consolidar(M.EQUIVALENCIA, ident, nivel, origenes, ids, ya[0].get("evidencias") or [])
+                self._consolidar(M.EQUIVALENCIA, ident, nivel, origenes, ids, ya[0].get("evidencias") or [],
+                                 self._propio(o.restriccion_propuesta))
                 self.b.cambiar(M.EQUIVALENCIA, ident, evidencias=sorted({*(ya[0].get("evidencias") or []), *ids}))
             else:
                 ident = o.op_id if self.b.nodo(M.EQUIVALENCIA, o.op_id) is None else derive_id("idn", self.cx.vault, clave)
                 self.cx.crear_elemento(M.EQUIVALENCIA, ident, ElementoRef(tipo=T.equivalencia_identidad, id=ident),
-                                       self.ambito_id, nivel, origenes, origen=origen, entidades=sorted([a, b]),
+                                       self.ambito_id, nivel, origenes, origen=origen, propio=self._propio(o.restriccion_propuesta),
+                                       entidades=sorted([a, b]),
                                        por_fusion=self.cx.absorbidas(o.entity_ids), entidades_ingesta=sorted(o.entity_ids),
                                        clave_par=clave, revision=self.cx.revision + 1, evidencias=ids, motivo_es=o.reason_es, lote_id=self.lote.batch_id)
                 self.nacidas.add((M.EQUIVALENCIA, ident))
@@ -801,7 +821,8 @@ class PlanificadorLote:
         if h is not None:
             ident, primera = h.vigente["id"], h.ingesta["id"]
             previas = {a["evidencia_id"] for a in self.b.buscar(M.APOYO, "afirmacion_id", [ident])}
-            self._consolidar(M.AFIRMACION, ident, nivel, origenes, self._evidencias(c.evidence_ids), previas)
+            self._consolidar(M.AFIRMACION, ident, nivel, origenes, self._evidencias(c.evidence_ids), previas,
+                             self._propio(c.restriccion_propuesta))
             self.n.afirmaciones_iguales += 1
         else:
             oculto = self._herencia_afirmacion(c, nivel)
@@ -814,7 +835,8 @@ class PlanificadorLote:
             canon = canon.model_copy(update={"claim_id": ident})
             props = props_afirmacion(canon, self.ambito_id)
             self.cx.crear_elemento(M.AFIRMACION, ident, ElementoRef(tipo=T.afirmacion, id=ident), self.ambito_id, nivel,
-                                   origenes, origen=origen, por_fusion=self.cx.absorbidas(referidos_de(c)), **props,
+                                   origenes, origen=origen, propio=self._propio(c.restriccion_propuesta),
+                                   por_fusion=self.cx.absorbidas(referidos_de(c)), **props,
                                    clave_logica_version=VERSION_CLAVE_LOGICA,
                                    instrucciones_version=self.lote.engine.instructions_version, claves_anteriores=[],
                                    decidida_por=c.decision.decided_by.value, auto_aceptada=c.decision.auto_accepted,
@@ -903,12 +925,12 @@ class PlanificadorLote:
         lugar, tiempo = ev.place_entity_id, ev.time.model_dump(mode="json") if ev.time else None
         if tiempo:
             tiempo = sustituir_ids(tiempo, self.id_ingesta)
-        clasificacion = dict(nivel=nivel, origenes=origenes, origen=origen)
+        clasificacion = dict(nivel=nivel, origenes=origenes, origen=origen, propio=self._propio(ev.restriccion_propuesta))
         if r is None:
             self._crear_evento(ident, ev, lugar, tiempo, ids, clasificacion)
         else:
             if r["ambito_id"] == self.ambito_id and r["estado"] == "vigente":
-                self._consolidar(M.EVENTO, ident, nivel, origenes, ids, r.get("evidencias") or [])
+                self._consolidar(M.EVENTO, ident, nivel, origenes, ids, r.get("evidencias") or [], clasificacion["propio"])
                 self.b.cambiar(M.EVENTO, ident, evidencias=sorted({*(r.get("evidencias") or []), *ids}))
             if lugar and r["estado"] == "vigente":
                 self._detalle_evento(clave, r, ev, "lugar", lugar, None, ids, clasificacion)
@@ -937,7 +959,7 @@ class PlanificadorLote:
         ingesta = {"entidad": ev.event_id, "lugar": lugar, "tiempo": tiempo}
         proyeccion = proyeccion_evento(self.cx, ingesta)
         self.cx.crear_elemento(M.EVENTO, ident, ElementoRef(tipo=T.evento, id=ident), self.ambito_id,
-                               clasificacion["nivel"], clasificacion["origenes"], origen=clasificacion["origen"],
+                               clasificacion["nivel"], clasificacion["origenes"], origen=clasificacion["origen"], propio=clasificacion["propio"],
                                por_fusion=self.cx.absorbidas([ev.event_id, lugar, *ids_de_tiempo(tiempo)]), **proyeccion,
                                ingesta=volcar(ingesta), detalle_de=detalle_de, evidencias=ids, lote_id=self.lote.batch_id,
                                revision=self.cx.revision + 1)
@@ -960,7 +982,8 @@ class PlanificadorLote:
         igual = next((e for e in conocidos if valor(e) == nuevo), None)
         if igual is not None:
             if igual.get("detalle_de") and igual["estado"] == "vigente" and igual["ambito_id"] == self.ambito_id:
-                self._consolidar(M.EVENTO, igual["id"], clasificacion["nivel"], clasificacion["origenes"], ids, igual["evidencias"])
+                self._consolidar(M.EVENTO, igual["id"], clasificacion["nivel"], clasificacion["origenes"], ids, igual["evidencias"],
+                                 clasificacion["propio"])
                 self.b.cambiar(M.EVENTO, igual["id"], evidencias=sorted({*igual["evidencias"], *ids}))
             return
         vigentes = [e for e in conocidos if e["estado"] == "vigente"]
