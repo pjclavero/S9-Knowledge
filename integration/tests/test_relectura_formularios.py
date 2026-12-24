@@ -130,3 +130,41 @@ def test_la_reanudacion_no_repite_la_relectura(tmp_path):
     assert segunda.texto == primera.texto and "Rodrigo de Vivar partió" in segunda.texto
     rel = segunda.informe_paginas[1]["relectura"]
     assert rel["reanudada"] is True and rel["zonas"][0]["elegida"] == "relectura" and rel["dpi_relectura"] == 400
+
+
+def test_la_lectura_elegida_trae_sus_contadores_y_lo_que_depende_del_reloj_lleva_huella(tmp_path):
+    """Si gana la relectura, los contadores de formularios (y sus avisos y versión) son los de la relectura. Un
+    texto que dependió del reloj (relectura cortada por el tope total, casillas cortadas por plazo) lleva la huella
+    del texto en la versión y no se guarda como definitivo; sin formularios y con la relectura terminada, ni
+    versión nueva ni huella (los ids de siempre)."""
+    from s9k_integracion import ocr
+
+    class ConFormularios(MotorRelectura):
+        def leer_pagina_pdf(self, *a, dpi=None, **k):
+            p = super().leer_pagina_pdf(*a, dpi=dpi, **k)
+            ocr.contadores_de_zonas(p, [{"casillas": 1, "casillas_dudosas": 2, "uniones_etiqueta_valor": 0,
+                                         "casillas_descartadas": {"peine": 2}} if dpi else {}])
+            return p
+    malas = [_l("Rodnigo de Vivar parti0", 0.70)]
+    motor = ConFormularios(malas, [_l("[X] Rodrigo de Vivar partió", 0.93)])
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor)
+    fila = doc.informe_paginas[1]
+    assert fila["relectura"]["zonas"][0]["elegida"] == "relectura"
+    assert (fila["casillas"], fila["casillas_dudosas"], fila["casillas_descartadas"]) == (1, 2, {"peine": 2})
+    assert doc.versiones_texto[0] == "formularios-v1" and doc.versiones_texto[1].startswith("huella-")
+    assert any(a["code"] == "casillas_dudosas" and "pegados" in a["message_es"] for a in doc.avisos_paginas)
+    # Sin formularios: relectura terminada, ids de siempre; cortada por el tope total, huella del texto.
+    motor = MotorRelectura(malas, [_l("Rodrigo de Vivar partió", 0.93)])
+    assert leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor).versiones_texto == []
+    cortada = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor, relectura=TopesRelectura(plazo_total_s=0))
+    assert cortada.informe_paginas[1]["relectura"]["omitida"] == "tope_de_tiempo_total"
+    assert [v[:7] for v in cortada.versiones_texto] == ["huella-"]
+    # Casillas cortadas por el reloj: no se guarda para reanudar.
+    r = ocr.Reanudacion(tmp_path, "h" * 64, "spa|150")
+    p = PaginaOcr(3, [_l("texto", 0.9)], None, 0.1, None, None, 300)
+    ocr.contadores_de_zonas(p, [{}, {"casillas_no_buscadas": "plazo_agotado"}])
+    r.guardar(p)
+    assert r.cargar(3) is None and ocr.lectura_provisional(p)
+    ocr.contadores_de_zonas(p, [{}, {"casillas_no_buscadas": "demasiado_trabajo"}])
+    r.guardar(p)
+    assert r.cargar(3) is not None

@@ -125,6 +125,50 @@ def test_tabla_de_celdas_cortas_se_lee_por_filas():
     assert o.tablas == 1
 
 
+FILAS_TABLA = [("Pieza", "Peso", "Precio"), ("Tuerca", "3", "10"), ("Arandela", None, "12"),
+               ("Perno", "5", "8"), ("Clavo", "1", "2")]
+
+
+def _tabla(extra: list[ol.Elemento] = ()) -> ol.PaginaOrdenada:
+    els = [L(c, x, x + 0.06 + 0.01 * len(c) / 3, 0.2 + i * 0.02)
+           for i, f in enumerate(FILAS_TABLA) for c, x in zip(f, (0.1, 0.45, 0.8)) if c]
+    return ol.ordenar_pagina(list(reversed(els + list(extra))))
+
+
+def _texto(o: ol.PaginaOrdenada) -> str:
+    from s9k_integracion.documentos import _Ensamblador
+
+    ens = _Ensamblador()
+    ens.lineas(o, 1, ocr=False)
+    return ens.texto
+
+
+def test_tabla_fiable_cada_valor_con_su_cabecera_y_la_celda_vacia_vacia():
+    """El motor recibe una fila por párrafo con las celdas en el orden de la cabecera; una celda vacía deja su
+    hueco (dos separadores seguidos) y no se inventa nada."""
+    o = _tabla()
+    assert o.tablas == 1 and o.tablas_por_celdas == 1
+    assert _texto(o) == ("Pieza | Peso | Precio\n\nTuerca | 3 | 10\n\nArandela |  | 12\n\n"
+                         "Perno | 5 | 8\n\nClavo | 1 | 2")
+
+
+def test_tabla_con_rejilla_dudosa_va_por_filas_sin_separadores():
+    """Dos líneas en la misma celda (OCR que parte una celda): no se sabe qué va con qué; texto por filas."""
+    o = _tabla([L("M6", 0.16, 0.19, 0.22)])            # sin hueco nuevo en la proyección
+    assert o.tablas == 1 and o.tablas_por_celdas == 0
+    assert textos(o)[3:6] == ["Tuerca", "M6", "3"]
+    assert "|" not in _texto(o) and all(s is None for s in o.separadores)
+
+
+def test_fila_partida_en_dos_renglones_no_es_una_fila_nueva():
+    """«Tuerca larga … templado» partida en dos renglones con dos celdas: el segundo renglón, mucho más pegado que
+    el paso de la tabla, no es otra fila («larga |  | templado»): rejilla dudosa, texto por filas."""
+    o = _tabla([L("larga", 0.1, 0.16, 0.2295), L("templado", 0.8, 0.87, 0.2295)])
+    assert o.tablas == 1 and o.tablas_por_celdas == 0
+    assert "|" not in _texto(o) and "larga" in _texto(o) and "templado" in _texto(o)
+    assert _tabla().tablas_por_celdas == 1          # la tabla con su celda vacía, al paso normal, sigue fiable
+
+
 def test_indice_a_tres_columnas_no_es_una_tabla():
     """Un índice: entradas cortas, renglones alineados entre columnas, pero listas largas."""
     cols = [[L(f"{p}entrada {i}, {i + 3}", x, x + 0.12 + 0.01 * (i % 5), 0.1 + i * 0.011, 0.01) for i in range(60)]

@@ -468,6 +468,26 @@ def test_los_avisos_de_lectura_van_al_trabajo_una_sola_vez_aunque_se_reanude(ent
     assert cadena.count("pagina_confianza_baja") == cadena.count("casillas_no_buscadas") == 1
 
 
+def test_el_fragmento_con_texto_dudoso_lo_dice_con_su_id(entorno, monkeypatch):
+    """Texto OCR dudoso: cada fragmento que lo lleva tiene su aviso con su `chunk_id` (campo del contrato)."""
+    import dataclasses
+
+    from s9k_integracion import documentos
+    raiz, cola, job, _, _ = entorno
+    real = documentos.leer_fuente
+
+    def leer(ruta, *, nombre, **kw):
+        d = real(ruta, nombre=nombre, **kw)
+        d.tramos = [dataclasses.replace(t, dudoso=True, pagina=t.pagina or 1) for t in d.tramos]
+        return d
+    monkeypatch.setattr(documentos, "leer_fuente", leer)
+    _worker(raiz, cola, MotorDoble(), EscritorDoble()).ejecutar(espera_s=0)
+    t = cola.trabajo(job)
+    dudosos = [x for x in cola.progreso(job).issues if x.code == "fragmento_texto_dudoso"]
+    assert len(dudosos) == t["fragmentos_total"] > 1 and all(x.severity == "aviso" for x in dudosos)
+    assert len({x.chunk_id for x in dudosos} - {None}) == len(dudosos)
+
+
 def test_cancelar_a_mitad_no_vuelve_a_llamar_al_motor(entorno):
     """La cancelación se mira antes de cada lote: lo ya publicado se queda y el motor no trabaja para nada más."""
     raiz, cola, job, _, _ = entorno
