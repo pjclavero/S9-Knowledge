@@ -107,6 +107,11 @@ class _Latido(threading.Thread):
                 return
 
 
+def _nombre_seguro(x: str) -> str:
+    """Componente de ruta seguro (sin «/», «:», «..» ni vacío): el propio texto o su SHA-256."""
+    return x if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}", x) else hashlib.sha256(x.encode()).hexdigest()
+
+
 #: Forma de un código de incidencia (`CodigoSemantico` del contrato).
 _CODIGO_AVISO = re.compile(r"[a-z][a-z0-9_]{1,63}")
 
@@ -135,13 +140,24 @@ class Worker:
     #: Dónde se guarda la lectura OCR ya hecha para que una continuación no la repita (fuera de las bóvedas).
     dir_reanudacion: Path | None = None
     reloj: Callable[[], float] = time.monotonic
+    #: Retención de los intermedios con texto de documentos (respuestas guardadas, reanudación del OCR), con el mismo
+    #: sentido que `--retener-intermedios-s` de las fases: al terminar bien, 0 = se borran ya, N = se borran N s
+    #: después, <0 = se conservan. Nunca para siempre: lo que lleve `caducidad_intermedios_s` sin tocarse se borra.
+    retener_intermedios_s: float = 0.0
+    caducidad_intermedios_s: float = 7 * 24 * 3600.0
+    #: Cada cuánto, como mucho, repasa la retención el propio worker (sin cron ni servicio).
+    limpieza_cada_s: float = 300.0
     _motor: Any = field(default=None, init=False, repr=False)
     #: Huella de la configuración con la que se construyó el conjunto (None: inyectado, no se reconstruye).
     _huella_cfg: str | None = field(default=None, init=False, repr=False)
+    _ultima_limpieza: float | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.evaluacion != NO_ES_EVALUACION and self.evaluacion not in EVALUACIONES:
             raise ConfiguracionInvalida("el worker debe decir para qué evaluación es (B02.4, H1, H2) o que no es ninguna")
+        if not self.caducidad_intermedios_s > 0:
+            raise ConfiguracionInvalida("caducidad_intermedios_s debe ser positiva: los intermedios con texto de "
+                                        "documentos no se conservan para siempre")
 
     def conjunto(self) -> Any:
         if self.proveedores is None and self.administracion is not None:
@@ -171,17 +187,29 @@ class Worker:
             return "en_pausa"
         return None
 
-    def _tras_proveedor_caido(self, t: dict, latido: Any) -> JobState:
+    def _tras_proveedor_caido(self, t: dict, latido: Any, incidencias: list[dict] | None = None) -> JobState:
         """El proveedor no está (o se dejó de esperarlo): cancelado, cedido por pausa o parada, o aplazado.
-        Lo confirmado se queda; el fragmento en curso sigue pendiente (no se confirmó)."""
+        Lo confirmado se queda; el fragmento en curso sigue pendiente (no se confirmó). Lo que el intento dejó
+        (fragmentos fallidos, avisos de lectura) se conserva en el trabajo al aplazarlo o cancelarlo."""
         if latido is not None and latido.perdido:
             return JobState.ejecutando                   # ya no es nuestro
         if self.cola.cancelacion_pedida(t["job_id"]):
-            return self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición")
+            return self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición", extra=incidencias)
         if self.cola.parada() is not None or self.cola.en_pausa(t["vault_id"]):
             self.cola.ceder(t["job_id"], t["bloqueado_por"])
             return JobState.pendiente
-        return self._aplazar(t, "proveedor_no_disponible", "el proveedor de IA no está disponible")
+        return self._aplazar(t, "proveedor_no_disponible", "el proveedor de IA no está disponible", incidencias)
+
+    @staticmethod
+    def _recoger(lote: list[Any], incid_lote: list[dict], avisos: list[dict]) -> None:
+        """Lo que los proveedores dejaron para el trabajo (p. ej. un fragmento que agota el plazo con el servidor en
+        pie): consta en sus incidencias, con el número del fragmento y sin su texto, una vez."""
+        seq = min((c.sequence for c in lote), default=0)
+        for x in incid_lote:
+            entrada = {"code": x["code"], "severidad": "error", "message_es": f"fragmento {seq}: {x['message_es']}"}
+            if entrada not in avisos:
+                avisos.append(entrada)
+        incid_lote.clear()
 
     def busqueda(self) -> Any:
         if self.lookup is None and self.crear_lookup is not None:
@@ -203,6 +231,7 @@ class Worker:
         if p is not None:
             raise ParadaFinal(f"cola detenida, pendiente de decisión: {p['motivo']}")
         self.cola.liberar_huerfanos(self.huerfanos_s)
+        self._limpiar_si_toca()
         t = self.cola.reclamar(self.worker_id)
         if t is None:
             return None
@@ -234,12 +263,95 @@ class Worker:
                   extra: list[dict] | None = None, **kw: Any) -> JobState:
         inc = ([{"code": codigo, "message_es": mensaje or codigo.replace("_", " ")}] if codigo else []) + list(extra or [])
         self.cola.terminar(t["job_id"], t["bloqueado_por"], estado, incidencias=inc, **kw)
-        if estado in (JobState.completo, JobState.completo_sin_hechos):
-            # Terminado del todo: sus respuestas guardadas ya no sirven a ninguna continuación.
-            d = self._dir_respuestas(t)
-            if d is not None:
-                shutil.rmtree(d, ignore_errors=True)
+        d = self._dir_respuestas(t)
+        if d is not None and d.is_dir():
+            if estado == JobState.cancelado:
+                shutil.rmtree(d, ignore_errors=True)     # cancelado por una persona: fuera ya
+            elif estado in (JobState.completo, JobState.completo_sin_hechos):
+                from .fases import cerrar_almacen        # la retención de los demás intermedios
+                cerrar_almacen(d, self.retener_intermedios_s)
         return estado
+
+    def limpiar_intermedios(self, ahora: float | None = None) -> dict[str, int]:
+        """Retención de los intermedios con texto de documentos, en el propio worker. Borra las respuestas guardadas
+        de una cadena cuyo último trabajo se canceló, cuyo documento se borró o cambió (otro hash), sin trabajo
+        conocido, con la retención vencida o sin tocar desde hace `caducidad_intermedios_s`; y la reanudación del OCR
+        caducada. Un montaje caído (el directorio de la bóveda no está) no cuenta como documento borrado. Devuelve
+        cuántos se borraron por motivo (sin rutas ni nombres)."""
+        if self.dir_reanudacion is None or not Path(self.dir_reanudacion).is_dir():
+            return {}
+        from .fases import MARCA_COMPLETADO
+        ahora = time.time() if ahora is None else ahora
+        base = Path(self.dir_reanudacion)
+        borrados: dict[str, int] = {}
+        trabajos = {x["job_id"]: x for x in self.cola.trabajos()}
+        por_nombre = {_nombre_seguro(j): j for j in trabajos}
+        hijos = {x["continuacion_de"]: x["job_id"] for x in trabajos.values() if x.get("continuacion_de")}
+        hashes: dict[Path, str | None] = {}
+
+        def caducado(d: Path) -> bool:
+            ultimo = max([d.stat().st_mtime] + [f.stat().st_mtime for f in d.rglob("*")])
+            return ahora - ultimo > self.caducidad_intermedios_s
+
+        def motivo(d: Path) -> str | None:
+            marca = d / MARCA_COMPLETADO
+            if marca.exists():
+                try:
+                    vence = float(json.loads(marca.read_text())["borrar_desde"])
+                except (ValueError, KeyError, TypeError):
+                    return "marca_ilegible"
+                return "retencion_vencida" if vence <= ahora else ("caducado" if caducado(d) else None)
+            if caducado(d):
+                return "caducado"
+            t = trabajos.get(por_nombre.get(d.name, ""))
+            if t is None:
+                return "sin_trabajo"
+            n = 0
+            while t["job_id"] in hijos and n < 1000:
+                t, n = trabajos[hijos[t["job_id"]]], n + 1
+            if t["estado"] == JobState.cancelado.value:
+                return "cancelado"
+            if not (Path(self.raiz) / t["directorio"]).is_dir():
+                return None                               # montaje caído: no se decide nada
+            try:
+                ruta = ruta_segura(self.raiz, t["directorio"], t["ruta"])
+            except Exception:  # noqa: BLE001 - ruta que ya no es válida: como borrado
+                return "documento_borrado"
+            if not ruta.is_file():
+                return "documento_borrado"
+            if ruta not in hashes:
+                hashes[ruta] = hash_fichero(ruta) if ruta.stat().st_size <= self.max_bytes else None
+            if hashes[ruta] is not None and hashes[ruta] != t["source_hash"]:
+                return "documento_sustituido"
+            return None
+
+        def borrar(d: Path, m: str) -> None:
+            shutil.rmtree(d, ignore_errors=True)
+            borrados[m] = borrados.get(m, 0) + 1
+
+        resp = base / "respuestas"
+        for bov in sorted(resp.iterdir()) if resp.is_dir() else []:
+            for d in sorted(bov.iterdir()) if bov.is_dir() else []:
+                if d.is_dir() and (m := motivo(d)):
+                    borrar(d, m)
+        for d in sorted(base.iterdir()):                  # reanudación del OCR: por antigüedad
+            if d.is_dir() and d.name != "respuestas" and caducado(d):
+                borrar(d, "ocr_caducado")
+        return borrados
+
+    def _limpiar_si_toca(self) -> None:
+        if self.dir_reanudacion is None:
+            return
+        if self._ultima_limpieza is not None and time.monotonic() - self._ultima_limpieza < self.limpieza_cada_s:
+            return
+        self._ultima_limpieza = time.monotonic()
+        try:
+            borrados = self.limpiar_intermedios()
+        except OSError as exc:                            # la retención no para el trabajo: se repite más tarde
+            log.warning("retención de intermedios: %s", type(exc).__name__)
+            return
+        if borrados:
+            log.info("retención de intermedios: %s", borrados)
 
     def _dir_respuestas(self, t: dict) -> Path | None:
         """Respuestas guardadas de la cadena de continuaciones del trabajo, por bóveda (nunca compartidas entre
@@ -253,9 +365,7 @@ class Worker:
             if not previo:
                 break
             raiz, n = previo, n + 1
-        def nombre(x: str) -> str:                      # componente de ruta seguro (sin «/», «..» ni vacío)
-            return x if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}", x) else hashlib.sha256(x.encode()).hexdigest()
-        return Path(self.dir_reanudacion) / "respuestas" / nombre(str(t["vault_id"])) / nombre(str(raiz))
+        return Path(self.dir_reanudacion) / "respuestas" / _nombre_seguro(str(t["vault_id"])) / _nombre_seguro(str(raiz))
 
     def _respuestas(self, t: dict, ambito: Any, nivel: Any) -> Any:
         """Punto de control de respuestas del trabajo: una reanudación o un aplazamiento no repiten (ni vuelven a
@@ -263,10 +373,11 @@ class Worker:
         d = self._dir_respuestas(t)
         if d is None:
             return None
-        Path(self.dir_reanudacion).mkdir(parents=True, exist_ok=True)
-        for x in (d.parent.parent, d.parent):           # solo quien ejecuta el worker las lee
-            x.mkdir(mode=0o700, exist_ok=True)
+        from .ocr import directorio_privado
         from .trazas import RespuestasPersistentes
+        directorio_privado(Path(self.dir_reanudacion))
+        for x in (d.parent.parent, d.parent):           # solo quien ejecuta el worker las lee
+            directorio_privado(x)
         return RespuestasPersistentes(d, [(str(getattr(ambito, "ambito_id", ambito)), str(nivel))])
 
     def _detener(self, t: dict, exc: BaseException) -> None:
@@ -334,8 +445,8 @@ class Worker:
         r = consultar(vault, document_id)
         return (r[0], r[1]) if r else (None, None)
 
-    def _aplazar(self, t: dict, codigo: str, mensaje: str) -> JobState:
-        return self.cola.aplazar(t["job_id"], t["bloqueado_por"], codigo, mensaje)
+    def _aplazar(self, t: dict, codigo: str, mensaje: str, incidencias: list[dict] | None = None) -> JobState:
+        return self.cola.aplazar(t["job_id"], t["bloqueado_por"], codigo, mensaje, incidencias=incidencias)
 
     @staticmethod
     def _mensaje_seguro(exc: BaseException) -> str:
@@ -454,18 +565,11 @@ class Worker:
                                      incidencias=incid_lote):
                             res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
                     except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
+                        self._recoger(lote, incid_lote, avisos)
                         if es_pasajero(exc):             # proveedor caído: se espera; lo confirmado se queda
-                            return self._tras_proveedor_caido(t, latido)
+                            return self._tras_proveedor_caido(t, latido, avisos)
                         return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
-                    finally:
-                        # Lo que los proveedores dejaron para el trabajo (p. ej. un fragmento que agota el plazo con
-                        # el servidor en pie): consta en sus incidencias, con el número del fragmento y sin su texto.
-                        seq = min((c.sequence for c in lote), default=0)
-                        for x in incid_lote:
-                            entrada = {"code": x["code"], "severidad": "error",
-                                       "message_es": f"fragmento {seq}: {x['message_es']}"}
-                            if entrada not in avisos:
-                                avisos.append(entrada)
+                    self._recoger(lote, incid_lote, avisos)
                     batch = res.batch if res.valido else None
                     if batch is None:
                         break                            # un lote inválido no se publica: queda fallido
@@ -482,7 +586,7 @@ class Worker:
                         recibo = self.escritor.publish(batch, {c.chunk_id: c for c in lote}, **extra)
                     except Exception as exc:  # noqa: BLE001
                         if es_pasajero(exc):             # lo confirmado se queda; el resto, más tarde
-                            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible")
+                            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible", avisos)
                         if not self.rechazo_declarado(exc):  # un fallo del código, no del contenido
                             return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
                         break                            # rechazo declarado del escritor (con su código)
@@ -536,7 +640,7 @@ class Worker:
     def _fallo_de_codigo(self, t: dict, exc: Exception, document_id: str, version: str, extra: list[dict]) -> JobState:
         """Al preparar el trabajo o un lote: si el escritor (o su base) no responde, más tarde; si no, error interno."""
         if es_pasajero(exc):
-            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible")
+            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible", extra)
         return self._error_interno(t, exc, document_id, version, extra)
 
     def _error_interno(self, t: dict, exc: Exception, document_id: str, version: str,

@@ -134,7 +134,8 @@ def _construir(cfg: dict[str, Any], escritor: Any):
     if motor:
         from .comprobacion import cargar_motor
         fabrica = lambda: cargar_motor(motor)  # noqa: E731 - perezoso: la carga pasa por carga_pesada
-    kw = {k: float(cfg[k]) for k in ("plazo_s", "latido_s", "huerfanos_s") if k in cfg}
+    kw = {k: float(cfg[k]) for k in ("plazo_s", "latido_s", "huerfanos_s", "retener_intermedios_s",
+                                     "caducidad_intermedios_s", "limpieza_cada_s") if k in cfg}
     kw.update({k: int(cfg[k]) for k in ("max_bytes", "max_caracteres") if k in cfg})
     worker = Worker(cola=cola, raiz=Path(cfg["raiz"]), escritor=escritor, crear_lookup=crear_lookup,
                     evaluacion=cfg["evaluacion"], fabrica_motor=fabrica, administracion=administracion,

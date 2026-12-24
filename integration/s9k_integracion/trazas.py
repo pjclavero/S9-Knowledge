@@ -269,6 +269,7 @@ class RespuestasPersistentes:
         self.raiz = raiz
         self.contexto = [list(x) if isinstance(x, (list, tuple)) else x for x in contexto]
         raiz.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(raiz, 0o700)
         self.aciertos = 0
         self.guardadas = 0
 

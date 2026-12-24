@@ -171,12 +171,13 @@ def test_si_el_servidor_responde_falla_solo_el_fragmento_con_incidencia(ollama):
 
 
 # ------------------------------------------------------------------ P3: local compatible con OpenAI, como Ollama
-def _compatible(url):
+def _compatible(url, credenciales=None):
     from s9k_contrato.proveedores import ProviderConfig
     from s9k_integracion.externos import OpenAICompatibleGenerativo
     cfg = ProviderConfig(provider_id="propio", kind="openai_compatible", local=True, enabled=True,
-                         capabilities=["generacion"], model="m")
-    return OpenAICompatibleGenerativo(cfg, base_url=url.replace("localhost", "127.0.0.1"), pausa_sin_conexion_s=0)
+                         capabilities=["generacion"], model="m", secret_ref="ref" if credenciales else None)
+    return OpenAICompatibleGenerativo(cfg, base_url=url.replace("localhost", "127.0.0.1"), credenciales=credenciales,
+                                      pausa_sin_conexion_s=0)
 
 
 def test_un_local_compatible_caido_espera_y_uno_que_responde_falla_solo_el_fragmento(ollama):
@@ -189,6 +190,34 @@ def test_un_local_compatible_caido_espera_y_uno_que_responde_falla_solo_el_fragm
     r = g.generate(_publico())                                       # responde a lo barato: falla el fragmento
     assert r.finish_reason == FinishReason.error and g.ultimo_error.startswith(FRAGMENTO_NO_PROCESABLE)
     assert len(ollama.peticiones) == MAX_INTENTOS_CAIDO
+
+
+def test_un_local_que_rechaza_la_credencial_es_error_de_configuracion_y_la_credencial_va_solo_a_su_destino(
+        ollama, tmp_path):
+    """Tras los intentos, `GET /models` con 401/403 no es «el servidor responde»: error de configuración con
+    incidencia clara, no un fragmento fallido. La consulta lleva la credencial guardada para ESE destino; guardada
+    para otro, no se descifra y no sale nada."""
+    from s9k_integracion.credenciales import ENV_CLAVE_MAESTRA, AlmacenCredenciales
+    from s9k_integracion.errores import ConfiguracionInvalida, CredencialNoDisponible
+    from s9k_integracion.externos import CREDENCIAL_RECHAZADA
+    clave = "clave-falsa-de-prueba-wxyz"
+    url = ollama.url.replace("localhost", "127.0.0.1") + "/v1"
+    alm = AlmacenCredenciales(tmp_path / "c.json", env={ENV_CLAVE_MAESTRA: "m" * 40})
+    alm.guardar("ref", clave, url)
+    for _ in range(MAX_INTENTOS_CAIDO):
+        ollama.programar({"error": "lento"}, estado=503)
+    ollama.fallos_get = [401]
+    incidencias = []
+    with con_uso(quien="w1", vault_id=BOVEDA, incidencias=incidencias), pytest.raises(ConfiguracionInvalida) as e:
+        _compatible(url, alm).generate(_publico())
+    assert [x["code"] for x in incidencias] == [CREDENCIAL_RECHAZADA] and clave not in str(e.value)
+    assert ollama.cabeceras_get[-1].get("Authorization") == f"Bearer {clave}"
+    otro = AlmacenCredenciales(tmp_path / "d.json", env={ENV_CLAVE_MAESTRA: "m" * 40})
+    otro.guardar("ref", clave, f"http://127.0.0.1:{_puerto_cerrado()}/v1")       # guardada para otro destino
+    antes = (len(ollama.peticiones), len(ollama.cabeceras_get))
+    with pytest.raises(CredencialNoDisponible):
+        _compatible(url, otro).generate(_publico())
+    assert (len(ollama.peticiones), len(ollama.cabeceras_get)) == antes
 
 
 def test_si_un_local_da_error_y_el_relevo_local_esta_caido_se_espera():
@@ -246,3 +275,72 @@ def test_una_reanudacion_no_repite_ninguna_peticion_externa_ya_pagada(adm, ollam
     w["w"].ejecutar(espera_s=0)
     assert cola.trabajo(job)["estado"] == "completo_sin_hechos" and len(ollama.peticiones) == 1   # ninguna repetida
     assert not d.exists()                                            # terminado: ya no hacen falta
+
+
+# ------------------------------------------------------------------ cierre de riesgos: aplazar y retención
+def test_aplazar_conserva_las_incidencias_del_intento_sin_repetirlas_al_reanudar(entorno):  # noqa: F811
+    import json
+    from s9k_integracion.uso import anotar_incidencia
+    raiz, cola, job, reloj, _ = entorno
+    mensaje = "el servidor responde, pero esta petición da plazo_agotado tras 3 intentos"
+
+    def motor_llama(n):
+        if n <= 2:                                   # el mismo fragmento falla en el intento y en la reanudación
+            anotar_incidencia(FRAGMENTO_NO_PROCESABLE, mensaje)
+        if n == 1:
+            raise SinConexion("verificador local inalcanzable (ConnectionRefusedError)")
+    motor = MotorDoble(motor_llama)
+    assert _worker(raiz, cola, motor, EscritorDoble()).una_vuelta() == "pendiente"
+    codigos = [x["code"] for x in json.loads(cola.trabajo(job)["incidencias_json"])]
+    assert FRAGMENTO_NO_PROCESABLE in codigos and "proveedor_no_disponible" in codigos     # aplazado, sin perderla
+    reloj[0] += 3600
+    _worker(raiz, cola, motor, EscritorDoble()).ejecutar(espera_s=0)
+    t = cola.trabajo(job)
+    assert t["estado"] not in ("pendiente", "ejecutando")
+    assert [x["code"] for x in json.loads(t["incidencias_json"])].count(FRAGMENTO_NO_PROCESABLE) == 1
+
+
+def test_los_intermedios_con_texto_no_se_quedan_para_siempre(entorno, tmp_path):  # noqa: F811
+    """Respuestas guardadas: fuera al cancelar, al borrar o cambiar el documento y por antigüedad; un montaje caído
+    no cuenta como borrado. Reanudación del OCR: 0700/0600 y fuera por antigüedad. Todo lo hace el propio worker."""
+    import os
+    import stat
+    from s9k_integracion.ocr import PaginaOcr, Reanudacion
+    raiz, cola, job, reloj, doc = entorno
+    rean = tmp_path / "rean"
+    w = _worker(raiz, cola, MotorDoble(), EscritorDoble(), dir_reanudacion=rean)
+    viejo = time.time() - 30 * 24 * 3600
+    jobs = {"cancelado": job}
+    for n in ("sustituido", "borrado", "caducado", "vigente"):
+        f = doc.with_name(f"{n}.txt")
+        f.write_text(f"Texto inventado {n}: el barquero cobra una moneda.", encoding="utf-8")
+        jobs[n] = cola.encolar("boveda-a", "BovedaA", f"notas/{n}.txt", hash_fichero(f))
+    dirs = {}
+    for n, j in jobs.items():
+        t = cola.trabajo(j)
+        w._respuestas(t, None, None)
+        dirs[n] = w._dir_respuestas(t)
+        (dirs[n] / "r.json").write_text("{}", encoding="utf-8")
+    assert stat.S_IMODE(dirs["vigente"].stat().st_mode) == 0o700
+    cola.pedir_cancelacion(jobs["cancelado"])
+    doc.with_name("sustituido.txt").write_text("Otro texto inventado.", encoding="utf-8")
+    doc.with_name("borrado.txt").unlink()
+    for x in (dirs["caducado"], *dirs["caducado"].rglob("*")):
+        os.utime(x, (viejo, viejo))
+    ocr_viejo, ocr_nuevo = Reanudacion(rean, "a" * 64, "spa|150"), Reanudacion(rean, "b" * 64, "spa|150")
+    for r in (ocr_viejo, ocr_nuevo):
+        r.guardar(PaginaOcr(pagina=1, dpi=150))
+    assert stat.S_IMODE(ocr_nuevo.dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((ocr_nuevo.dir / "p1.json").stat().st_mode) == 0o600
+    for x in (ocr_viejo.dir, *ocr_viejo.dir.rglob("*")):
+        os.utime(x, (viejo, viejo))
+    assert w.limpiar_intermedios() == {"cancelado": 1, "documento_sustituido": 1, "documento_borrado": 1,
+                                       "caducado": 1, "ocr_caducado": 1}
+    assert dirs["vigente"].exists() and ocr_nuevo.dir.exists() and not ocr_viejo.dir.exists()
+    (raiz / "BovedaA").rename(raiz / "fuera")                     # montaje caído: no se borra nada
+    assert w.limpiar_intermedios() == {} and dirs["vigente"].exists()
+    (raiz / "fuera").rename(raiz / "BovedaA")
+    for x in (ocr_nuevo.dir, *ocr_nuevo.dir.rglob("*")):
+        os.utime(x, (viejo, viejo))
+    _worker(raiz, cola, MotorDoble(), EscritorDoble(), dir_reanudacion=rean).una_vuelta()    # sin cron: el worker
+    assert not ocr_nuevo.dir.exists()

@@ -159,6 +159,15 @@ class ParadasSinVer(ValueError):
         self.paradas = paradas
 
 
+def sumar_incidencias(previas: list[dict], nuevas: list[dict] | None) -> list[dict]:
+    """Las previas y, detrás, las nuevas que no consten ya (una reanudación o un reintento no las repiten)."""
+    out = list(previas)
+    for x in nuevas or ():
+        if x not in out:
+            out.append(x)
+    return out
+
+
 class Cola:
     def __init__(self, ruta: str | Path, reloj=time.time) -> None:
         self.ruta = Path(ruta)
@@ -424,7 +433,7 @@ class Cola:
                  incidencias: list[dict] | None = None) -> bool:
         ahora = self.reloj()
         t = self.trabajo(job_id)
-        inc = json.loads(t["incidencias_json"]) + list(incidencias or [])
+        inc = sumar_incidencias(json.loads(t["incidencias_json"]), incidencias)
         with self._con() as c:
             return self._del_dueno(c, job_id, worker_id,
                                    "UPDATE trabajos SET estado=?, etapa=?, bloqueado_por=NULL, terminado=?, actualizado=?,"
@@ -432,14 +441,18 @@ class Cola:
                                    (estado.value, Stage.terminado.value, ahora, ahora, int(requiere_decision),
                                     json.dumps(inc, ensure_ascii=False)))
 
-    def aplazar(self, job_id: str, reclamacion: str, codigo: str, mensaje: str) -> JobState:
+    def aplazar(self, job_id: str, reclamacion: str, codigo: str, mensaje: str,
+                incidencias: list[dict] | None = None) -> JobState:
         """Fallo PASAJERO: vuelve a la cola tras una espera creciente, sin gastar un intento. Con el tope de
-        reintentos agotado: `fallido`, reintentable y pendiente de decisión (nunca un bucle infinito)."""
+        reintentos agotado: `fallido`, reintentable y pendiente de decisión (nunca un bucle infinito).
+        `incidencias`: lo que el intento dejó (fragmentos fallidos, avisos de lectura); se conservan, sin repetir
+        las que ya constan."""
         ahora = self.reloj()
         t = self.trabajo(job_id)
         n = int(t["reintentos"]) + 1
+        previas = sumar_incidencias(json.loads(t["incidencias_json"]), incidencias)
         if n > MAX_REINTENTOS_PASAJEROS:
-            inc = json.loads(t["incidencias_json"]) + [{
+            inc = previas + [{
                 "code": "reintentos_agotados", "retryable": True,
                 "message_es": f"{mensaje}; {MAX_REINTENTOS_PASAJEROS} reintentos sin éxito: pendiente de decisión"}]
             with self._con() as c:
@@ -450,7 +463,7 @@ class Cola:
                                  json.dumps(inc, ensure_ascii=False)))
             return JobState.fallido
         espera = min(ESPERA_PASAJERO_S * 2 ** (n - 1), ESPERA_PASAJERO_MAX_S)
-        inc = [x for x in json.loads(t["incidencias_json"]) if x.get("code") != codigo] + [{
+        inc = [x for x in previas if x.get("code") != codigo] + [{
             "code": codigo, "retryable": True,
             "message_es": f"{mensaje}; reintento {n} de {MAX_REINTENTOS_PASAJEROS} en {int(espera)} s"}]
         with self._con() as c:

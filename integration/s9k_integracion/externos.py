@@ -72,6 +72,9 @@ from .errores import (
 from .http_seguro import leer_acotado
 from .politica import PoliticaSalida
 from .uso import anotar_incidencia
+
+#: Incidencia de un servidor local que rechaza la credencial (401/403): error de configuración.
+CREDENCIAL_RECHAZADA = "credencial_rechazada"
 from .seguridad import asegurar_sin_secretos, buscar_secretos
 
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
@@ -400,7 +403,15 @@ class OpenAICompatibleGenerativo(_ClienteCompatible):
             f"{self.proveedor.provider_id}: no disponible ({exc.codigo})")
         if intentos < generacion.MAX_INTENTOS_CAIDO and not motivo:
             return None
-        if not motivo and getattr(exc, "del_fragmento", False) and self._responde():
+        sondeo = self._sondeo() if not motivo and getattr(exc, "del_fragmento", False) else "caido"
+        if sondeo == "credencial":
+            # 401/403 a lo barato: no es que «responda», es que la credencial no vale. Error de configuración,
+            # con incidencia clara (sin la credencial), nunca un fragmento fallido.
+            mensaje = (f"{self.proveedor.provider_id}: el servidor local rechaza la credencial (401/403); "
+                       "revisa la credencial o la configuración del proveedor")
+            anotar_incidencia(CREDENCIAL_RECHAZADA, mensaje)
+            raise ConfiguracionInvalida(mensaje) from exc
+        if sondeo == "responde":
             mensaje = f"el servidor responde, pero esta petición da {exc.codigo} tras {intentos} intentos"
             anotar_incidencia(generacion.FRAGMENTO_NO_PROCESABLE, mensaje)
             return self._fallo(f"{generacion.FRAGMENTO_NO_PROCESABLE}: {mensaje}",
@@ -408,15 +419,29 @@ class OpenAICompatibleGenerativo(_ClienteCompatible):
         raise generacion.ServidorLocalCaido(f"{exc.codigo}: tras {intentos} intento(s)"
                                             f"{'; ' + motivo if motivo else ''}") from exc
 
-    def _responde(self) -> bool:
-        """¿Responde el servidor local a una consulta barata (`GET /models`, un intento, sin credencial)?"""
+    def _sondeo(self) -> str:
+        """Consulta barata al servidor LOCAL (`GET /models`, un intento): «responde», «caido» o «credencial» (401 o
+        403). La credencial va solo si se guardó para ESTE destino (el almacén la liga a la URL base: para otra
+        dirección no se puede descifrar) y solo a un local; si no se puede obtener, la consulta va sin ella."""
+        cab = {"Accept": "application/json"}
+        if self.proveedor.local and self.proveedor.secret_ref and self.credenciales is not None:
+            try:
+                clave = self.credenciales.obtener(self.proveedor.secret_ref, self.base_url)
+            except ErrorIntegracion:
+                clave = None
+            if clave:
+                cab.update(self._cabeceras(clave))
         try:
-            with self.abrir(urllib.request.Request(self.base_url + "/models", method="GET"), timeout=10) as resp:
-                return resp.status < 500
+            with self.abrir(urllib.request.Request(self.base_url + "/models", headers=cab, method="GET"),
+                            timeout=10) as resp:
+                codigo = resp.status
         except urllib.error.HTTPError as exc:
-            return exc.code < 500
+            codigo = exc.code
         except Exception:  # noqa: BLE001 - sin respuesta: caído
-            return False
+            return "caido"
+        if codigo in (401, 403):
+            return "credencial"
+        return "responde" if codigo < 500 else "caido"
 
     def _fallo(self, motivo: str, texto: str = "", usage: Usage | None = None, modelo: str | None = None) -> GenerationResult:
         self.ultimo_error = motivo

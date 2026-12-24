@@ -115,6 +115,9 @@ class ServidorOllamaSimulado:
         #: Estados HTTP (o None = corte) de las próximas consultas a `/api/tags`, antes de responder bien.
         self.fallos_tags: list[int | None] = []
         self.consultas_tags = 0
+        #: Estados HTTP de las próximas consultas GET a otras rutas (p. ej. `/v1/models`) y sus cabeceras.
+        self.fallos_get: list[int] = []
+        self.cabeceras_get: list[dict] = []
         self.cabeceras: list[dict] = []
         padre = self
 
@@ -134,6 +137,10 @@ class ServidorOllamaSimulado:
                         return
                     datos = json.dumps(padre.tags).encode()
                 else:
+                    padre.cabeceras_get.append(dict(self.headers))
+                    if self.path != "/api/ps" and padre.fallos_get:
+                        self.send_error(padre.fallos_get.pop(0))
+                        return
                     padre.consultas_ps += 1
                     datos = json.dumps(padre.ps).encode()
                 self.send_response(200)

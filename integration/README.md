@@ -89,14 +89,23 @@ reintento, y una cancelación lo cancela. En carga única, perder el modelo sigu
 nube: el relevo es solo hacia locales y, sin selección, cada función usa solo locales. Lo mismo vale para un servidor
 local compatible con OpenAI. Si tras los 3 intentos (plazo agotado o 5xx) el servidor responde a una consulta barata
 (`/api/tags` en Ollama, `GET /models` en el compatible), es esa petición la que falla: falla solo ese fragmento, con la
-incidencia `fragmento_no_procesable` en el trabajo (número de fragmento, sin texto), y el trabajo sigue. Si un local da
-error y el relevo local está caído, también se espera.
+incidencia `fragmento_no_procesable` en el trabajo (número de fragmento, sin texto), y el trabajo sigue. Si contesta
+401 o 403, es un error de configuración (`ConfiguracionInvalida`, incidencia `credencial_rechazada`), no un fallo del
+fragmento; la consulta lleva la credencial solo si se guardó para ese destino local. Si un local da error y el relevo
+local está caído, también se espera. Al aplazar un trabajo se conservan las incidencias del intento (fragmentos
+fallidos, avisos de lectura), sin repetirlas al reanudar.
 
 Con `dir_reanudacion`, el worker guarda en disco cada respuesta terminada del trabajo
 (`<dir_reanudacion>/respuestas/<bóveda>/<primer trabajo de la cadena>`, directorios 0700 y ficheros 0600, nunca
 compartidas entre bóvedas; la clave incluye proveedor, modelo, configuración, privacidad, ámbito y nivel). Un
-aplazamiento o una continuación no repiten ni vuelven a pagar ninguna petición ya respondida. Se borran al terminar el
-trabajo completo; si queda parcial, fallido o cancelado, se conservan para su continuación.
+aplazamiento o una continuación no repiten ni vuelven a pagar ninguna petición ya respondida.
+
+Retención, dentro del propio worker (al empezar cada vuelta, como mucho cada `limpieza_cada_s`; sin cron ni servicio):
+las respuestas guardadas se borran al cancelar el trabajo, cuando el documento se borra o cambia, cuando la cadena ya no
+tiene trabajo y, al terminar bien, según `retener_intermedios_s` (como `--retener-intermedios-s` de las fases: 0 = ya,
+N = N s después, <0 = se conservan). Nada se queda para siempre: lo que lleve `caducidad_intermedios_s` (7 días por
+defecto, siempre positiva) sin tocarse se borra, también la reanudación del OCR, que se escribe con 0700/0600. Un
+montaje caído no cuenta como documento borrado.
 
 Los avisos por página de la lectura (`DocumentoLeido.avisos_paginas`: `pagina_confianza_baja`, `casillas_no_buscadas`,
 …) pasan a las incidencias del trabajo del documento como avisos, una sola vez en toda la cadena de continuaciones; lo
