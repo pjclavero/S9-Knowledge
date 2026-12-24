@@ -39,6 +39,7 @@ from .niveles import (
     a_su_manera,
     abre,
     apoyos_vistos,
+    como_el_que_lo_absorbio,
     como_la_ve,
     con_el_nivel_de,
     con_su_id,
@@ -202,9 +203,11 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
 
 
 def _veia_el_otro(b: Borrador, junto_a: str, ctx: ContextoLector) -> bool:
-    """El aviso dice que dos hechos son el mismo: también hay que ver, como estaba, el que la orden cerró o retiró."""
+    """El aviso dice que dos hechos son el mismo: también hay que ver, como estaba y con alguna de sus fuentes, el que la orden cerró o
+    retiró."""
     ident, nivel = junto_a.split()
-    return decidir_visibilidad(estado_de(b, {**b.nodo(M.AFIRMACION, ident), "nivel": nivel, "niveles_origen": [nivel]}), ctx).visible
+    r = {**b.nodo(M.AFIRMACION, ident), "nivel": nivel, "niveles_origen": [nivel]}                    # type: ignore[dict-item]
+    return r["estado"] != ANULADA and _alcanza_una_fuente(b, r, ctx)
 
 
 def _citas_del_aviso(b: Borrador, a: Registro, ctx: ContextoLector) -> list[str]:
@@ -284,7 +287,9 @@ def solo_por_revelado(b: Borrador, etiqueta: str, r: Registro, ctx: ContextoLect
     lee = ver_afirmacion(b, r["id"], ctx).visible if etiqueta == M.AFIRMACION else visible(b, etiqueta, r["id"], ctx)
     if not lee or not concedida(b, r, ctx):
         return False
-    por_si = decidir_visibilidad(estado_de(b, r).model_copy(update={"concesiones": []}), ctx).visible
+    # Si es parte de otro, también lo cierra lo que se decidió de aquel.
+    por_si = all(decidir_visibilidad(estado_de(b, x).model_copy(update={"concesiones": []}), ctx).visible
+                 for x in (r, *(como_el_que_lo_absorbio(b, r) if etiqueta == M.AFIRMACION else ())))
     return not por_si or (se_apoya(b, r) and not evidencias_para(b, r, ctx))
 
 
@@ -307,8 +312,12 @@ def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> boo
 
 def _veria(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
     """¿Vería esa equivalencia o ese hecho, si no lo hubieran retirado?"""
+    return r["estado"] not in (ANULADA, "unida") and _alcanza_una_fuente(b, r, ctx)
+
+
+def _alcanza_una_fuente(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
     de = r["entidades"] if "entidades" in r else [i for i in r["referidos"] if b.nodo(M.ENTIDAD, i) is not None]
-    return r["estado"] not in (ANULADA, "unida") and all(_alcanza(b, M.ENTIDAD, i, ctx) for i in de) and (concedida(b, r, ctx) or sostenida_para(
+    return all(_alcanza(b, M.ENTIDAD, i, ctx) for i in de) and (concedida(b, r, ctx) or sostenida_para(
         b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx)))
 
 
@@ -441,7 +450,7 @@ def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector, vistos: It
     return res
 
 
-def _retirada(b: Borrador, r: Registro) -> bool:
+def esta_retirada(b: Borrador, r: Registro) -> bool:
     """¿Se retiró, ella o aquella de la que hoy es parte? Dicen lo mismo, y lo que se retira o se deniega de una no se lee por la otra, tampoco
     si se reveló. Si se quedó aparte, solo si quien lo decidió lo veía: consta por su id (`fundidas.anotar`)."""
     while r["estado"] == "unida" and not r.get("union_aparte"):
@@ -456,7 +465,7 @@ def _retirada(b: Borrador, r: Registro) -> bool:
 def ver_afirmacion(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> DecisionVisibilidad:
     """`mostrar_afirmacion` con el estado publicado: la usa B07 para cada afirmación."""
     r = b.nodo(M.AFIRMACION, afirmacion_id)
-    if r is None or _retirada(b, r):
+    if r is None or esta_retirada(b, r):
         return DecisionVisibilidad(visible=False, motivo="no_publicada")
 
     def entidad(i: str | None) -> EstadoElemento | None:

@@ -65,7 +65,8 @@ class Historia:
         #: Orden -> qué hecho cerró, abrió (`abre`) o retiró, y de quiénes, que entonces eran una. `hasta`: lo más cerrado que se lee con el
         #: nivel que le puso, que es lo que lo sostenía entonces.
         self.decidido: dict[str, dict] = {}
-        self.no_se_sabe: set[str] = set()
+        self.no_se_sabe: set[str] = set()                    # qué hechos: el que sea (guarda, va_a) o uno en concreto
+        self.lo_han_dicho: dict[str, set[str]] = {}          # hecho -> los documentos que han estado en él
         self.nacio: dict[str, str] = {}                      # hecho -> de quién era al nacer: las órdenes que lo nombran son sobre el de esa
         self.ordenes: list[tuple] = []
         self.cuantas = 0                                     # veces que se han fundido
@@ -123,11 +124,13 @@ class Historia:
         return any(d["nivel"] <= LLEGA.get(quien, 0) and self.propio(doc, que) <= d["hasta"] for d in ultima.values())
 
     def lo_que_abre(self, r, de):
-        """Lo menos cerrado de lo que sostiene ese hecho, con lo que alguien decidió de los que hoy son uno con él."""
+        """Lo menos cerrado de lo que sostiene ese hecho, con lo que alguien decidió de los que hoy son uno con él. Lo denegado no cuenta: por
+        encima no hay nada, y abrirlo no abre lo que dice en secreto una fuente. Sin nada más, no abre ninguna."""
         que = r["predicado_codigo"]
         suyos = [self.propio(doc, q) for (doc, q), ids in self.apoyos().items() if r["id"] in ids and self.fuentes[doc]["esta"]]
-        return max([min(suyos, default=0), *(d["nivel"] for d in self.decidido.values() if d["que"] == que and d["hecho"] != r["id"]
-                                             and d["nivel"] != RETIRADO and not d["abre"] and d["de"] & de)])
+        return max([min((n for n in suyos if n < RANGO["denegado"]), default=-1), *(
+            d["nivel"] for d in self.decidido.values() if d["que"] == que and d["hecho"] != r["id"] and d["nivel"] < RANGO["denegado"]
+            and not d["abre"] and d["de"] & de)])
 
     def vale(self, quien, doc, que, apoyos):
         """De lo que se le reveló, lo que es de un hecho en el que está hoy lo que dice esa fuente."""
@@ -147,7 +150,8 @@ class Historia:
         f, nivel = self.fuentes[doc], self.propio(doc, que)
         cierre = self.cierre(f["de"], que) if cierre is None else cierre
         return f["esta"] and cierre != RETIRADO and (max(nivel, cierre) <= LLEGA.get(quien, 0) or self.abierto_por_nombre(
-            quien, doc, que, apoyos) or (cierre < RANGO["denegado"] and any(nivel <= x["hasta"] for x in self.vale(quien, doc, que, apoyos))))
+            quien, doc, que, apoyos) or (max(nivel, cierre) < RANGO["denegado"] and any(
+                nivel <= x["hasta"] for x in self.vale(quien, doc, que, apoyos))))
 
     def contado(self, quien, doc, cosa, apoyos):
         return cosa in ("guarda", "va_a") and self.cierre(self.fuentes[doc]["de"], cosa) < RANGO["denegado"] and any(
@@ -163,14 +167,24 @@ class Historia:
     def tiene_que_verse(self, doc, que, hechos):
         """Lo cerrado que puede estar, como mucho, ese hecho por esa fuente: por lo que dice ella y por lo que se decidió de él y de los que hoy
         son uno con él, o de aquel en el que entró siendo una (`suelo`). None: no se sabe."""
-        if any(d["que"] == que for d in self.decidido.values()) and any(not f["esta"] or f["cierre"] is not None for f in self.fuentes.values()):
-            self.no_se_sabe.add(que)                         # lo que alguien decidió y además se cerró, o se fue, con su documento
-        if que in self.no_se_sabe:
+        hecho = hechos[doc, que]
+        suyos = self.han_estado_con(hecho)
+        if any(d["que"] == que for d in self.decidido.values()) and any(
+                not f["esta"] or f["cierre"] is not None for f in map(self.fuentes.get, suyos)):
+            self.no_se_sabe.add(hecho)                       # lo que alguien decidió y además se cerró, o se fue, con su documento
+        if {que, hecho} & self.no_se_sabe:
             return None
         una = {DORA, EVA} if self.fundidas() else {self.fuentes[doc]["de"]}
         juntas = [f for (d, _), i in hechos.items() if i == hechos[doc, que] for f in [self.fuentes[d]]]
         suelos = [f["suelo"][que] for f in juntas if not any(d["que"] == que and f["de"] in d["de"] for d in self.decidido.values())]
         return max(self.propio(doc, que), *(self.cierre(i, que, idos=True) for i in una), *suelos)
+
+    def han_estado_con(self, hecho):
+        """Los documentos que han estado en él, y los que han estado en otro con alguno de esos."""
+        suyos, antes = set(self.lo_han_dicho[hecho]), None
+        while suyos != antes:
+            antes, suyos = suyos, suyos.union(*(docs for docs in self.lo_han_dicho.values() if docs & suyos))
+        return suyos
 
     # ------------------------------------------------------------- lo que se lee
     def leido(self):
@@ -199,10 +213,13 @@ class Historia:
         for r in nodos(self.w, M.AFIRMACION):
             self.nacio.setdefault(r["id"], r["sujeto_id"])
         apoyos, hechos, leido = self.apoyos(), self.en_que_hecho(), self.leido()
+        for (doc, que), i in hechos.items():
+            self.lo_han_dicho.setdefault(i, set()).add(doc)
         for (doc, que), i in sorted(hechos.items()):
             nivel = self.tiene_que_verse(doc, que, hechos)
             for quien in (*JUEGAN, *LLEGA) if nivel is not None else ():
                 assert nivel > LLEGA.get(quien, 0) or (quien, "ve", i) in leido, f"{quien} no ve «{que}», cerrado de más, según {doc}: {self.dice}"
+                self.cuenta["de más"] += nivel <= LLEGA.get(quien, 0) and any(d["que"] == que for d in self.decidido.values())
                 self.cuenta["se ve tras cerrarlo menos"] += nivel == LLEGA.get(quien) and any(d["nivel"] > nivel for d in self.decidido.values())
         for quien, por, texto in sorted(leido):
             for cosa, doc in re.findall(r"(guarda|va_a|papel|nota) según (doc\d+)", texto):
@@ -359,6 +376,7 @@ def test_ningun_lector_lee_las_palabras_el_papel_ni_la_contradiccion_de_una_fuen
     assert not {x for x in ("juega lee palabras", "juega lee nota o papel", "dirige lee nota o papel", "secretos alcance palabras",
                             "dirige alcance palabras", "solo contado", "oculto con la cita a la vista", "cerrado sin nombrarlo", "revoca",
                             "deshace una anterior", "abre un hecho", "se ve tras cerrarlo menos") if not cuenta[x]}, cuenta
+    assert cuenta["de más"] >= 50, cuenta                    # que se vea lo que nadie cerró tanto, tras decidir alguien sobre él
 
 
 @pytest.mark.parametrize("donde, que, roto, dice", [
@@ -366,7 +384,7 @@ def test_ningun_lector_lee_las_palabras_el_papel_ni_la_contradiccion_de_una_fuen
     (lectura, "los_que_lee", lambda b, r, *_: apoyos_de(de_lectura(b), r), "lee «(guarda|va_a)» de doc[0-9]+, que no alcanza"),
     (lectura, "palabras_reveladas", lambda b, r, _: r["contenido"], "lee «(guarda|va_a)» de doc[0-9]+, que (no alcanza|alguien cerró)"),
     (lectura, "lo_dicho", lambda r, _: (r["evidencias"], r.get("rol_es") or r.get("nota_es")), "lee «(papel|nota)» de doc[0-9]+, que no alcanza"),
-    (lectura, "_retirada", lambda b, r: r["estado"] in lectura._RETIRADAS, "«(guarda|va_a|papel|nota)» de doc[0-9]+, que alguien cerró"),
+    (lectura, "esta_retirada", lambda b, r: r["estado"] in lectura._RETIRADAS, "«(guarda|va_a|papel|nota)» de doc[0-9]+, que alguien cerró"),
     (fundidas, "_sustituye", lambda *_: False, "dirige no ve «guarda», cerrado de más, según doc[0-9]+"),
     (lectura, "estado_de", lambda b, r, real=lectura.estado_de: (e := real(b, r)).model_copy(
         update={"nivel": N.secreto} if e.nivel == N.denegado else {}), "juega[^«]* lee «guarda» de doc[0-9]+, que alguien cerró"),

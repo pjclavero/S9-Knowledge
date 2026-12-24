@@ -87,6 +87,8 @@ def anotar(cx: Contexto, r: Registro, que: str, ve: Callable[[str, str], bool]) 
             if u["estado"] == "unida" and u["id"] not in unidos:       # sigue leyéndose: que lo sepa quien ve los dos
                 cx.sin_unir.add((M.AFIRMACION, u["id"]))
                 cx.junto_a[u["id"]] = f"{r['id']} {r['nivel']}"
+        if que == RETIRADA or que.split()[0] == N.denegado.value:      # estos no se escriben, pero tampoco se leerán
+            cx.apartes |= unidos - con_los_unidos(cx.b, r)
         suyas = {(i, f"afirmacion|{i}") for i in unidos | _dicho_de_las_fundidas(cx, r, unidos)}
     for i, clave in sorted(suyas):
         cx.decidido.append(f"{clave} {r['id']} {que}")
@@ -170,7 +172,8 @@ def cierres(b: Borrador, r: Registro) -> list[Cierre]:
                 ultimas[nombrada, que == RETIRADA] = (
                     c, que, (igual and ya[2]) or suya.split("|")[1] == r["id"],                      # type: ignore[index]
                     (igual and ya[3]) or "@" not in suya,                                            # type: ignore[index]
-                    bool(rebaja) or (ya is not None and ya[1] == que and ya[4]))                     # repetirla no deja de rebajar
+                    bool(rebaja) or (ya is not None and ya[1] == que and ya[4]                       # repetirla no deja de rebajar...
+                                      and ya[0]["revision"] > propia))                                # ...lo que se decidió antes de este
     ambito = ambito_ref(b, r["ambito_id"])
     cadena = [*ambito.cadena, ambito.ambito_id]                                                       # type: ignore[union-attr]
     return [Cierre(nombrada, N(que) if que != RETIRADA else None if seguro else N.denegado, c["id"], directa, rebaja)
@@ -351,6 +354,8 @@ def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, s
     b, de = cx.b, {"entidad": set(), "afirmacion": set()}                                             # type: ignore[var-annotated]
     for x in previa.get("decidido_de") or []:
         clase, i = x.split()[0].split("|")
+        if (b.nodo(M.AFIRMACION, i) or {}).get("union_aparte"):
+            cx.apartes.add(i)
         if clase in de:
             de[clase].add(i)
     suyas = {(M.ENTIDAD, i) for i in de["entidad"]} | {(M.AFIRMACION, i) for i in de["afirmacion"] if b.nodo(M.AFIRMACION, i) is not None}
