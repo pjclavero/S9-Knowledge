@@ -392,6 +392,14 @@ MARCA_EN_DIAGONALES_MIN = 0.75
 MARCA_RELLENO_MIN = 0.45
 VISTO_VACIO_MAX = 0.05
 VISTO_TINTA_MIN = 0.03
+#: Un aspa deja vacíos los ejes entre sus brazos: de los cuatro puntos a esta fracción del lado desde el centro
+#: (arriba, abajo, izquierda, derecha), como mucho `MARCA_EJES_MAX` con tinta. Una mancha o un dígito grueso
+#: («0», «8», «1») que cubre las diagonales también cubre los ejes.
+MARCA_EJE_DISTANCIA = 0.35
+MARCA_EJES_MAX = 1
+#: Un relleno cubre todo el interior: cada uno de sus nueve tercios con al menos esta tinta (un «1» o un «8» en
+#: negrita deja vacíos los lados).
+MARCA_RELLENO_CELDA_MIN = 0.3
 
 
 def _forma_de_marca(interior) -> str | None:
@@ -402,7 +410,9 @@ def _forma_de_marca(interior) -> str | None:
     if interior is None or interior.size == 0 or not interior.any():
         return None
     h, w = interior.shape
-    if float(interior.mean()) >= MARCA_RELLENO_MIN:
+    if float(interior.mean()) >= MARCA_RELLENO_MIN and h >= 3 and w >= 3 and all(
+            float(interior[i * h // 3:(i + 1) * h // 3, j * w // 3:(j + 1) * w // 3].mean()) >= MARCA_RELLENO_CELDA_MIN
+            for i in range(3) for j in range(3)):
         return "relleno"
     r = max(1, round(0.08 * min(h, w)))
     n = max(h, w)
@@ -418,7 +428,12 @@ def _forma_de_marca(interior) -> str | None:
     banda = (np.abs(yy / max(h - 1, 1) - xx / max(w - 1, 1)) * min(h, w) <= rb) | \
         (np.abs((h - 1 - yy) / max(h - 1, 1) - xx / max(w - 1, 1)) * min(h, w) <= rb)
     en_banda = float(interior[banda].sum()) / float(interior.sum())
-    if baja.mean() >= MARCA_DIAGONAL_MIN and sube.mean() >= MARCA_DIAGONAL_MIN and en_banda >= MARCA_EN_DIAGONALES_MIN:
+    cy, cx = (h - 1) / 2, (w - 1) / 2
+    ejes = [(cy - MARCA_EJE_DISTANCIA * h, cx), (cy + MARCA_EJE_DISTANCIA * h, cx),
+            (cy, cx - MARCA_EJE_DISTANCIA * w), (cy, cx + MARCA_EJE_DISTANCIA * w)]
+    en_ejes = sum(1 for y, x in ejes if cubierta([round(y)], [round(x)])[0])
+    if (baja.mean() >= MARCA_DIAGONAL_MIN and sube.mean() >= MARCA_DIAGONAL_MIN and en_banda >= MARCA_EN_DIAGONALES_MIN
+            and en_ejes <= MARCA_EJES_MAX):
         return "aspa"
     mh, mw = h // 2, w // 2
     if (float(interior[:mh, :mw].mean()) <= VISTO_VACIO_MAX and float(interior[:mh, mw:].mean()) >= VISTO_TINTA_MIN

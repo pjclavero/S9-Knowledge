@@ -314,6 +314,32 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
     asterisco[18:22, :] = True
     asterisco[:, 18:22] = True
     assert _forma_de_marca(asterisco) is None
+    # Dígitos de trazo grueso y manchas: cubren las diagonales, pero también los ejes entre ellas; un «1» en negrita
+    # con casi la mitad de tinta deja vacíos los lados (no es un relleno).
+    def trazo(y0, x0, y1, x1, g=5):
+        d = np.abs((y1 - y0) * (xx - x0) - (x1 - x0) * (yy - y0)) / np.hypot(y1 - y0, x1 - x0)
+        t = ((yy - y0) * (y1 - y0) + (xx - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
+        return (d <= g / 2) & (t >= 0) & (t <= 1)
+
+    def anillo(cy, cx, ry, rx, g=0.35):
+        return np.abs(np.hypot((yy - cy) / ry, (xx - cx) / rx) - 1) < g
+    gruesos = {"0": anillo(13, 13, 10, 7), "1": trazo(2, 13, 24, 13) | trazo(2, 13, 7, 8),
+               "4": trazo(2, 16, 24, 16) | trazo(17, 3, 17, 22) | trazo(2, 16, 17, 3),
+               "7": trazo(3, 4, 3, 22) | trazo(3, 22, 24, 9),
+               "8": anillo(7, 13, 5, 5, 0.4) | anillo(19, 13, 6, 6, 0.4)}
+    gruesos["mancha"] = np.zeros((27, 27), bool)
+    gruesos["mancha"][4:22, 4:20] = True           # la de la prueba de la fecha (tinta 0,44)
+    gruesos["barra"] = np.zeros((27, 27), bool)
+    gruesos["barra"][:, 7:20] = True               # un «1» en negrita: tinta 0,48, lados vacíos
+    assert {k: _forma_de_marca(m) for k, m in gruesos.items()} == dict.fromkeys(gruesos)
+    # Un aspa con un marco dentro del recuadro (un icono): ejes vacíos, pero mucha tinta fuera de las diagonales.
+    icono = np.zeros((40, 40), bool)
+    for k in range(40):
+        icono[k, max(0, k - 1):k + 2] = True
+        icono[k, max(0, 38 - k):41 - k] = True
+    icono[0:3, 10:30] = icono[37:40, 10:30] = True
+    icono[10:30, 0:3] = icono[10:30, 37:40] = True
+    assert _forma_de_marca(icono) is None
     # En la imagen: un «1» con tinta de sobra queda dudoso; con una X leída dentro, marcado por lo leído.
     img = np.full((400, 600), 255, np.uint8)
     _recuadro(img, 100, 100)
