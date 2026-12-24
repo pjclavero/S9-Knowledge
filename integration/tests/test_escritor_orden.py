@@ -381,6 +381,12 @@ def test_quien_funde_sabe_lo_que_quedara_sin_clasificar_y_solo_lo_que_ve(esc):  
 
 
 # ----------------------------------------------------------------- el nivel que sale de los apoyos
+def calculados(esc, correccion):  # noqa: F811
+    """De lo que cambió esa orden, lo que tenía el nivel de sus apoyos antes y lo que lo tiene después."""
+    r = nodo(esc, M.CORRECCION, correccion)
+    return r["niveles_calculados_antes"], r["niveles_calculados_despues"]
+
+
 @pytest.mark.parametrize("ambito, suyo, pone, oculto, permisos, queda", [
     (P1, "partida", "referencia", "secreto", (Permiso.clasificar, Permiso.ver_referencia), None),
     (RAIZ, "general", "referencia", "campana", (Permiso.ver_referencia,), "referencia"),
@@ -414,8 +420,8 @@ def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, o
         ensayos += [w.alcance_de_deshacer(V, da.correction_id, lectores=lectores), w.alcance_de(quita, lectores=lectores)]
         assert w.apply_correction(quita, lectores=lectores).state == "publicado"
         for c in (da, quita):
-            constan = nodo(w, M.CORRECCION, c.correction_id)["niveles_calculados"]
-            assert constan == ([] if de_ella and pone == "denegado" else [f"{M.EQUIVALENCIA} {igual}"])
+            suyas = [] if de_ella and pone == "denegado" else [f"{M.EQUIVALENCIA} {igual}"]
+            assert calculados(w, c.correction_id) == (suyas, suyas)
         for a, vistos in zip(ensayos, ((suyo, queda), (queda, suyo), (queda, suyo))):
             suya, = (e for e in a.elementos if e.id == igual)
             assert (suya.nivel_visto_antes, suya.nivel_visto_despues) == vistos and set(suya.niveles) == {*vistos} - {None}
@@ -424,15 +430,28 @@ def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, o
     assert dichos[0] == dichos[1]
 
 
-def test_el_nivel_que_decidio_alguien_no_consta_como_calculado(esc):  # noqa: F811
-    tres(esc)
-    dice(esc, "uno", "Dora", "Eva")
+def test_consta_de_que_lado_el_nivel_lo_decidio_alguien(esc):  # noqa: F811
+    """Quien clasifica decide el de una pieza que, sin que lo vea, sostiene además otra fuente; y lo deshace."""
+    l = Lote("raiz", ambito=RAIZ, nivel="general", doc="raiz")
+    for quien in ("Dora", "Eva"):
+        l.entidad(quien, l.frase(f"{quien} calla"))
+    publicar(esc, l)
+    for nivel in ("referencia", "campana"):
+        l = Lote(nivel, ambito=RAIZ, nivel=nivel, doc=nivel)
+        l.opera("equivalencia", [l.referir(DORA), l.referir(EVA)], l.frase(f"Son la misma, dice {nivel}"))
+        publicar(esc, l)
     igual, = nodos(esc, M.EQUIVALENCIA)
-    corregir(esc, "cambiar_visibilidad", [igual["id"]], {"nivel": "director"})
-    cierre = derive_id("cor", V, "cambiar_visibilidad", "1")
-    assert nodo(esc, M.CORRECCION, cierre)["niveles_calculados"] == []
-    suya, = (e for e in esc.alcance_de_deshacer(V, cierre, lectores=quien_dirige_sin_secretos(esc)).elementos if e.id == igual["id"])
-    assert (suya.nivel_visto_antes, suya.nivel_visto_despues, suya.niveles) == ("director", "partida", ("director", "partida"))
+    assert igual["nivel"] == "campana"
+    lectores = leer(esc, lambda b: [contexto_lector(b, RAIZ.ambito_id, usuario_id=derive_id("usr", V, "p"), acceso_boveda=AccesoBoveda.miembro,
+                                                    permisos_por_ambito={RAIZ.ambito_id: {Permiso.clasificar, Permiso.ver_referencia}})])
+    decide, suya = orden("cambiar_visibilidad", [igual["id"]], {"nivel": "general"}), [f"{M.EQUIVALENCIA} {igual['id']}"]
+    quita = orden("deshacer", [igual["id"]], undo_of=decide.correction_id)
+    for c, vistos, constan in ((decide, ("referencia", "general"), (suya, [])), (quita, ("general", "referencia"), ([], suya))):
+        pieza, = (e for e in esc.alcance_de(c, lectores=lectores).elementos if e.id == igual["id"])
+        assert (pieza.nivel_visto_antes, pieza.nivel_visto_despues) == vistos and set(pieza.niveles) == {*vistos}
+        assert esc.apply_correction(c, lectores=lectores).state == "publicado"
+        assert calculados(esc, c.correction_id) == constan
+    assert nodo(esc, M.EQUIVALENCIA, igual["id"])["nivel"] == "campana"
 
 
 # ----------------------------------------------------------------- lo que nombra una orden

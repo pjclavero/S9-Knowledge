@@ -146,7 +146,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
                autor=c.author, deshace=c.undo_of, estado="vigente", revision=cx.revision + 1, registrado_en=c.created_at.isoformat(),
-               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, niveles_calculados=_calculados(cx.b, plan),
+               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, **_calculados(cx.b, plan),
                identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
                decisiones_sustituidas=sorted(cx.sustituidas) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
@@ -160,12 +160,14 @@ def _nombradas(cx: Contexto, c: Correction) -> list[str]:
     return sorted(f"{e} {i}" for e, i in suyas | cx.nombradas)
 
 
-def _calculados(b: Borrador, plan: Plan) -> list[str]:
-    """De lo que cambia la orden, aquello cuyo nivel es, antes y después, el de sus apoyos: «etiqueta id», como `nombradas`. Ese nivel puede
-    venir de una fuente que no ve quien ordena: con esto se sabe que no lo decidió nadie y no hay que contarlo. Va siempre, aunque
-    esté vacía: sin ella, no consta."""
-    return sorted(f"{e} {i}" for e in M.CON_APOYOS for i, _ in plan.cambiar.get(e, ())
-                  if libre(plan.antes[e][i]) and libre(b.nodo(e, i)))                                  # type: ignore[arg-type]
+def _calculados(b: Borrador, plan: Plan) -> dict[str, list[str]]:
+    """De lo que cambia la orden, aquello cuyo nivel era antes, o es después, el de sus apoyos: «etiqueta id», como `nombradas`. Ese nivel
+    puede venir de una fuente que no ve quien ordena: con esto se sabe que no lo decidió nadie y no hay que contarlo. Cada lado por
+    separado, porque la orden puede ser justo la que lo decide, o la que deshace esa decisión. Van siempre, aunque estén vacías: sin
+    ellas, no consta."""
+    suyas = [(e, i) for e in M.CON_APOYOS for i, _ in plan.cambiar.get(e, ())]
+    return {"niveles_calculados_antes": sorted(f"{e} {i}" for e, i in suyas if libre(plan.antes[e][i])),
+            "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i)))}      # type: ignore[arg-type]
 
 
 def _leer_de_una_vez(cx: Contexto, c: Correction) -> None:
