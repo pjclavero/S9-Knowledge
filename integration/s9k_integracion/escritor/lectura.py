@@ -52,6 +52,7 @@ from .niveles import (
     sostenida_para,
     sus_apoyos,
 )
+from .ocultacion import libre
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
 
@@ -251,6 +252,15 @@ def concedida(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
         estado.model_copy(update={"nivel": NivelVisibilidad.usuario}), ctx).visible        # ese solo lo abre una concesión
 
 
+def solo_por_revelado(b: Borrador, etiqueta: str, r: Registro, ctx: ContextoLector) -> bool:
+    """¿La lee, y únicamente porque se la revelaron: ni por su nivel, ni por ninguna cita que vea?"""
+    lee = ver_afirmacion(b, r["id"], ctx).visible if etiqueta == M.AFIRMACION else visible(b, etiqueta, r["id"], ctx)
+    if not lee or not concedida(b, r, ctx):
+        return False
+    por_si = decidir_visibilidad(estado_de(b, r).model_copy(update={"concesiones": []}), ctx).visible
+    return not por_si or (se_apoya(b, r) and not evidencias_para(b, r, ctx))
+
+
 def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
     """Sin mirar si la entidad tiene nombre: para no quitarle a nadie lo que dicen SUS fuentes de una que ya no lo tiene."""
     r = b.nodo(etiqueta, ident)
@@ -394,10 +404,20 @@ def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector, vistos: It
     return res
 
 
+def _retirada(b: Borrador, r: Registro) -> bool:
+    """¿Se retiró, ella o aquella de la que hoy es parte? Dicen lo mismo, y lo que se retira o se deniega de una no se lee por la otra, tampoco
+    si se reveló. Si se quedó aparte, no: quien lo decidió no sabía que estaba."""
+    while r["estado"] == "unida" and not r.get("union_aparte"):
+        r = b.nodo(M.AFIRMACION, r["unida_a"])                                                        # type: ignore[assignment]
+        if r["nivel"] == NivelVisibilidad.denegado.value and not libre(r):
+            return True
+    return r["estado"] in _RETIRADAS
+
+
 def ver_afirmacion(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> DecisionVisibilidad:
     """`mostrar_afirmacion` con el estado publicado: la usa B07 para cada afirmación."""
     r = b.nodo(M.AFIRMACION, afirmacion_id)
-    if r is None or r["estado"] in _RETIRADAS:
+    if r is None or _retirada(b, r):
         return DecisionVisibilidad(visible=False, motivo="no_publicada")
 
     def entidad(i: str | None) -> EstadoElemento | None:

@@ -17,15 +17,16 @@ from s9k_contrato.ids import derive_id, prefijo_de
 from s9k_contrato.publicacion import Correction, CorrectionOp
 
 from . import modelo as M, visto
+from .apoyos import apoyado_en
 from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
-from .lectura import la_abre, registros_del_elemento
+from .lectura import efectivas, la_abre, registros_del_elemento, solo_por_revelado
 from .niveles import Apoyo, abre, apoyos_de, con_el_nivel_de, de_lectura
 from .ocultacion import expreso, libre
 from .reclasificacion import reproyectar
 from .quien import DE_CONTROL, DE_OTRAS, QuienOrdena, avisar_de_lo_que_no_ve, puede_nombrarse, quien_ordena
-from .revelaciones import Efecto
+from .revelaciones import Efecto, que_constan, quien_lo_recibe
 
 CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
 _DE_CONTROL = DE_CONTROL                                    # la web aún lo importa con este nombre: pasará a `quien.DE_CONTROL`
@@ -99,6 +100,8 @@ class Alcance:
     sin_clasificar: list[str] = field(default_factory=list)
     #: Como en `ReciboCorreccion`: lo que se abre y, aun así, no se verá.
     abiertas_sin_cita: dict[str, list[str]] = field(default_factory=dict)
+    #: Como en `ReciboCorreccion`: de lo que se cierra o pierde una fuente, a quién se le reveló y lo sigue leyendo por eso.
+    siguen_revelados: dict[str, list[str]] = field(default_factory=dict)
     #: Como en `ReciboCorreccion`, al deshacer.
     copias_cerradas: list[str] = field(default_factory=list)
     ya_no_estan: list[str] = field(default_factory=list)
@@ -192,12 +195,46 @@ def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
     return res
 
 
+def siguen_revelados(cx: Contexto, editadas: Iterable[str] = ()) -> dict[str, list[str]]:
+    """De lo que la orden cierra, corrige (`editadas`) o deja sin alguna de las fuentes que lo decían, lo que alguien sigue leyendo solo porque
+    se le reveló: pieza -> a quiénes. Si es un hecho, como se le contó. Para que deje de leerlo hay que revocárselo. Solo de lo que ve quien
+    ordena: la pieza, la fuente, esa revelación y a quién se hizo."""
+    b, plan, res = cx.b, cx.b.plan().cambiar, {}
+    antes, quienes = b.publicado(), (quien_ordena(cx), QuienOrdena(b, cx.lectores))
+
+    def deja_de_verse(etiqueta: str, ident: str) -> bool:
+        r, hoy = antes.nodo(etiqueta, ident), b.nodo(etiqueta, ident)
+        if r is None or r["estado"] not in _PUBLICADO or not quienes[0].ve(etiqueta, ident):
+            return False
+        tenia, tiene = quienes[0].nivel_visto(etiqueta, r), quienes[1].nivel_visto(etiqueta, hoy)
+        return hoy["estado"] not in _PUBLICADO or (tenia is not None and (tiene is None or _mas_reservado(tiene, tenia)))      # type: ignore[index]
+    piezas = {(M.AFIRMACION, i) for i in editadas} | {(e, i) for e in (*M.SE_ABREN, M.ENTIDAD) for i, _ in plan.get(e, ()) if deja_de_verse(e, i)}
+    citas: dict[str, set[str]] = {}
+    for i, _ in plan.get(M.EVIDENCIA, ()):
+        if deja_de_verse(M.EVIDENCIA, i):
+            citas.setdefault(b.nodo(M.EVIDENCIA, i)["document_id"], set()).add(i)                      # type: ignore[index]
+    piezas |= {(e, r["id"]) for d, suyas in citas.items() for e, r, _ in apoyado_en(cx, d, suyas)}
+    rs = [(e, i, r) for e, i in sorted(piezas) if (r := b.nodo(e, i)) is not None and r["estado"] in _PUBLICADO]
+    reveladas = {c["elemento_clave"] for c in b.buscar(M.CONCESION, "elemento_clave", {r["elemento_clave"] for *_, r in rs})}      # de una vez
+    for etiqueta, ident, r in rs:
+        if r["elemento_clave"] not in reveladas or not quienes[0].ve(etiqueta, ident):
+            continue
+        suyas = [c for c in que_constan(b, [r["elemento_clave"]], quienes[0]) if la_abre(c, r)]
+        if a_quien := {c.beneficiario.id for c in efectivas(b, suyas) if solo_por_revelado(b, etiqueta, r, quien_lo_recibe(cx, c))}:
+            res[ident] = sorted(a_quien)
+    return res
+
+
 def deshacer_de(cx: Contexto, correccion_id: str, copias: Iterable[str] = ()) -> Correction:
     """La orden de deshacer esa corrección, solo para consultarla."""
     return Correction(schema_version=CONTRACT_VERSION, correction_id=derive_id("cor", cx.vault, "alcance", correccion_id),
                       vault_id=cx.vault, op=CorrectionOp.deshacer, target_ids=_previa(cx.b, correccion_id)["objetivos"],
                       payload={"copias": list(copias)}, reason_es="consulta",
                       author="consulta", undo_of=correccion_id, created_at=cx.ahora)
+
+
+def las_que_edita(c: Correction) -> list[str]:
+    return [i for i in c.target_ids if c.op == CorrectionOp.editar and POR_PREFIJO.get(prefijo_de(i) or "") == M.AFIRMACION]
 
 
 def _previa(b: Borrador, correccion_id: str | None) -> Registro:
@@ -267,7 +304,7 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         return Alcance(c.correction_id, hoy.revision, elementos, motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes))
     return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sustituidas(cx), equivalencias=efecto.equivalencias,
                    identidad_revelada=efecto.identidad_revelada, sin_clasificar=quedan_sin_clasificar(cx),
-                   abiertas_sin_cita=abiertas_sin_cita(cx),
+                   abiertas_sin_cita=abiertas_sin_cita(cx), siguen_revelados=siguen_revelados(cx, las_que_edita(c)),
                    copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan,
                    registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x)
                               and (r := quienes[-1].como_se_le_ensena(x[0], cx.b.nodo(*x))) is not None})

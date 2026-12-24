@@ -5,7 +5,8 @@ Si la abre, no se extiende: a la otra le toca lo que digan sus fuentes y lo suyo
 
 Consta en la propia corrección, con aquellas para las que vale (`vale_para`, `decidido_de`), y deja de valer en cuanto se deshace. Un hecho,
 por su id y por la clave que tendría dicho de cada una de las entidades que hoy son una: así da igual cuándo llegue cada fuente. De cada
-pieza nombrada manda la última decisión que valía para las dos; y sobre lo que alguien decida después nombrando a la otra, ninguna.
+pieza nombrada manda la última decisión que valía para las dos, también si cierra menos que otra de antes; y sobre lo que alguien decida
+después nombrando a la otra, ninguna.
 
 Lo que es parte de otra no se lee por sí mismo: solo hace falta al volver, o al publicarse después. Se le copia entonces (`poner`), y se le
 quita si se deshace la orden. A quien la ve se le avisa (`CIERRE_COPIADO`), para que decida si sigue así.
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from itertools import product
+from math import prod
 from typing import Callable, Iterable
 
 from pydantic import ValidationError
@@ -26,11 +28,14 @@ from s9k_contrato.publicacion import OrigenClasificacion
 from . import modelo as M
 from .contexto import CIERRE_COPIADO, Contexto, ambito_ref, canonica, claves_de, mas_permisivo, volcar
 from .estado import Borrador, Registro
-from .ocultacion import libre
-from .resolucion import RECLASIFICADO, referidos_de, seguir
+from .ocultacion import expreso, libre
+from .resolucion import ANULADA, RECLASIFICADO, referidos_de, seguir
 
 #: Lo que se apunta en lugar del nivel cuando la decisión no cierra, o cuando la entidad se retira.
 NO_CIERRA, RETIRADA = "-", "retirada"
+#: De cuántas maneras se apunta un hecho dicho de las entidades que hoy son una con las suyas. Si son más, por de quién habla y qué dice de
+#: ella (`_de_quien`): cierra también otros hechos, que quedan con su aviso, pero ninguno se abre.
+TOPE = 1024
 #: Lo que cambia en una pieza al copiarle lo que se decidió sobre otra.
 _DE_COPIA = ("estado", "motivo_estado", "nivel", "niveles_origen", "nivel_humano", "en_bloque", "nivel_propio", "nivel_abierto", "hereda_de",
              "cautela_de")
@@ -41,6 +46,7 @@ class Cierre:
     nombrada: str                                            # la pieza que nombraba la orden
     nivel: N | None                                          # None: la retiró
     orden: str
+    directa: bool = False                                    # quien lo ordenó sabía que valía para esta: consta por su id
 
 
 def _etiqueta(r: Registro) -> str:
@@ -53,7 +59,8 @@ def anotar(cx: Contexto, r: Registro, que: str, ve: Callable[[str, str], bool]) 
     if _etiqueta(r) == M.ENTIDAD:
         suyas = {i: "entidad" for i in cx.con_las_fundidas(r["id"])}
     else:
-        suyas = {i: "afirmacion" for i in _con_los_unidos(cx.b, r, ve) | _dicho_de_las_fundidas(cx, r)}
+        unidos = _con_los_unidos(cx.b, r, ve)
+        suyas = {i: "afirmacion" for i in unidos | _dicho_de_las_fundidas(cx, r, unidos)}
     for i, clase in sorted(suyas.items()):
         cx.decidido.append(f"{clase}|{i} {r['id']} {que}")
         cx.vale_para.add(i)
@@ -67,24 +74,40 @@ def _con_los_unidos(b: Borrador, r: Registro, ve: Callable[[str, str], bool]) ->
     return res
 
 
-def _dicho_de_las_fundidas(cx: Contexto, r: Registro) -> set[str]:
-    """La clave de ese hecho, y las que tendría dicho de cada una de las entidades que hoy son una con las suyas."""
-    c, res = Claim.model_validate_json(r["contenido"]), {r["clave_logica"]}
-    otras = [(i, sorted(cx.con_las_fundidas(i))) for i in referidos_de(c) if cx.b.nodo(M.ENTIDAD, i) is not None]
-    for cuales in product(*(ids for _, ids in otras)):
-        try:
-            dicho = canonica(c, {i: x for (i, _), x in zip(otras, cuales) if i != x})
-        except ValidationError:                              # el sujeto y el objeto serían la misma
+def _dicho_de_las_fundidas(cx: Contexto, r: Registro, unidos: Iterable[str]) -> set[str]:
+    """La clave de ese hecho, y las que tendría dicho de cada una de las entidades que hoy son una con las suyas. También como se decía antes
+    de que alguien lo editara: otra fuente puede seguir diciéndolo así."""
+    res = {r["clave_logica"]}
+    antes = [h["contenido"] for h in cx.b.buscar(M.CLAVE_HISTORICA, "registro_id", unidos) if h["estado"] == "vigente"]
+    for c in (Claim.model_validate_json(x) for x in dict.fromkeys([r["contenido"], *antes])):
+        otras = [(i, sorted(cx.con_las_fundidas(i))) for i in referidos_de(c) if cx.b.nodo(M.ENTIDAD, i) is not None]
+        if prod(len(ids) for _, ids in otras) > TOPE:
+            res |= {_de_quien(x, c.predicate.code) for x in cx.con_las_fundidas(c.subject_id)}
             continue
-        res.add(claves_de(dicho, r["ambito_id"], r.get("nota_de"))[0])
+        for cuales in product(*(ids for _, ids in otras)):
+            try:
+                dicho = canonica(c, {i: x for (i, _), x in zip(otras, cuales) if i != x})
+            except ValidationError:                          # el sujeto y el objeto serían la misma
+                continue
+            res.add(claves_de(dicho, r["ambito_id"], r.get("nota_de"))[0])
     return {x for x in res if x}
+
+
+def _de_quien(sujeto: str, predicado: str) -> str:
+    return f"{predicado}@{sujeto}"
 
 
 def _claves(r: Registro) -> list[str]:
     if _etiqueta(r) == M.ENTIDAD:
         return [r["id"]]
     # La que es parte de otra no tiene clave: valen las que tuvo.
-    return [r["id"], *(r.get("claves_anteriores") or [] if r.get("estado") == "unida" else [r["clave_logica"]] if r.get("clave_logica") else [])]
+    suyas = r.get("claves_anteriores") or [] if r.get("estado") == "unida" else [r["clave_logica"]] if r.get("clave_logica") else []
+    return [r["id"], *suyas, _de_quien(r["sujeto_id"], r["predicado_codigo"])]
+
+
+def por_mirar(cx: Contexto, claims: Iterable[Claim]) -> set[str]:
+    """Para leer de una vez lo que alguien cerró de lo que va a publicarse (con sus claves, que ya tiene quien publica)."""
+    return {x for c in claims for x in (c.claim_id, _de_quien(cx.resolver(c.subject_id), c.predicate.code))}
 
 
 def _cuenta(b: Borrador, r: Registro, nombrada: str) -> bool:
@@ -107,17 +130,19 @@ def cierres(b: Borrador, r: Registro) -> list[Cierre]:
             if suya in claves and nombrada == r["id"]:
                 propia = c["revision"]
             elif suya in claves and _cuenta(b, r, nombrada):
-                ultimas[nombrada, que == RETIRADA] = c, que
+                igual = (ya := ultimas.get((nombrada, que == RETIRADA))) is not None and ya[0] is c and ya[2]
+                ultimas[nombrada, que == RETIRADA] = c, que, igual or suya.split("|")[1] == r["id"]
     ambito = ambito_ref(b, r["ambito_id"])
     cadena = [*ambito.cadena, ambito.ambito_id]                                                       # type: ignore[union-attr]
-    return [Cierre(nombrada, None if que == RETIRADA else N(que), c["id"]) for (nombrada, _), (c, que) in sorted(ultimas.items(), key=lambda x: x[0])
+    return [Cierre(nombrada, None if que == RETIRADA else N(que), c["id"], directa)
+            for (nombrada, _), (c, que, directa) in sorted(ultimas.items(), key=lambda x: x[0])
             if que != NO_CIERRA and c["revision"] > propia and b.nodo(etiqueta, nombrada)["ambito_id"] in cadena]      # type: ignore[index]
 
 
-def lo_de_antes(b: Borrador, r: Registro, clave: str) -> N | None:
-    """El nivel que alguien había decidido ya para ese hecho antes de la primera orden que vale también para el de esa clave: es de cuando no
-    eran uno, y deshacer esa orden no lo quita. None: ninguno."""
-    for c in sorted(b.buscar(M.CORRECCION, "vale_para", [clave]), key=lambda c: c["revision"]):
+def lo_de_antes(b: Borrador, r: Registro, otro: Registro) -> N | None:
+    """El nivel que alguien había decidido ya para ese hecho antes de la primera orden que vale también para `otro`: es de cuando no eran uno,
+    y deshacer esa orden no lo quita. None: ninguno."""
+    for c in sorted({c["id"]: c for c in b.buscar(M.CORRECCION, "vale_para", _claves(otro))}.values(), key=lambda c: c["revision"]):
         if c["estado"] == "vigente":
             for _, i, props in json.loads(c["cambios"])["cambios"]:
                 if i == r["id"] and {"nivel", "nivel_humano"} & set(props):
@@ -149,6 +174,22 @@ def cerrar_igual(cx: Contexto, etiqueta: str, ident: str, nivel: N, propio: N | 
     cx.b.cambiar(etiqueta, ident, nivel_humano=True, en_bloque=None, nivel_abierto=None)
 
 
+def _sustituye(r: Registro, c: Cierre) -> bool:
+    """¿Es esa orden posterior a lo que alguien decidió de este hecho, y valía ya para los dos? Entonces manda ella, aunque cierre menos: no se
+    abre nada que no se leyera así siendo uno. O lo decidió nombrándolo a él, o lo trae del hecho del que se ha separado (`_parte`)."""
+    if _etiqueta(r) == M.ENTIDAD or c.nivel is None:
+        return False
+    return c.directa if expreso(r) else libre(r) and bool(r.get("nivel_propio")) and r.get("separada_de") == c.nombrada
+
+
+def _por_sus_fuentes(b: Borrador, r: Registro) -> Registro:
+    """El hecho, como si nadie hubiera decidido sobre él."""
+    from .niveles import nivel_de_sus_fuentes                # `niveles` usa este módulo
+    r = {**r, "nivel_humano": False, "en_bloque": None, "nivel_propio": None, "nivel_abierto": None}
+    nivel = (nivel_de_sus_fuentes(b, r) or N(r["nivel"])).value
+    return {**r, "nivel": nivel, "niveles_origen": [nivel]}
+
+
 def poner(cx: Contexto, etiqueta: str, ident: str, por: str) -> None:
     """Deja a una entidad o a un hecho que no es parte de otro como le toca: como estaba, con lo que se cerró o se retiró siendo uno y sigue
     valiendo."""
@@ -160,8 +201,9 @@ def poner(cx: Contexto, etiqueta: str, ident: str, por: str) -> None:
     antes, tocan = r["nivel"], cierres(b, r)
     if r.get("copia_de"):
         era = json.loads(r["antes_de_copiar"])
+        sin = _por_sus_fuentes(b, r) if any(_sustituye({**r, **era}, c) for c in tocan) else era
         if (r["copia_de"], r["nivel"], r["estado"] == "retractada") == (
-                sorted({c.nombrada for c in tocan}), combinar_restrictivo(N(era["nivel"]), *(c.nivel for c in tocan if c.nivel)).value,
+                sorted({c.nombrada for c in tocan}), combinar_restrictivo(N(sin["nivel"]), *(c.nivel for c in tocan if c.nivel)).value,
                 any(c.nivel is None for c in tocan)):
             return                                           # sigue igual: no se vuelve a avisar
         r = b.cambiar(etiqueta, ident, **era)
@@ -170,6 +212,11 @@ def poner(cx: Contexto, etiqueta: str, ident: str, por: str) -> None:
         else:
             _con_sus_apoyos(cx, r)
         cx.ya_no_es_copia(etiqueta, r)
+    if tocan and (manda := next((c for c in tocan if _sustituye(b.nodo(etiqueta, ident), c)), None)) is not None:      # type: ignore[arg-type]
+        r = b.nodo(etiqueta, ident)
+        anotar_copia(cx, etiqueta, r, [manda.nombrada], manda.nivel.value, manda.orden)              # type: ignore[arg-type,union-attr]
+        sin = _por_sus_fuentes(b, r)                                                                 # type: ignore[arg-type]
+        b.cambiar(etiqueta, ident, **{k: sin[k] for k in ("nivel", "niveles_origen", "nivel_humano", "en_bloque", "nivel_propio", "nivel_abierto")})
     for c in tocan:
         r = b.nodo(etiqueta, ident)                                                                  # type: ignore[assignment]
         if c.nivel is None:
@@ -227,6 +274,9 @@ def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, s
             de[clase].add(i)
     suyas = {(M.ENTIDAD, i) for i in de["entidad"]} | {(M.AFIRMACION, i) for i in de["afirmacion"] if b.nodo(M.AFIRMACION, i) is not None}
     suyas |= {(M.AFIRMACION, r["id"]) for r in b.buscar(M.AFIRMACION, "clave_logica", de["afirmacion"])}
+    if de_quien := {i for i in de["afirmacion"] if "@" in i}:
+        suyas |= {(M.AFIRMACION, r["id"]) for r in b.buscar(M.AFIRMACION, "referidos", {i.split("@")[1] for i in de_quien})
+                  if r["estado"] != ANULADA and _de_quien(r["sujeto_id"], r["predicado_codigo"]) in de_quien}
     suyas |= {(e, i) for e, i in conocidas if e in (M.ENTIDAD, M.AFIRMACION) and (b.nodo(e, i) or {}).get("copia_de")}
     tocadas = suyas | set(vuelven)
     b.buscar(M.CORRECCION, "vale_para", {x for e, i in tocadas if (r := b.nodo(e, i)) is not None for x in _claves(r)})      # de una vez
@@ -234,4 +284,5 @@ def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, s
         poner(cx, e, i, por)
 
 
-__all__ = ["Cierre", "NO_CIERRA", "RETIRADA", "anotar", "anotar_copia", "cerrar_igual", "cierres", "lo_de_antes", "poner", "tras_deshacer"]
+__all__ = ["Cierre", "NO_CIERRA", "RETIRADA", "anotar", "anotar_copia", "cerrar_igual", "cierres", "lo_de_antes", "poner", "por_mirar",
+           "tras_deshacer"]

@@ -93,7 +93,7 @@ MUTACIONES = [
     ("A18", "acceso excepcional de otro ámbito", A, "if cuenta is None or sel.ambito_id not in cuenta.excepcionales:", "if cuenta is None or not cuenta.excepcionales:"),
     ("A9", "administrar deja ver como otro", A, "not any(Permiso.dirigir in p for p in cuenta.permisos.values())", "not any(cuenta.permisos.values())"),
     ("A10", "ver como quien puede más", A, "if any(s - m for s, m in zip(suyos, mios)):", "if False:"),
-    ("A19", "ver como: lo revelado que quien mira no ve", W, "return visible(leida, etiqueta, r[\"id\"], otro) and not suya.muestra(etiqueta, b.nodo(etiqueta, r[\"id\"]))", "return False"),
+    ("A19", "ver como: lo revelado que quien mira no ve", W, "return lo_ve and not suya.muestra(etiqueta, b.nodo(etiqueta, r[\"id\"]))", "return False"),
     ("A22", "ver como: lo que quien mira alcanza sin que se le muestre", W, 'not suya.muestra(etiqueta, b.nodo(etiqueta, r["id"]))', 'not visible(b, etiqueta, r["id"], mira)'),
     ("A23", "ver como: recorte guardado para otra persona o con otros permisos", A, '("recorte", l.variante, quien_mira, clave_lector(ctx))', '("recorte", l.variante, clave_lector(ctx))'),
     ("A24", "un recorrido de la bóveda por cada persona que se ofrece", S, "recortar=False", "recortar=True"),

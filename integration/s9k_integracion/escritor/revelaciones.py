@@ -28,6 +28,7 @@ from s9k_contrato.publicacion import (
     Revelacion,
     RevocacionConcesion,
     Sesion,
+    TipoBeneficiario,
     TipoDestinatario,
     concesion_id,
     evaluar_regla_sesion_compartida,
@@ -382,17 +383,23 @@ def _destinatarios(d: Destinatario, sesion: Sesion, membresias: list[Membresia])
     return sorted(sesion.participantes_autorizados)
 
 
+def quien_lo_recibe(cx: Contexto, c: Concesion) -> ContextoLector:
+    """La perspectiva de a quien se le reveló, cuando ya puede leerlo."""
+    tope = TopeSesion(estado="no_aplica") if c.desde_sesion_orden is None else TopeSesion(estado="valor", valor=c.desde_sesion_orden)
+    es_personaje = c.beneficiario.tipo == TipoBeneficiario.personaje
+    return _miembro(cx, c.ambito_id, None if es_personaje else c.beneficiario.id, c.beneficiario.id if es_personaje else None, tope)
+
+
+def _miembro(cx: Contexto, ambito_id: str, usuario: str | None, personaje: str | None, tope: TopeSesion) -> ContextoLector:
+    return contexto_lector(cx.b, ambito_id, usuario_id=usuario or derive_id("usr", cx.vault, "regla", personaje or ""),
+                           acceso_boveda=AccesoBoveda.miembro, personaje_activo_id=personaje, topes={ambito_id: tope},
+                           pertenencias=[i for i in cx.cadena(ambito_id) if ambito_ref(cx.b, i).nivel in AMBITOS_PARTICULARES])
+
+
 def _ven_el_cierre(cx: Contexto, elementos: list[ElementoRef], personajes: list[str], sesion: Sesion) -> bool:
     """Decide con la función única de visibilidad, desde la perspectiva de cada destinatario en esa sesión."""
-    cadena = cx.cadena(sesion.ambito_id)
-    pertenencias = [i for i in cadena if ambito_ref(cx.b, i).nivel in AMBITOS_PARTICULARES]
-    for personaje in personajes:
-        ctx = contexto_lector(cx.b, sesion.ambito_id, usuario_id=derive_id("usr", cx.vault, "regla", personaje),
-                              acceso_boveda=AccesoBoveda.miembro, pertenencias=pertenencias, personaje_activo_id=personaje,
-                              topes={sesion.ambito_id: TopeSesion(estado="valor", valor=sesion.orden)})
-        if not cierre_visible(cx.b, elementos, ctx):
-            return False
-    return True
+    tope = TopeSesion(estado="valor", valor=sesion.orden)
+    return all(cierre_visible(cx.b, elementos, _miembro(cx, sesion.ambito_id, None, personaje, tope)) for personaje in personajes)
 
 
 def evaluar_propuesta(cx: Contexto, propuesta_id: str) -> Efecto:
@@ -470,9 +477,12 @@ def reevaluar_sesion(cx: Contexto, session_id: str) -> Efecto:
 
 def hay_concesiones(cx: Contexto, claves: Iterable[str], quien: QuienOrdena | None = None) -> bool:
     """`quien`: solo las que constan para esa persona; de otra, lo que se le responda la delataría."""
-    b = cx.b
+    return bool(efectivas(cx.b, que_constan(cx.b, claves, quien)))
 
+
+def que_constan(b: Borrador, claves: Iterable[str], quien: QuienOrdena | None = None) -> list[Registro]:
+    """Las concesiones de esos elementos, valgan o no."""
     def consta(c: Registro) -> bool:
         a_quien, r = b.nodo(M.ENTIDAD, c["beneficiario_id"]), b.nodo(M.REVELACION, c["revelacion_id"])
         return quien is None or ((a_quien is None or quien.ve(M.ENTIDAD, a_quien["id"])) and (r is None or _consta(b, r, quien)))
-    return bool(efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", claves) if consta(c)]))
+    return [c for c in b.buscar(M.CONCESION, "elemento_clave", claves) if consta(c)]

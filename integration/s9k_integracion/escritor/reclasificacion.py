@@ -44,7 +44,7 @@ from .fuentes import descartada
 from .identidad import orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .niveles import a_su_manera, abre, aporte, asentar, citas_de_lo_dicho, nivel_por, partes, poner_palabras, sumar
+from .niveles import a_su_manera, abre, aporte, asentar, citas_de_lo_dicho, nivel_por, partes, poner_palabras, se_dice_con, sumar
 from .ocultacion import SIN_TEXTO, expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
@@ -271,7 +271,8 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
                 entidades |= {x for x in (r.get("titular_id"), r.get("entidad_id"), r.get("lugar_id"), *(r.get("entidades") or [])) if x}
                 de_este = r.get("lote_id") in lotes
                 if not (apoyos_ if etiqueta in M.CON_APOYOS else quedan):
-                    anular(etiqueta, r)
+                    # Deja su sitio: si otra fuente dice después, aquí, que esas dos son la misma, es otra equivalencia.
+                    anular(etiqueta, r, **({"clave_par": None} if etiqueta == M.EQUIVALENCIA else {}))
                     continue
                 if etiqueta == M.EVENTO and de_este and not r.get("detalle_de") and (r.get("tiempo") or r.get("lugar_id")):
                     ingesta = {**json.loads(r["ingesta"]), "lugar": None, "tiempo": None}
@@ -352,22 +353,25 @@ def _nombrar(cx: Contexto, entidad: str, perdidos: list[Registro], cadena: list[
     if any(n["ambito_id"] in cadena and n["estado"] == "vigente" and comparar_restriccion(N(n["nivel"]), nivel) in ("menor", "igual")
            for n in b.buscar(M.NOMBRE, "titular_id", [entidad])):
         return True
-    ids = {i for r in usos for i in r.get("evidencias") or []} | {
-        a["evidencia_id"] for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"] for r in usos])}
-    citas = [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i))["estado"] == "vigente"]
+    con: dict[str, list[N]] = {}                             # cita -> con qué nivel se dice cada cosa con ella, que puede ser más cerrado
+    for ids, suyo in (x for r in usos for x in se_dice_con(cx, r)):
+        for e in (b.nodo(M.EVIDENCIA, i) for i in ids):
+            if e["estado"] == "vigente":
+                con.setdefault(e["id"], []).append(suyo or N(e["nivel"]))
+    citas = [b.nodo(M.EVIDENCIA, i) for i in sorted(con)]
     puesto = False
     for n in sorted(perdidos, key=lambda n: (ref_de(n).tipo != TipoElemento.nombre, n["id"])):
         ref, texto = ref_de(n), re.escape(normalizar_texto(n["texto"]))
         suyas = [e for e in citas if texto and re.search(rf"(?<!\w){texto}(?!\w)", normalizar_texto(e["cita"]))]
         if not suyas or n["nivel_humano"] or resolucion.nombre(b, ref, entidad, ambito) is not None:
             continue
-        niveles = [N(e["nivel"]) for e in suyas]
+        niveles = [mas_permisivo(con[e["id"]]) for e in suyas]
         cx.crear_elemento(M.NOMBRE, resolucion.id_elemento("nombre", ref, ambito), ref, ambito,
                           combinar_restrictivo(mas_permisivo(niveles), N(n["nivel"])), [*niveles, N(n["nivel"])],
                           propio=N(n["nivel_propio"]) if n.get("nivel_propio") else None,
                           por_fusion=cx.absorbidas([ref.id]), titular_id=entidad, texto=n["texto"], clase=n["clase"],
                           preferido=not puesto and ref.tipo == TipoElemento.nombre, evidencias=[e["id"] for e in suyas],
-                          aportes=sumar((), (aporte([e["id"]], N(n["nivel"]), [ref.id]) for e in suyas)))
+                          aportes=sumar((), (aporte([e["id"]], combinar_restrictivo(x, N(n["nivel"])), [ref.id]) for e, x in zip(suyas, niveles))))
         puesto = True
     return puesto
 
