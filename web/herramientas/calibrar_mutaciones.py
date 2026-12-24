@@ -319,6 +319,7 @@ MUTACIONES = [
     ("O187", "lo decidido en otro ámbito que también dirige, juzgado como si fuera de este", P, "self._ctx if de is None else self._ojos_en(de)).visible", "self._ctx).visible"),
     ("O188", "ver como: lo que se decidió en un ámbito que quien mira no dirige", A, "a: ps if a not in fuera else ps & {", "a: ps if True else ps & {"),
     ("O189", "lo que quedó en el ámbito antiguo, mirado desde el nuevo", P, "movida = r if self._movidas(r) else None", "movida = None"),
+    ("O190", "lo que solo decía una nota personal que ya no está en el ámbito", P, 'return _USUARIO not in (r.get("niveles_origen") or ())', "return True"),
     ("O163", "el nivel de una fuente que no ve, donde se lee un nombre", O, '"nivel": p.nivel_visto(ETIQUETA_DE[e.tipo], r)}', '"nivel": r["nivel"]}'),
     ("O144", "repetir una revelación de la segunda generación", O, "*self._la_vigente(cx, elementos, d, session_id, lectores))", "0, None)"),
     ("O107", "lo que revelaría la regla, sin enseñarlo", O, "            abre = [r for r in p.revelaciones if r.revelacion_id not in habia]", "            abre = []"),
