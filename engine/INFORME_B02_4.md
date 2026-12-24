@@ -865,3 +865,9 @@ guarda como buena ninguna respuesta cortada o sin filas.
   (`sonda_verificacion_s`; en la medición, `sonda_verificacion_pared_s`). Sus veredictos quedan guardados y la consolidación final no los vuelve a pedir. Si
   su verificación no se pudo ejecutar, el fragmento queda pendiente en ese momento. El diagnóstico del motor
   lleva `sonda_verificacion` (lo medido y la reserva en uso).
+- **Relanzar** (sexta revisión): los ids de cada petición de verificación van por posición en ella
+  (`verification.id_en_peticion`), no por la numeración de la consolidación. La misma pregunta es la misma petición
+  en la sonda, en la consolidación y al relanzar (caché del motor y grabaciones del ejecutor). Riesgo que queda: con
+  la caché del motor en el mismo proceso, una sonda de un fragmento que en la primera pasada se verificó en la
+  consolidación conjunta puede agrupar la identidad de otra forma y pedirla otra vez; las grabaciones del ejecutor
+  (proceso nuevo) repiten la misma secuencia de sondas y no hacen ninguna llamada.

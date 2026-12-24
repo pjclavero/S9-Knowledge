@@ -118,20 +118,28 @@ def _parsear(texto: str, parsed) -> dict[str, list[str]] | None:
     return {str(k): [str(v).strip().lower()] for k, v in datos.items()}
 
 
+def id_en_peticion(e: Elemento, k: int) -> str:
+    """Sexta revisión: el id con que un elemento viaja en la petición depende solo de su posición en ELLA (y de la
+    letra de su clase), no de cuántos elementos numeró antes la consolidación. Así la misma pregunta es la misma
+    petición en la sonda, en la consolidación y al relanzar (caché del motor y grabaciones del ejecutor)."""
+    return f"{e.id_local.rstrip('0123456789') or 'e'}{k}"
+
+
 def _peticiones(elementos: list[Elemento]) -> list[tuple[list[Elemento], str]]:
     """Agrupa elementos y escribe cada cita una sola vez por petición (las afirmaciones
-    de una misma frase comparten cita): `{"citas": {"1": "…"}, "elementos": [...]}`."""
+    de una misma frase comparten cita): `{"citas": {"1": "…"}, "elementos": [...]}`. Los ids, por posición en la
+    petición (`id_en_peticion`)."""
     out, lote, citas = [], [], {}
 
     def cerrar():
         if lote:
             carga = {"citas": {str(n): t for t, n in citas.items()},
-                     "elementos": [{"id": e.id_local, "proposicion": e.proposicion_es,
+                     "elementos": [{"id": id_en_peticion(e, k), "proposicion": e.proposicion_es,
                                     "citas": [str(citas[c]) for c in e.citas],
                                     **({"citas_candidata": [str(citas[c]) for c in e.lado_b]}
                                        if e.lado_b is not None else {}),
                                     **({"contexto": [str(citas[c]) for c in e.contexto]} if e.contexto else {})}
-                                   for e in lote]}
+                                   for k, e in enumerate(lote)]}
             out.append((list(lote), json.dumps(carga, ensure_ascii=False, separators=(",", ":"))))
 
     tam = 0
@@ -186,7 +194,8 @@ def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, amb
             r.no_ejecutados.update(e.id_local for e in lote)
             continue
         req = GenerationRequest(system=SISTEMA_IDENTIDAD if identidad else SISTEMA_SOPORTE, prompt=prompt,
-                                json_schema=_esquema(validos, [e.id_local for e in lote]), max_tokens=max_tokens,
+                                json_schema=_esquema(validos, [id_en_peticion(e, k) for k, e in enumerate(lote)]),
+                                max_tokens=max_tokens,
                                 temperature=0, privacy=privacidad)
         t = time.monotonic()
         try:
@@ -221,24 +230,25 @@ def _ronda(elementos, verificador, privacidad, identidad, max_tokens, cache, amb
             ausentes |= {e.id_local for e in lote}
             continue
         r.modelo = res.model.model
-        pedidos = {e.id_local for e in lote}
+        de_id = {id_en_peticion(e, k): e.id_local for k, e in enumerate(lote)}
+        pedidos = set(de_id)
         if set(vistos) - pedidos:
             # Ronda 6 (comprobación real): Qwen renumeró los elementos («c1»… en vez de «e0»…).
             # Una respuesta con ids que no se pidieron no se puede asignar: ni siquiera las
             # claves que coinciden por casualidad (estarían desplazadas). Todo queda ausente.
             r.incidencias.append(("verificacion_ids_ajenos", True, ""))
             _descartar(verificador, req, reutilizada)
-            ausentes |= pedidos
+            ausentes |= set(de_id.values())
             continue
         # Baja (revisión independiente): solo se guarda en la caché una respuesta con los ids pedidos; una con ids
         # ajenos se volvería a leer en el reintento en vez de preguntar de nuevo.
         if cache is not None and clave is not None and not reutilizada:
             cache.guardar(clave, res)
-        for i_local in pedidos:
-            vs = vistos.get(i_local, [])
+        for i_pet, i_local in de_id.items():
+            vs = vistos.get(i_pet, [])
             if len(vs) == 1 and vs[0] in validos:
                 r.veredictos[i_local] = vs[0]
-        ausentes |= {i for i in pedidos if i not in vistos}
+        ausentes |= {i_local for i_pet, i_local in de_id.items() if i_pet not in vistos}
     return ausentes
 
 

@@ -473,7 +473,7 @@ def test_m6_documento_con_fragmentos_cortados_no_es_par_completo_en_la_medicion(
 
 
 # ------------------------------------------------------------------ cuarta revisión
-def _ejecutor(tmp_path, monkeypatch, n=12, ext=500, ver=60, roto=(), corta_una=()):
+def _ejecutor(tmp_path, monkeypatch, n=12, ext=500, ver=60, roto=(), corta_una=(), salida=None, llamadas=None):
     """Ejecutor real con Ollama simulado: `roto` = fragmentos con el soporte roto siempre; `corta_una` = fragmentos
     cuya extracción llega cortada solo en el primer intento (el reintento con más salida la arregla)."""
     from medicion import comparar_variantes as CV
@@ -483,13 +483,15 @@ def _ejecutor(tmp_path, monkeypatch, n=12, ext=500, ver=60, roto=(), corta_una=(
         x = f"Aldo{chr(97 + i % 26) * 3} Ferro atacó Villa{chr(65 + i % 26) * 4} Alta."
         chs.append(fragmento(x, seq=i, inicio=ini))
         ini += len(x) + 1
-    conj = tmp_path / f"c{len(list(tmp_path.iterdir()))}"
-    conj.mkdir()
+    conj = salida.parent / f"{salida.name}-c" if salida else tmp_path / f"c{len(list(tmp_path.iterdir()))}"
+    conj.mkdir(exist_ok=True)
     (conj / "fragmentos.jsonl").write_text("\n".join(c.model_dump_json() for c in chs))
     (conj / "analisis.json").write_text(json.dumps({chs[0].document_id: MotorIntegrado(analizador=AnalizadorFalso({}))
                                                     .analizar(chs)}))
 
     def pedir(self, cuerpo):
+        if llamadas is not None:
+            llamadas.append(cuerpo)
         p = cuerpo["messages"][-1]["content"]
         fin = "stop"
         if cuerpo.get("format"):
@@ -513,7 +515,7 @@ def _ejecutor(tmp_path, monkeypatch, n=12, ext=500, ver=60, roto=(), corta_una=(
     monkeypatch.setenv("S9K_OLLAMA_URL", "http://ollama.invalid")
     monkeypatch.delenv("S9K_IA_GUARDA_CMD", raising=False)
     monkeypatch.setitem(sys.modules, "stanza", sys.modules.get("stanza"))
-    sal = tmp_path / f"s{len(list(tmp_path.iterdir()))}"
+    sal = salida or tmp_path / f"s{len(list(tmp_path.iterdir()))}"
     rc = CV.main(["--conjunto", str(conj), "--salida", str(sal), "--max-segundos", "5400", "--max-tokens", "9999999",
                   "--carga-unica"])
     return CV, rc, json.loads((sal / "resumen.json").read_text())

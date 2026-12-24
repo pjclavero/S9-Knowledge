@@ -237,3 +237,25 @@ def test_un_corte_despues_de_la_sonda_no_se_come_la_verificacion_de_los_demas():
     assert lote.chunk_ids_processed == [c.chunk_id for c in chs[:3]]
     assert lote.chunk_ids_pending == [chs[3].chunk_id]
     assert any(i.code == "respuesta_cortada" and i.chunk_id == chs[2].chunk_id for i in lote.issues)
+
+
+def test_relanzar_con_todo_grabado_no_hace_ninguna_llamada_con_sonda_y_presupuesto_justo(tmp_path, monkeypatch):
+    """Sexta revisión: lo que protege la medición. Ejecutor real (grabaciones), 12 fragmentos con identidad entre
+    ellos, sonda y presupuesto que se agota: relanzado sobre la misma salida, ninguna llamada y el mismo resultado."""
+    llamadas = []
+    _, rc, r = _ejecutor(tmp_path, monkeypatch, salida=tmp_path / "sal", llamadas=llamadas)
+    assert llamadas and r["presupuesto"]["agotado"]
+    llamadas.clear()
+    _, rc2, r2 = _ejecutor(tmp_path, monkeypatch, salida=tmp_path / "sal", llamadas=llamadas)
+    assert llamadas == [] and rc2 == rc
+    campos = ("outcome", "procesados", "pendientes", "fallidos", "cortados", "aceptadas")
+    assert [r2["documentos"][0]["ER"][k] for k in campos] == [r["documentos"][0]["ER"][k] for k in campos]
+
+
+def test_la_misma_pregunta_es_la_misma_peticion_aunque_cambie_la_numeracion():
+    """Sexta revisión: los ids de la petición van por posición en ella, no por la numeración de la consolidación."""
+    from s9k_engine.verification import Elemento, _peticiones
+    a = [Elemento("e7", "«Bruno Sala» es persona", ["Bruno Sala atacó Villa Roca."]),
+         Elemento("c9", "«Bruno Sala» — atacó — «Villa Roca»", ["Bruno Sala atacó Villa Roca."])]
+    b = [Elemento("e0", a[0].proposicion_es, a[0].citas), Elemento("c1", a[1].proposicion_es, a[1].citas)]
+    assert [p for _, p in _peticiones(a)] == [p for _, p in _peticiones(b)]
