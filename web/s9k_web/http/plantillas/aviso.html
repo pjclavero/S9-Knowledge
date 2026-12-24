@@ -69,10 +69,13 @@
 <p>{% if publicada %}Sigue publicada, y tan cerrada como aquella.{% else %}Ahora no está publicada: en las fichas no se dice.{% endif %}</p>
 <h2>Por qué</h2>
 <p>{{ a.ocultacion_es }}</p>
-{% if publicada %}
-<h2>Si no debería estar cerrada</h2>
-<p><a href="{{ boveda.enlace("/clasificar/equivalencia_identidad/" ~ a.elemento.id) }}">Cambiar quién puede verla</a></p>
-{% endif %}
+<h2>Si no debería estar {{ "cerrada" if publicada else "retirada" }}</h2>
+{% if por or publicada %}<ul>
+{% for x in por %}
+  <li><a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer", copia=a.elemento.id) }}">{{ "Recuperarla" if x.undone else "Deshacer la orden y recuperarla" }}</a>: {{ x.op_es }}, {{ x.author }}, {{ x.created_at|fecha }}{% if x.undone %}, ya deshecha{% endif %}.</li>
+{% endfor %}
+{% if publicada %}  <li><a href="{{ boveda.enlace("/clasificar/equivalencia_identidad/" ~ a.elemento.id) }}">Cambiar quién puede verla</a></li>{% endif +%}
+</ul>{% else %}<p>La recupera quien pueda deshacer la orden por la que se quedó así.</p>{% endif +%}
 {{ m.errores_de(errores) }}
 {{ por_visto("La identidad se queda como está ahora y el aviso se cierra.") }}
 {% else %}

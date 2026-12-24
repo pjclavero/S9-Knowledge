@@ -80,7 +80,7 @@ from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIG
                      PRIMERA_SESION, QUEDA_SIN_CLASIFICAR, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
-from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, GrupoView,
+from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, GrupoView, IgualView,
                      CierreDescripcionView, IncidenciaView, LlegaView, RegistrarView, RevelarView, SesionView,
                      NombreLegibleView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaView, ProcesarView, ProgresoBovedaView,
                      ProgresoDocumentoView, RegresoView, TrabajoView)
@@ -509,17 +509,22 @@ class ServicioOrdenes(DesdeUnaVista):
             raise CierreSinVer
         if e.tipo == T.descripcion and vista != self._al_cambiar_descripcion(cx, e, n).huella:
             raise VistaCambiada
+        identidad = self._al_cambiar_identidad(cx, e.id, n) if e.tipo == T.equivalencia_identidad else None
+        if identidad is not None and vista is not None and vista != identidad.huella:
+            raise VistaCambiada
 
         def mirar(c: _Contexto) -> Vista:
             v = self._mirar(c, e)
             if cierre is not None:
                 ahora = cierre if c is cx else self._al_cerrar(c, e.id, n)
                 v["cierre"] = (ahora.huella if ahora is not None else "", frozenset())
+            elif identidad is not None and vista is not None:
+                v["iguales"] = ((identidad if c is cx else self._al_cambiar_identidad(c, e.id, n)).huella, frozenset())
             elif e.tipo == T.documento:                      # al abrirlo cuenta lo que contiene
                 v |= self._mirar_fragmentos(c.p.fragmentos(e.id, c.ambito_id))
             return v
         self._visibilidad(cx, [([e.id], [e.id], payload)], mirar, motivo)
-        return self._alcance(cx, cierre)
+        return self._alcance(cx, cierre).model_copy(update={"iguales": identidad.iguales if identidad is not None else None})
 
     # ............................................................. lo que cambia además del elemento
     @staticmethod
@@ -596,6 +601,40 @@ class ServicioOrdenes(DesdeUnaVista):
         return CierreDescripcionView(
             huella=M.huella("descripcion", clave_elemento(e), cx.ambito_id, n.value, cx.p.nivel_visto(M.DESCRIPCION, suya), suya["texto"], *otras),
             texto_es=suya["texto"], otras=[ElementoVisible(elemento=e, texto_es=x) for x in otras])
+
+    # ............................................................. una identidad y los otros enlaces que dicen lo mismo
+    def _iguales(self, cx: _Contexto, ident: str, a: Alcance) -> list[IgualView]:
+        """Los que ve entre esas mismas dos entidades, en el ámbito de la orden, en los que lo contienen y en los que cuelgan de él. Cuáles
+        cambian con él lo dice el escritor. Que haya otros que no ve no se nota."""
+        par, res = {*cx.b.nodo(M.EQUIVALENCIA, ident)["entidades"]}, {}
+        cambian = {x.id for x in a.elementos if x.etiqueta == M.EQUIVALENCIA and x.cambio not in ("igual", None)}
+        for _, p in self._alcances(cx):
+            for i, q in p.equivalencias.items():
+                if i != ident and {*q.entidades} == par:
+                    for v in p.publicado_en(ElementoRef(tipo=T.equivalencia_identidad, id=i)):
+                        res.setdefault(i, IgualView(elemento=v.elemento, texto_es=v.texto_es, ambito_id=v.ambito_id, nivel=v.nivel,
+                                                    entidades=q.entidades, cambia=i in cambian))
+        return sorted(res.values(), key=lambda v: (not v.cambia, v.texto_es, v.elemento.id))
+
+    def _al_cambiar_identidad(self, cx: _Contexto, ident: str, n: NivelVisibilidad) -> AlcanceView:
+        with _sin_detalles():
+            a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [ident], {"nivel": n.value})
+        if a.codigo is not None:
+            raise _rechazo([a.codigo])
+        iguales = self._iguales(cx, ident, a)
+        hoy = cx.p.nivel_visto(M.EQUIVALENCIA, cx.b.nodo(M.EQUIVALENCIA, ident))
+        return AlcanceView(huella=M.huella("identidad", ident, n.value, hoy or "", *(x.model_dump_json() for x in iguales)), iguales=iguales)
+
+    @de_una_boveda
+    def que_dice_lo_mismo(self, persona_id: str, vault_id: str, ambito_id: str, equivalencia_id: str, nivel: str) -> AlcanceView:
+        """Al dejar esa identidad en `nivel`, los otros enlaces que dicen lo mismo (`iguales`): cuáles cambiarían con ella y cuáles seguirían
+        como están. Solo los que ve; que haya más no se nota. Su `huella` se devuelve en `clasificar`."""
+        n = self._nivel(nivel)
+        cx = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar)
+        if not isinstance(equivalencia_id, str) or prefijo_de(equivalencia_id) != "idn" or not cx.p.ve_elemento(
+                ElementoRef(tipo=T.equivalencia_identidad, id=equivalencia_id), ambito_id):
+            raise NoEncontrado
+        return self._al_cambiar_identidad(cx, equivalencia_id, n)
 
     # ............................................................. un nombre y todo aquello en lo que se lee
     def _alcances(self, cx: _Contexto) -> Iterator[tuple[Any, Proyeccion]]:
@@ -709,7 +748,8 @@ class ServicioOrdenes(DesdeUnaVista):
         """Clasifica lo que está en cuarentena o cambia el nivel de lo ya clasificado. `ambito_id`: el del elemento.
         Un nombre o alias se decide con las `piezas` (clave -> nivel) que enseña `donde_se_lee`; devuelve
         las que quedan abiertas. Un documento más reservado cierra otras cosas: exige en `vista` la huella de `que_cierra`.
-        De una descripción, exige la de `que_cambia_descripcion`: sin ella, o si ya no cambiaría lo mismo, `VistaCambiada`."""
+        De una descripción, exige la de `que_cambia_descripcion`: sin ella, o si ya no cambiaría lo mismo, `VistaCambiada`. De una identidad,
+        la de `que_dice_lo_mismo`; sin `vista` (None) no se comprueba: una pantalla la manda siempre."""
         n, motivo = self._nivel(nivel), motivo_valido(motivo)
         if elemento.tipo not in _CLASIFICABLES:
             raise PeticionInvalida
@@ -803,17 +843,21 @@ class ServicioOrdenes(DesdeUnaVista):
             return self._clasificar(cx, a.elemento, n, piezas, motivo, vista)
 
     # ------------------------------------------------------------- deshacer
-    def _al_deshacer(self, cx: _Contexto, correction_id: str) -> tuple[Registro, DeshacerView, int]:
-        """La corrección, lo que cambiaría y la revisión en que se ha mirado todo."""
+    def _al_deshacer(self, cx: _Contexto, correction_id: str, copias: Collection[str] = ()) -> tuple[Registro, DeshacerView, int]:
+        """La corrección, lo que cambiaría y la revisión en que se ha mirado todo. De una ya deshecha solo se pueden recuperar las `copias` que
+        quedaron; sin elegir ninguna, se dice cuáles son."""
         for _ in range(REENVIOS):
             suya = cx.p.correccion(correction_id)
             if suya is None:                                 # no existe, tocó algo que no ve o no la podría haber dado
                 raise NoEncontrado
             r, permiso = suya
-            if not es_deshacible(r):
+            quedan = cx.p.copias_de(r) if (ya := r["estado"] == "deshecha") else []
+            if not es_deshacible(r) and not quedan:
                 raise NoSePuedeDeshacer
+            if ya and not copias:                            # aún no hay nada que ordenar
+                return r, cx.p.al_deshacer(Alcance(correction_id, cx.b.revision, [], copias_cerradas=quedan), [], ya_deshecha=True), cx.b.revision
             with _rechazo_al_deshacer(), _sin_detalles():
-                a = self._escritor.alcance_de_deshacer(cx.vault_id, correction_id, lectores=self._lectores(cx))
+                a = self._escritor.alcance_de_deshacer(cx.vault_id, correction_id, copias=copias, lectores=self._lectores(cx))
             if a.revision != cx.b.revision:                  # se ha publicado algo entretanto
                 cx = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, _DE_CORREGIR)
                 continue
@@ -821,7 +865,7 @@ class ServicioOrdenes(DesdeUnaVista):
                 raise NoSePuedeDeshacer                      # antes de esto no se dice nada, tampoco qué lo impide
             if a.codigo is not None:
                 raise self._impedimento(cx, a)
-            return r, cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas)), a.revision
+            return r, cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas), copias, ya), a.revision
         raise NoDisponible
 
     def _impedimento(self, cx: _Contexto, a: Alcance) -> OrdenNoAplicable:
@@ -848,26 +892,39 @@ class ServicioOrdenes(DesdeUnaVista):
         return bool(docs) and all(ds and all(ve(i) for i in ds) for ds in docs)
 
     @de_una_boveda
-    def que_deshace(self, persona_id: str, vault_id: str, ambito_id: str, correction_id: str) -> DeshacerView:
-        """Lo que se abriría, se cerraría o cambiaría. Su `huella` se devuelve en `deshacer`. Las correcciones: `Consultas.historial`."""
-        return self._al_deshacer(self._autorizar(persona_id, vault_id, ambito_id, _DE_CORREGIR), correction_id)[1]
+    def que_deshace(self, persona_id: str, vault_id: str, ambito_id: str, correction_id: str, *, copias: Collection[str] = ()) -> DeshacerView:
+        """Lo que se abriría, se cerraría o cambiaría. Su `huella` se devuelve en `deshacer`. Las correcciones: `Consultas.historial`.
+        `DeshacerView.copias`: las identidades que esa orden dejó cerradas o retiradas al separar dos entidades. No vuelven solas: las que se
+        quieran recuperar se dan aquí en `copias` (sus ids) y se vuelve a mirar. También si la corrección ya está deshecha."""
+        return self._al_deshacer(self._autorizar(persona_id, vault_id, ambito_id, _DE_CORREGIR), correction_id, self._pedidas(copias))[1]
+
+    @staticmethod
+    def _pedidas(copias: Collection[str]) -> list[str]:
+        if not isinstance(copias, (list, tuple, set, frozenset)) or not all(isinstance(i, str) and prefijo_de(i) == "idn" for i in copias):
+            raise PeticionInvalida
+        return sorted({*copias})
 
     @de_una_boveda
-    def deshacer(self, persona_id: str, vault_id: str, ambito_id: str, correction_id: str, motivo: str, *, huella: str | None = None) -> DeshacerView:
+    def deshacer(self, persona_id: str, vault_id: str, ambito_id: str, correction_id: str, motivo: str, *, copias: Collection[str] = (),
+                 huella: str | None = None) -> DeshacerView:
         """Con el permiso de la orden original, y solo quien ve todo lo que tocó y todo lo que cambiaría. Devuelve lo que ha cambiado.
+        `copias`: las mismas que en `que_deshace`; van en la huella. Lo que se devuelve es lo que se enseñó, que es lo que se ha hecho, y no el
+        recibo: el de una orden repetida trae sus listas vacías.
         Si algo se mueve justo entonces, se vuelve a comprobar todo, y se reenvía solo si quien ordena vería lo mismo."""
+        pedidas = self._pedidas(copias)
         motivo = motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, _DE_CORREGIR, "deshacer", correction_id, motivo=motivo) as cx:
-            r, v, revision = self._al_deshacer(cx, correction_id)
+            r, v, revision = self._al_deshacer(cx, correction_id, pedidas)
             if v.huella != huella:
                 raise DeshacerSinVer
+            suyas = {"copias": pedidas} if pedidas else {}
             for _ in range(REENVIOS + 1):
                 try:
                     with _rechazo_al_deshacer():
-                        self._corregir(cx, CorrectionOp.deshacer, r["objetivos"], {"vista": {"revision": revision}}, motivo, correction_id)
+                        self._corregir(cx, CorrectionOp.deshacer, r["objetivos"], {"vista": {"revision": revision}, **suyas}, motivo, correction_id)
                     return v
                 except VistaCambiada:
-                    r, ahora, revision = self._al_deshacer(self._autorizar(persona_id, vault_id, ambito_id, _DE_CORREGIR), correction_id)
+                    r, ahora, revision = self._al_deshacer(self._autorizar(persona_id, vault_id, ambito_id, _DE_CORREGIR), correction_id, pedidas)
                     if ahora.huella != v.huella:
                         raise
             raise NoDisponible
@@ -934,12 +991,14 @@ class ServicioOrdenes(DesdeUnaVista):
             # La que nacería sale ahí y no en las listas: aún no existe, y no se puede pedir por su id.
             a = replace(a, elementos=[x for x in a.elementos if x.antes is not None or x.id not in a.equivalencias])
             v = cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas))
+            iguales = self._iguales(cx, objetivos[0], a) if op == CorrectionOp.retractar and prefijo_de(objetivos[0]) == "idn" else None
             fusion = {"no_se_funden": parejas, "identidad_revelada": a.identidad_revelada, "sin_clasificar": cx.p.quedan_sin_clasificar(a)}
             datos = {k: getattr(v, k) for k in type(v).model_fields} | {
                 "huella": M.huella("corregir", op.value, *objetivos, json.dumps(payload, sort_keys=True, ensure_ascii=False), v.huella,
                                  *(x.model_dump_json() for x in arrastra), "fusión", str(a.identidad_revelada),
-                                 *(x.model_dump_json() for x in parejas), "sin clasificar", *(x.model_dump_json() for x in fusion["sin_clasificar"])),
-                "arrastra": arrastra, **fusion,
+                                 *(x.model_dump_json() for x in parejas), "sin clasificar", *(x.model_dump_json() for x in fusion["sin_clasificar"]),
+                                 "iguales", *(x.model_dump_json() for x in iguales or ())),
+                "arrastra": arrastra, "iguales": iguales, **fusion,
                 "aviso_es": " ".join([*(t for t, hay in ((FUSION_APARTE, parejas), (FUSION_REVELA, a.identidad_revelada), (
                     QUEDA_SIN_CLASIFICAR, fusion["sin_clasificar"]), (SUSTITUYE_DECISIONES, v.sustituidas)) if hay), NOTAS_AJENAS])}
             return _PorCorregir(objetivos, payload, CambiosView(**datos), a.revision)

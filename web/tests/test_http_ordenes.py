@@ -10,7 +10,7 @@ import pytest
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
-from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, identidad_copiada, ocultar_pasaje
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, enlaces_iguales, identidad_copiada, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -196,6 +196,54 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_
     antes = suyas()
     assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
     assert not avisos() and suyas() == antes and d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
+@pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
+def test_al_deshacer_se_lee_lo_que_sigue_igual_y_se_recupera_desde_su_aviso(w, orden, datos):
+    copia, _ = identidad_copiada(w.mundo, orden, datos)
+    w.lectura.publicado(V)
+    d, deshacer = dentro(montar(w), "directora"), f"/correcciones/{derive_id('cor', V, orden, 'no lo son')}/deshacer"
+    a, = (a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "cierre_copiado")
+    de_su_aviso = lambda: next(x for x in map(html.unescape, re.findall(r'href="([^"]*)"', d.ver(f"{B}/avisos/{a.aviso_id}{DE_P1}").texto))  # noqa: E731
+                               if deshacer in unquote(x) and f"copia={copia}" in unquote(x))
+    assert "Deshacer la orden y recuperarla" in d.ver(f"{B}/avisos/{a.aviso_id}{DE_P1}").texto and de_su_aviso()
+    p = d.ver(f"{B}{deshacer}{DE_P1}").texto
+    assert "Siguen cerradas o retiradas por esa orden" in p and f'name="copia" value="{copia}"' in html.unescape(p)
+    datos = {**campos(p, deshacer), "motivo": "sí lo son"}
+    assert "copia" not in datos                                # sin marcarla no va
+    r = d.enviar(f"{B}{deshacer}{DE_P1}", datos)
+    assert r.estado == 200 and "Siguen como estaban" in r.texto and "Recuperadas" not in r.texto
+    assert "Recuperar lo que sigue igual" in d.ver(f"{B}/correcciones{DE_P1}").texto
+    otra = d.enviar(f"{B}{deshacer}{DE_P1}", datos)            # repetida: vuelve a decir la que queda
+    assert otra.estado == 409 and "Siguen cerradas o retiradas por esa orden" in otra.texto
+    datos = {**campos(d.ver(de_su_aviso()).texto, deshacer), "motivo": "ella también"}
+    assert datos["copia"] == copia
+    r = d.enviar(f"{B}{deshacer}{DE_P1}", datos)
+    assert r.estado == 200 and "Recuperadas" in r.texto and "Siguen como estaban" not in r.texto
+    assert "Recuperar lo que sigue igual" not in d.ver(f"{B}/correcciones{DE_P1}").texto
+    assert d.enviar(f"{B}{deshacer}{DE_P1}", datos).estado == 409
+
+
+@pytest.mark.parametrize("lo_ve", [True, False])
+def test_antes_y_despues_de_retirar_un_enlace_se_llega_a_los_que_dicen_lo_mismo(w, lo_ve):
+    de_todos, de_p1 = enlaces_iguales(w.mundo)
+    if not lo_ve:
+        corregir(w.mundo, "cambiar_visibilidad", [de_todos], {"nivel": "secreto"}, "no lo sabe la mesa")
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    retirar, cerrar = f"/corregir/equivalencia_identidad/{de_p1}", f"/clasificar/equivalencia_identidad/{de_p1}"
+
+    def dice(p, siguen):
+        enlaces = [unquote(html.unescape(x)) for x in re.findall(r'href="([^"]*)"', p)]
+        assert (siguen in p, any("/entidades/" in x and f"ambito={R}" in x for x in enlaces)) == (lo_ve, lo_ve)
+        assert ("No ves ningún otro enlace que diga lo mismo." in p) is not lo_ve and "Si lo hay y no lo puedes ver, aquí no se dice." in p
+    antes, cierre = d.ver(f"{B}{retirar}{DE_P1}&que=retirar").texto, d.ver(f"{B}{cerrar}{DE_P1}&nivel=secreto").texto
+    dice(antes, "seguirían como están")
+    dice(cierre, "seguirían como están")
+    assert d.enviar(f"{B}{cerrar}{DE_P1}", {**campos(cierre, cerrar), "motivo": "m", "vista": ""}).estado == 409
+    r = d.enviar(f"{B}{retirar}{DE_P1}", {**campos(antes, retirar), "motivo": "no son la misma"})
+    assert r.estado == 200
+    dice(r.texto, "siguen como están")
 
 
 def test_de_varias_descripciones_iguales_la_ficha_ofrece_la_que_cambiaria(w):

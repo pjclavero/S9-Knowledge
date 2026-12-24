@@ -19,7 +19,7 @@ from s9k_contrato.publicacion import CorrectionOp
 
 from .. import textos
 from ..consultas import paginar
-from ..errores import (AplicadaEnParte, DeshacerAntesOtra, DeshacerSinVer, HayMasPorDecidir, NoEncontrado, OrdenNoAplicable,
+from ..errores import (AplicadaEnParte, DeshacerAntesOtra, DeshacerSinVer, HayMasPorDecidir, NoEncontrado, NoSePuedeDeshacer, OrdenNoAplicable,
                        PeticionInvalida, VistaCambiada)
 from ..vistas import AlcanceView, AvisoView, CierreDescripcionView, FragmentoView, NombreLegibleView
 from . import etiquetas
@@ -60,6 +60,7 @@ class Propuesta:
     cierre: AlcanceView | None = None
     lectura: NombreLegibleView | None = None
     descripcion: CierreDescripcionView | None = None          # la que cambia y las que se cierran con ella
+    identidad: AlcanceView | None = None                      # los otros enlaces que dicen lo mismo
     vista: str = ""
 
     @property
@@ -164,10 +165,15 @@ def registrar(app: FastAPI, web: Web) -> None:
         if e.tipo == T.descripcion:
             d = b.ordenar("que_cambia_descripcion", e, nivel.value)
             return Propuesta(nivel, descripcion=d, vista=d.huella)
+        if e.tipo == T.equivalencia_identidad:
+            i = b.ordenar("que_dice_lo_mismo", e.id, nivel.value)
+            return Propuesta(nivel, identidad=i, vista=i.huella or "")
         return Propuesta(nivel)
 
     def argumentos(p: Propuesta, f: Formulario) -> dict[str, Any]:
         """Lo que se ha elegido para lo que se enseñó. Si ya no es lo que hay, no se manda nada."""
+        if p.identidad is not None:
+            return {"vista": f.texto("vista")}                # vacía no vale: no se le habría enseñado
         if p.lectura is None:
             return {"vista": f.texto("vista") or None} if p.cierre is not None or p.descripcion is not None else {}      # la comprueba el servicio
         if f.texto("vista") != p.vista:
@@ -316,7 +322,9 @@ def registrar(app: FastAPI, web: Web) -> None:
                 piezas += [(x, suyo, x.elemento in a.uno_a_uno, dice if x is v.fragmento else []) for x in (v.fragmento, *v.citas) if x.elemento.id in esperan]
         decide_aqui = a.clase == "nivel" and a.elemento.tipo != T.fragmento
         paginas = {x.elemento.id: p for x in a.afectados if (p := su_pagina(request, b, x.elemento))}
-        return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui, paginas=paginas,
+        # Las órdenes por las que sigue así, si puede deshacerlas o ya lo están: con ellas se recupera.
+        por = [x for x in b.q.correcciones() if a.elemento.id in x.copias] if a.clase == "cierre_copiado" else []
+        return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui, paginas=paginas, por=por,
                           propuesta=proponer(b, a.elemento, nivel) if nivel and decide_aqui else None, vista=huella(esperados(a)),
                           errores=errores or [], motivo=motivo)
 
@@ -355,33 +363,44 @@ def registrar(app: FastAPI, web: Web) -> None:
     @app.get(BASE + "/correcciones", response_model=None)
     def correcciones(request: Request, vault_id: str) -> Response:
         b = Boveda(web, request, vault_id)
-        deshacibles = {x.correction_id for x in b.q.correcciones() if x.deshacible}
+        suyas = b.q.correcciones()
         return web.pagina(request, "correcciones.html", boveda=b, pagina=paginar(hechas(b)[::-1], entero(request, "desde"), LIMITE),
-                          deshacibles=deshacibles)
+                          deshacibles={x.correction_id for x in suyas if x.deshacible},
+                          con_copias={x.correction_id for x in suyas if x.undone and x.copias})
 
-    def deshaciendo(request: Request, b: Boveda, correction_id: str, estado: int = 200, errores: list[str] | None = None, motivo: str = "") -> Response:
+    def deshaciendo(request: Request, b: Boveda, correction_id: str, estado: int = 200, errores: list[str] | None = None, motivo: str = "",
+                    copias: list[str] | None = None) -> Response:
         antes: list[str] = []
         try:
-            v = b.ordenar("que_deshace", correction_id)
+            v = b.ordenar("que_deshace", correction_id, copias=copias or [])
         except DeshacerAntesOtra as e:                        # solo la recibe quien ve también esas
             v, estado, antes, errores = None, e.estado, e.antes, [e.mensaje_es]
+        except NoSePuedeDeshacer as e:
+            if not copias:
+                raise
+            v = b.ordenar("que_deshace", correction_id)       # sin ellas sí: entretanto se han recuperado, o ya no son de esa orden
+            estado, errores = e.estado, [textos.COPIA_NO_RECUPERABLE]
         suya = next((x for x in hechas(b) if x.correction_id == correction_id), None)
         return web.pagina(request, "deshacer.html", estado, boveda=b, v=v, antes=antes, correction_id=correction_id, errores=errores or [], motivo=motivo,
                           suya=suya)
 
     @app.get(BASE + "/correcciones/{correction_id}/deshacer", response_model=None)
     def que_deshace(request: Request, vault_id: str, correction_id: str) -> Response:
-        return deshaciendo(request, Boveda(web, request, vault_id), correction_id)
+        return deshaciendo(request, Boveda(web, request, vault_id), correction_id, copias=request.query_params.getlist("copia"))
 
     @app.post(BASE + "/correcciones/{correction_id}/deshacer", response_model=None)
     def deshacer(request: Request, vault_id: str, correction_id: str) -> Response:
         b, f = Boveda(web, request, vault_id), formulario(request)
-        motivo = f.texto("motivo")
+        motivo, copias = f.texto("motivo"), f.lista("copia")
         if errores := falta_motivo(motivo):
-            return deshaciendo(request, b, correction_id, PeticionInvalida.estado, errores)
+            return deshaciendo(request, b, correction_id, PeticionInvalida.estado, errores, copias=copias)
         try:
-            b.ordenar("deshacer", correction_id, motivo, huella=f.texto("huella"))
-        except (DeshacerSinVer, VistaCambiada, DeshacerAntesOtra) as e:      # lo demás no tiene lista que enseñar: su página de error
-            return deshaciendo(request, Boveda(web, request, vault_id), correction_id, e.estado, [e.mensaje_es], motivo)
+            v = b.ordenar("deshacer", correction_id, motivo, copias=copias, huella=f.texto("huella"))
+        except (DeshacerSinVer, VistaCambiada, DeshacerAntesOtra, NoSePuedeDeshacer) as e:      # lo demás no tiene lista que enseñar: su página de error
+            if isinstance(e, NoSePuedeDeshacer) and not copias:
+                raise
+            return deshaciendo(request, Boveda(web, request, vault_id), correction_id, e.estado, [e.mensaje_es], motivo, copias)
         b.al_dia()
+        if v.copias or v.ya_no_estan:                         # hay algo que contar además de que está hecho
+            return web.pagina(request, "deshecha.html", boveda=b, v=v, correction_id=correction_id)
         return ir(b.enlace("/correcciones", aviso="correccion_deshecha"))

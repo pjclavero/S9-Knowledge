@@ -13,7 +13,8 @@ from escritor_fabrica import decision, grupo, membresia
 
 from mundo import (ANA, BRUNO, CAMPANA, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
-from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, dos_nombres, identidad_copiada, ocultar_pasaje
+from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, dos_nombres, enlaces_iguales
+from ocultaciones import identidad_copiada, ocultar_pasaje
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
@@ -78,7 +79,8 @@ def test_quien_no_tiene_el_permiso_recibe_lo_mismo_exista_o_no_el_objeto(w):
              (lambda q, a, i: o.resolver_propuesta(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.reanudar_trabajo(q, V, a, i, "m"), rev),
              (lambda q, a, i: o.resolver_desaparecido(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.descartar_trabajo(q, V, a, i, "m"), rev),
              (lambda q, a, i: o.decidir_fragmento(q, V, a, i, {i: "general"}, "m"), trozo),
-             (lambda q, a, i: o.que_cierra(q, V, a, i, "secreto"), rev), (lambda q, a, i: o.resolver_regreso(q, V, a, i, "h", True, "m"), rev),
+             (lambda q, a, i: o.que_dice_lo_mismo(q, V, a, i, "secreto"), rev), (lambda q, a, i: o.que_cierra(q, V, a, i, "secreto"), rev),
+             (lambda q, a, i: o.resolver_regreso(q, V, a, i, "h", True, "m"), rev),
              (lambda q, a, i: o.que_deshace(q, V, a, i), cor), (lambda q, a, i: o.deshacer(q, V, a, i, "m", huella="h"), cor)]
     antes = json.dumps(sorted(map(str, w.mundo.almacen.nodos.items())))
     for f, real in casos:
@@ -1037,6 +1039,88 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_le_sale_en_
     suyos = lambda quien: [a for a in w.abrir(quien, ambito_id=P1_).avisos() if a.clase == "cierre_copiado"]  # noqa: E731
     a, = suyos("directora")
     assert [x.elemento.id for x in a.afectados] == [copia] and not suyos("jugador")
+
+
+def del_copiado(w, orden, datos):
+    """(la copia, la orden que cerró o retiró la otra, lo que ve de ellas quien juega)"""
+    copia, gala = identidad_copiada(w.mundo, orden, datos)
+    w.lectura.publicado(V)
+    return copia, derive_id("cor", V, orden, "no lo son"), lambda: {
+        x.equivalencia_id for x in w.abrir("jugador", ambito_id=P1_).equivalencias() if gala in x.entidades}
+
+
+@pytest.mark.parametrize("a_la_vez", [True, False])
+@pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
+def test_al_deshacer_se_dice_cuales_siguen_igual_y_se_recuperan_entonces_o_despues(w, orden, datos, a_la_vez):
+    copia, cor, ve_quien_juega = del_copiado(w, orden, datos)
+    o, d = w.ordenes, w["directora"]
+    v = o.que_deshace(d, V, P1_, cor)
+    x, = v.copias
+    assert (x.elemento.id, x.retirada, x.recuperable, x.pedida, x.sigue) == (copia, orden == "retractar", True, False, True)
+    assert "Gala" in x.texto_es and copia not in {c.elemento.id for c in (*v.abre, *v.vuelven)} and not ve_quien_juega()
+    if not a_la_vez:
+        assert [c.sigue for c in o.deshacer(d, V, P1_, cor, "m", huella=v.huella).copias] == [True]
+        assert len(ve_quien_juega()) == 1 and copia not in ve_quien_juega()
+        suya, = (c for c in w.abrir("directora", ambito_id=P1_).correcciones() if c.correction_id == cor)
+        assert (suya.undone, suya.deshacible, suya.copias) == (True, False, [copia])
+        v = o.que_deshace(d, V, P1_, cor)                     # ya deshecha y sin pedir nada: dice que queda esa, no que no quede ninguna
+        assert v.ya_deshecha and [c.sigue for c in v.copias] == [True] and not (v.abre or v.vuelven)
+        assert error(lambda: o.deshacer(d, V, P1_, cor, "m", huella=v.huella))[0] is NoSePuedeDeshacer
+    p = o.que_deshace(d, V, P1_, cor, copias=[copia])
+    assert [(c.pedida, c.sigue) for c in p.copias] == [(True, False)] and copia in {c.elemento.id for c in (*p.abre, *p.vuelven)}
+    antes = ve_quien_juega()
+    assert error(lambda: o.deshacer(d, V, P1_, cor, "m", copias=[copia], huella=v.huella))[0] is DeshacerSinVer and ve_quien_juega() == antes
+    assert o.deshacer(d, V, P1_, cor, "m", copias=[copia], huella=p.huella) == p
+    assert len(ve_quien_juega()) == 2 and copia in ve_quien_juega()
+    assert not [a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "cierre_copiado"]
+    assert error(lambda: o.que_deshace(d, V, P1_, cor))[0] is NoSePuedeDeshacer                      # ya no queda ninguna
+
+
+def test_de_una_que_sigue_retirada_y_no_ve_no_se_dice_nada_al_deshacer(w):
+    copia, cor, _ = del_copiado(w, "retractar", {})
+    nodo = lambda e, i: w.mundo.almacen.nodos[(e, V, i)]  # noqa: E731
+    assert w.ordenes.que_deshace(w["directora"], V, P1_, cor).copias                                  # si no, no se prueba nada
+    pone(w, nodo(M.EVIDENCIA, nodo(M.EQUIVALENCIA, copia)["evidencias"][0])["document_id"], "denegado", "no lo lee nadie")
+    w.lectura.publicado(V)
+    o, d = w.ordenes, w["directora"]
+    suya, = (c for c in w.abrir("directora", ambito_id=P1_).correcciones() if c.correction_id == cor)
+    v = o.que_deshace(d, V, P1_, cor)
+    assert suya.copias == v.copias == [] and copia not in v.model_dump_json()
+    assert error(lambda: o.que_deshace(d, V, P1_, cor, copias=[copia])) == error(
+        lambda: o.que_deshace(d, V, P1_, cor, copias=[derive_id("idn", V, "no existe")]))
+    o.deshacer(d, V, P1_, cor, "m", huella=v.huella)
+    assert error(lambda: o.que_deshace(d, V, P1_, cor))[0] is NoSePuedeDeshacer
+
+
+@pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
+def test_la_identidad_que_se_quedo_igual_y_no_le_sale_a_nadie_la_cuenta_quien_administra(w, orden, datos):
+    del_copiado(w, orden, datos)
+    for q, amb in (("general", R), ("directora", P1_)):
+        w.accesos.fijar_permisos(w.raiz, V, w[q], amb, sorted({*CASI} - {"clasificar"}), "m")
+    cuantos = lambda: sum(x.avisos for x in w.accesos.avisos_sin_nadie(w["administradora"], V, R) if x.ambito_id == P1_)  # noqa: E731
+    antes = cuantos()
+    a, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.AVISO and r["clase"] == "cierre_copiado")
+    w.mundo.esc.resolver_aviso(V, a, autor="x", motivo="m")
+    w.lectura.publicado(V)
+    assert antes - cuantos() == 1
+
+
+def test_antes_de_cerrar_o_retirar_un_enlace_se_dice_cuales_dicen_lo_mismo_y_siguen(w):
+    de_todos, de_p1 = enlaces_iguales(w.mundo)
+    w.lectura.publicado(V)
+    o, d, suyo = w.ordenes, w["directora"], elemento("equivalencia_identidad", de_p1)
+    ids = lambda v: [(x.elemento.id, x.ambito_id, x.cambia) for x in v.iguales]  # noqa: E731
+    cerrar, retirar = o.que_dice_lo_mismo(d, V, P1_, de_p1, "secreto"), o.retirar(d, V, P1_, de_p1, "m")
+    assert ids(cerrar) == ids(retirar) == [(de_todos, R, False)]
+    assert ids(o.que_dice_lo_mismo(w["general"], V, R, de_todos, "secreto")) == [(de_p1, P1_, False)]      # y los de las partidas que ve
+    pone(w, de_todos, "secreto", "no lo sabe la mesa")
+    w.lectura.publicado(V)
+    sin_el = o.que_dice_lo_mismo(d, V, P1_, de_p1, "secreto")
+    assert sin_el.iguales == [] and de_todos not in sin_el.model_dump_json()
+    for f in (lambda: o.clasificar(d, V, P1_, suyo, "secreto", "m", vista=cerrar.huella), lambda: o.retirar(d, V, P1_, de_p1, "m", huella=retirar.huella)):
+        assert error(f)[0] is VistaCambiada
+    assert o.clasificar(d, V, P1_, suyo, "secreto", "m", vista=sin_el.huella).iguales == []
+    assert w.mundo.almacen.nodos[(M.EQUIVALENCIA, V, de_p1)]["nivel"] == "secreto"
 
 
 def test_si_se_ofrece_otra_descripcion_que_se_llama_igual_no_se_cambia_sin_verla(w):

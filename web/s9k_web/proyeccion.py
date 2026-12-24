@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from functools import cached_property
 from types import SimpleNamespace
-from typing import Any, Callable, Iterable, Mapping, NamedTuple
+from typing import Any, Callable, Collection, Iterable, Mapping, NamedTuple
 
 from s9k_contrato.comun import (
     AMBITOS_PARTICULARES,
@@ -92,6 +92,7 @@ from . import textos
 from .instantanea import ETIQUETAS, Instantanea, Registro
 from .vistas import (
     CambioView,
+    CopiaView,
     CorreccionView,
     DeshacerView,
     AmbitoView,
@@ -172,14 +173,20 @@ def avisos_vivos(b: Instantanea) -> list[Registro]:
             return any(_en_espera(b, a))
         citas = [b.nodo(M.EVIDENCIA, i) for i in a.get("evidencias") or []]
         return not citas or any(e is not None and e["estado"] in _PUBLICADO for e in citas)
-    return [a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and a["clase"] != SIN_VERLO and registros_del_elemento(b, ref_de(a)) and queda(a)]
+
+    def sigue(a: Registro) -> bool:
+        """De una identidad que se quedó retirada también hay que decidir: si se recupera."""
+        if a["clase"] == CIERRE_COPIADO:
+            return any(r["estado"] != ANULADA for r in _registros_afectados(b, a))
+        return bool(registros_del_elemento(b, ref_de(a)))
+    return [a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and a["clase"] != SIN_VERLO and sigue(a) and queda(a)]
 
 
 def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
     """SIN FILTRAR. (algo del aviso está denegado, algo es de nivel «usuario» o sale de ahí: ningún permiso lo abre)."""
     f, c = _en_espera(b, a)
     piezas = [*(b.nodo(M.FRAGMENTO, i) for i in f), *(b.nodo(M.EVIDENCIA, i) for i in c)]
-    rs = [*registros_del_elemento(b, ref_de(a)), *piezas, *(b.nodo(M.DOCUMENTO, x["document_id"]) for x in piezas)]
+    rs = [*registros_del_elemento(b, ref_de(a)), *_registros_afectados(b, a), *piezas, *(b.nodo(M.DOCUMENTO, x["document_id"]) for x in piezas)]
     niveles = {NivelVisibilidad(n) for n in (a.get("nivel_publicado"), a.get("nivel_fuente"), *(r["nivel"] for r in rs)) if n}
     origen = {n for r in rs if r["nivel"] == NivelVisibilidad.pendiente_clasificacion.value for n in r.get("niveles_origen") or ()}
     return NivelVisibilidad.denegado in niveles, NivelVisibilidad.usuario in niveles or NivelVisibilidad.usuario.value in origen
@@ -188,6 +195,11 @@ def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
 def _afectadas(a: Registro) -> list[Clave]:
     """Las piezas de un aviso de lo que pasó; de otro, ninguna."""
     return [(e, i) for x in (a["afectados"] if a["clase"] in DE_LO_QUE_PASO else ()) for e, i in [x.split()]]
+
+
+def _registros_afectados(b: Instantanea, a: Registro) -> list[Registro]:
+    """Publicados o no."""
+    return [r for x in _afectadas(a) if (r := b.nodo(*x)) is not None]
 
 
 def es_deshacible(correccion: Registro) -> bool:
@@ -872,13 +884,15 @@ class Proyeccion:
                                      textos.espera(nuevos, [*dicen, *dudosas]) if a["clase"] == POR_DECIDIR else None))
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
 
+    def _con_sus_nombres(self, x: Clave, r: Registro) -> str:
+        """Como `_texto_tocado`; una identidad, publicada o no, con los de las dos si los ve."""
+        con_nombre = x[0] == M.EQUIVALENCIA and self.entidades.keys() >= {*r["entidades"]}
+        return textos.misma_identidad(self.pareja(r).nombres) if con_nombre else self._texto_tocado(x, r, {})
+
     def _aviso_de_lo_que_paso(self, a: Registro) -> AvisoView:
         """Qué cambió una orden de alguien que no lo ve, o qué identidad sigue cerrada por lo que se decidió de otra. Solo para quien lo ve."""
-        def texto(x: Clave, r: Registro) -> str:
-            con_nombre = x[0] == M.EQUIVALENCIA and self.entidades.keys() >= {*r["entidades"]}
-            return textos.misma_identidad(self.pareja(r).nombres) if con_nombre else self._texto_tocado(x, r, {})
         rs = [(x, self._b.nodo(*x)) for x in _afectadas(a)]
-        suyas = {clave_elemento(ref_de(r)): ElementoVisible(elemento=ref_de(r), texto_es=texto(x, r)) for x, r in rs}
+        suyas = {clave_elemento(ref_de(r)): ElementoVisible(elemento=ref_de(r), texto_es=self._con_sus_nombres(x, r)) for x, r in rs}
         e = ref_de(a)
         return AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=suyas[clave_elemento(e)].texto_es,
                          document_id=self._documento_del_aviso(e), nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
@@ -1496,8 +1510,23 @@ class Proyeccion:
         return [CorreccionView(correction_id=i, op=r["op"], op_es=textos.texto(CorrectionOp(r["op"])), permiso=c.permiso.value,
                                author=r["autor"], created_at=r["registrado_en"],
                                motivo_es=r["motivo_es"] if c.dirige else None,
-                               undone=r["estado"] == "deshecha", deshacible=es_deshacible(r))
+                               undone=r["estado"] == "deshecha", deshacible=es_deshacible(r), copias=self.copias_de(r))
                 for i, c in self._correcciones.items() for r in [c.registro] if any(suyo(x) for x in c.tocados)]
+
+    @cached_property
+    def _copias(self) -> list[Registro]:
+        """Las que ve, publicadas o no."""
+        return [q for q in self._b.todos(M.EQUIVALENCIA) if q.get("copia_de") and q["estado"] != ANULADA
+                and self._alcanza((M.EQUIVALENCIA, q["id"]), None, (), {})]
+
+    def copias_de(self, correccion: Registro) -> list[str]:
+        """Las que quizá siguen cerradas o retiradas por esa orden: para ofrecerlo. Si es así, y si se pueden recuperar, lo dice el escritor
+        al pedirlas (`tras_deshacer`)."""
+        if not self._copias or CorrectionOp(correccion["op"]) not in (CorrectionOp.cambiar_visibilidad, CorrectionOp.retractar):
+            return []
+        suyas = {i for e, i, props in json.loads(correccion["cambios"])["cambios"] if e == M.EQUIVALENCIA
+                 and {"estado", "nivel", "nivel_humano"} & {*props}}
+        return [q["id"] for q in self._copias if suyas & {*q["copia_de"]}]
 
     def ve_afectados(self, a: Alcance, permiso: Permiso) -> bool:
         """¿Ve todos los ámbitos y todos los niveles, los de hoy y los de después, de lo que dice el escritor? Sin niveles no se sabe: no. Y
@@ -1535,7 +1564,19 @@ class Proyeccion:
         suya = next((c["cita"] for c in citas if c is not None and self._alcanza((M.EVIDENCIA, c["id"]), None, (), nuevos)), None)
         return f"{textos.texto(e.tipo)}: {textos.cita(suya)}" if suya else textos.texto(e.tipo)
 
-    def al_deshacer(self, a: Alcance, sustituidas: list[ElementoVisible]) -> DeshacerView:
+    def _nombradas(self, ids: Iterable[str]) -> list[tuple[Registro, ElementoVisible]]:
+        """De esas identidades, publicadas o no, las que ve."""
+        res = [(r, ElementoVisible(elemento=ref_de(r), texto_es=self._con_sus_nombres((M.EQUIVALENCIA, i), r))) for i in {*ids}
+               if (r := self._b.nodo(M.EQUIVALENCIA, i)) is not None and self._alcanza((M.EQUIVALENCIA, i), None, (), {})]
+        return sorted(res, key=lambda x: (x[1].texto_es, x[0]["id"]))
+
+    def _tras_deshacer(self, a: Alcance, pedidas: Collection[str]) -> list[CopiaView]:
+        """Las que se piden y las que, según el escritor, seguirían como están."""
+        return [CopiaView(elemento=v.elemento, texto_es=v.texto_es, ambito_id=r["ambito_id"], nivel=self.nivel_visto(M.EQUIVALENCIA, r),
+                          retirada=r["estado"] not in _PUBLICADO, recuperable=bool(r.get("clave_par")), pedida=r["id"] in pedidas,
+                          sigue=r["id"] in a.copias_cerradas) for r, v in self._nombradas([*a.copias_cerradas, *pedidas])]
+
+    def al_deshacer(self, a: Alcance, sustituidas: list[ElementoVisible], pedidas: Collection[str] = (), ya_deshecha: bool = False) -> DeshacerView:
         """Cómo se enseña. Solo después de `ve_afectados`."""
         listas: dict[str, list[CambioView]] = {k: [] for k in (*_LISTA_DE.values(), "esperan")}
         for x in a.elementos:
@@ -1550,9 +1591,11 @@ class Proyeccion:
             v.sort(key=lambda c: (c.elemento.tipo.value, c.texto_es, c.model_dump_json()))
         avisos = [t for t, hay in ((textos.DESHACE_ABRE, listas["abre"]), (textos.DESHACE_CIERRA, listas["cierra"]),
                                    (textos.DESHACE_ESPERA, listas["esperan"]), (textos.SUSTITUYE_DECISIONES, sustituidas)) if hay]
+        copias, vacias = self._tras_deshacer(a, pedidas), [v for _, v in self._nombradas(a.ya_no_estan)]
         return DeshacerView(huella=M.huella("deshacer", *(f"{k}|{c.model_dump_json()}" for k, v in listas.items() for c in v), "sustituidas",
-                                            *(s.model_dump_json() for s in sustituidas)),
-                            sustituidas=sustituidas, aviso_es=" ".join(avisos) or None, **listas)
+                                            *(s.model_dump_json() for s in sustituidas), "copias", *(c.model_dump_json() for c in copias),
+                                            "ya no están", *(v.model_dump_json() for v in vacias), str(ya_deshecha)),
+                            sustituidas=sustituidas, copias=copias, ya_no_estan=vacias, ya_deshecha=ya_deshecha, aviso_es=" ".join(avisos) or None, **listas)
 
     def quedan_sin_clasificar(self, a: Alcance) -> list[ElementoVisible]:
         """Lo que dejaría de verse hasta que alguien lo clasifique. Solo después de `ve_afectados`."""

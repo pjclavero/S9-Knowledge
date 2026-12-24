@@ -126,3 +126,16 @@ def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:
     corregir(m, orden, [junta], datos, "no lo son")
     corregir(m, "deshacer", [noa], motivo="ni ellas", undo_of=fusion)
     return next(r["id"] for r in suyas() if r["id"] != junta), gala
+
+
+def enlaces_iguales(m) -> tuple[str, str]:
+    """El mismo par, dicho por un documento de todos y por otro de la partida: son dos enlaces, cada uno con su nivel. (el de todos, el de P1)"""
+    l = Lote("faro", doc="faro")
+    severo, farero = (l.entidad(n, l.frase(f"{n} vive en el faro")) for n in ("Severo", "el Torrero"))
+    m.lote(l)
+    for doc, datos in (("farola", {}), ("bitácora", {"ambito": P1, "nivel": "partida"})):
+        l = Lote(doc, doc=doc, **datos)
+        l.opera("equivalencia", [l.referir(severo), l.referir(farero)], l.frase(f"Severo es el Torrero, según la {doc}"))
+        m.lote(l)
+    de = {r["ambito_id"]: r["id"] for (e, _, _), r in m.almacen.nodos.items() if e == M.EQUIVALENCIA and {*r["entidades"]} == {severo, farero}}
+    return de[R], de[P1_]
