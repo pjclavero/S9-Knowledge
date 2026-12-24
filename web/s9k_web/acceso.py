@@ -100,15 +100,21 @@ class Lector:
     ver_como: RegistroVerComo | None = None
 
 
+def acceso_de(directorio: Directorio, vault_id: str, usuario_id: str | None) -> tuple[Cuenta | None, AccesoBoveda]:
+    """Sin tocar la bóveda: quien no tiene acceso recibe `NoEncontrado` antes de cargar nada, exista o no."""
+    cuenta = directorio.cuenta(vault_id, usuario_id) if usuario_id is not None else None
+    acceso = cuenta.acceso if cuenta is not None else AccesoBoveda.ninguno
+    if acceso != AccesoBoveda.miembro:
+        acceso = AccesoBoveda.publico if directorio.es_publica(vault_id) else AccesoBoveda.ninguno
+    if acceso == AccesoBoveda.ninguno:
+        raise NoEncontrado
+    return cuenta, acceso
+
+
 def resolver(b: Instantanea, directorio: Directorio, usuario_id: str | None, sel: Seleccion, ahora: datetime) -> Lector:
     """El lector, o `NoEncontrado` sin decir qué parte de la selección falla."""
     sel.comprobar_forma()
-    cuenta = directorio.cuenta(b.vault_id, usuario_id) if usuario_id is not None else None
-    acceso = cuenta.acceso if cuenta is not None else AccesoBoveda.ninguno
-    if acceso != AccesoBoveda.miembro:
-        acceso = AccesoBoveda.publico if directorio.es_publica(b.vault_id) else AccesoBoveda.ninguno
-    if acceso == AccesoBoveda.ninguno:
-        raise NoEncontrado
+    cuenta, acceso = acceso_de(directorio, b.vault_id, usuario_id)
     try:
         if sel.ver_como is not None:
             return _ver_como(b, directorio, cuenta if acceso == AccesoBoveda.miembro else None, sel, ahora)

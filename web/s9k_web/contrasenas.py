@@ -15,8 +15,33 @@ import threading
 MINIMO, MAXIMO = 12, 1024
 #: (log2 de N, r, p): 32 MiB por cálculo y unas décimas de segundo.
 COSTE = (15, 8, 3)
-#: Cálculos a la vez: acota la memoria que puede consumir quien envía muchos inicios de sesión.
-_TURNOS = threading.BoundedSemaphore(2)
+
+
+class _Turnos:
+    """Cálculos a la vez: acota la memoria que puede consumir quien envía muchos inicios de sesión. Pasa antes el ÚLTIMO en
+    llegar: con una avalancha en cola, quien entra ahora no la espera entera."""
+
+    def __init__(self, libres: int) -> None:
+        self._libres, self._cerrojo, self._espera = libres, threading.Lock(), []
+
+    def __enter__(self) -> None:
+        with self._cerrojo:
+            if self._libres:
+                self._libres -= 1
+                return
+            yo = threading.Event()
+            self._espera.append(yo)
+        yo.wait()
+
+    def __exit__(self, *_: object) -> None:
+        with self._cerrojo:
+            if self._espera:
+                self._espera.pop().set()                      # le cede su turno
+            else:
+                self._libres += 1
+
+
+_TURNOS = _Turnos(2)
 
 
 def _calcular(contrasena: str, sal: bytes, coste: tuple[int, int, int]) -> bytes:

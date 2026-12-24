@@ -14,7 +14,7 @@ from s9k_integracion.escritor import modelo as M
 
 from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion
 from .base import Base
-from .errores import NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
+from .errores import NoEncontrado, PeticionInvalida, SinPermiso
 
 
 def usuario_de(vault_id: str, persona_id: str) -> str:
@@ -171,7 +171,7 @@ class AdministracionAccesos:
                 raise NoEncontrado
             ya = c.execute("SELECT ambito_id FROM personajes WHERE vault_id=? AND personaje_id=?", (vault_id, personaje_id)).fetchone()
             if ya and ya["ambito_id"] != ambito_id:
-                raise OrdenNoAplicable                       # nadie se lleva un personaje de otra partida
+                raise NoEncontrado                           # nadie se lleva uno de otra partida, ni averigua que está en ella
             c.execute("INSERT OR IGNORE INTO personajes VALUES (?,?,?)", (vault_id, personaje_id, ambito_id))
             self._anotar(c, actor, "registrar_personaje", vault_id, ambito_id, personaje_id)
 

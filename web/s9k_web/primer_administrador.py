@@ -31,7 +31,7 @@ def crear(ruta: str | Path, nombre: str, contrasena: str) -> str:
         c = Base.conectar(ruta)
         try:
             c.executescript("BEGIN IMMEDIATE;" + ESQUEMA)
-            persona = crear_persona(c, nombre, contrasena, time.time(), sistema=True)
+            persona = crear_persona(c, nombre, contrasenas.cifrar(contrasena), time.time(), sistema=True)
             c.executemany("INSERT INTO ajustes VALUES (?,?)", [("esquema", ESQUEMA_VERSION), ("instalada", "1")])
             c.execute("INSERT INTO registro (instante, persona_id, accion, objeto, resultado) VALUES (?,?,?,?,'hecha')",
                       (time.time(), persona, "primer_administrador", persona))

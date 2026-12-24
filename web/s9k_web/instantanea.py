@@ -11,6 +11,7 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable, Iterable, Protocol, TypeVar
 
+from s9k_contrato.conocimiento import Claim
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.estado import LecturaEstado
 
@@ -42,6 +43,14 @@ class Instantanea:
             self._por_id[etiqueta] = {r["id"]: r for r in sorted(rs, key=lambda r: r["id"])}
         self._rutas: dict[str, list[Registro]] | None = None
         self._indices: dict[tuple[str, str], dict[str, list[str]]] = {}
+        self._claims: dict[str, Claim] = {}
+
+    def claim(self, contenido: str) -> Claim:
+        """Interpretada una vez para todos los lectores. No depende de quién lee; no se modifica."""
+        c = self._claims.get(contenido)
+        if c is None:
+            c = self._claims[contenido] = Claim.model_validate_json(contenido)
+        return c
 
     def todos(self, etiqueta: str) -> list[Registro]:
         return list(self._por_id[etiqueta].values())
@@ -84,6 +93,7 @@ class Instantaneas:
 
     def __init__(self, almacen: AlmacenLectura) -> None:
         self._almacen, self._cerrojo, self._ultima = almacen, threading.Lock(), {}
+        self._turnos: dict[str, threading.Lock] = {}
 
     @staticmethod
     def _revision(tx: LecturaEstado) -> int | None:
@@ -91,17 +101,30 @@ class Instantaneas:
         return int(r[0]["revision"]) if r else None
 
     def de(self, vault_id: str) -> Instantanea | None:
-        """None si la bóveda no tiene nada publicado."""
-        return self._almacen.leer_con(vault_id, lambda tx: self._cargar(tx, vault_id))
+        """None si la bóveda no tiene nada publicado. Tras publicar, carga uno y los demás esperan a esa carga."""
+        revision = self._almacen.leer_con(vault_id, self._revision)
+        if revision is None:
+            return None
+        if (ya := self._de_revision(vault_id, revision)) is not None:
+            return ya
+        with self._cerrojo:
+            turno = self._turnos.setdefault(vault_id, threading.Lock())
+        with turno:
+            return self._almacen.leer_con(vault_id, lambda tx: self._cargar(tx, vault_id))
+
+    def _de_revision(self, vault_id: str, revision: int) -> Instantanea | None:
+        with self._cerrojo:
+            ya = self._ultima.get(vault_id)
+        if ya is not None and ya.revision == revision:
+            return ya
+        return None
 
     def _cargar(self, tx: LecturaEstado, vault_id: str) -> Instantanea | None:
         for _ in range(self.INTENTOS):
             revision = self._revision(tx)
             if revision is None:
                 return None
-            with self._cerrojo:
-                ya = self._ultima.get(vault_id)
-            if ya is not None and ya.revision == revision:
+            if (ya := self._de_revision(vault_id, revision)) is not None:
                 return ya
             registros = {e: tx.listar(e) for e in ETIQUETAS}
             # Neo4j aísla por lectura confirmada: una transacción puede ver lo que otra confirma a mitad.

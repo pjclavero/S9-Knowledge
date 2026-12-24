@@ -13,6 +13,7 @@ from s9k_integracion.decisiones import Decisiones, RetiradaDeFuentes
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.lector_bovedas import DESPLAZADO, LectorBovedas
 
+from .errores import OrdenNoAplicable
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion
 from .textos import LEVANTAR_PARADA
@@ -56,6 +57,15 @@ class Trabajos:
     def parada(self) -> ParadaView | None:
         p = self.cola.parada()
         return ParadaView(desde=p["momento"], motivo=p["motivo"], aviso_es=LEVANTAR_PARADA) if p else None
+
+    def levantar(self, desde: float, autor: str, motivo: str) -> None:
+        """Solo la parada que empezó en `desde`."""
+        # PENDIENTE de `cola.py`: comparar `desde` en la transacción que la levanta. Hasta entonces, entre esta comprobación y
+        # el borrado podría entrar otra parada. Al llegar la función nueva, se le pasa `desde` y se quita la comprobación.
+        p = self.cola.parada()
+        if p is None or p["momento"] != desde:
+            raise OrdenNoAplicable
+        self.decisiones.levantar_parada(autor=autor, motivo=motivo)
 
     # ------------------------------------------------------------- decisiones (ya autorizadas por `ordenes`)
     def reanudar(self, v: TrabajoView, autor: str, motivo: str) -> None:

@@ -15,6 +15,9 @@ Todavía sin rutas HTTP ni páginas: son servicios que las rutas llamarán.
 - De una entidad sin ningún nombre a la vista no hay ficha: lo que dicen de ella las fuentes visibles sale con la cita y con un id que solo vale en esa vista.
 - Un nombre o un alias se oculta junto con las citas, afirmaciones y descripciones en las que se lee: la orden las enseña, exige decidirlas y devuelve las que quedan abiertas. De los títulos y rutas solo avisa.
 - Una orden con varias piezas que falla a medias responde `AplicadaEnParte`: qué se aplicó, qué falta y qué no se ha podido confirmar. Repetirla hace solo lo que falta.
+- Toda orden exige motivo. En el registro, «solicitada» y su cierre llevan el mismo número de orden; si no se sabe si se aplicó, consta «sin_confirmar», nunca «fallida».
+- El freno de los inicios de sesión va por nombre y origen, con espera creciente. Quien falla con el nombre de otra persona no la deja fuera. El servidor tiene que pasar como `origen` la dirección real del cliente.
+- `char_start` y `char_end` de una cita son del documento solo para quien clasifica en su ámbito; para los demás, de la propia cita (el contrato no admite omitirlos).
 - La parada de emergencia es de toda la cola: solo la ve y la levanta quien administra el sistema.
 - Una orden se anota antes de ejecutarse; si no se puede anotar, no se ejecuta. El registro solo se añade: lo imponen disparadores de la base. No protege de quien pueda escribir el fichero directamente.
 

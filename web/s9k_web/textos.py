@@ -63,9 +63,12 @@ LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo av
 
 NOMBRE_SE_LEE = "El nombre se sigue leyendo en lo que quede abierto de esta lista."
 NOMBRE_EN_TITULOS = "También se lee en el título o la ruta de los documentos que se indican: esta orden no los cambia."
+NOMBRE_SIN_COMPROBAR = ("La orden se ha aplicado, pero no se ha podido mirar si entretanto se publicó algo más con ese nombre. Vuelve a "
+                        "comprobarlo.")
 NOMBRE_LIMITES = ("Puede haber más en ámbitos que no alcanzas. Solo se reconoce el nombre escrito igual, por palabras enteras y sin mirar mayúsculas "
                   "ni tildes: no se detectan otras formas, como un diminutivo, solo una parte del nombre o una errata. Tampoco se miran otros "
-                  "nombres o alias que lo contengan, las fechas de los eventos ni las notas y motivos escritos a mano.")
+                  "nombres o alias que lo contengan, las fechas de los eventos ni las notas y motivos escritos a mano, ni lo que se "
+                  "publique después.")
 ASIGNAR_DIRECCION = ("Registrarlo no hace miembro a nadie, tampoco a ti. El paso siguiente es asignar quién lo "
                      "dirige: su pertenencia y sus permisos.")
 

@@ -2,11 +2,13 @@
 
 Adaptado de `legacy/v3/viewer/app/auth/sessions.py` y `legacy/v3/viewer/app/routers/auth.py@v3-archivada`:
 sesión en el servidor con caducidad absoluta y por inactividad, solo se guarda su huella, y cálculo de la
-contraseña también para cuentas inexistentes. Cambia el límite de intentos: se anota ANTES de comprobar
-(probar en paralelo no lo esquiva), vale igual para nombres que no existen y también cuenta por origen."""
+contraseña también para cuentas inexistentes. Cambia el freno: el intento se anota ANTES de comprobar (probar en
+paralelo no lo esquiva), vale igual para nombres que no existen y nunca va solo por nombre: quien falla con el
+nombre de otra persona se frena a sí mismo, no a ella."""
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import secrets
 import sqlite3
 import unicodedata
@@ -17,7 +19,13 @@ from .base import Base
 from .errores import CredencialesInvalidas, DemasiadosIntentos, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SesionNoValida, SinPermiso
 
 DURACION_S, INACTIVIDAD_S = 12 * 3600, 3600
-VENTANA_S, POR_NOMBRE, POR_ORIGEN = 15 * 60, 5, 30
+REFRESCO_S = 60                                               # cada cuánto se anota que una sesión sigue en uso
+#: Fallos libres de un nombre desde un origen, y de un origen con cualquier nombre. Después, cada fallo dobla la espera.
+POR_NOMBRE, POR_ORIGEN = 5, 30
+ESPERA_S, ESPERA_MAXIMA_S = 30, 15 * 60
+VENTANA_S, MEMORIA_S = 15 * 60, 24 * 3600
+#: Con tantos fallos entre todos en la ventana, un origen que haya fallado espera entre intentos. Uno sin fallos, nunca.
+TOPE_GLOBAL, ESPERA_GLOBAL_S = 300, 60
 _NADIE = contrasenas.cifrar(secrets.token_urlsafe(32))       # para gastar el mismo tiempo sin cuenta
 
 
@@ -32,10 +40,26 @@ def _huella(valor: str) -> str:
     return hashlib.sha256(valor.encode("utf-8")).hexdigest()
 
 
-def crear_persona(base_o_c: sqlite3.Connection, nombre: str, contrasena: str, ahora: float, *, sistema: bool) -> str:
+def _espera(fallos: int, libres: int) -> float:
+    return 0 if fallos < libres else min(ESPERA_S * 2 ** min(fallos - libres, 10), ESPERA_MAXIMA_S)
+
+
+def _red(origen: str) -> str:
+    """La red que controla una sola persona: en IPv6, su /64 entero."""
+    try:
+        ip = ipaddress.ip_address(origen)
+    except ValueError:
+        return origen
+    if ip.version == 4:
+        return str(ip)
+    return str(ip.ipv4_mapped) if ip.ipv4_mapped else str(ipaddress.ip_network((ip, 64), strict=False))
+
+
+def crear_persona(base_o_c: sqlite3.Connection, nombre: str, cifrada: str, ahora: float, *, sistema: bool) -> str:
+    """`cifrada`: ya calculada. Se tarda en hacerlo y aquí la base está bloqueada."""
     persona = uuid.uuid4().hex
     base_o_c.execute("INSERT INTO personas VALUES (?,?,?,?,1,?)",
-                     (persona, nombre, contrasenas.cifrar(contrasena), int(sistema), ahora))
+                     (persona, nombre, cifrada, int(sistema), ahora))
     return persona
 
 
@@ -44,22 +68,36 @@ class Autenticacion:
         self._b = base
 
     # ------------------------------------------------------------- sesiones
-    def _contar_intento(self, nombre: str, origen: str) -> str:
-        """Anota el intento y devuelve su id. Los nombres se guardan como huella: a veces se teclea ahí la clave."""
-        ahora, intento = self._b.reloj(), secrets.token_hex(8)
-        claves = (("n:" + _huella(nombre), POR_NOMBRE), ("o:" + _huella(origen), POR_ORIGEN))
+    def _contar_intento(self, nombre: str, origen: str) -> tuple[str, str]:
+        """Anota el intento y devuelve su id y su clave. Los nombres se guardan como huella: a veces se teclea ahí la clave."""
+        ahora, intento, origen = self._b.reloj(), secrets.token_hex(8), _red(origen)
+        par, red, todos = "p:" + _huella(f"{nombre}\0{origen}"), "o:" + _huella(origen), "t"
         with self._b.cambiar() as c:
-            c.execute("DELETE FROM intentos WHERE instante <= ?", (ahora - VENTANA_S,))
-            for clave, limite in claves:
-                if c.execute("SELECT count(*) FROM intentos WHERE clave=?", (clave,)).fetchone()[0] >= limite:
-                    raise DemasiadosIntentos
-            c.executemany("INSERT INTO intentos VALUES (?,?,?)", [(k, ahora, intento) for k, _ in claves])
-        return intento
+            c.execute("DELETE FROM intentos WHERE instante <= ?", (ahora - MEMORIA_S,))
+
+            def fallos(clave: str, desde: float) -> tuple[int, float]:
+                n, ultimo = c.execute("SELECT count(*), max(instante) FROM intentos WHERE clave=? AND instante > ?", (clave, desde)).fetchone()
+                return n, ultimo or 0
+            n_par, u_par = fallos(par, ahora - MEMORIA_S)
+            n_red, u_red = fallos(red, ahora - VENTANA_S)
+            faltan = [_espera(n_par, POR_NOMBRE) - (ahora - u_par), _espera(n_red, POR_ORIGEN) - (ahora - u_red)]
+            if n_red and fallos(todos, ahora - VENTANA_S)[0] >= TOPE_GLOBAL:
+                faltan.append(ESPERA_GLOBAL_S - (ahora - u_red))
+            frenado = max(faltan) > 0
+            if not frenado:
+                c.executemany("INSERT INTO intentos VALUES (?,?,?)", [(k, ahora, intento) for k in (par, red, todos)])
+            elif not fallos("f:" + par, ahora - REFRESCO_S)[0]:                 # uno por minuto: no se deja llenar el registro
+                c.execute("INSERT INTO intentos VALUES (?,?,?)", ("f:" + par, ahora, intento))
+                p = c.execute("SELECT persona_id FROM personas WHERE nombre=?", (nombre,)).fetchone()
+                self._b.anotar(c, p["persona_id"] if p else None, "inicio_de_sesion", resultado="frenada")
+        if frenado:
+            raise DemasiadosIntentos
+        return intento, par
 
     def _verificar(self, nombre: str, contrasena: str, origen: str) -> sqlite3.Row:
-        if not isinstance(contrasena, str):
+        if not isinstance(contrasena, str) or not isinstance(origen, str):
             raise PeticionInvalida
-        intento = self._contar_intento(nombre, origen)
+        intento, par = self._contar_intento(nombre, origen)
         with self._b.leer() as c:
             p = c.execute("SELECT * FROM personas WHERE nombre=?", (nombre,)).fetchone()
         bien = contrasenas.comprobar(contrasena, p["contrasena"] if p else _NADIE)
@@ -67,7 +105,7 @@ class Autenticacion:
             if not bien or p is None or not p["activa"]:
                 self._b.anotar(c, p["persona_id"] if p else None, "inicio_de_sesion", resultado="denegada")
             else:
-                c.execute("DELETE FROM intentos WHERE intento=? OR clave=?", (intento, "n:" + _huella(nombre)))
+                c.execute("DELETE FROM intentos WHERE intento=? OR clave=?", (intento, par))
         if not bien or p is None or not p["activa"]:
             raise CredencialesInvalidas
         return p
@@ -92,14 +130,16 @@ class Autenticacion:
         """La persona de una sesión vigente, o `SesionNoValida`."""
         if not isinstance(valor, str):
             raise SesionNoValida
-        ahora = self._b.reloj()
-        with self._b.cambiar() as c:
-            r = c.execute("UPDATE sesiones SET vista=? WHERE huella=? AND revocada IS NULL AND caduca > ? AND vista > ? AND"
-                          " persona_id IN (SELECT persona_id FROM personas WHERE activa=1) RETURNING persona_id",
-                          (ahora, _huella(valor), ahora, ahora - INACTIVIDAD_S)).fetchall()
-        if not r:
+        ahora, huella = self._b.reloj(), _huella(valor)
+        with self._b.leer() as c:
+            r = c.execute("SELECT persona_id, vista FROM sesiones WHERE huella=? AND revocada IS NULL AND caduca > ? AND vista > ? AND"
+                          " persona_id IN (SELECT persona_id FROM personas WHERE activa=1)", (huella, ahora, ahora - INACTIVIDAD_S)).fetchone()
+        if r is None:
             raise SesionNoValida
-        return r[0]["persona_id"]
+        if ahora - r["vista"] >= REFRESCO_S:                  # no en cada petición: escribir bloquea la base
+            with self._b.cambiar() as c:
+                c.execute("UPDATE sesiones SET vista=? WHERE huella=? AND revocada IS NULL AND vista < ?", (ahora, huella, ahora))
+        return r["persona_id"]
 
     def cerrar(self, valor: str) -> None:
         with self._b.cambiar() as c:
@@ -114,17 +154,20 @@ class Autenticacion:
             p = c.execute("SELECT nombre FROM personas WHERE persona_id=?", (persona_id,)).fetchone()
         if p is None:
             raise SesionNoValida
-        self._verificar(p["nombre"], actual, origen)
-        self._poner(persona_id, persona_id, p["nombre"], nueva, "cambiar_contrasena")
+        comprobada = self._verificar(p["nombre"], actual, origen)["contrasena"]
+        self._poner(persona_id, persona_id, p["nombre"], nueva, "cambiar_contrasena", vigente=comprobada)
 
-    def _poner(self, actor: str, persona_id: str, nombre: str, nueva: str, accion: str) -> None:
+    def _poner(self, actor: str, persona_id: str, nombre: str, nueva: str, accion: str, *, vigente: str | None = None) -> None:
+        """`vigente`: la que se comprobó. Si entretanto se restableció, gana el restablecimiento."""
         if not isinstance(nueva, str) or contrasenas.problemas(nueva, nombre):
             raise PeticionInvalida
         cifrada = contrasenas.cifrar(nueva)
         with self._b.cambiar() as c:
             if actor != persona_id:
                 self._exigir_sistema(c, actor)
-            c.execute("UPDATE personas SET contrasena=? WHERE persona_id=?", (cifrada, persona_id))
+            if not c.execute("UPDATE personas SET contrasena=? WHERE persona_id=? AND (? IS NULL OR (contrasena=? AND activa=1))",
+                             (cifrada, persona_id, vigente, vigente)).rowcount:
+                raise CredencialesInvalidas
             self._revocar(c, persona_id)
             self._b.anotar(c, actor, accion, objeto=persona_id)
 
@@ -157,10 +200,11 @@ class Autenticacion:
         n = normalizar_nombre(nombre)
         if not isinstance(contrasena, str) or contrasenas.problemas(contrasena, n):
             raise PeticionInvalida
+        cifrada = contrasenas.cifrar(contrasena)
         try:
             with self._b.cambiar() as c:
                 self._exigir_sistema(c, actor)
-                persona = crear_persona(c, n, contrasena, self._b.reloj(), sistema=False)
+                persona = crear_persona(c, n, cifrada, self._b.reloj(), sistema=False)
                 self._b.anotar(c, actor, "crear_cuenta", objeto=persona)
         except sqlite3.IntegrityError:
             raise OrdenNoAplicable from None

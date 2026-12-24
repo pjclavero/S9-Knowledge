@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import contextlib
+import sqlite3
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
@@ -44,12 +45,12 @@ from .autenticacion import Autenticacion
 from .base import Base
 from .directorio import AdministracionAccesos
 from .errores import (AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanPiezas, NoEncontrado, OrdenNoAplicable, PeticionInvalida,
-                      SinPermiso)
+                      SinConfirmar, SinPermiso)
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
-from .textos import ASIGNAR_DIRECCION, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE
+from .textos import ASIGNAR_DIRECCION, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR
 from .vistas import (AmbitoCreadoView, AmbitoView, DesaparecidoView, FragmentoView, NombreLegibleView, ParadaView, PiezaConNombreView, PiezaView,
                      TrabajoView)
 
@@ -85,6 +86,9 @@ class _Contexto:
     def __init__(self, b: Instantanea | None, p: Proyeccion | None, vault_id: str | None, ambito_id: str | None, persona_id: str, nombre: str) -> None:
         self.b, self.p, self.vault_id, self.ambito_id, self.persona_id, self.nombre = b, p, vault_id, ambito_id, persona_id, nombre
         self.solicitar: Callable[[], None] = lambda: None
+        self.solicitada = False
+        self.consta: bool | None = None                      # si lo último que se mandó al escritor está publicado; None: no se sabe
+        self.objeto: str | None = None                       # id que se conoce al ejecutar
 
 
 class ServicioOrdenes:
@@ -119,33 +123,53 @@ class ServicioOrdenes:
             self._b.anotar(c, persona_id, accion, resultado=resultado, **kw)
 
     @contextlib.contextmanager
-    def _orden(self, persona_id: str, vault_id: str | None, ambito_id: str | None, permiso: Permiso | None, accion: str, objeto: str, *,
-               gestion: bool = False, **detalle: Any) -> Iterator[_Contexto]:
-        """Autoriza y, al salir, deja constancia del resultado. Dentro: buscar el objeto, `_solicitar` y ejecutar.
+    def _orden(self, persona_id: str, vault_id: str | None, ambito_id: str | None, permiso: Permiso | None, accion: str, objeto: str | None, *,
+               motivo: str, gestion: bool = False, **detalle: Any) -> Iterator[_Contexto]:
+        """Autoriza y, al salir, deja constancia del resultado: toda orden «solicitada» tiene su cierre, con el mismo número de
+        orden. Dentro: buscar el objeto, `solicitar` y ejecutar.
         `gestion`: órdenes que no tocan contenido; basta administrar el ámbito, sin pertenecer a él, y no hay proyección.
         Sin `permiso`: las que valen para todas las bóvedas; hay que administrar el sistema."""
-        kw = dict(vault_id=vault_id, ambito_id=ambito_id, objeto=objeto)
+        numero, cx = uuid.uuid4().hex, None
+
+        def cerrar(resultado: str, **mas: Any) -> None:
+            pedida = cx is not None and cx.solicitada
+            self._anotar(persona_id, accion, resultado, vault_id=vault_id, ambito_id=ambito_id, objeto=(cx.objeto if cx else None) or objeto,
+                         orden=numero, **({} if pedida else {"motivo": motivo}), **mas)
         try:
             cx = self._del_sistema(persona_id) if permiso is None else \
                 self._gestionar(persona_id, vault_id, ambito_id, permiso) if gestion else \
                 self._autorizar(persona_id, vault_id, ambito_id, permiso)
-            cx.solicitar = lambda: self._anotar(persona_id, accion, "solicitada", **kw, **detalle)
+
+            def solicitar() -> None:
+                if not cx.solicitada:
+                    self._anotar(persona_id, accion, "solicitada", vault_id=vault_id, ambito_id=ambito_id, objeto=objeto, orden=numero,
+                                 motivo=motivo, **detalle)
+                    cx.solicitada = True
+            cx.solicitar = solicitar
             yield cx
         except (NoEncontrado, SinPermiso):
-            # Sin bóveda, ámbito ni objeto: quien administra un ámbito no debe enterarse por aquí de qué se buscaba.
-            self._anotar(persona_id, accion, "denegada")
+            # Sin bóveda, ámbito, objeto ni motivo: quien administra un ámbito no debe enterarse por aquí de qué se buscaba.
+            self._anotar(persona_id, accion, "denegada", orden=numero)
             raise
         except OrdenNoAplicable as e:
-            self._anotar(persona_id, accion, "rechazada", **kw, codigos=getattr(e, "codigos", []),
-                         **({"aplicadas": len(e.aplicadas), "pendientes": len(e.pendientes), "sin_confirmar": len(e.sin_confirmar)}
-                            if isinstance(e, AplicadaEnParte) else {}))
+            cerrar("rechazada", codigos=getattr(e, "codigos", []),
+                   **({"aplicadas": len(e.aplicadas), "pendientes": len(e.pendientes), "sin_confirmar": len(e.sin_confirmar)}
+                      if isinstance(e, AplicadaEnParte) else {}))
             raise
-        except ErrorLectura:
+        except ErrorLectura as e:
+            if cx is not None and cx.solicitada:
+                cerrar("rechazada", codigos=[type(e).__name__])
             raise
-        except Exception as e:
-            self._anotar(persona_id, accion, "fallida", **kw, error=type(e).__name__)
+        except BaseException as e:
+            dudosa = cx is not None and cx.solicitada and cx.consta is not False
+            cerrar("sin_confirmar" if dudosa else "fallida", error=type(e).__name__)
+            if dudosa and isinstance(e, Exception):
+                raise SinConfirmar from e
             raise
-        self._anotar(persona_id, accion, "hecha", **kw)
+        try:
+            cerrar("hecha")
+        except sqlite3.Error as e:                           # se ejecutó y no se puede anotar: queda «solicitada», sin cierre
+            raise SinConfirmar from e
 
     @staticmethod
     def _exigir(r: PublicationReceipt) -> None:
@@ -154,38 +178,46 @@ class ServicioOrdenes:
             e.codigos = sorted({x.code for x in r.rejected})  # type: ignore[attr-defined]
             raise e
 
-    def _corregir(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str,
-                  correction_id: str | None = None) -> None:
-        motivo = _motivo(motivo)
+    def _corregir(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str) -> None:
+        cx.consta = False
+        c = Correction(
+            schema_version=CONTRACT_VERSION, correction_id=self._id_nuevo(cx), vault_id=cx.vault_id, op=op, target_ids=list(objetivos),
+            payload=payload, reason_es=_motivo(motivo), author=cx.nombre, created_at=self._reloj())
         cx.solicitar()
-        self._exigir(self._escritor.apply_correction(Correction(
-            schema_version=CONTRACT_VERSION, correction_id=correction_id or self._id_nuevo(cx), vault_id=cx.vault_id,
-            op=op, target_ids=list(objetivos), payload=payload, reason_es=motivo, author=cx.nombre,
-            created_at=self._reloj())))
+        self._ejecutar(cx, lambda: self._escritor.apply_correction(c), M.CORRECCION, c.correction_id)
+
+    def _ejecutar(self, cx: _Contexto, mandar: Callable[[], PublicationReceipt], etiqueta: str, ident: str) -> None:
+        """Si falla, se mira lo publicado y no la respuesta: pudo aplicarse y perderse la confirmación."""
+        cx.consta = None
+        try:
+            r = mandar()
+        except Exception:
+            cx.consta = self._consta(cx.vault_id, etiqueta, ident)
+            if cx.consta:
+                return
+            raise
+        cx.consta = r.state == PublicationState.publicado
+        self._exigir(r)
 
     @staticmethod
     def _id_nuevo(cx: _Contexto) -> str:
         return derive_id("cor", cx.vault_id, uuid.uuid4().hex)
 
-    def _consta(self, vault_id: str, correction_id: str) -> bool | None:
+    def _consta(self, vault_id: str, etiqueta: str, ident: str) -> bool | None:
         """¿Quedó publicada? None si ahora mismo no se puede saber."""
         try:
             b = self._lectura.publicado(vault_id)
         except Exception:  # noqa: BLE001 - se está atendiendo otro fallo
             return None
-        return None if b is None else b.nodo(M.CORRECCION, correction_id) is not None
+        return None if b is None else b.nodo(etiqueta, ident) is not None
 
     def _aplicar(self, cx: _Contexto, todas: Sequence[str], pasos: Sequence[tuple[list[str], list[str], dict[str, Any]]], motivo: str) -> None:
-        """Varias correcciones seguidas: (piezas, objetivos, cambio). Cada una es atómica; el conjunto, no. Si una falla se mira lo
-        publicado, no la respuesta: pudo aplicarse y perderse la confirmación."""
+        """Varias correcciones seguidas: (piezas, objetivos, cambio). Cada una es atómica; el conjunto, no."""
         for k, (piezas, objetivos, payload) in enumerate(pasos):
-            i = self._id_nuevo(cx)
             try:
-                self._corregir(cx, CorrectionOp.cambiar_visibilidad, objetivos, payload, motivo, i)
+                self._corregir(cx, CorrectionOp.cambiar_visibilidad, objetivos, payload, motivo)
             except Exception as e:  # noqa: BLE001 - también una caída de la base
-                consta = self._consta(cx.vault_id, i)
-                if consta:
-                    continue
+                consta = cx.consta
                 if k == 0 and consta is False:
                     raise                                    # no se ha aplicado nada
                 dudosas = list(piezas) if consta is None else []
@@ -309,8 +341,13 @@ class ServicioOrdenes:
                               {"nivel": x.value, "ambito_id": a, "elementos": [r.model_dump(mode="json") for r in refs]}))
         suyo = clave_elemento(e)
         self._aplicar(cx, [*elegidos, suyo], [*pasos, ([suyo], [e.id], payload)], motivo)
-        return self._legible(cx, e, nombre, n, [
-            v.model_copy(update={"pieza": v.pieza.model_copy(update={"nivel": elegidos.get(i, v.pieza.nivel)})}) for i, (v, _) in hay.items()])
+        try:                                                 # lo publicado mientras se ejecutaba no estaba en la lista
+            ahora = _Contexto(self._lectura.publicado(cx.vault_id), None, cx.vault_id, cx.ambito_id, cx.persona_id, cx.nombre)
+            return self._legible(ahora, e, nombre, n, [v for v, _ in self._con_nombre(ahora, nombre).values()])
+        except Exception:  # noqa: BLE001 - la orden ya está aplicada: se dice lo que se sabe
+            v = self._legible(cx, e, nombre, n, [
+                x.model_copy(update={"pieza": x.pieza.model_copy(update={"nivel": elegidos.get(i, x.pieza.nivel)})}) for i, (x, _) in hay.items()])
+            return v.model_copy(update={"aviso_es": f"{NOMBRE_SIN_COMPROBAR} {v.aviso_es}"})
 
     def clasificar(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str, motivo: str, *,
                    piezas: Mapping[str, str] | None = None) -> NombreLegibleView | None:
@@ -320,7 +357,7 @@ class ServicioOrdenes:
         n, motivo = self._nivel(nivel), _motivo(motivo)
         if elemento.tipo not in _CLASIFICABLES:
             raise PeticionInvalida
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "clasificar", elemento.id, nivel=n.value,
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "clasificar", elemento.id, motivo=motivo, nivel=n.value,
                          tipo=elemento.tipo.value) as cx:
             if not cx.p.ve_elemento(elemento, ambito_id):
                 raise NoEncontrado
@@ -338,7 +375,7 @@ class ServicioOrdenes:
         if not isinstance(niveles, Mapping) or fragmento_id not in niveles:
             raise PeticionInvalida
         elegidos, motivo = {i: self._nivel(n) for i, n in niveles.items()}, _motivo(motivo)
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "decidir_fragmento", fragmento_id,
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "decidir_fragmento", fragmento_id, motivo=motivo,
                          niveles=sorted({n.value for n in elegidos.values()})) as cx:
             v = cx.p.fragmento(fragmento_id, ambito_id)
             piezas = {x.elemento.id: x for x in (v.fragmento, *v.citas, *v.afirmaciones)} if v is not None else {}
@@ -364,7 +401,7 @@ class ServicioOrdenes:
         """De nivel: elige el del elemento avisado (el publicado, el de la fuente nueva u otro). De contradicción: sin
         nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. `piezas`: como en `clasificar`."""
         n, motivo = self._nivel(nivel) if nivel is not None else None, _motivo(motivo)
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id,
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id, motivo=motivo,
                          nivel=n.value if n else None) as cx:
             a = next((x for x in cx.p.avisos if x.aviso_id == aviso_id and x.ambito_id == ambito_id), None)
             if a is None or not cx.p.ve_elemento(a.elemento, ambito_id):
@@ -389,7 +426,7 @@ class ServicioOrdenes:
             raise PeticionInvalida
         motivo = _motivo(motivo)
         objeto = ",".join(sorted(e.id for e in elementos))
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revelar", objeto, sesion=session_id,
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revelar", objeto, motivo=motivo, sesion=session_id,
                          destinatario=destinatario.canonico()) as cx:
             p = cx.p
             if any(p.texto(e) is None for e in elementos):
@@ -416,7 +453,7 @@ class ServicioOrdenes:
             except ValidationError:
                 raise PeticionInvalida from None
             cx.solicitar()
-            self._exigir(self._escritor.apply_revelation(r))
+            self._ejecutar(cx, lambda: self._escritor.apply_revelation(r), M.REVELACION, r.revelacion_id)
 
     @staticmethod
     def _generacion(cx: _Contexto, elementos: Sequence[ElementoRef], d: Destinatario, session_id: str | None) \
@@ -437,7 +474,8 @@ class ServicioOrdenes:
 
     def revocar(self, persona_id: str, vault_id: str, ambito_id: str, revelacion: str, motivo: str) -> None:
         """Revoca una revelación entera. El historial se conserva."""
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revocar", revelacion) as cx:
+        motivo = _motivo(motivo)
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revocar", revelacion, motivo=motivo) as cx:
             if not any(r.revelacion_id == revelacion and r.ambito_id == ambito_id for r in cx.p.revelaciones):
                 raise NoEncontrado
             self._corregir(cx, CorrectionOp.revocar_revelacion, [revelacion], {}, motivo)
@@ -445,7 +483,8 @@ class ServicioOrdenes:
     def resolver_propuesta(self, persona_id: str, vault_id: str, ambito_id: str, propuesta_id: str, aceptar: bool, motivo: str) -> None:
         if type(aceptar) is not bool:
             raise PeticionInvalida
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "resolver_propuesta", propuesta_id, aceptar=aceptar) as cx:
+        motivo = _motivo(motivo)
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "resolver_propuesta", propuesta_id, motivo=motivo, aceptar=aceptar) as cx:
             if not any(x.propuesta_id == propuesta_id and x.ambito_id == ambito_id for x in cx.p.propuestas):
                 raise NoEncontrado
             self._corregir(cx, CorrectionOp.revelar, [propuesta_id],
@@ -468,10 +507,10 @@ class ServicioOrdenes:
     def desaparecidos(self, persona_id: str, vault_id: str, ambito_id: str) -> list[DesaparecidoView]:
         return self._con_trabajos().desaparecidos(*self._perspectiva(persona_id, vault_id, ambito_id))
 
-    def _de_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, accion: str, estados,
+    def _de_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, accion: str, motivo: str, estados,
                     hacer: Callable[[_Contexto, TrabajoView], Any]) -> None:
-        t = self._con_trabajos()
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, job_id) as cx:
+        motivo, t = _motivo(motivo), self._con_trabajos()
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, job_id, motivo=motivo) as cx:
             v = next((x for x in t.trabajos(cx.b, cx.p) if x.progreso.job_id == job_id), None)
             if v is None:
                 raise NoEncontrado
@@ -484,7 +523,7 @@ class ServicioOrdenes:
     def reanudar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, motivo: str) -> None:
         """Decisión expresa sobre un trabajo parcial, fallido o parado por emergencia: encola lo que falta."""
         motivo = _motivo(motivo)
-        self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "reanudar_trabajo", REANUDABLES,
+        self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "reanudar_trabajo", motivo, REANUDABLES,
                          lambda cx, v: self._con_trabajos().reanudar(v, cx.nombre, motivo))
 
     def descartar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, motivo: str) -> None:
@@ -495,7 +534,7 @@ class ServicioOrdenes:
             if not v.requiere_decision:
                 raise OrdenNoAplicable
             self._con_trabajos().descartar(v, cx.nombre, motivo)
-        self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "descartar_trabajo", REANUDABLES, hacer)
+        self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "descartar_trabajo", motivo, REANUDABLES, hacer)
 
     def parada(self, persona_id: str) -> ParadaView | None:
         """La parada de emergencia, si la hay, con el aviso de lo que supone levantarla. Es de todas las bóvedas: solo la ve y la
@@ -506,16 +545,16 @@ class ServicioOrdenes:
     def levantar_parada(self, persona_id: str, desde: float, motivo: str) -> None:
         """La cola vuelve a trabajar. `desde`: el de la parada que se le mostró; si entretanto hubo otra, no se levanta."""
         motivo, t = _motivo(motivo), self._con_trabajos()
-        with self._orden(persona_id, None, None, None, "levantar_parada", "cola") as cx:
+        with self._orden(persona_id, None, None, None, "levantar_parada", "cola", motivo=motivo) as cx:
             p = t.parada()
             if p is None or p.desde != desde:
                 raise OrdenNoAplicable
             cx.solicitar()
             with _sin_detalles():
-                t.decisiones.levantar_parada(autor=cx.nombre, motivo=motivo)
+                t.levantar(desde, cx.nombre, motivo)
 
-    def cancelar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str) -> None:
-        self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "cancelar_trabajo", CANCELABLES,
+    def cancelar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, motivo: str) -> None:
+        self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "cancelar_trabajo", motivo, CANCELABLES,
                          lambda cx, v: self._con_trabajos().cola.pedir_cancelacion(job_id))
 
     def resolver_desaparecido(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str, conservar: bool, motivo: str) -> None:
@@ -523,7 +562,8 @@ class ServicioOrdenes:
         if type(conservar) is not bool:
             raise PeticionInvalida
         motivo, t = _motivo(motivo), self._con_trabajos()
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "resolver_desaparecido", document_id, conservar=conservar) as cx:
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "resolver_desaparecido", document_id, motivo=motivo,
+                         conservar=conservar) as cx:
             if not any(x.document_id == document_id for x in t.desaparecidos(cx.b, cx.p)):
                 raise NoEncontrado
             cx.solicitar()
@@ -531,7 +571,7 @@ class ServicioOrdenes:
                 (t.decisiones.conservar if conservar else t.decisiones.confirmar_baja)(vault_id, document_id, autor=cx.nombre, motivo=motivo)
 
     # ------------------------------------------------------------- campañas, partidas y cambio de ámbito
-    def crear_ambito(self, persona_id: str, vault_id: str, padre_id: str, nivel: str, nombre: str) -> AmbitoCreadoView:
+    def crear_ambito(self, persona_id: str, vault_id: str, padre_id: str, nivel: str, nombre: str, motivo: str) -> AmbitoCreadoView:
         """Registra una campaña, una partida, una obra… dentro de `padre_id`, que tiene que administrar. Repetirla no crea
         otra. Nadie entra en ella hasta que se le dé la pertenencia (`AdministracionAccesos`)."""
         try:
@@ -540,11 +580,13 @@ class ServicioOrdenes:
             raise PeticionInvalida from None
         if n == NivelAmbito.boveda or not isinstance(nombre, str) or not 0 < len(nombre.strip()) <= 200:
             raise PeticionInvalida
-        with self._orden(persona_id, vault_id, padre_id, Permiso.administrar, "crear_ambito", " ".join(nombre.split()), gestion=True,
+        motivo = _motivo(motivo)
+        with self._orden(persona_id, vault_id, padre_id, Permiso.administrar, "crear_ambito", None, motivo=motivo, gestion=True,
                          nivel=n.value) as cx:
             cx.solicitar()
             with _sin_detalles():
                 a = self._escritor.crear_ambito(vault_id, n, nombre, cx.nombre, padre_id)
+            cx.objeto = a.ambito_id                          # el nombre puede contar algo: al registro va solo el id
         return AmbitoCreadoView(ambito_id=a.ambito_id, nivel=a.nivel, nombre=" ".join(nombre.split()), padre_id=padre_id,
                                 siguiente_es=ASIGNAR_DIRECCION)
 
@@ -570,7 +612,7 @@ class ServicioOrdenes:
         """Pasa un documento de ámbito. Sin `huella_simulada` solo simula; para ejecutar se repite con la del informe.
         El informe cuenta también lo que no se ve en el ámbito: exige todos los permisos de contenido en los dos."""
         n, motivo = self._nivel(nivel) if nivel is not None else None, _motivo(motivo)
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "reclasificar_documento", document_id, destino=destino_id,
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "reclasificar_documento", document_id, motivo=motivo, destino=destino_id,
                          simular=huella_simulada is None) as cx:
             if not cx.p.sin_clasificar_visible(vault_id, ambito_id):
                 raise SinPermiso
@@ -579,14 +621,16 @@ class ServicioOrdenes:
             if not cx.p.ve_elemento(ElementoRef(tipo=T.documento, id=document_id), ambito_id):
                 raise NoEncontrado
             cx.solicitar()
+            cx.consta = False if huella_simulada is None else None          # simular no cambia nada
             with _sin_detalles():
                 return self._escritor.reclasificar_ambito(vault_id, document_id, destino_id, cx.nombre, motivo, nivel=n,
                                                           simular=huella_simulada is None, huella_simulada=huella_simulada)
 
     # ------------------------------------------------------------- proveedores de IA
-    def proveedores(self, persona_id: str, orden: str, *args: Any, **kw: Any) -> Any:
+    def proveedores(self, persona_id: str, orden: str, *args: Any, motivo: str | None = None, **kw: Any) -> Any:
         """Solo para quien administra el sistema: no son de ninguna bóveda. `AdministracionProveedores` impone sus
-        propias reglas; aquí se autoriza y se anota, sin los argumentos (uno puede ser una credencial)."""
+        propias reglas; aquí se autoriza y se anota, sin los argumentos (uno puede ser una credencial). Un cambio exige
+        `motivo`."""
         self._cuentas.exigir_sistema(persona_id)
         if self._proveedores is None:
             raise OrdenNoAplicable
@@ -594,12 +638,12 @@ class ServicioOrdenes:
             return getattr(self._proveedores, orden)(*args, **kw)
         if orden not in CAMBIOS_PROVEEDORES:
             raise PeticionInvalida
-        accion = f"proveedores_{orden}"
-        self._anotar(persona_id, accion, "solicitada")
+        motivo, accion, numero = _motivo(motivo), f"proveedores_{orden}", uuid.uuid4().hex
+        self._anotar(persona_id, accion, "solicitada", orden=numero, motivo=motivo)
         try:
             r = getattr(self._proveedores, orden)(persona_id, *args, **kw)
-        except Exception as e:
-            self._anotar(persona_id, accion, "rechazada" if isinstance(e, ErrorIntegracion) else "fallida", error=type(e).__name__)
+        except BaseException as e:
+            self._anotar(persona_id, accion, "rechazada" if isinstance(e, ErrorIntegracion) else "sin_confirmar", orden=numero, error=type(e).__name__)
             raise
-        self._anotar(persona_id, accion, "hecha")
+        self._anotar(persona_id, accion, "hecha", orden=numero)
         return r

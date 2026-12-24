@@ -91,6 +91,27 @@ def _clave_tiempo(t: TemporalValue) -> tuple:
     return calendario, 1, 0, 0, 0, t.narrative_index if t.narrative_index is not None else 1 << 30, t.original_text or ""
 
 
+class _PorNodo(dict):
+    """Aristas de cada nodo, calculadas al llegar a él: no hace falta recorrer la bóveda para ver una vecindad."""
+
+    def __init__(self, p: Proyeccion) -> None:
+        super().__init__()
+        self._p = p
+
+    def __missing__(self, i: str) -> list[AristaView]:
+        res = []
+        for a in self._p.por_entidad.get(i, ()):
+            c = a.vista
+            if c.object_entity_id is None or c.state != PublishedState.vigente or not {
+                    c.subject_id, c.object_entity_id} <= self._p.entidades.keys():      # sin nombre no hay nodo que dibujar
+                continue
+            res.append(AristaView(claim_id=c.claim_id, source=c.subject_id, target=c.object_entity_id, predicate=c.predicate,
+                                  directed=not a.simetrica, polarity=c.polarity, texto_es=a.frase,
+                                  modality=c.modality, attribution=c.attribution, state=c.state))
+        self[i] = res
+        return res
+
+
 class Consultas:
     def __init__(self, vault_id: str, proyeccion: Proyeccion, ambitos: list[AmbitoView], cadena: list[str],
                  puntuador: Puntuador | None = None) -> None:
@@ -104,11 +125,10 @@ class Consultas:
         return e
 
     def _afirmaciones(self, entity_id: str | None = None) -> list[AfirmacionVisible]:
-        if entity_id is not None:
-            self._entidad(entity_id)
-        return sorted((a for a in self._p.afirmaciones.values()
-                       if entity_id is None or entity_id in (a.vista.subject_id, a.vista.object_entity_id)),
-                      key=lambda a: (_orden(a.frase), a.vista.claim_id))
+        if entity_id is None:
+            return self._p.ordenadas
+        self._entidad(entity_id)
+        return self._p.por_entidad.get(entity_id, [])
 
     # ------------------------------------------------------------- bóveda y árbol
     def ambitos(self) -> list[AmbitoView]:
@@ -122,15 +142,11 @@ class Consultas:
 
     def arbol(self) -> list[TreeNode]:
         """Entidades por tipo. El recuento de una entidad es el de sus afirmaciones visibles."""
-        cuenta: dict[str, int] = defaultdict(int)
-        for a in self._p.afirmaciones.values():
-            for i in {a.vista.subject_id, a.vista.object_entity_id} - {None}:
-                cuenta[i] += 1
         por_tipo: dict[str, list[EntidadVisible]] = defaultdict(list)
         for e in self._p.entidades.values():
             por_tipo[e.tipo.code].append(e)
         nodos = [TreeNode(key=codigo, label_es=min(e.tipo.label_es for e in es), count=len(es), children=[
-            TreeNode(key=e.entity_id, label_es=e.label, count=cuenta[e.entity_id], entity_id=e.entity_id)
+            TreeNode(key=e.entity_id, label_es=e.label, count=len(self._p.por_entidad.get(e.entity_id, ())), entity_id=e.entity_id)
             for e in sorted(es, key=lambda e: (_orden(e.label), e.entity_id))]) for codigo, es in por_tipo.items()]
         return sorted(nodos, key=lambda n: (_orden(n.label_es), n.key))
 
@@ -139,9 +155,9 @@ class Consultas:
         e = self._entidad(entity_id)
         vistas = [a.vista for a in self._afirmaciones(entity_id)]
         ligadas = {i for c in vistas for i in (c.subject_id, c.object_entity_id)}
-        eventos = sorted((v for v in self._p.eventos.values() if v.event_id != entity_id and (
-            v.event_id in ligadas or v.lugar_id == entity_id or any(q.entity_id == entity_id for q in v.participantes))),
-            key=lambda v: (_orden(v.label), v.event_id))
+        suyos = {v.event_id: v for v in [*self._p.eventos_de.get(entity_id, ()), *(self._p.eventos[i] for i in ligadas if i in self._p.eventos)]
+                 if v.event_id != entity_id}
+        eventos = sorted(suyos.values(), key=lambda v: (_orden(v.label), v.event_id))
         return EntityCard(
             entity_id=e.entity_id, vault_id=self.vault_id, ambito_id=e.ambito_id, preferred_label=e.label,
             entity_type=e.tipo, is_event=e.es_evento, description_es=e.descripcion, aliases=list(e.aliases),
@@ -180,20 +196,9 @@ class Consultas:
         return self._p.avisos
 
     # ------------------------------------------------------------- grafo
-    def _aristas(self) -> dict[str, list[AristaView]]:
+    def _aristas(self) -> _PorNodo:
         """Relaciones vigentes por extremo, en orden estable. Lo reemplazado se consulta en la ficha."""
-        por_nodo: dict[str, list[AristaView]] = defaultdict(list)
-        for a in self._afirmaciones():
-            c = a.vista
-            if c.object_entity_id is None or c.state != PublishedState.vigente or not {
-                    c.subject_id, c.object_entity_id} <= self._p.entidades.keys():      # sin nombre no hay nodo que dibujar
-                continue
-            arista = AristaView(claim_id=c.claim_id, source=c.subject_id, target=c.object_entity_id, predicate=c.predicate,
-                                directed=not a.simetrica, polarity=c.polarity, texto_es=a.frase,
-                                modality=c.modality, attribution=c.attribution, state=c.state)
-            for i in {c.subject_id, c.object_entity_id}:
-                por_nodo[i].append(arista)
-        return por_nodo
+        return _PorNodo(self._p)
 
     def _grafo(self, nodos: Iterable[str], aristas: Iterable[AristaView], recortado: bool = False) -> GrafoView:
         vistos = {a.claim_id: a for a in aristas}

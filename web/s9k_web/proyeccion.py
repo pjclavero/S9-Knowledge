@@ -28,6 +28,7 @@ from s9k_contrato.comun import (
     NivelVisibilidad,
     TemporalValue,
     TipoElemento as T,
+    normalizar_texto,
 )
 from s9k_contrato.conocimiento import AliasKind, Claim
 from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de
@@ -188,6 +189,7 @@ class Proyeccion:
         self._decisiones: dict[tuple[str, str], DecisionVisibilidad] = {}
         self._crudas: dict[str, _Afirmacion | None] = {}
         self._de_entidad: dict[str, list[Registro]] = {}
+        self._miden: dict[str, bool] = {}
         self._id_evento: dict[str, str] = {}            # evento publicado -> id con que se muestra
 
     # ------------------------------------------------------------- decisiones
@@ -340,9 +342,18 @@ class Proyeccion:
                 continue
             dichas.add((e["document_id"], e["cita"]))
             d = self._b.nodo(M.DOCUMENTO, e["document_id"])
-            res.append(EvidenceView(evidence_id=i, document_title=self._titulo(d), vault_path=d.get("ruta") or "", page=e.get("pagina"), quote=e["cita"],
-                                    char_start=e["inicio"], char_end=e["fin"]))
-        return sorted(res, key=lambda e: (e.vault_path, e.char_start, e.evidence_id))
+            # La posición mide lo que hay antes, también lo oculto: fuera de quien lo ve todo, se da dentro de la propia cita.
+            ini, fin = (e["inicio"], e["fin"]) if self._mide(e["ambito_id"]) else (0, len(e["cita"]))
+            res.append(((d.get("ruta") or "", e["inicio"], i), EvidenceView(
+                evidence_id=i, document_title=self._titulo(d), vault_path=d.get("ruta") or "", page=e.get("pagina"), quote=e["cita"],
+                char_start=ini, char_end=fin)))
+        return [v for _, v in sorted(res, key=lambda x: x[0])]
+
+    def _mide(self, ambito_id: str) -> bool:
+        """Clasifica en ese ámbito y ve hasta lo que está sin clasificar."""
+        if ambito_id not in self._miden:
+            self._miden[ambito_id] = self.sin_clasificar_visible(self._b.vault_id, ambito_id)
+        return self._miden[ambito_id]
 
     def _apoyos(self, r: Registro) -> list[Registro]:
         campo = "afirmacion_origen_id" if r["estado"] == "unida" else "afirmacion_id"
@@ -368,9 +379,9 @@ class Proyeccion:
         if not apoyos and not self._por_concesion(M.AFIRMACION, r):
             return None
         # Lo que se muestra es lo que dice la primera fuente que lee este lector, y desde cuándo consta en ella.
-        c, desde, crudo = Claim.model_validate_json(r["contenido"]), r["registrado_en"], r["contenido"]
+        c, desde, crudo = self._b.claim(r["contenido"]), r["registrado_en"], r["contenido"]
         if apoyos:
-            suyo, desde = Claim.model_validate_json(apoyos[0]["contenido"]), apoyos[0]["registrado_en"]
+            suyo, desde = self._b.claim(apoyos[0]["contenido"]), apoyos[0]["registrado_en"]
             if (suyo.subject_id, suyo.object_entity_id) == (c.subject_id, c.object_entity_id):
                 c, crudo = suyo, apoyos[0]["contenido"]
         elif any(i not in self.entidades for i in (c.subject_id, c.object_entity_id) if i):
@@ -820,7 +831,30 @@ class Proyeccion:
 
     def calcular(self) -> None:
         """Lo costoso, de una vez: después se puede leer desde varios hilos."""
-        _ = self.afirmaciones, self.eventos
+        _ = self.afirmaciones, self.eventos, self.ordenadas, self.por_entidad, self.eventos_de
+
+    # ------------------------------------------------------------- índices, solo de lo visible
+    @cached_property
+    def ordenadas(self) -> list[AfirmacionVisible]:
+        return sorted(self.afirmaciones.values(), key=lambda a: (normalizar_texto(a.frase), a.frase, a.vista.claim_id))
+
+    @cached_property
+    def por_entidad(self) -> dict[str, list[AfirmacionVisible]]:
+        """Las que la tienen por sujeto u objeto, en el mismo orden."""
+        res: dict[str, list[AfirmacionVisible]] = {}
+        for a in self.ordenadas:
+            for i in {a.vista.subject_id, a.vista.object_entity_id} - {None}:
+                res.setdefault(i, []).append(a)
+        return res
+
+    @cached_property
+    def eventos_de(self) -> dict[str, list[EventoView]]:
+        """Los que ocurren en ella o en los que participa."""
+        res: dict[str, list[EventoView]] = {}
+        for v in self.eventos.values():
+            for i in {v.lugar_id, *(q.entity_id for q in v.participantes)} - {None}:
+                res.setdefault(i, []).append(v)
+        return res
 
     @property
     def nombre_boveda(self) -> str:

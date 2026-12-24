@@ -91,3 +91,10 @@ class AplicadaEnParte(OrdenNoAplicable):
     def __init__(self, aplicadas: list[str], pendientes: list[str], sin_confirmar: list[str]) -> None:
         super().__init__()
         self.aplicadas, self.pendientes, self.sin_confirmar = aplicadas, pendientes, sin_confirmar
+
+
+class SinConfirmar(ErrorLectura):
+    """Algo falló cuando la orden ya se estaba ejecutando y no se ha podido comprobar si quedó hecha."""
+
+    estado = 503
+    mensaje_es = "No se sabe si la orden se ha aplicado. Vuelve a cargar y míralo antes de repetirla."

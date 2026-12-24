@@ -10,11 +10,11 @@ from typing import Callable
 from s9k_contrato.ids import ambito_raiz
 from s9k_integracion.escritor import modelo as M
 
-from .acceso import Auditar, Directorio, Lector, Seleccion, compartidos, resolver
+from .acceso import Auditar, Directorio, Lector, Seleccion, acceso_de, compartidos, resolver
 from .consultas import Consultas, Puntuador
 from .errores import NoEncontrado
 from .instantanea import AlmacenLectura, Instantanea, Instantaneas
-from .cache import Proyecciones
+from .cache import CACHE_BYTES, Proyecciones
 from .proyeccion import Proyeccion, vista_ambito
 from .vistas import AmbitoView
 
@@ -25,9 +25,9 @@ def _reloj() -> datetime:
 
 class ServicioLectura:
     def __init__(self, almacen: AlmacenLectura, directorio: Directorio, auditar: Auditar,
-                 puntuador: Puntuador | None = None, reloj: Callable[[], datetime] = _reloj) -> None:
+                 puntuador: Puntuador | None = None, reloj: Callable[[], datetime] = _reloj, *, cache_bytes: int = CACHE_BYTES) -> None:
         self._instantaneas, self._directorio, self._auditar = Instantaneas(almacen), directorio, auditar
-        self._puntuador, self._reloj, self._proyecciones = puntuador, reloj, Proyecciones()
+        self._puntuador, self._reloj, self._proyecciones = puntuador, reloj, Proyecciones(cache_bytes)
 
     def abrir(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion = Seleccion()) -> Consultas:
         """`usuario_id`: la persona, tal como la conoce el directorio."""
@@ -48,13 +48,20 @@ class ServicioLectura:
     def perspectiva(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion) \
             -> tuple[Instantanea, Lector, Proyeccion, list[AmbitoView]]:
         """`NoEncontrado` tanto si la bóveda, el ámbito o el personaje no existen como si no son suyos."""
+        seleccion.comprobar_forma()
+        acceso_de(self._directorio, vault_id, usuario_id)
         b = self._instantaneas.de(vault_id)
         if b is None or b.nodo(M.AMBITO, ambito_raiz(vault_id)) is None:
             raise NoEncontrado
-        lector = resolver(b, self._directorio, usuario_id, seleccion, self._reloj())
+        elige = seleccion.ambito_id is not None and seleccion.personaje_id is None and seleccion.ver_como is None
+        # Lo que puede elegir se calcula sin mirar qué pide: un ámbito ajeno, uno compartido en el que no ve nada y uno que
+        # no existe cuestan lo mismo.
+        lector = resolver(b, self._directorio, usuario_id, Seleccion() if elige else seleccion, self._reloj())
         ambitos = self._ambitos(b, usuario_id, lector)
-        if lector.ctx.ambito_activo_id not in {a.ambito_id for a in ambitos}:
-            raise NoEncontrado                        # un ámbito compartido en el que no ve nada
+        if (seleccion.ambito_id if elige else lector.ctx.ambito_activo_id) not in {a.ambito_id for a in ambitos}:
+            raise NoEncontrado
+        if elige:
+            lector = resolver(b, self._directorio, usuario_id, seleccion, self._reloj())
         return b, lector, self._proyecciones.de(b, lector.ctx), ambitos
 
     def _ambitos(self, b: Instantanea, usuario_id: str | None, lector: Lector) -> list[AmbitoView]:
