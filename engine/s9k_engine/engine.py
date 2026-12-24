@@ -1725,8 +1725,21 @@ class _Ejecucion:
                     and not nombres_compatibles(c, por_clave[gk]):
                 vpub[(gk, eid)] = Veredicto.insuficiente
                 self.descartes["identidad_semantica_sin_nombre_comun"] += 1
-        res = decidir(nominales, tipos, candidatos, vpub, vlote, pares_lote)
+        res = decidir(nominales, tipos, candidatos, vpub, vlote, pares_lote,
+                      niveles={g.clave: self.nivel_grupo(g) for g in nominales})
         return grupos, tipos, res, busqueda_ok
+
+    def nivel_grupo(self, g) -> NivelVisibilidad:
+        """El nivel más restrictivo de lo que forma el grupo: sus menciones y las citas de sus alias (fragmento y
+        región visual, §5.2). Lo usa `union_expone`."""
+        from s9k_contrato.validacion import _nivel_region
+        tramos = [(m.chunk_id, m.inicio, m.fin) for m in g.menciones] + [a.evidencia for a in g.alias]
+        ns = []
+        for cid, i, f in tramos:
+            ch = self.por_id.get(cid)
+            if ch is not None:
+                ns.append(_nivel_region(ch, ubicacion_visual(ch, i, f)[0]))
+        return combinar_restrictivo(*ns) if ns else NivelVisibilidad.pendiente_clasificacion
 
     def misma_transitiva(self):
         """T2: componentes de «misma» de los pares ya decididos (por mención ancla). Devuelve f(a, b) -> «misma» si
@@ -1962,6 +1975,7 @@ class _Ejecucion:
         vistos: set[str] = set()
         enlazadas = 0
         ref_ent: dict[str, tuple[str, str]] = {}        # entidad -> (nombre, evidencia de su ancla)
+        eid_de_grupo: dict[str, str] = {}
         #: Pronombres y descripciones unidos solo por una cadena de Stanza: hipótesis.
         #: Se resuelven si una afirmación que pasa por ellos queda sustentada por el
         #: verificador (que ve el referente y la frase del antecedente); si no,
@@ -2044,6 +2058,8 @@ class _Ejecucion:
                                       chunk=ch.chunk_id, bloqueo=bloqueo, menciones=[],
                                       candidatas=r.candidatas, grupo=g)
             ref_ent[eid] = (ancla.texto, ev)
+            for x in miembros:
+                eid_de_grupo[x.clave] = eid
             for m in menciones:
                 entidad_de[m.clave] = eid
                 if "coref" in m.origen and not es_nominal(m):
@@ -2205,7 +2221,24 @@ class _Ejecucion:
         contradicciones = self.contradicciones(claims_dto)
 
         # ---- operaciones de identidad
+        # EQUIVALENCIA_EXPUESTA en el lote (`identity.union_expone`): las entidades siguen separadas y la identidad
+        # se propone como equivalencia, con la cita del ancla de cada una (el escritor la muestra a quien ve ambas).
+        equivalencias = set()
+        for gk, r in res.items():
+            for x in r.equivalentes:
+                e1, e2 = eid_de_grupo.get(gk), eid_de_grupo.get(x)
+                if e1 and e2 and e1 != e2 and e1 in entidades and e2 in entidades:
+                    equivalencias.add(tuple(sorted((e1, e2))))
         ops_dto = []
+        for e1, e2 in sorted(equivalencias):
+            ops_dto.append(IdentityOperation(
+                op_id=derive_id("idn", self.vault, IdentityOp.equivalencia.value, e1, e2), op=IdentityOp.equivalencia,
+                entity_ids=[e1, e2], evidence_ids=sorted({ref_ent[e1][1], ref_ent[e2][1]}),
+                reason_es="Identidad confirmada por el verificador que se propone como equivalencia: las entidades "
+                          "siguen separadas.",
+                decision=_decision(ClaimStatus.sustentado, "identidad_verificada",
+                                   "El verificador confirmó la identidad con citas de ambos lados.", "sustenta", mv,
+                                   False)))
         for o in ops:
             dec = _decision(ClaimStatus.sustentado, "identidad_verificada",
                             "El verificador confirmó la identidad con citas de ambos lados.", "sustenta", mv, True)

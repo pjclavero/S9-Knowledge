@@ -191,6 +191,9 @@ class Resolucion:
     ambigua: bool = False
     pendiente: bool = False                           # hay candidata plausible sin verificar: no publicable
     union_con: list[str] = field(default_factory=list)  # claves de otros grupos del lote unidos a este
+    #: «misma» del lote que no se une porque la unión expondría la identidad (`union_expone`): se propone como
+    #: equivalencia entre las entidades, que siguen separadas.
+    equivalentes: list[str] = field(default_factory=list)
     motivo: str = ""
 
 
@@ -207,11 +210,36 @@ def tipos_compatibles(a: Etiqueta | None, b: Etiqueta | None) -> bool:
     return not (a.code in CATEGORIAS_NER and b.code in CATEGORIAS_NER)
 
 
+def union_expone(miembros: list[str], pares_lote, veredictos_lote: dict, niveles: dict) -> bool:
+    """EQUIVALENCIA_EXPUESTA dentro del lote (24-12-2026): la unión de los grupos `miembros` (componente de «misma»)
+    expondría la identidad si alguna audiencia ve dos o más de ellos pero no los «misma» que los unen: p. ej. un
+    nombre y un apodo que nombran a dos entidades en fuentes generales y solo una fuente secreta dice que son la
+    misma. Para cada audiencia (cada nivel de un grupo) se toman los grupos que ve enteros (`niveles[g]`, el más
+    restrictivo de sus menciones y alias) y los «misma» entre ellos: si no quedan conectados, la unión revelaría lo
+    que no ve. Lo que sostiene algo que la audiencia ve (el mismo nombre en dos fuentes generales) no salta."""
+    from s9k_contrato.comun import NivelVisibilidad, comparar_restriccion
+    nv = {g: niveles.get(g) or NivelVisibilidad.pendiente_clasificacion for g in miembros}
+    aristas = [(a, b) for a, b in pares_lote if a in nv and b in nv and veredictos_lote.get((a, b)) == Veredicto.misma]
+    for audiencia in set(nv.values()):
+        vis = [g for g in miembros if comparar_restriccion(nv[g], audiencia) in ("menor", "igual")]
+        if len(vis) < 2:
+            continue
+        u = _Union()
+        for g in vis:
+            u.find(g)
+        for a, b in aristas:
+            if a in vis and b in vis:
+                u.union(a, b)
+        if len({u.find(g) for g in vis}) > 1:
+            return True
+    return False
+
+
 def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
             candidatos: dict[str, list[EntityCandidate]],
             veredictos_pub: dict[tuple[str, str], str],
             veredictos_lote: dict[tuple[str, str], str],
-            pares_lote: list[tuple[str, str]]) -> dict[str, Resolucion]:
+            pares_lote: list[tuple[str, str]], niveles: dict | None = None) -> dict[str, Resolucion]:
     """Decide la identidad de cada grupo nominal.
 
     - `candidatos[g]`: candidatas publicadas recuperadas para g (ya en la bóveda).
@@ -241,6 +269,14 @@ def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
             for g in miembros:
                 res[g].motivo = "union_incompatible"
                 res[g].pendiente = True
+            continue
+        if niveles is not None and union_expone(miembros, pares_lote, veredictos_lote, niveles):
+            # Sin motivo ni bloqueo: cada grupo sigue su camino como entidad propia (nada que delate la fuente
+            # restringida); la identidad se propone como equivalencia, con las citas de ambos lados.
+            for g in miembros:
+                res[g].equivalentes = sorted(x for x in miembros if x != g and (
+                    veredictos_lote.get((g, x)) == Veredicto.misma or veredictos_lote.get((x, g)) == Veredicto.misma)
+                    and ((g, x) in pares_lote or (x, g) in pares_lote))
             continue
         for g in miembros:
             res[g].union_con = [x for x in miembros if x != g]

@@ -889,3 +889,12 @@ guarda como buena ninguna respuesta cortada o sin filas.
 - R4.7.2 (`extremo_omitido_sin_estructura`): sin cadena de correferencia que una las oraciones, el extremo no está en el texto.
 - Las dos cosas ya tienen prueba. Ahora también tienen mutación (P2_6j…, P2_R472…).
 - Para resolverlas de verdad hace falta el modelo (correferencia o identidad), no una regla.
+
+**EQUIVALENCIA_EXPUESTA dentro del lote** (`identity.union_expone`). El motor no emite `fusionar`: une los grupos del lote en una entidad nueva. Antes de unir un componente de «misma», se comprueba cada nivel de los grupos que lo forman: se toman los grupos que esa audiencia ve enteros (menciones y citas de sus alias) y los «misma» entre ellos. Si quedan desconectados, la unión revelaría una identidad que solo sostiene una fuente que esa audiencia no ve. En ese caso:
+- no se une;
+- cada grupo sigue siendo su propia entidad, sin motivo ni bloqueo que delate la fuente;
+- se emite una `equivalencia` con la cita del ancla de cada entidad.
+
+Lo que sostiene una fuente general (el mismo nombre, o el apodo dicho en público) se une igual. Prueba: `test_equivalencia_expuesta.py`, en los dos órdenes. Mutaciones: `EQX_*`. La vinculación con entidades ya publicadas (`vincular_mencion`) no cambia: la comprueba el escritor con el nivel publicado.
+
+**Tamaño del lote**: `herramientas/medir_lote.py` (10, 100 y 500 fragmentos inventados), para lanzar en GitHub.
