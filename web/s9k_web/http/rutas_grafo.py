@@ -9,6 +9,8 @@ from starlette.responses import JSONResponse, Response
 
 from s9k_contrato.web import DimensionTemporal, TimelineItem
 
+from .. import textos
+from ..consultas import LIMITE_MAXIMO, Pagina, paginar
 from ..errores import NoEncontrado, PeticionInvalida
 from ..vistas import AristaView, GrafoView
 from . import etiquetas
@@ -17,6 +19,7 @@ from .rutas_boveda import BASE
 
 #: Entidades que se piden cada vez y las que caben en pantalla. Se dicen las dos; nunca se dibuja la bóveda entera.
 POR_PASO, EN_PANTALLA = 40, 150
+DE_SESION = (DimensionTemporal.sesion_origen, DimensionTemporal.revelacion)
 
 
 def registrar(app: FastAPI, web: Web) -> None:
@@ -58,24 +61,37 @@ def registrar(app: FastAPI, web: Web) -> None:
         return JSONResponse({"centro": entity_id, "limite": limite, "recortado": g.truncated, "nodos": nodos, "aristas": aristas})
 
     # ------------------------------------------------------------- cronología
+    def por_sesiones(b: Boveda, d: DimensionTemporal, entity_id: str | None, desde: int, ven: set[str]) -> Pagina[TimelineItem]:
+        """Lo de las sesiones que no ve quien lee va junto, al final y por su texto, una vez cada cosa: su sitio entre las demás, o repetirlo,
+        diría cuántas hay y dónde caen."""
+        todo: list[TimelineItem] = []
+        while (p := b.q.linea_temporal(d, entity_id, len(todo), LIMITE_MAXIMO)).elementos:
+            todo += p.elementos
+            if len(todo) >= p.total:
+                break
+        suyo = [i for i in todo if i.time.session_id in ven]
+        ya = {(i.claim_id, i.event_id, i.label_es) for i in suyo}
+        resto = {k: i for i in todo if (k := (i.claim_id, i.event_id, i.label_es)) not in ya}
+        return paginar([*suyo, *(resto[k] for k in sorted(resto, key=lambda k: (k[2].casefold(), k[2], k[0] or "", k[1] or "")))], desde, LIMITE)
+
     def cronologia(request: Request, vault_id: str, entity_id: str | None) -> Response:
         b = Boveda(web, request, vault_id)
         try:
             d = DimensionTemporal(request.query_params.get("dimension") or DimensionTemporal.mundo)
         except ValueError:
             raise PeticionInvalida from None
-        pagina = b.q.linea_temporal(d, entity_id, entero(request, "desde"), LIMITE)
-        sesiones = {s.session_id: s for s in b.q.sesiones()}
-        dirige = b.dirige()                                   # los números dirían a los demás cuántas hay que no ven
+        sesiones, desde = {s.session_id: s for s in b.q.sesiones()}, entero(request, "desde")
+        pagina = por_sesiones(b, d, entity_id, desde, {*sesiones}) if d in DE_SESION else b.q.linea_temporal(d, entity_id, desde, LIMITE)
         varias = len({s.ambito_id for s in sesiones.values()}) > 1
 
         def titulo(i: TimelineItem) -> str:
             """Cada calendario y cada sesión, aparte: entre calendarios no hay orden que valga."""
             if i.session_order is not None:
                 s = sesiones.get(i.time.session_id or "")
-                donde = b.nombre_ambito(s.ambito_id) if s is not None and varias else None
-                return " · ".join(x for x in (donde, f"Sesión {i.session_order}" if dirige else None,
-                                              s.titulo if s is not None else None if dirige else "Una sesión que no ves") if x)
+                if s is None:                                 # lo mismo que en las revelaciones, sin decir que hay una sesión
+                    return textos.revelado()
+                # El número, solo si lo da el servicio: diría a los demás cuántas hay que no ven.
+                return " · ".join(x for x in (b.nombre_ambito(s.ambito_id) if varias else None, f"Sesión {s.orden}" if s.orden is not None else None, s.titulo) if x)
             c = (i.time.calendar or "").strip()
             return f"Calendario {c}" if c and c != "desconocido" else "Sin calendario conocido"
 

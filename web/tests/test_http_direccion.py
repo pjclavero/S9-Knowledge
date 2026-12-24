@@ -6,8 +6,9 @@ import re
 
 import pytest
 
+from escritor_fabrica import elemento, revelacion
 from http_cliente import Navegador, a_la_vista, campos, montar
-from mundo import ANA, BRUNO, EVA, P1_, P2_, R, V, Lote, Mundo, derive_id
+from mundo import ANA, BRUNO, EVA, P1_, P2_, R, V, Destinatario, Lote, Mundo, derive_id
 from puesto import CLAVE, Puesto
 from s9k_web import textos
 from s9k_web.acceso import Seleccion
@@ -231,7 +232,7 @@ def test_revelar_a_un_personaje_y_anularlo(w):
     segunda = re.search('value="([^"]+)">2: ', d.ver(B + ruta + DE_P1).texto)[1]
     p = d.ver(f"{B}{ruta}{DE_P1}&destinatario={ANA}&en={segunda}").texto
     leido = " ".join(a_la_vista(p).split())
-    assert "Ana : lo juega jugador" in leido and "la verdad" in leido and "en la sesión «Sesión 2»" in leido
+    assert "Ana : lo juega jugador" in leido and "la verdad" in leido and "en la sesión « Sesión 2 »" in leido
     datos = {**campos(p, ruta), "motivo": "se lo cuenta Eva"}
     antes = w.mundo.almacen.escrituras
     for cambio in ({"motivo": ""}, {"destinatario": ""}, {"destinatario": "sesion", "en": ""}, {"destinatario": w["jugador"]}, {"en": "otra"}):
@@ -285,6 +286,27 @@ def test_a_quien_juega_no_se_le_dice_el_numero_de_ninguna_sesion(w):
     w.accesos.vincular(w["directora"], V, w["jugador"], BRUNO, P1_, True, "prueba")           # Bruno no estuvo en la 5, donde se le reveló algo
     p = j.ver(f"{B}/revelaciones{DE_P1}&personaje={BRUNO}").texto
     assert "Revelado por la dirección</strong>" in p and "Sesión 5" not in p
+
+
+def test_la_cronologia_no_dice_cuantas_sesiones_no_se_ven_ni_donde_caen(tmp_path):
+    """Bruno ve la 2 y la 4. Lo que se le reveló en las que no ve sale igual si es de una (la 5) que de dos (la 3 y la 5)."""
+    def paginas(ocultas: int) -> list[str]:
+        m = Mundo()
+        for clave, orden in (("ana", 4), ("nadie", 5 if ocultas == 1 else 3)):         # otra, ya en `Mundo`, en la 5
+            m.ok(m.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", derive_id("clm", V, f"conoce-{clave}"))],
+                                                   Destinatario(tipo="personaje", id=BRUNO), orden)))
+        (tmp_path / str(ocultas)).mkdir()
+        w = Puesto(tmp_path / str(ocultas), m)
+        w.accesos.vincular(w["directora"], V, w["jugador"], BRUNO, P1_, True, "prueba")
+        j = dentro(montar(w), "jugador")
+        return [re.sub('name="csrf" value="[0-9a-f]+"', "", j.ver(f"{B}{r}/cronologia{DE_P1}&personaje={BRUNO}&dimension=revelacion").texto)
+                for r in ("", f"/entidades/{BRUNO}")]
+    una, dos = paginas(1), paginas(2)
+    assert una == dos
+    for p in una:
+        assert "que no ves" not in p and p.count("<h2>Revelado por la dirección</h2>") == 1
+        antes, despues = p.split("<h2>Revelado por la dirección</h2>")
+        assert "<h2>Sesión 2</h2>" in antes and "<h2>Sesión 4</h2>" in antes and "<h2>" not in despues and despues.count("<li>") == 2
 
 
 def test_una_correccion_se_ensena_y_solo_se_confirma_lo_que_se_vio(w):
@@ -342,7 +364,7 @@ def test_una_propuesta_se_acepta_viendo_antes_a_quien_llega(w):
     x, = w.abrir("directora", ambito_id=P1_).propuestas()
     suya, ve = f"{B}/propuestas/{x.propuesta_id}{DE_P1}", lambda: j.ver(f"{clm('roto')}{DE_P1}&personaje={ANA}").estado == 200
     p = d.ver(lista).texto
-    assert "en la sesión «Sesión 2»" in a_la_vista(p) and 'name="aceptar" value="si"' not in p
+    assert "en la sesión « Sesión 2 »" in a_la_vista(p) and 'name="aceptar" value="si"' not in p
     p = d.ver(f"{lista}&propuesta={x.propuesta_id}").texto
     assert "Ana : lo juega jugador" in " ".join(a_la_vista(p).split())
     datos, antes = {**campos(p, "/propuestas/", aceptar="si"), "motivo": "lo oyeron"}, w.mundo.almacen.escrituras
