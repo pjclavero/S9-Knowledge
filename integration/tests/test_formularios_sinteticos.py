@@ -252,8 +252,9 @@ def test_un_recuadro_da_una_casilla_con_su_etiqueta_por_posicion():
 def test_sin_etiqueta_o_en_lectura_dudosa_no_se_afirma_y_solo_cuenta_la_palabra_que_entra():
     """Un recuadro sin etiqueta propia (suelto, icono, contorno fantasma) no se escribe; en una lectura dudosa no se
     afirma ningún estado. La palabra que toca solo el borde (la etiqueta pegada) no deja dudosa la casilla; la que
-    entra en el interior sí, salvo la etiqueta pegada a un recuadro sin tinta (vacío: [ ]). Mejor omitir que
-    inventar: con tinta y una palabra dentro, dudosa."""
+    entra en el interior sí, salvo en un recuadro sin tinta si la palabra lleva el borde leído («E]», «[Casado»: es
+    el recuadro, [ ]). Una palabra sin borde leído sobre un «recuadro» sin tinta puede ser una letra con panza
+    («SOLICITUD» sobre su «O»): dudosa. Mejor omitir que inventar: con tinta y una palabra dentro, dudosa."""
     from s9k_integracion.ocr import CasillaDibujada, casillas_en_lineas
 
     def caja(x, y):
@@ -268,14 +269,20 @@ def test_sin_etiqueta_o_en_lectura_dudosa_no_se_afirma_y_solo_cuenta_la_palabra_
         cc, (lineas, *_) = casillas_en_lineas(_tsv([(2, 360, 305, 100, 32, conf, "Correo")]), [suelta, con_etiqueta])
         assert [(c.marcada, c.regla) for c in cc] == esperado, conf
         assert [x.texto for x in lineas] == texto, conf
-    # Palabra que toca: solo el borde / etiqueta pegada a un vacío / pegada a uno con tinta / un dígito dentro.
-    cs = [cas(300, 200, False), cas(500, 200, True), cas(700, 200, False), cas(900, 200, False)]
+    # Palabra que toca: solo el borde / pegada con el borde leído a un vacío / pegada a uno con tinta / un dígito
+    # dentro / una letra con panza tomada por recuadro (sin borde leído) / el recuadro leído «E]».
+    cs = [cas(300, 200, False), cas(500, 200, True), cas(700, 200, False), cas(900, 200, False),
+          cas(1100, 200, False), cas(1300, 200, False)]
     tsv = _tsv([(1, 334, 205, 110, 32, 95, "Soltero"), (1, 502, 205, 118, 32, 95, "XViudo"),
-                (1, 702, 205, 118, 32, 95, "OCasado"), (1, 905, 205, 30, 32, 95, "7")])
+                (1, 702, 205, 118, 32, 95, "[Casado"), (1, 905, 205, 30, 32, 95, "7"),
+                (1, 1060, 202, 160, 40, 95, "SOLICITUD"), (1, 1302, 203, 40, 36, 95, "E]")])
     cc = conciliar_casillas(tsv, cs)
     assert [(c.marcada, c.regla) for c in cc] == [(False, "sin_tinta"), (None, "palabra_toca"), (False, "sin_tinta"),
-                                                  (None, "palabra_toca")]
-    assert cc[0].toca == "Soltero" and cc[2].toca == "OCasado"
+                                                  (None, "palabra_toca"), (None, "palabra_toca"), (False, "sin_tinta")]
+    assert cc[0].toca == "Soltero" and cc[2].toca == "[Casado" and cc[5].toca == "E]"
+    # Lo leído del recuadro vacío («E]») no queda en el texto; lo de la casilla dudosa sí.
+    texto = " ".join(x.texto for x in lineas_de_tsv(tsv, casillas=cc)[0])
+    assert "E]" not in texto and "SOLICITUD" in texto and "7" in texto
 
 
 def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_casilla():
@@ -656,6 +663,12 @@ def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde
     unido = json.loads((tmp_path / "u" / "formularios_sinteticos.json").read_text())
     assert unido["completo"] is False and len(unido["casos"]) == len(partes[1])
     assert sorted(unido["casos_faltantes"]) == sorted(c.nombre for i, p in enumerate(partes) if i != 1 for c in p)
+    # La misma medición unida dos veces no es completa (cada caso, dos veces en los totales), aunque no falte ninguno.
+    assert fs.main(["--salida", str(tmp_path / "s"), "--solo", "neg_prosa-limpio"]) == 0
+    entera = tmp_path / "s" / "formularios_sinteticos.json"
+    assert fs.main(["--salida", str(tmp_path / "t"), "--unir", str(entera), str(entera)]) == 1
+    doble = json.loads((tmp_path / "t" / "formularios_sinteticos.json").read_text())
+    assert doble["completo"] is False and doble["casos_faltantes"] == [] and len(doble["casos"]) == 2
     # No se unen partes de mediciones distintas; un --solo que no existe no da verde con 0 casos.
     assert fs.main(["--salida", str(tmp_path / "r"), "--parte", "1/4", "--semilla", "8"]) == 0
     otra = tmp_path / "r" / "formularios_sinteticos.parte-1-de-4.json"

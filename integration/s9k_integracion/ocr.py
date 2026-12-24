@@ -90,7 +90,8 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 #: Versión del análisis de la imagen que acompaña al OCR (entra en la clave de reanudación).
 #: Entra en la clave de reanudación: cada cambio de lo que escriben las casillas la sube, para no recuperar páginas
 #: guardadas con otro detector (p. ej. con [X] que el actual ya no escribe).
-DETECTOR_FORMULARIOS = "casillas-v5"   # v5: un recuadro, una casilla (contornos y glifos juntados); etiqueta por posición
+DETECTOR_FORMULARIOS = "casillas-v6"   # v5: un recuadro, una casilla (contornos y glifos juntados); etiqueta por posición
+#                                        v6: [X] solo con forma de marca; [ ] con palabra dentro solo con borde leído
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
@@ -157,6 +158,9 @@ _GLIFO_EN_PALABRA = re.compile(r"[☐□❏❑☒☑⊠]|\[\s*[xX✓✔]?\s*\]")
 #: Lo que se lee como marca (frente a un glifo de recuadro vacío) en los trozos de un recuadro.
 _PIEZAS_DE_MARCA = frozenset("☒☑⊠xX×✓✔")
 _PIEZAS_DE_VACIO = frozenset("☐□❏❑")
+#: El borde de un recuadro leído como texto («E]», «[O», «|Casado»): la palabra que lo lleva es el recuadro (y, si
+#: sigue, su etiqueta pegada), no una letra con panza («SOLICITUD» sobre su «O», «DE» sobre su «D»).
+_BORDES_LEIDOS = frozenset("[]|")
 #: Hueco máximo (en anchos de casilla) entre una casilla y el texto que se toma como su etiqueta.
 ETIQUETA_HUECO_MAX = 2.5
 #: Lo único que cuenta como marca dentro de una pareja de recuadros pegados (lo demás puede ser un dígito).
@@ -485,10 +489,10 @@ def _interior(c: Caja) -> Caja:
     return Caja(c.x + c.w / 5, c.y + c.h / 5, c.w * 3 / 5, c.h * 3 / 5)
 
 
-def _sigue_fuera(p: Caja, c: Caja) -> bool:
-    """La palabra sigue fuera del recuadro, a un lado, más de un lado de recuadro: es texto pegado (la etiqueta), no
-    lo escrito dentro."""
-    return p.x + p.w >= c.x + 2 * c.w or p.x <= c.x - c.w
+def _lectura_de_borde(texto: str) -> bool:
+    """Una lectura corta (hasta tres caracteres) con el borde de un recuadro («E]», «[7]», «-[]»): es lo que
+    Tesseract «lee» de un recuadro, no texto."""
+    return len(texto) <= 3 and bool(set(texto) & _BORDES_LEIDOS)
 
 
 def _una_por_recuadro(casillas: Sequence[CasillaDibujada]) -> list[CasillaDibujada]:
@@ -594,13 +598,14 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
         tocan = [k for k, (p, g) in enumerate(palabras) if not g and _toca(p, c.caja)]
         dentro = _interior(c.caja)
         # Solo cuenta la palabra que entra en el interior (lo que decide el estado); la que toca solo el borde (la
-        # etiqueta pegada) no cambia la tinta de dentro. Si entra pero es la etiqueta pegada al recuadro (sigue más
-        # de un lado fuera de él) y dentro no hay tinta, el recuadro está vacío: [ ].
+        # etiqueta pegada) no cambia la tinta de dentro. Sin tinta dentro, el recuadro sigue vacío ([ ]) si cada
+        # palabra que entra lleva su borde leído («E]», «[O», «|Casado»): es el recuadro (y su etiqueta pegada). Una
+        # palabra sin borde leído puede tener el «recuadro» por letra («SOLICITUD» sobre su «O»): dudosa.
         entran = [k for k in tocan if _solape(dentro, palabras[k][0]) > 0]
-        pegada = [k for k in entran if _sigue_fuera(palabras[k][0], c.caja)]
+        con_borde = [k for k in entran if set(textos[k]) & _BORDES_LEIDOS]
         if c.marcada is not None and tocan:
             c = replace(c, toca=" ".join(textos[k] for k in tocan))
-        if c.marcada is not None and entran and not (c.marcada is False and entran == pegada):
+        if c.marcada is not None and entran and not (c.marcada is False and entran == con_borde):
             c = replace(c, marcada=None, regla="palabra_toca")
         elif c.marcada is not None and leido(c) - {c.marcada}:
             c = replace(c, marcada=None, regla="glifo_contradice")
@@ -1063,6 +1068,10 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         for p in grupos[clave]:
             if set(p[0]) & _HACE_CASILLA and any(_toca(p[2], cc) for cc in proyectadas):
                 resto = _sin_glifos(p[0])
+                # Lo que se leyó de un recuadro dado por vacío («E]», «[7]»: sin tinta dentro) tampoco es texto.
+                if _lectura_de_borde(p[0]) and any(c.marcada is False and _toca(p[2], cc)
+                                                    for c, cc in zip(casillas, proyectadas)):
+                    resto = ""
                 if not resto:
                     continue
                 p = (resto, *p[1:])

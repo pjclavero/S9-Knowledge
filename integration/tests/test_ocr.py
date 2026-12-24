@@ -240,15 +240,15 @@ def test_formularios_apagados_por_defecto_leen_como_siempre(tmp_path, monkeypatc
 
 
 def test_una_pagina_leida_con_el_detector_anterior_no_se_recupera(tmp_path):
-    """El detector de casillas entra en la clave de reanudación: lo guardado con `casillas-v4` (que contaba un
-    recuadro hasta tres veces) no se recupera."""
+    """El detector de casillas entra en la clave de reanudación: lo guardado con `casillas-v5` (que daba [ ] a la
+    panza de una letra del título) no se recupera."""
     from s9k_integracion import ocr
     from s9k_integracion.ocr import ConfigOcr, PaginaOcr, Reanudacion
 
     c = ConfigOcr(formularios=True)
     actual = c.clave("5.3")
-    anterior = actual.replace(ocr.DETECTOR_FORMULARIOS, "casillas-v4")
-    assert ocr.DETECTOR_FORMULARIOS == "casillas-v5" and anterior != actual
+    anterior = actual.replace(ocr.DETECTOR_FORMULARIOS, "casillas-v5")
+    assert ocr.DETECTOR_FORMULARIOS == "casillas-v6" and anterior != actual
     Reanudacion(tmp_path, "h" * 64, anterior).guardar(PaginaOcr(1, [], ocr.OCR_SIN_TEXTO, 0.1))
     assert Reanudacion(tmp_path, "h" * 64, anterior).cargar(1) is not None
     assert Reanudacion(tmp_path, "h" * 64, actual).cargar(1) is None
