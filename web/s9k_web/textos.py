@@ -143,8 +143,9 @@ def texto(valor: StrEnum) -> str:
     return _TEXTOS[type(valor)][valor.value]
 
 
-def revelado(orden: int | None) -> str:
-    return "Revelado por la dirección" + (f" en la sesión {orden}" if orden is not None else "")
+def revelado(orden: int | None = None, titulo: str | None = None) -> str:
+    """El número, solo para quien dirige: los que faltan dirían cuántas sesiones no ve."""
+    return "Revelado por la dirección" + (f" en la sesión {orden}" if orden is not None else f" en la sesión «{titulo}»" if titulo else "")
 
 
 def frase(c: ClaimView, hablante: str | None) -> str:

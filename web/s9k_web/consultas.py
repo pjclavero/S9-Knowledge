@@ -361,8 +361,8 @@ class Consultas:
     def _reveladas(self, entity_id: str | None) -> list[tuple[tuple, TimelineItem]]:
         """De las revelaciones que ve el lector: las suyas o, si dirige, las de su ámbito."""
         filas = []
-        for r in self._p.revelaciones:
-            if r.sesion_orden is None or r.estado not in (None, EstadoRevelacion.vigente):
+        for orden, r in self._p.reveladas:
+            if orden is None or r.estado not in (None, EstadoRevelacion.vigente):
                 continue
             for v in r.elementos:
                 e, claim, evento = v.elemento, None, None
@@ -375,9 +375,9 @@ class Consultas:
                     evento = self._p.evento_de(e.id).event_id
                 if entity_id is not None and entity_id not in implicadas:
                     continue
-                item = TimelineItem(time=self._tiempo_sesion(r.ambito_id, r.sesion_orden), claim_id=claim, event_id=evento,
-                                    label_es=v.texto_es, dimension=DimensionTemporal.revelacion, session_order=r.sesion_orden)
-                filas.append(((self._cadena.index(r.ambito_id), r.sesion_orden, _orden(v.texto_es), r.revelacion_id,
+                item = TimelineItem(time=self._tiempo_sesion(r.ambito_id, orden), claim_id=claim, event_id=evento,
+                                    label_es=v.texto_es, dimension=DimensionTemporal.revelacion, session_order=orden)
+                filas.append(((self._cadena.index(r.ambito_id), orden, _orden(v.texto_es), r.revelacion_id,
                                e.tipo.value, e.id, e.subclave or ""), item))
         return filas
 

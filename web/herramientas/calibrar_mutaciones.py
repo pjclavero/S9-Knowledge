@@ -98,6 +98,8 @@ MUTACIONES = [
     ("B24", "grupo a quien no lo dirige", P, """            if not self._dirige(g["ambito_id"]):
                 continue
             ms""", "            ms"),
+    ("B47", "número de sesión a quien no la dirige", P, "return orden if self._dirige(ambito_id) else None, r[", "return orden, r["),
+    ("B48", "título de una sesión que no ve", P, "if r is not None and self._ve_sesion(r) else None", "if r is not None else None"),
     ("B25", "miembro oculto o posterior al tope", P, 'for m in ms if m.personaje_id in self.entidades and self._en_tope(m.ambito_id, m.desde_sesion_orden)', "for m in ms if m.personaje_id in self.entidades"),
     ("B26", "documento oculto en la lista", P, '            if self._ve(M.DOCUMENTO, d["id"]):\n                fs', "            if True:\n                fs"),
     ("B27", "recuento de fragmentos ocultos", P, 'if de_version(f, d["source_hash"], d["revision"]) and self._ve(M.FRAGMENTO, f["id"])]', 'if de_version(f, d["source_hash"], d["revision"])]'),
