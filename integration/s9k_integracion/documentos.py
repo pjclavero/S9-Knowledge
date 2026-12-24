@@ -199,6 +199,7 @@ def _depende_del_reloj(f: dict) -> bool:
     carga de la máquina, puede dar otro texto."""
     r = f.get("relectura") or {}
     return (f.get("casillas_no_buscadas") == "plazo_agotado" or r.get("omitida") == "tope_de_tiempo_total"
+            or f.get("diagnostico") in ("OCR_TIEMPO_AGOTADO", "OCR_FUERA_DE_PLAZO")
             or r.get("diagnostico_relectura") == "OCR_TIEMPO_AGOTADO")
 
 
@@ -224,7 +225,8 @@ EXTRACTOR_TABLAS = "+tablas-v1"
 #: Por qué se vio un recuadro y no se escribió como casilla (aviso visible).
 MOTIVO_DESCARTE = {"rellena": "estar relleno entero (viñeta o icono)",
                    "peine": "ser recuadros de dígitos o letras pegados",
-                   "tope": "superar el tope de casillas por imagen (quedan más sin mirar)"}
+                   "tope": "superar el tope de casillas por imagen (quedan más sin mirar)",
+                   "no_confirmada": "no confirmarse a la resolución real (puede ser una casilla de trazo fino)"}
 
 
 def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tuple[list[TramoPagina], list[int], list[dict]]:
