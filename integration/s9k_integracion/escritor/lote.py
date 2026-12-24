@@ -390,6 +390,8 @@ class PlanificadorLote:
                                                for o in lote.identity_operations if o.op == IdentityOp.equivalencia])
         if publicadas := {i for o in lote.identity_operations if o.op == IdentityOp.equivalencia for i in map(self.cx.resolver, o.entity_ids)}:
             b.buscar(M.EQUIVALENCIA, "entidades", publicadas)
+            b.buscar(M.EQUIVALENCIA, "entidades_ingesta", {i for o in lote.identity_operations if o.op == IdentityOp.equivalencia
+                                                           for i in o.entity_ids})
         b.precargar(M.PROPUESTA, [p.proposal_id for p in lote.revelaciones_propuestas])
         self.id_evidencia.clear()                            # dos citas iguales del lote son la misma en cuanto se publica una
 
@@ -831,10 +833,10 @@ class PlanificadorLote:
                                                  motivo_es=o.reason_es, lote_id=self.lote.batch_id)
                 continue
             ya = [r for r in self.b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if r["estado"] != resolucion.ANULADA]
-            if ya and nota is None and suyo not in (ya[0].get("aportes") or []) and (
-                    manda := equivalencias.apartada_que_manda(self.cx, ya[0], list(o.entity_ids))) is not None:
+            if not (ya and suyo in (ya[0].get("aportes") or [])) and (manda := equivalencias.la_que_manda(
+                    self.cx, self.ambito_id, nota, o.entity_ids, nivel, ya[0] if ya else None)) is not None:
                 ya = [manda]
-                if not manda.get("union_retirada"):          # cerrada: suma allí su apoyo, y sigue cerrada
+                if not equivalencias.retirada(manda):        # cerrada: suma allí su apoyo, y sigue cerrada
                     sumar_a(self.cx, M.EQUIVALENCIA, manda["id"], [suyo])
                     self.id_equivalencia[o.op_id] = manda["id"]
                     continue

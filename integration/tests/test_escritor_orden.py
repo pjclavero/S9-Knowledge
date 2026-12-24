@@ -251,6 +251,39 @@ def test_lo_dicho_de_dos_que_llegaron_a_ser_una_por_otras_vuelve_a_la_pareja_que
         assert igual["entidades"] == sorted(par) and lo_que_ve(esc, bruno) == {"Dora es Eva, según uno"}
 
 
+@pytest.mark.parametrize("deshace", ["0", "1"])              # la primera que se fundió, o la última
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_lo_cerrado_sigue_cerrado_aunque_se_deshaga_solo_una_de_las_fusiones(op, payload, deshace):
+    """Quien funde Dora y Eva en Gil no ve que alguien cerró «Dora es Eva». Lo que otra fuente diga de ellas va con lo cerrado, lo diga
+    mientras son una, con una sola fusión deshecha o con las dos; y si se deshace el cierre, se ve."""
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    dice(w, "uno", "Dora", "Eva", nivel="secreto" if op == "retractar" else "partida")       # lo retirado lo sigue viendo quien lo veía
+    vieja, = nodos(w, M.EQUIVALENCIA)
+    corregir(w, op, [vieja["id"]], payload)
+    no_la_ve = quien_dirige_sin_secretos(w, Permiso.dirigir)
+    for n, quien in enumerate((DORA, EVA)):
+        o = orden("fusionar", [quien], {"superviviente": GIL, "revela_identidad": True}, n=str(n))
+        assert w.apply_correction(o, lectores=no_la_ve).state == "publicado"
+    dice(w, "juntas", "Eva", "Dora")
+    assert nodo(w, M.EQUIVALENCIA, vieja["id"])["estado"] == "retractada" and lo_que_ve(w, bruno) == set()
+    for n in (deshace, "1" if deshace == "0" else "0"):
+        o = orden("deshacer", [GIL], undo_of=derive_id("cor", V, "fusionar", n), n=n)
+        r = w.apply_correction(o, lectores=no_la_ve)
+        assert r.state == "publicado", r.rejected
+        assert lo_que_ve(w, bruno) == set()
+        dice(w, f"tras {n}", "Dora", "Eva")
+        assert lo_que_ve(w, bruno) == set()
+        antes = w.almacen.volcado(V)
+        dice(w, f"tras {n}", "Dora", "Eva")
+        assert w.almacen.volcado(V) == antes
+    corregir(w, "deshacer", [vieja["id"]], undo_of=derive_id("cor", V, op, "1"), n="cierre")
+    dice(w, "al final", "Dora", "Eva")
+    suyas = {"Eva es Dora, según juntas", *(f"Dora es Eva, según {x}" for x in ("tras 0", "tras 1", "al final"))}
+    assert lo_que_ve(w, bruno) == suyas | (set() if op == "retractar" else {"Dora es Eva, según uno"})
+    assert [q["entidades"] for q in nodos(w, M.EQUIVALENCIA, estado="vigente")] == [sorted([DORA, EVA])]
+
+
 @pytest.mark.parametrize("clase", ["equivalencia", "descripción"])
 def test_las_mismas_citas_con_lo_que_propone_el_motor_dan_lo_mismo_en_cualquier_orden(clase):
     res = []
@@ -400,13 +433,13 @@ def test_lo_que_se_responde_al_fundir_no_dice_que_haya_una_concesion_que_no_ve()
     assert dichos[True, True] == ("publicado", True, False)
 
 
-@pytest.mark.parametrize("semilla", range(26))
+@pytest.mark.parametrize("semilla", range(48))
 def test_al_azar_nada_abre_la_equivalencia_que_alguien_cerro(semilla):
-    """Fundir (viéndolo todo o sin ver lo secreto), ingerir, cerrar, retirar y deshacer, en cualquier orden."""
+    """Ingerir, cerrar, retirar, y fundir (también en cadena) y deshacer viéndolo todo o sin ver lo secreto, en cualquier orden."""
     azar, w, historia = random.Random(semilla), _escritor_en_memoria(), []
     bruno, cerradas, fusiones = tres(w), set(), []
-    for n in range(14):
-        paso = azar.choice(["dice", "dice", "dice", "cierra", "retira", "funde", "funde", "deshace"])
+    for n in range(20):
+        paso = azar.choice(["dice", "dice", "dice", "cierra", "retira", "funde", "funde", "deshace", "deshace"])
         vivas = [r["id"] for r in nodos(w, M.ENTIDAD, estado="vigente") if r["id"] in (DORA, EVA, GIL)]
         dichas = [q for q in nodos(w, M.EQUIVALENCIA, estado="vigente") if q["evidencias"]]
         if paso == "dice":
@@ -431,9 +464,10 @@ def test_al_azar_nada_abre_la_equivalencia_que_alguien_cerro(semilla):
                 cerradas -= {a.split("|")[2] for a in nodo(w, M.EQUIVALENCIA, i)["aportes"]}
         elif paso == "deshace" and fusiones:
             cual = azar.choice(fusiones)
-            r = w.apply_correction(orden("deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", cual), n=str(n)))
-            hecho = r.state == "publicado" and cual
-            fusiones = [x for x in fusiones if x != hecho]
+            lectores = azar.choice([None, quien_dirige_sin_secretos(w)])
+            r = w.apply_correction(orden("deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", cual), n=str(n)), lectores=lectores)
+            hecho = r.state == "publicado" and (cual, lectores is None)
+            fusiones = [x for x in fusiones if not hecho or x != cual]
         else:
             continue
         historia.append((paso, hecho))

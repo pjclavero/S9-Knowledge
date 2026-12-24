@@ -145,6 +145,30 @@ def apartada_que_manda(cx: Contexto, r: Registro, ingesta: list[str]) -> Registr
     return min(suyas, key=lambda x: x[:2])[2] if suyas else None
 
 
+def _aparte_de_todas(cx: Contexto, ambito_id: str, nota: list[str] | None, ingesta: Iterable[str], nivel: N,
+                     ya: Registro | None) -> list[Registro]:
+    """Las que ya hablaban de esa pareja, y alguien retiró o dejó más cerradas que `nivel`, pero hoy no se encuentran por su clave ni
+    dentro de `ya`: las dos se fundieron en otra sin que lo supiera quien lo ordenó, y no todo se ha deshecho."""
+    b, par = cx.b, sorted(ingesta)
+    dentro = {ya["id"], *(q["id"] for q, *_ in _las_de_dentro(b, ya))} if ya is not None else set()
+    suyas = [q for q in b.buscar(M.EQUIVALENCIA, "entidades_ingesta", par[:1])
+             if q["entidades_ingesta"] == par and (q["ambito_id"], q.get("nota_de")) == (ambito_id, nota) and q["id"] not in dentro
+             and q["estado"] != ANULADA and not q.get("dicha_siendo_una")
+             and (retirada(q) or (not libre(q) and comparar_restriccion(N(q["nivel"]), nivel) not in ("menor", "igual")))]
+    return sorted(suyas, key=lambda q: (not retirada(q), q["id"]))
+
+
+def la_que_manda(cx: Contexto, ambito_id: str, nota: list[str] | None, ingesta: Iterable[str], nivel: N,
+                 ya: Registro | None) -> Registro | None:
+    """ÚNICO punto que dice qué decidió alguien, y sigue valiendo, sobre lo que una fuente diga de esa pareja en ese ámbito. `ingesta`:
+    las entidades de las que habla la fuente; `nivel`: el que tendría lo que dice; `ya`: la que hoy ocupa su lugar, si la hay, y cuya
+    propia decisión mira quien llama. Lo que se diga va con la que se devuelve: cerrada, suma ahí su apoyo; `retirada`, espera."""
+    ingesta = list(ingesta)
+    if ya is not None and nota is None and (dentro := apartada_que_manda(cx, ya, ingesta)) is not None:
+        return dentro
+    return next(iter(_aparte_de_todas(cx, ambito_id, nota, ingesta, nivel, ya)), None)
+
+
 def _retiradas(cx: Contexto, desde: int = -1) -> set[str]:
     """Lo que nombran las órdenes de retirar que siguen valiendo, dadas después de esa revisión."""
     return {i for c in cx.b.listar(M.CORRECCION) if c["op"] == "retractar" and c["estado"] == "vigente" and c["revision"] > desde
@@ -186,6 +210,11 @@ def con_lo_decidido(cx: Contexto, ident: str, de: Registro) -> None:
 
 def _retirada_por_alguien(r: Registro) -> bool:
     return r["estado"] == "retractada" and r.get("motivo_estado") == "correccion_humana"
+
+
+def retirada(r: Registro) -> bool:
+    """¿La retiró alguien? También si después acabó dentro de una fusión, que cambia el motivo que consta."""
+    return bool(r.get("union_retirada")) or _retirada_por_alguien(r)
 
 
 def _anotar_copia(cx: Contexto, r: Registro, de: Registro) -> None:
@@ -279,18 +308,24 @@ def vuelven(cx: Contexto, entidades: Iterable[str]) -> None:
             continue
         clave = clave_par(*par, m["ambito_id"], m.get("nota_de"))
         ya = next(iter(b.buscar(M.EQUIVALENCIA, "clave_par", [clave])), None)
-        if ya is None:
+        manda = la_que_manda(cx, m["ambito_id"], m.get("nota_de"), m["entidades_ingesta"], N(m["nivel"]), ya)
+        if ya is None and manda is None:
             b.cambiar(M.EQUIVALENCIA, m["id"], estado="vigente", motivo_estado=None, dicha_siendo_una=None, entidades=par, clave_par=clave)
             asentar(cx, M.EQUIVALENCIA, m["id"], tambien_cerrar=True)
             continue
         b.cambiar(M.EQUIVALENCIA, m["id"], estado=ANULADA, motivo_estado="correccion_deshecha", dicha_siendo_una=None)
-        if not m.get("nota_de"):
-            ya = apartada_que_manda(cx, ya, m["entidades_ingesta"]) or ya
-        if ya["estado"] == "vigente" or (ya.get("absorbida_en") and not ya.get("union_retirada")):
+        ya = manda or ya
+        if not retirada(ya):                                                                           # type: ignore[arg-type]
             sumar_a(cx, M.EQUIVALENCIA, ya["id"], m["aportes"])
         else:                                                # alguien la retiró: espera a que se deshaga, como lo que llega después
             docs = {e["document_id"] for i in m["evidencias"] if (e := b.nodo(M.EVIDENCIA, i)) is not None}
             b.cambiar(M.EQUIVALENCIA, ya["id"], en_espera=sorted({*(ya.get("en_espera") or []), *docs}))
+
+
+def _manda_en_otra(cx: Contexto, r: Registro, a: str, ya: Registro | None) -> Registro | None:
+    """De un apoyo que sale de `r`: la que manda sobre lo que dice, si no es ella misma."""
+    de = r["ambito_id"], r.get("nota_de"), partes(a)[2], N(r["nivel"]), ya
+    return next((q for q in (la_que_manda(cx, *de), *_aparte_de_todas(cx, *de)) if q is not None and q["id"] != r["id"]), None)
 
 
 def recolocar(cx: Contexto, entidades: Iterable[str]) -> None:
@@ -300,17 +335,23 @@ def recolocar(cx: Contexto, entidades: Iterable[str]) -> None:
     for r in b.buscar(M.EQUIVALENCIA, "entidades", sorted(set(entidades))):
         if not r.get("clave_par") or not r.get("aportes"):
             continue
+        # Si no se deshizo en orden, puede haber recuperado la pareja y no la clave, o al revés.
+        propia = clave_par(*r["entidades"], r["ambito_id"], r.get("nota_de"))
+        if r["clave_par"] != propia and not b.buscar(M.EQUIVALENCIA, "clave_par", [propia]):
+            r = b.cambiar(M.EQUIVALENCIA, r["id"], clave_par=propia)
+        mia = tuple(r["entidades"]) if r["clave_par"] == propia else None
         sitio: dict[tuple[str, ...], list[str]] = {}
         for a in r["aportes"]:
             par = tuple(sorted({cx.resolver(i) for i in partes(a)[2]}))
             sitio.setdefault(par if len(par) == 2 else tuple(r["entidades"]), []).append(a)
-        fuera = {par: suyos for par, suyos in sitio.items() if list(par) != r["entidades"]}
+        fuera = {par: suyos for par, suyos in sitio.items() if par != mia}
         if not fuera:
             continue
-        quedan = sitio.get(tuple(r["entidades"]), [])
+        quedan = sitio.get(mia, []) if mia is not None else []
         if not quedan and len(fuera) == 1:                   # toda ella es de la otra pareja
             par, = fuera
-            if not b.buscar(M.EQUIVALENCIA, "clave_par", [clave := clave_par(*par, r["ambito_id"], r.get("nota_de"))]):
+            if not b.buscar(M.EQUIVALENCIA, "clave_par", [clave := clave_par(*par, r["ambito_id"], r.get("nota_de"))]) and not any(
+                    _manda_en_otra(cx, r, a, None) for a in r["aportes"]):
                 b.cambiar(M.EQUIVALENCIA, r["id"], entidades=list(par), clave_par=clave, nivel_sin_fusion=None)
                 asentar(cx, M.EQUIVALENCIA, r["id"], tambien_cerrar=True)
                 continue
@@ -320,6 +361,12 @@ def recolocar(cx: Contexto, entidades: Iterable[str]) -> None:
         for par, suyos in sorted(fuera.items()):
             clave = clave_par(*par, r["ambito_id"], r.get("nota_de"))
             ya = next(iter(b.buscar(M.EQUIVALENCIA, "clave_par", [clave])), None)
+            for a, manda in [(a, q) for a in suyos if (q := _manda_en_otra(cx, r, a, ya)) is not None]:
+                sumar_a(cx, M.EQUIVALENCIA, manda["id"], [a])
+                con_lo_decidido(cx, manda["id"], r)
+                suyos = [x for x in suyos if x != a]
+            if not suyos:
+                continue
             if ya is not None:
                 sumar_a(cx, M.EQUIVALENCIA, ya["id"], suyos)
                 con_lo_decidido(cx, ya["id"], r)
