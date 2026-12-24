@@ -297,18 +297,25 @@ def test_la_nota_de_otra_persona_no_cambia_una_orden_ni_deshacerla(caso, con_otr
         assert a == b, f"paso {paso}"
 
 
+def celebra(l, quien, fiesta, cita):
+    va = l.afirma(quien, "va_a", l.entidad(fiesta, cita, is_event=True), cita)
+    l.eventos.append({"event_id": ent(fiesta), "evidence_ids": [cita], "claim_ids": [va], "decision": l.claims[-1]["decision"]})
+
+
 def _orden_con_nota(caso, con_otra, cuando, de_quien):
     esc = _escritor_en_memoria()  # noqa: F811
     docs = []
     for doc, hace in (("uno", "canta"), ("dos", "baila"))[:1 + con_otra]:
         docs.append(l := Lote(doc, ambito=P1, nivel="partida", doc=doc))
-        cita = l.frase(f"Eva {hace} de noche con Dora")
-        l.entidad("Dora", cita)
+        cita = l.frase(f"Eva {hace} de noche con Dora, en la boda")
         l.afirma(l.entidad("Eva", cita), hace, "de noche", cita)
+        celebra(l, l.entidad("Dora", cita), "la boda", cita)
         publicar(esc, l)
     n = Lote("nota", ambito=P1, nivel="usuario", doc="nota")
-    e = n.frase(f"{de_quien} me da miedo")
+    fiesta = "la boda" if de_quien == "Eva" else "la feria"
+    e = n.frase(f"{de_quien} me da miedo en {fiesta}")
     n.afirma(n.entidad(de_quien, e), "da", "miedo", e)
+    celebra(n, ent(de_quien), fiesta, e)
     if cuando == "antes":
         publicar(esc, n)
     lectores = quien_dirige_sin_secretos(esc)
@@ -319,12 +326,13 @@ def _orden_con_nota(caso, con_otra, cuando, de_quien):
         a = esc.alcance_de(c, lectores=lectores)
         r = esc.apply_correction(c, lectores=lectores)
         assert r.state == "publicado", r.rejected
-        niveles = sorted((x["id"], x["nivel"], x["estado"]) for e in (M.ENTIDAD, M.NOMBRE) for x in nodos(esc, e) if x["nivel"] != "usuario")
+        niveles = sorted((x["id"], x["nivel"], x["estado"]) for e in (M.ENTIDAD, M.NOMBRE, M.EVENTO)
+                         for x in nodos(esc, e) if x["nivel"] != "usuario")
         return [[(x.etiqueta, x.id, x.niveles, x.cambio) for x in a.elementos], r.model_dump(exclude={"published_at"}),
                 lo_que_se_lee(esc, lectores), niveles]
     al_principio, hechos = lo_que_se_lee(esc, lectores), pasos(o)
     if caso == "cerrar el documento":
-        assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == ("partida" if con_otra else "secreto")
+        assert {nodo(esc, e, ent(x))["nivel"] for e, x in ((M.ENTIDAD, "Eva"), (M.EVENTO, "la boda"))} == {"partida" if con_otra else "secreto"}
     if cuando != "antes":
         esc.publish(*n.lote())
     vuelta = pasos(orden("deshacer", objetivos, undo_of=o.correction_id))
@@ -465,6 +473,8 @@ def test_fusionar_no_cierra_una_equivalencia_por_lo_que_dice_una_nota_personal(e
     publica = iguala(esc, "pares", "partida", "Dora" if de_la_nota == "Eva" else "Eva")
     nota = iguala(esc, "nota", "usuario", de_la_nota)
     corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora"), "revela_identidad": True})
+    suya = nodo(esc, M.EQUIVALENCIA, nota)
+    assert (suya["estado"], suya["nivel"], len(suya["aportes"])) == ("vigente", "usuario", 1)          # ni se une a ella: sigue aparte
     r = nodo(esc, M.EQUIVALENCIA, publica)
     assert (r["nivel"], r["estado"], r["entidades"]) == ("partida", "vigente", sorted([ent("Dora"), ent("Gil")]))
     corregir(esc, "deshacer", [ent("Eva")], undo_of=derive_id("cor", V, "fusionar", "1"))

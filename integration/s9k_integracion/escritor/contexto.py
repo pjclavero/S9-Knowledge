@@ -47,6 +47,13 @@ class NoAplicable(Exception):
 
 
 # ----------------------------------------------------------------- serialización
+def _sin_los_de_dentro(niveles: Iterable[str]) -> list[str]:
+    """Los que no quedan dentro de otro más cerrado: quien ve ese ya ve estos. Los que había antes de que dos no se pudieran comparar
+    constan o no según en qué orden llegaron, y releer lo mismo los cambiaría."""
+    todos = {NivelVisibilidad(n) for n in niveles}
+    return sorted(n.value for n in todos if not any(comparar_restriccion(otro, n) == "mayor" for otro in todos))
+
+
 def volcar(obj: Any) -> str:
     if hasattr(obj, "model_dump"):
         obj = obj.model_dump(mode="json")
@@ -165,6 +172,8 @@ class Contexto:
         todas = dict(elemento_clave=clave_elemento(ref), ambito_id=ambito_id, nivel=nivel.value,
                      niveles_origen=sorted({n.value for n in [*origenes, *cierran]}), nivel_humano=False,
                      **{"estado": "vigente", "registrado_en": self.instante, **props})
+        if nivel == N.pendiente_clasificacion:
+            todas["niveles_origen"] = _sin_los_de_dentro(todas["niveles_origen"])
         if propio is not None:
             todas["nivel_propio"] = propio.value
         previo = self.b.nodo(etiqueta, ident)
@@ -187,6 +196,8 @@ class Contexto:
             return r
         nuevo = combinar_restrictivo(N(r["nivel"]), *niveles)
         origenes = sorted({*(r.get("niveles_origen") or [r["nivel"]]), *(n.value for n in niveles)})
+        if nuevo == N.pendiente_clasificacion:
+            origenes = _sin_los_de_dentro(origenes)
         if nuevo.value == r["nivel"]:
             # sin cambio de nivel no hay nada que recordar, salvo en cuarentena (quién puede clasificar)
             if nuevo == N.pendiente_clasificacion and origenes != r.get("niveles_origen"):
@@ -237,6 +248,10 @@ class Contexto:
         siguiendo a sus citas. `nivel`: el que le darían los demás. Nunca menos que el suyo propio ni, si cuelga de una entidad
         absorbida o se le ha unido otra pieza, que el de ellas (`fusiones_desde`: solo las posteriores a esa revisión)."""
         propio = [NivelVisibilidad(r["nivel_propio"])] if r.get("nivel_propio") else []
+        if etiqueta == M.AFIRMACION:                         # lo que propuso el motor va en cada apoyo (`niveles`)
+            campo = "afirmacion_origen_id" if r["estado"] == "unida" else "afirmacion_id"
+            propio += [NivelVisibilidad(n) for a in self.b.buscar(M.APOYO, campo, [r["id"]]) for x in a.get("aportes") or []
+                       if (n := x.split("|")[1])]
         unidas = self.unidas(etiqueta, r, fusiones_desde) if con_unidas else []
         return combinar_restrictivo(nivel, *propio, *self.que_cierran(nivel, self.por_sus_fusiones(etiqueta, r, fusiones_desde)), *unidas)
 
@@ -278,7 +293,7 @@ class Contexto:
     def unidas(self, etiqueta: str, r: Registro, desde: int = -1) -> list[NivelVisibilidad]:
         """Niveles de lo que se le unió después de la revisión `desde`: si ella ya estaba cerrada, en el suyo no se nota."""
         if etiqueta == M.AFIRMACION:
-            suyas = self.b.buscar(M.AFIRMACION, "unida_a", [r["id"]])
+            suyas = [u for u in self.b.buscar(M.AFIRMACION, "unida_a", [r["id"]]) if not (libre(u) and libre(r))]
         elif etiqueta == M.EQUIVALENCIA:
             # Si el nivel de las dos es el de sus apoyos, los de la otra ya cuentan como suyos (`niveles`): no la cierran.
             suyas = [q for q in self.b.buscar(M.EQUIVALENCIA, "entidades", r["entidades"])
@@ -403,8 +418,10 @@ class Contexto:
                 i = r["fusionada_en"]
         return res
 
-    def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, *, en_bloque: bool = False) -> None:
-        """`en_bloque`: con una orden que no nombraba esta pieza. Si la nombra, manda sobre lo que la restringiera."""
+    def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, *, en_bloque: bool = False,
+                          abierto: str | None = None) -> None:
+        """`en_bloque`: con una orden que no nombraba esta pieza. Si la nombra, manda sobre lo que la restringiera; `abierto`: de lo que se
+        sostiene en sus apoyos, el nivel que le daban las fuentes que ve quien lo decide (`niveles`)."""
         r = self.b.nodo(etiqueta, ident)
         if en_bloque:
             nivel = self.reabrir(etiqueta, r, nivel)
@@ -412,7 +429,8 @@ class Contexto:
         decidido = {d: sorted({*(r.get(d) or []), *r[h]}) for h, d in (("hereda_de", "decidido_de"), ("cautela_de", "decidido_cautela"))
                     if r.get(h)}
         r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None,
-                           en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}))
+                           en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}),
+                           **({"nivel_abierto": None if en_bloque else abierto} if etiqueta in M.CON_APOYOS else {}))
         self.registrar_nivel(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
             if a.get("registro_id") == r["id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":

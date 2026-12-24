@@ -18,8 +18,9 @@ from s9k_contrato.ids import ambito_raiz
 from . import modelo as M
 from .contexto import Contexto, NoAplicable, ambito_ref, volcar
 from .estado import Borrador, Registro
-from .identidad import dicha_por, orden_apoyo, proyeccion_evento
+from .identidad import proyeccion_evento
 from .lectura import sostenida
+from .niveles import asentar
 from .resolucion import RETIRADA
 
 FUENTE_NO_PUBLICADA = "FUENTE_NO_PUBLICADA"
@@ -56,12 +57,9 @@ def retirar(cx: Contexto, documento_id: str, autor: str, motivo: str) -> None:
         b.cambiar(etiqueta, i, estado=RETIRADA)
     for i in _afirmaciones(cx, documento_id):
         r = b.nodo(M.AFIRMACION, i)
-        apoyos = sorted(b.buscar(M.APOYO, "afirmacion_id", [i]), key=orden_apoyo)
-        quedan = [a for a in apoyos if b.nodo(M.EVIDENCIA, a["evidencia_id"])["estado"] != RETIRADA]
-        if r["estado"] == "vigente" and not sostenida(b, apoyos):
+        if r["estado"] == "vigente" and not sostenida(b, b.buscar(M.APOYO, "afirmacion_id", [i])):
             b.cambiar(M.AFIRMACION, i, estado="reemplazada", motivo_estado=FUENTE_RETIRADA)
-        if quedan and r.get("clave_logica") and not r.get("corregida"):
-            dicha_por(cx, r, quedan)                         # deja de decirse con las palabras de la retirada
+        asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)    # la sostienen las que quedan, y se dice con sus palabras
     lotes = {x["lote_id"] for x in b.buscar(M.LOTE, "documentos", [documento_id])}
     for r in b.listar(M.EVENTO):
         if r.get("lote_id") in lotes and not r.get("detalle_de") and (r.get("tiempo") or r.get("lugar_id")):
@@ -133,6 +131,7 @@ def reponer(cx: Contexto, documento_id: str, autor: str, motivo: str) -> None:
         r = b.nodo(M.AFIRMACION, i)
         if r["estado"] == "reemplazada" and sostenida(b, b.buscar(M.APOYO, "afirmacion_id", [i])):
             b.cambiar(M.AFIRMACION, i, estado="vigente", motivo_estado=None)
+        asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)
     lotes = {x["lote_id"] for x in b.buscar(M.LOTE, "documentos", [documento_id])}
     for r in b.listar(M.EVENTO):
         if r.get("ingesta_retirada") and r.get("lote_id") in lotes:

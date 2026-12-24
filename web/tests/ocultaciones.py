@@ -139,3 +139,12 @@ def enlaces_iguales(m) -> tuple[str, str]:
         m.lote(l)
     de = {r["ambito_id"]: r["id"] for (e, _, _), r in m.almacen.nodos.items() if e == M.EQUIVALENCIA and {*r["entidades"]} == {severo, farero}}
     return de[R], de[P1_]
+
+
+def confesion(m) -> tuple[str, str, str]:
+    """Un hecho de la partida que solo dice una carta secreta. Da su documento, su cita y él."""
+    l = Lote("confesión", ambito=P1, nivel="secreto", doc="confesión")
+    cita = l.frase("Eva confiesa que apagó el faro")
+    hecho = l.afirma(l.referir(EVA), "apaga", "el faro", cita, clave="faro")
+    m.lote(l)
+    return l.doc, cita, hecho

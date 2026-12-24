@@ -29,7 +29,23 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
-from .niveles import apoyos_vistos, elegir_descripcion, sostenida_para
+from .niveles import (
+    DE_UN_APOYO,
+    Apoyo,
+    abre,
+    apoyos_vistos,
+    como_la_ve,
+    con_el_nivel_de,
+    con_su_id,
+    la_que_se_ensena,
+    los_que_abre,
+    los_que_lee,
+    nivel_de_sus_fuentes,
+    palabras,
+    se_apoya,
+    sostenida_para,
+    sus_apoyos,
+)
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
 
@@ -95,8 +111,11 @@ def revelacion_de(r: Registro) -> Revelacion:
 
 
 def la_abre(concesion: Registro, r: Registro) -> bool:
-    """¿Es de ese registro la concesión del elemento? Dos registros pueden decir el mismo nombre, y quien lo reveló quizá solo veía uno."""
-    return concesion.get("registros") is None or r["id"] in concesion["registros"]
+    """¿Es de ese registro la concesión del elemento? Dos registros pueden decir el mismo nombre, y quien lo reveló quizá solo veía uno. Si se
+    pregunta por uno de sus apoyos, ¿no es más cerrado que lo que sostenía la pieza al revelarla?"""
+    if concesion.get("registros") is not None and r["id"] not in concesion["registros"]:
+        return False
+    return DE_UN_APOYO not in r or abre(dict(x.split() for x in concesion.get("niveles") or ()).get(r["id"]), r[DE_UN_APOYO])
 
 
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
@@ -131,7 +150,8 @@ def registros_propuestos(b: Borrador, p: Registro, e: ElementoRef) -> list[Regis
 def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     """Avisos de clasificación pendientes. Un aviso revela que existe otra fuente: solo lo ve quien puede
     clasificar y ver LOS DOS niveles, con la regla de la cuarentena de `decidir_visibilidad`, y además alcanza el
-    ámbito de esa fuente: quien dirige otra partida no se entera."""
+    ámbito de esa fuente: quien dirige otra partida no se entera. Y con las citas que ve de esa fuente: si desde entonces se le han
+    cerrado todas, tampoco el aviso."""
     N = NivelVisibilidad
     res = []
     for a in b.buscar(M.AVISO, "ambito_id", ctx.cadena()):
@@ -148,8 +168,20 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
                                 nivel_ambito=ambito.nivel if ambito else None, nivel=N.pendiente_clasificacion,
                                 niveles_origen=[N(a["nivel_publicado"]), N(a["nivel_fuente"])])
         if a["estado"] == "pendiente" and a["ambito_fuente"] in ctx.cadena() and decidir_visibilidad(estado, ctx).visible:
-            res.append(a)
+            citas = _citas_del_aviso(b, a, ctx)
+            if citas or not a["evidencias"]:
+                res.append({**a, "evidencias": citas})
     return res
+
+
+def _citas_del_aviso(b: Borrador, a: Registro, ctx: ContextoLector) -> list[str]:
+    """Si dice de dónde sale lo que se sabe de una pieza, las que ve de ella; las de un dato que no se publicó, si las ve."""
+    if a["clase"] not in ("nivel", "contradiccion"):
+        return a["evidencias"]
+    etiqueta = ETIQUETA_DE[TipoElemento(a["elemento_clave"].split("|")[0])]
+    r = b.nodo(etiqueta, a.get("registro_id")) if a["clase"] == "nivel" and etiqueta in M.CON_APOYOS else None
+    suyas = None if r is None else set(evidencias_para(b, r, ctx))
+    return [i for i in a["evidencias"] if (visible(b, M.EVIDENCIA, i, ctx) if suyas is None else i in suyas)]
 
 
 def de_version(fragmento: Registro, source_hash: str, revision: int | None) -> bool:
@@ -190,8 +222,8 @@ def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
     unida = r["estado"] == "unida"
     if (seguir(b, r) if unida else r)["estado"] != "vigente":
         return seguir(b, r)["estado"]
-    suyos = [a for a in b.buscar(M.APOYO, "afirmacion_origen_id" if unida else "afirmacion_id", [afirmacion_id])
-             if visible(b, M.EVIDENCIA, a["evidencia_id"], ctx)]
+    vistos = {a.registro for a in _vistos(b, r, ctx)}
+    suyos = [a for a in sus_apoyos(b, r) if a["id"] in vistos]
     if not suyos or sostenida(b, suyos):
         return "vigente"
     documentos = [b.nodo(M.DOCUMENTO, a["document_id"]) for a in suyos]
@@ -244,16 +276,16 @@ def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, reve
 
 def evidencias_para(b: Borrador, r: Registro, ctx: ContextoLector) -> list[str]:
     """Citas de un elemento que ve este lector: la lista completa delataría cuántas fuentes no ve."""
-    if r.get("aportes"):                                     # ni se le dan las de lo que alguien cerró y hoy es parte de ella
-        vistos = apoyos_vistos(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
-        return sorted({i for a in vistos for i in a.citas})
-    return [i for i in r.get("evidencias") or [] if visible(b, M.EVIDENCIA, i, ctx)]
+    citas = dict.fromkeys(i for a in _vistos(b, r, ctx) for i in a.citas)
+    return sorted(citas) if se_apoya(b, r) else list(citas)
 
 
 def descripciones_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Registro]:
     """Todas las que ve este lector, primero la que se le enseña donde solo cabe una."""
     quedan, res = [r for r in b.buscar(M.DESCRIPCION, "titular_id", [entidad_id]) if visible(b, M.DESCRIPCION, r["id"], ctx)], []
-    while (r := elegir_descripcion(quedan, ctx.cadena())) is not None:
+    def la_ve(r: Registro) -> Registro | None:
+        return como_la_ve(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
+    while (r := la_que_se_ensena(quedan, ctx.cadena(), la_ve)) is not None:
         quedan.remove(r)
         res.append(r)
     return res
@@ -294,16 +326,30 @@ def eventos_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Regi
             if visible(b, M.EVENTO, r["id"], ctx) and all(ve(i) for i in r["referidos"])]
 
 
-def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> list[ApoyoEvidencia]:
-    """Apoyos de una afirmación (o, si está `unida_a` otra, los de su origen)."""
+def _vistos(b: Borrador, r: Registro, ctx: ContextoLector) -> list[Apoyo]:
+    return apoyos_vistos(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
+
+
+def texto_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
+    """El contenido (`Claim`) de una afirmación que ve este lector, con las palabras de una fuente que ve; primero, las que puso una persona
+    en alguna de esas. La que solo se le reveló, sin ver ninguna de sus citas, con las de lo que se abrió."""
     r = b.nodo(M.AFIRMACION, afirmacion_id)
-    campo = "afirmacion_origen_id" if r is not None and r["estado"] == "unida" else "afirmacion_id"
+    suyos = los_que_lee(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible,           # type: ignore[arg-type]
+                        lambda i: visible(b, M.EVIDENCIA, i, ctx))
+    return con_su_id(palabras(b, r, suyos), afirmacion_id)                                           # type: ignore[arg-type]
+
+
+def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector, vistos: Iterable[Apoyo] | None = None) -> list[ApoyoEvidencia]:
+    """Apoyos de una afirmación (o, si está `unida_a` otra, los de su origen). Solo la sustentan los que ve enteros (`niveles`)."""
+    r = b.nodo(M.AFIRMACION, afirmacion_id)
+    if r is None:
+        return []
+    enteros = {a.registro for a in (_vistos(b, r, ctx) if vistos is None else vistos)}
     res = []
-    for a in b.buscar(M.APOYO, campo, [afirmacion_id]):
-        juntas = a["evidencias_conjuntas"]
+    for a in sus_apoyos(b, r):
         res.append(ApoyoEvidencia(evidence_id=a["evidencia_id"], estado=estado_de(b, b.nodo(M.EVIDENCIA, a["evidencia_id"])),
                                   anclada=a["anclada"],
-                                  sustenta=a["sustenta"] and all(visible(b, M.EVIDENCIA, i, ctx) for i in juntas)))
+                                  sustenta=a["sustenta"] and a["id"] in enteros))
     return res
 
 
@@ -323,8 +369,10 @@ def ver_afirmacion(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> Deci
     referidos: dict[str, EstadoElemento | None] = {}
     for i in set(r["referidos"]) - {r["sujeto_id"], r.get("objeto_id")}:
         af = b.nodo(M.AFIRMACION, i)
-        referidos[i] = estado_de(b, af) if af is not None and af["estado"] not in _RETIRADAS else entidad(i)
-    return mostrar_afirmacion(estado_de(b, r), sujeto, objeto, apoyos_para(b, afirmacion_id, ctx), ctx,
+        referidos[i] = estado_de(b, con_el_nivel_de(af, _vistos(b, af, ctx)) or af) \
+            if af is not None and af["estado"] not in _RETIRADAS else entidad(i)
+    vistos = _vistos(b, r, ctx)                              # con el nivel de la fuente que ve; el de la pieza puede ser el de otra
+    return mostrar_afirmacion(estado_de(b, con_el_nivel_de(r, vistos) or r), sujeto, objeto, apoyos_para(b, afirmacion_id, ctx, vistos), ctx,
                               referidos=referidos)
 
 
@@ -384,7 +432,9 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             r = b.nodo(M.AFIRMACION, e.id)
             if r is None or not all(ve_referido(i) for i in r["referidos"]):
                 return False
-            apoyos = b.buscar(M.APOYO, "afirmacion_id", [e.id])
+            # La cita tiene que ser de lo que se va a abrir: la de una fuente más cerrada que el hecho no se revela con él.
+            suyos = {a.registro for a in los_que_abre(b, r, nivel_de_sus_fuentes(b, r))}
+            apoyos = [a for a in b.buscar(M.APOYO, "afirmacion_id", [e.id]) if a["id"] in suyos]
             if not any(a["anclada"] and a["sustenta"] and all(ve(b.nodo(M.EVIDENCIA, i)) for i in a["evidencias_conjuntas"])
                        for a in apoyos):
                 return False

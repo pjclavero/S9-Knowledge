@@ -10,7 +10,7 @@ import pytest
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
-from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, enlaces_iguales, identidad_copiada, ocultar_pasaje
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, identidad_copiada, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -111,6 +111,30 @@ def test_lo_que_espera_se_decide_por_documento_o_por_fragmento(w):
     assert d.enviar(f"{B}{uno}{DE_P1}", {**datos, "pieza-0": "pendiente_clasificacion"}).estado == 400 and RETOCADO not in visto()
     assert d.enviar(f"{B}{uno}{DE_P1}", datos).estado == 200 and RETOCADO in visto() and SECRETO not in visto()
     assert "No hay nada que decidir" in d.ver(f"{B}/avisos{DE_P1}").texto
+
+
+def test_lo_que_se_abre_y_no_se_vera_se_ensena_antes_de_confirmar(w):
+    doc, cita, hecho = confesion(w.mundo)
+    w.lectura.publicado(V)
+    d, ruta, suya = dentro(montar(w), "directora"), f"/clasificar/afirmacion/{hecho}", f"/clasificar/evidencia/{cita}"
+    antes, no_se_ve = publicado(w), "Quedaría abierto, pero no se vería"
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=partida").texto
+    enlace = html.unescape(re.search(rf'href="([^"]*{suya}[^"]*)"', p)[1])
+    assert no_se_ve in p and "Eva confiesa que apagó el faro" in d.ver(enlace).texto
+    assert no_se_ve not in d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
+    datos = {**campos(p, ruta), "motivo": "m"}
+    assert d.enviar(f"{B}{ruta}{DE_P1}", {**datos, "vista": ""}).estado == 409 and publicado(w) == antes
+    assert "Queda abierto, pero no se ve" in d.enviar(f"{B}{ruta}{DE_P1}", datos).texto and publicado(w) > antes
+    corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "secreto"}, "otra vez")
+    w.lectura.publicado(V)
+    trozo = next(v for v in w.ordenes.fragmentos(w["directora"], V, P1_, doc)).fragmento.elemento.id
+    uno, antes = f"/documentos/{doc}/fragmentos/{trozo}", publicado(w)
+    datos = campos(d.ver(f"{B}{uno}{DE_P1}").texto, uno) | {"pieza-2": "partida", "motivo": "m"}       # el hecho sí; su cita, no
+    r = d.enviar(f"{B}{uno}{DE_P1}", datos)
+    assert r.estado == 409 and no_se_ve in r.texto and publicado(w) == antes
+    otra = campos(r.texto, uno)
+    assert otra["pieza-2"] == "partida" and otra["sin_cita"]
+    assert d.enviar(f"{B}{uno}{DE_P1}", otra).estado == 200 and publicado(w) > antes
 
 
 def test_un_aviso_de_nivel_se_resuelve_en_su_ambito(w):
@@ -237,9 +261,12 @@ def test_antes_y_despues_de_retirar_un_enlace_se_llega_a_los_que_dicen_lo_mismo(
         enlaces = [unquote(html.unescape(x)) for x in re.findall(r'href="([^"]*)"', p)]
         assert (siguen in p, any("/entidades/" in x and f"ambito={R}" in x for x in enlaces)) == (lo_ve, lo_ve)
         assert ("No ves ningún otro enlace que diga lo mismo." in p) is not lo_ve and "Si lo hay y no lo puedes ver, aquí no se dice." in p
+        assert "En otras partidas puede haber otros iguales; aquí no se miran." in p                           # siempre: no depende de que los haya
     antes, cierre = d.ver(f"{B}{retirar}{DE_P1}&que=retirar").texto, d.ver(f"{B}{cerrar}{DE_P1}&nivel=secreto").texto
     dice(antes, "seguirían como están")
     dice(cierre, "seguirían como están")
+    de_la_raiz = dentro(d.app, "general").ver(f"{B}/clasificar/equivalencia_identidad/{de_todos}?ambito={R}&nivel=secreto").texto
+    assert "seguirían como están" in de_la_raiz and "aquí no se miran" not in de_la_raiz                      # desde ella se miran todas
     assert d.enviar(f"{B}{cerrar}{DE_P1}", {**campos(cierre, cerrar), "motivo": "m", "vista": ""}).estado == 409
     r = d.enviar(f"{B}{retirar}{DE_P1}", {**campos(antes, retirar), "motivo": "no son la misma"})
     assert r.estado == 200

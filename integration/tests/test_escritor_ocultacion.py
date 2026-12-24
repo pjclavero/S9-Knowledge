@@ -11,7 +11,7 @@ from s9k_contrato.publicacion import Correction
 from s9k_integracion.escritor import modelo as M, ocultacion
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, NoAplicable
 from s9k_integracion.escritor.estado import Borrador
-from s9k_integracion.escritor.lectura import estado_para, ver_afirmacion, visible
+from s9k_integracion.escritor.lectura import estado_para, evidencias_para, ver_afirmacion, visible
 from test_escritor import T0, _sin_primero, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria, mover
 
@@ -769,6 +769,22 @@ def test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_
     assert nodo(esc, M.AFIRMACION, rie)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO, MAR)
 
 
+def test_lo_que_junta_dos_pasajes_ocultos_con_niveles_que_no_se_comparan_vuelve_al_de_su_fuente(esc):  # noqa: F811
+    """Nace sin clasificar, por lo que hereda. Deshecho todo lo que lo cerraba, es lo que declaró su fuente, y se ve otra vez."""
+    publicar(esc, l := version(1, V1))
+    corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, SECRETO)["chunk_id"]], {"nivel": "personaje"}, n="uno")
+    corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, MAR)["chunk_id"]], {"nivel": "secreto"}, n="otro")
+    publicar(esc, version(2, [[CANTA, SECRETO, MAR]]))
+    junto = cita_de(esc, 2, CANTA)["chunk_id"]
+    assert nodo(esc, M.FRAGMENTO, junto)["nivel"] == "pendiente_clasificacion" and a_la_vista(esc) == (hechos(CANTA), {CANTA})
+    deshacer(esc, l, "otro", "d1")
+    assert (nodo(esc, M.FRAGMENTO, junto)["nivel"], a_la_vista(esc)[0]) == ("personaje", hechos(CANTA, MAR))
+    deshacer(esc, l, "uno", "d2")
+    f = nodo(esc, M.FRAGMENTO, junto)
+    assert (f["nivel"], f["niveles_origen"], cita_de(esc, 2, CANTA)["nivel"]) == ("partida", ["partida"], "partida")
+    assert a_la_vista(esc)[0] >= hechos(CANTA, MAR) and not avisados(esc)
+
+
 @pytest.mark.parametrize("como", ["editar", "separar"])
 def test_lo_que_una_persona_atribuye_a_alguien_reservado_no_se_abre_al_deshacer(esc, como):  # noqa: F811
     """Su fuente nunca nombró a esa persona: consta por la fusión, no por lo que se ingirió."""
@@ -819,10 +835,21 @@ def test_lo_que_se_le_unio_mientras_estaba_cerrado_no_se_olvida_al_reabrirlo(esc
     ids = _fundida_con_reservada(esc, (f"Dora {que}", "secreto"))
     corregir(esc, "deshacer", [ids[f"Dora {que}"]], undo_of=derive_id("cor", V, "cambiar_visibilidad", "orden0"))
     visto = "equivalencia" if que == "equivalencia" else "hecho"
-    # La equivalencia la sostiene también, por sí solo, lo que decía el documento de Dora: ese lo ve la partida.
-    assert nodo(esc, M.EQUIVALENCIA if que == "equivalencia" else M.AFIRMACION, ids[f"Dora {visto}"])["nivel"] == (
-        "partida" if que == "equivalencia" else "director")
-    assert que == "equivalencia" or hechos(CANTA).isdisjoint(a_la_vista(esc)[0])
+    # Lo sostiene también, por sí solo, lo que decía el documento de Dora, que ve la partida: con esa cita, y sin la de Eva.
+    assert nodo(esc, M.EQUIVALENCIA if que == "equivalencia" else M.AFIRMACION, ids[f"Dora {visto}"])["nivel"] == "partida"
+
+    def citas(b):
+        ctx, ident = jugador(b, P1, None, 99), ids[f"Dora {visto}"]
+        suyas = evidencias_para(b, b.nodo(M.EQUIVALENCIA, ident), ctx) if que == "equivalencia" else ver_afirmacion(b, ident, ctx).evidencias_visibles
+        return [b.nodo(M.EVIDENCIA, i)["cita"] for i in suyas]
+    assert leer(esc, citas) == [f"Dora dice, como Zoe: {CANTA}"]
+
+
+@pytest.mark.parametrize("antes", [(), (("Dora hecho", "partida"),)], ids=["solo", "y alguien había abierto el otro"])
+def test_si_alguien_cerro_lo_que_se_le_unio_no_se_abre_al_reabrirlo(esc, antes):  # noqa: F811
+    ids = _fundida_con_reservada(esc, *antes, ("Eva hecho", "director"), ("Dora hecho", "secreto"))
+    corregir(esc, "deshacer", [ids["Dora hecho"]], undo_of=derive_id("cor", V, "cambiar_visibilidad", f"orden{len(antes) + 1}"))
+    assert nodo(esc, M.AFIRMACION, ids["Dora hecho"])["nivel"] == "director" and hechos(CANTA).isdisjoint(a_la_vista(esc)[0])
 
 
 @pytest.mark.parametrize("formato", [None, M.FORMATO - 1, M.FORMATO + 1])

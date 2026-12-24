@@ -32,8 +32,8 @@ def sin_notas(b: Borrador, r: Registro, rs: Sequence[Registro]) -> list[Registro
 
 
 def apoyado_en(cx: Contexto, documento_id: str, citas: set[str]) -> list[tuple[str, Registro, list[Registro]]]:
-    """Todo lo publicado que se apoya en alguna de esas citas del documento, con todas las citas que tiene (de una entidad o un nombre,
-    las que cuentan: `sin_notas`). Las entidades, al final: dependen de lo demás."""
+    """Todo lo publicado que se apoya en alguna de esas citas del documento, con todas las citas que tiene (de una entidad, un nombre o un
+    evento, las que cuentan: `sin_notas`). Las entidades, al final: dependen de lo demás."""
     b = cx.b
     res = []
     afirmaciones = {i for a in b.buscar(M.APOYO, "document_id", [documento_id]) if a["evidencia_id"] in citas
@@ -45,7 +45,12 @@ def apoyado_en(cx: Contexto, documento_id: str, citas: set[str]) -> list[tuple[s
     for etiqueta in (M.EVENTO, M.EQUIVALENCIA, M.DESCRIPCION, M.NOMBRE, M.ENTIDAD):
         res += [(etiqueta, r, r["evidencias"]) for r in b.listar(etiqueta) if citas & set(r.get("evidencias") or [])]
     con_citas = [(e, r, [b.nodo(M.EVIDENCIA, i) for i in suyas]) for e, r, suyas in res if r["estado"] != ANULADA]
-    return [(e, r, sin_notas(b, r, es) if e in (M.ENTIDAD, M.NOMBRE) else es) for e, r, es in con_citas]      # type: ignore[misc,arg-type]
+
+    def cuentan(etiqueta: str, r: Registro, es: list[Registro]) -> list[Registro]:
+        if etiqueta == M.EVENTO:                             # con todas ellas se calcula el suyo: si solo hay notas, son lo que lo sostiene
+            return sin_notas(b, r, es) or es
+        return sin_notas(b, r, es) if etiqueta in (M.ENTIDAD, M.NOMBRE) else es
+    return [(e, r, cuentan(e, r, es)) for e, r, es in con_citas]                                      # type: ignore[misc,arg-type]
 
 
 def ajeno(r: Registro) -> bool:
