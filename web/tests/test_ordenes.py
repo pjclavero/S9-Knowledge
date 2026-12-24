@@ -647,7 +647,7 @@ def test_una_nota_personal_no_cambia_lo_que_responde_retirar_ni_fusionar(w, dice
     w.mundo.lote(l)
     o, d = w.ordenes, w["directora"]
     pide = lambda: [o.retirar(d, V, P1_, i, "m") for i in (EVA, otra)] + [  # noqa: E731
-        o.fusionar(d, V, P1_, EVA, [otra], "m"), o.fusionar(d, V, P1_, otra, [EVA], "m")]
+        o.fusionar(d, V, P1_, x, [y], "m", revela_identidad=si) for x, y in ((EVA, otra), (otra, EVA)) for si in (False, True)]
     sin_ellas = pide()
     n = Lote("nota", ambito=P1, nivel="usuario", sesion=1, doc="nota")
     n.afirma(n.referir(otra), "lleva", dice, n.frase(f"Evita lleva {dice}"), clave="nota")
@@ -677,7 +677,7 @@ def test_lo_que_cierra_una_entidad_fusionada_es_lo_que_dice_el_escritor(w, nacio
     assert (antes["nivel"], entidad["nivel"]) == ("partida", "usuario")
     ensayo = SimpleNamespace(registros={(M.ENTIDAD, una): {**entidad, "estado": "fusionada"}})
     sin_nota = p._sin_unir(antes, antes, (), {}, p._le_restringe(antes, ensayo, ()))
-    corregir(w.mundo, "fusionar", [una], {"superviviente": otra}, "son la misma")
+    corregir(w.mundo, "fusionar", [una], {"superviviente": otra, "revela_identidad": True}, "son la misma")
     nivel = w.mundo.almacen.nodos[(M.AFIRMACION, V, clm("rie"))]["nivel"]
     assert sin_nota["nivel"] == nivel == ("pendiente_clasificacion" if la_cierran else "partida")
 
@@ -784,8 +784,9 @@ def test_no_se_corrige_lo_que_afecta_a_algo_que_no_se_ve_o_no_se_dirige(w):
     o, d = w.ordenes, w["directora"]
     assert ve(w, "directora", "ana-puerto", ambito_id=P1_)
     for f in (lambda: o.retirar(d, V, P1_, clm("ana-puerto"), "m"), lambda: o.editar_entidad(d, V, P1_, ANA, "m", nombre="Anita"),
-              lambda: o.retirar(d, V, P1_, ANA, "m"), lambda: o.fusionar(d, V, P1_, ANA, [BRUNO], "m"),
-              lambda: o.retirar(w["general"], V, R, BRUNO, "m"), lambda: o.fusionar(w["general"], V, R, ANA, [BRUNO], "m")):
+              lambda: o.retirar(d, V, P1_, ANA, "m"), lambda: o.fusionar(d, V, P1_, ANA, [BRUNO], "m"),       # tampoco solo decirlo
+              lambda: o.fusionar(d, V, P1_, ANA, [BRUNO], "m", revela_identidad=True), lambda: o.retirar(w["general"], V, R, BRUNO, "m"),
+              lambda: o.fusionar(w["general"], V, R, ANA, [BRUNO], "m", revela_identidad=True)):
         assert error(f)[0] is NoSePuedeCorregir
     no = error(lambda: o.fusionar(d, V, P1_, EVA, [derive_id("ent", V, "no existe")], "m"))
     assert error(lambda: o.fusionar(d, V, P1_, EVA, [SOMBRA], "m")) == no and no[0] is NoEncontrado
@@ -799,14 +800,80 @@ def test_fusionar_y_renombrar_en_la_propia_partida(w):
     l.afirma(otra, "lleva", "un farol", e, clave="farol")
     w.mundo.lote(l)
     o, d, q = w.ordenes, w["directora"], lambda: w.abrir("directora", ambito_id=P1_)
-    v = o.fusionar(d, V, P1_, EVA, [otra], "m")
-    assert q().etiqueta(otra) == "Evita"
-    assert error(lambda: o.fusionar(d, V, P1_, EVA, [otra], "m", huella=v.huella))[0] is SoloVistaPrevia and q().etiqueta(otra) == "Evita"
-    corregir(w.mundo, "fusionar", [EVA, otra], {"superviviente": EVA}, "son la misma")
+    antes, escrito = q().exportar(), w.mundo.almacen.escrituras
+    pide = lambda **kw: o.fusionar(d, V, P1_, EVA, [otra], "m", **kw)  # noqa: E731
+    v, si = pide(), pide(revela_identidad=True)
+    # Nada publicado dice que lo sean: no se fundirían, y se dice sin dar el id del ensayo, que es otro cada vez.
+    assert [(set(x.entidades), sorted(x.nombres)) for x in v.no_se_funden] == [({EVA, otra}, ["Eva", "Evita"])] and not v.identidad_revelada
+    assert pide() == v and "idn:" not in v.model_dump_json() and not (v.vuelven or v.cambian or v.desaparecen)
+    assert textos.FUSION_APARTE in v.aviso_es and textos.FUSION_REVELA not in v.aviso_es
+    assert si.identidad_revelada and not si.no_se_funden and si.cambian and textos.FUSION_REVELA in si.aviso_es and si.huella != v.huella
+    assert error(lambda: pide(revela_identidad=True, huella=v.huella))[0] is VistaCambiada         # lo uno no confirma lo otro
+    assert error(lambda: pide(huella=si.huella))[0] is VistaCambiada
+    for no in ("sí", 1, None):
+        assert error(lambda: pide(revela_identidad=no))[0] is PeticionInvalida
+    for x in (dict(huella=v.huella), dict(huella=si.huella, revela_identidad=True)):                # aún no se ofrece
+        assert error(lambda: pide(**x))[0] is SoloVistaPrevia
+    assert q().exportar() == antes and w.mundo.almacen.escrituras == escrito
+    corregir(w.mundo, "fusionar", [EVA, otra], {"superviviente": EVA, "revela_identidad": True}, "son la misma")
     assert q().etiqueta(otra) is None and q().afirmacion(clm("farol")).subject_id == EVA
     v = o.editar_entidad(d, V, P1_, EVA, "m", nombre="Eva la Roja")
     o.editar_entidad(d, V, P1_, EVA, "m", nombre="Eva la Roja", huella=v.huella)
     assert q().etiqueta(EVA) == "Eva la Roja"
+
+
+def test_lo_que_se_funde_dice_lo_que_dejaria_de_verse_hasta_clasificarlo(w):
+    l = Lote("dos", ambito=P1, nivel="partida", doc="dos")
+    zenobia, telma = l.entidad("Zenobia", e := l.frase("Zenobia ríe de noche")), l.entidad("Telma", l.frase("Telma calla"))
+    l.afirma(zenobia, "rie", "de noche", e, clave="rie")
+    w.mundo.lote(l)
+    pone(w, zenobia, "referencia", "no se puede comparar con el de la partida")
+    v = w.ordenes.fusionar(w["directora"], V, P1_, telma, [zenobia], "m", revela_identidad=True)
+    assert af("rie") in [x.elemento for x in v.sin_clasificar] and textos.QUEDA_SIN_CLASIFICAR in v.aviso_es
+    otra = w.ordenes.fusionar(w["directora"], V, P1_, telma, [EVA], "m", revela_identidad=True)
+    assert not otra.sin_clasificar and textos.QUEDA_SIN_CLASIFICAR not in otra.aviso_es
+
+
+def test_de_lo_que_ve_por_una_fuente_no_se_dice_el_nivel_de_la_que_no_ve(w):
+    """Ni al mirarlo ni al cerrar la suya, que lo deja con el de la otra."""
+    l = Lote("dama", ambito=P1, nivel="partida", doc="nombres")
+    dama_ = l.entidad("la Dama", l.frase("La Dama canta en la plaza"))
+    w.mundo.lote(l)
+    carta = derive_id("doc", V, "carta")
+    for doc, nivel in (("carta", "partida"), ("informe", "secreto")):
+        l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+        l.opera("equivalencia", [l.referir(EVA), l.referir(dama_)], l.frase(f"Eva es la Dama, según el {doc}"))
+        w.mundo.lote(l)
+    o, d = w.ordenes, w["directora"]
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, ["clasificar", "ver_futuro"], "m")
+    w.lectura.publicado(V)
+
+    def nivel():
+        q = w.abrir("directora", ambito_id=P1_)
+        x, = q.equivalencias(EVA)
+        y, = q.elemento(elemento("equivalencia_identidad", x.equivalencia_id))
+        return x.equivalencia_id, y.nivel
+    ident, suyo = nivel()
+    assert suyo == "partida"
+    cierre = o.que_cierra(d, V, P1_, carta, "futuro")
+    assert cierre.cerradas and {x.nivel_nuevo for x in cierre.cerradas} == {"futuro"}
+    o.clasificar(d, V, P1_, elemento("documento", carta), "futuro", "m", vista=cierre.huella)
+    assert w.mundo.almacen.nodos[(M.EQUIVALENCIA, V, ident)]["nivel"] == "secreto"                 # si no, no se prueba nada
+    assert nivel() == (ident, "futuro")
+
+
+def test_la_descripcion_que_se_ofrece_clasificar_es_la_que_cambia(w):
+    """Dos del mismo nivel se llaman igual en el contrato. Y abrir una sin abrir lo que la sostiene no se la enseña a nadie más."""
+    l = Lote("cripta", nivel="secreto", doc="cripta")
+    l.entidad("Ana", x := l.frase("Ana baja cada noche a la cripta"), description_es="Guardiana de la cripta", description_evidence_ids=[x])
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    lee = lambda quien, a: w.abrir(quien, ambito_id=a).nombres_y_descripciones(ANA)  # noqa: E731
+    suya, = [x for x in lee("general", R) if (x.elemento.tipo.value, x.elemento.subclave, x.ambito_id) == ("descripcion", "secreto", R)]
+    w.ordenes.clasificar(w["general"], V, R, suya.elemento, "general", "m")
+    hoy = {r["texto"]: r["nivel"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.DESCRIPCION and r["titular_id"] == ANA}
+    assert hoy["Guardiana de la cripta"] != hoy["Heredera de Sombra"] and hoy[suya.texto_es] == "general"
+    assert not {"Guardiana de la cripta", "Heredera de Sombra"} & {x.texto_es for x in lee("jugador", P1_)}
 
 
 def test_ninguna_orden_de_una_boveda_se_da_sin_decir_desde_donde_ni_desde_una_vista_de_solo_lectura(w):
@@ -1270,6 +1337,12 @@ def test_el_motivo_de_lo_que_se_decide_de_un_apodo_personal_no_le_llega_a_quien_
         q = w.abrir("directora", ambito_id=P1_)
         assert not [x for x in (*q.historial(elemento("entidad", EVA)), *q.correcciones(), *q.auditoria()) if "Pelusa" in x.model_dump_json()]
         assert b"Pelusa" not in q.exportar() and b"Pelusa" not in antes
+    for n in range(2):                                                       # la del nombre que ve, sí, también cuando no cambia nada
+        corregir(w.mundo, "cambiar_visibilidad", [EVA], {"nivel": "partida", "ambito_id": P1_, "elementos": [
+            elemento("nombre", EVA, "Eva").model_dump(mode="json")]}, f"Eva se llama así, {n}")
+        q = w.abrir("directora", ambito_id=P1_)
+        for suyas in (q.historial(elemento("entidad", EVA)), q.correcciones()):
+            assert [x.motivo_es for x in suyas][-n - 1:] == [f"Eva se llama así, {i}" for i in range(n + 1)]
 
 
 def test_lo_que_no_ve_de_una_entidad_no_impide_retirarla_ni_se_le_dice(w):

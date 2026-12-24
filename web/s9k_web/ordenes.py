@@ -15,6 +15,7 @@ import json
 import re
 import sqlite3
 import uuid
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
@@ -75,8 +76,8 @@ from .proyeccion import Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIGNAR_DIRECCION,
-                     CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS,
-                     PRIMERA_SESION, REVELADO_SIGUE,
+                     CIERRE_DOCUMENTO, FUSION_APARTE, FUSION_REVELA, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS,
+                     PRIMERA_SESION, QUEDA_SIN_CLASIFICAR, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, GrupoView,
@@ -234,7 +235,7 @@ class _PorMandar(NamedTuple):
 _PorRegistrar = Callable[[_Contexto, Contexto], tuple[Any, tuple[Any, ...]]]
 _ORDEN_MAXIMO = 1_000_000
 
-#: Hasta que el escritor trate la fusión sobre citas que no ven todos.
+#: Desactivado: se activa quitándolo de aquí, cuando lo aprueben la revisión y la segunda parte de la prueba del Equipo A.
 _SOLO_VISTA_PREVIA = frozenset({CorrectionOp.fusionar})
 
 
@@ -547,6 +548,8 @@ class ServicioOrdenes(DesdeUnaVista):
                 continue
             if not cx.p.ve_registro(x.etiqueta, x.id):       # aunque vea lo mismo en otro ámbito: ni su nivel ni que existe
                 continue
+            if not all(y["nivel"] == n.value or cx.p.ve_su_nivel(x.etiqueta, y) for y in (r, x.despues) if y is not None):
+                continue                                     # la sostiene además algo que no ve: su nivel lo diría
             e = ref_de(r)
             refs.add(clave_elemento(e))
             for v in cx.p.visibles([e]):
@@ -906,12 +909,19 @@ class ServicioOrdenes(DesdeUnaVista):
             a, une = cx.p.sin_notas_ajenas(a)
             if not cx.p.ve_afectados(a, Permiso.dirigir) or a.codigo is not None:
                 raise self._no_se_puede([a.codigo] if a.codigo is not None else [])
+            parejas = [cx.p.pareja(a.registros.get((M.EQUIVALENCIA, i)) or cx.b.nodo(M.EQUIVALENCIA, i)) for i in a.equivalencias]
+            parejas.sort(key=lambda x: (x.nombres, x.entidades))
+            # La que nacería sale ahí y no en las listas: el id que le da el ensayo es otro cada vez.
+            a = replace(a, elementos=[x for x in a.elementos if x.antes is not None or x.id not in a.equivalencias])
             v = cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas))
+            fusion = {"no_se_funden": parejas, "identidad_revelada": a.identidad_revelada, "sin_clasificar": cx.p.quedan_sin_clasificar(a)}
             datos = {k: getattr(v, k) for k in type(v).model_fields} | {
                 "huella": M.huella("corregir", op.value, *objetivos, json.dumps(payload, sort_keys=True, ensure_ascii=False), v.huella,
-                                 *(x.model_dump_json() for x in arrastra)),
-                "arrastra": arrastra,
-                "aviso_es": " ".join([*([SUSTITUYE_DECISIONES] if v.sustituidas else []), NOTAS_AJENAS])}
+                                 *(x.model_dump_json() for x in arrastra), "fusión", str(a.identidad_revelada),
+                                 *(x.model_dump_json() for x in parejas), "sin clasificar", *(x.model_dump_json() for x in fusion["sin_clasificar"])),
+                "arrastra": arrastra, **fusion,
+                "aviso_es": " ".join([*(t for t, hay in ((FUSION_APARTE, parejas), (FUSION_REVELA, a.identidad_revelada), (
+                    QUEDA_SIN_CLASIFICAR, fusion["sin_clasificar"]), (SUSTITUYE_DECISIONES, v.sustituidas)) if hay), NOTAS_AJENAS])}
             return _PorCorregir(objetivos, payload, CambiosView(**datos), a.revision, une)
         raise NoDisponible
 
@@ -977,8 +987,12 @@ class ServicioOrdenes(DesdeUnaVista):
 
     @de_una_boveda
     def fusionar(self, persona_id: str, vault_id: str, ambito_id: str, superviviente_id: str, absorbidas: Collection[str], motivo: str, *,
-                 huella: str | None = None) -> CambiosView:
-        """Varias entidades son la misma: queda la primera, con los nombres y las afirmaciones de todas. Se puede deshacer."""
+                 revela_identidad: bool = False, huella: str | None = None) -> CambiosView:
+        """Varias entidades son la misma: queda la primera, con los nombres y las afirmaciones de todas. Se puede deshacer. Las que al fundirse
+        revelarían a alguien que son la misma no se funden (`no_se_funden`), salvo con `revela_identidad`, que se confirma aparte: cambia la
+        huella, así que antes hay que volver a mirar."""
+        if type(revela_identidad) is not bool:
+            raise PeticionInvalida
         if not isinstance(absorbidas, (list, tuple, set, frozenset)) or not all(isinstance(i, str) for i in (superviviente_id, *absorbidas)):
             raise PeticionInvalida
         otras = sorted(set(absorbidas) - {superviviente_id})
@@ -988,7 +1002,9 @@ class ServicioOrdenes(DesdeUnaVista):
         def preparar(cx: _Contexto) -> _Preparada:
             if not {superviviente_id, *otras} <= cx.p.entidades.keys():
                 raise NoEncontrado
-            return [superviviente_id, *otras], {"superviviente": superviviente_id}, []
+            if not all(cx.p.dirige(cx.p.entidades[i].ambito_id) for i in otras):      # aunque no se fundan, se diría algo de ellas en su ámbito
+                raise self._no_se_puede([])
+            return [superviviente_id, *otras], {"superviviente": superviviente_id, **({"revela_identidad": True} if revela_identidad else {})}, []
         return self._corrige(persona_id, vault_id, ambito_id, CorrectionOp.fusionar, "fusionar", ",".join([superviviente_id, *otras]), preparar,
                              motivo, huella)
 
