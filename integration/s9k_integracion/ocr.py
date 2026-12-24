@@ -676,12 +676,12 @@ def casillas_en_lineas(tsv: str, casillas: Sequence[CasillaDibujada], *, region:
 
 
 def recuadros_sin_leer(tsv: str, casillas: Sequence[CasillaDibujada], *, todas: bool = False,
-                       pagina_tsv: int | None = None, ademas: Sequence[Caja] = ()) -> int:
+                       pagina_tsv: int | None = None) -> int:
     """Recuadros con contenido (tinta dentro, sin estar rellenos) en los que Tesseract no leyó nada: los dígitos de
     un código en recuadros, una fecha… que se pierden del texto. Se miran los quitados (peines) y los dudosos; con
     `todas` (sin formularios: ninguna casilla se escribe) también los demás. Una casilla escrita no cuenta (su
-    contenido es su [X]). Solo cuenta: no se inventa lo que no se leyó, se avisa. `ademas`: cajas leídas aparte
-    (`MotorOcr._leer_recuadros`), que cuentan como leídas."""
+    contenido es su [X]). Solo cuenta: no se inventa lo que no se leyó, se avisa. Lo leído aparte
+    (`MotorOcr._leer_recuadros`) ya está en el TSV que se le pasa."""
     cand = list(getattr(casillas, "quitadas", None) or []) + [c for c in casillas if todas or c.marcada is None]
     con_tinta = [c for c in cand if CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN]
     if not con_tinta:
@@ -689,7 +689,6 @@ def recuadros_sin_leer(tsv: str, casillas: Sequence[CasillaDibujada], *, todas: 
     leidas = _cajas_leidas(tsv, pagina_tsv)
     if leidas is None:
         return len(con_tinta)
-    leidas += list(ademas)
     return sum(1 for c in con_tinta if not any(_solape(_interior(c.caja), p) > 0 for p in leidas))
 
 
@@ -722,14 +721,24 @@ def _cajas_leidas(tsv: str, pagina_tsv: int | None = None) -> list[Caja] | None:
     return leidas
 
 
-#: Recuadros con contenido que Tesseract no leyó en la página (los dígitos de una fecha, un código postal): cada
-#: recuadro sin su borde, en una tira, se lee aparte. Solo entra en el texto si es seguro: tantos caracteres como
-#: recuadros con tinta, ninguno ambiguo (`LECTURAS_AMBIGUAS`, «I», «l»; un recuadro solo, solo una cifra) y cada
-#: palabra con al menos esta confianza. Si no, queda el aviso de recuadros sin leer.
+#: Recuadros con contenido (los dígitos de una fecha, un código postal) que Tesseract no lee bien en la página: cada
+#: tira de recuadros seguidos se lee aparte, el interior de cada uno sin su borde. Entra solo si es seguro
+#: (`aceptar_lectura_recuadros`), con al menos esta confianza; si no, queda el aviso de recuadros sin leer.
 RECUADROS_CONFIANZA_MIN = 0.85
 #: Lo que se quita a cada lado del recuadro (fracción del lado) para dejar fuera su borde.
 RECUADROS_MARGEN = 0.15
 _AMBIGUOS_EN_RECUADRO = frozenset("".join(LECTURAS_AMBIGUAS)) | frozenset("Il")
+#: Lo que la lectura libre puede leer en lugar de una cifra (0/O, 1/I, 5/S, 8/B…): con la lectura de solo cifras
+#: coincidente, esa posición es la cifra. Cualquier otra letra en la lectura libre es una letra: no se cambia.
+CIFRA_POR_LETRA = {"O": "0", "o": "0", "D": "0", "Q": "0", "I": "1", "l": "1", "|": "1", "i": "1", "!": "1",
+                   "]": "1", "[": "1", "S": "5", "s": "5", "B": "8", "Z": "2", "z": "2", "G": "6", "g": "9",
+                   "q": "9"}
+#: Como mucho esta fracción de las posiciones (y al menos una) puede ser una letra leída como cifra: más, y son
+#: letras («BBB» de una matrícula no es «888»).
+RECUADROS_SUSTITUCIONES_MAX = 1 / 3
+#: Separadores que se conservan entre dos tiras de la misma fila (DD/MM/AAAA, HH:MM).
+SEPARADORES_DE_RECUADROS = "/-.:"
+LISTA_DE_CIFRAS = "tessedit_char_whitelist=0123456789"
 
 
 def filas_de_recuadros(cajas: Sequence[CasillaDibujada]) -> list[list[CasillaDibujada]]:
@@ -778,12 +787,10 @@ def tira_de_recuadros(img, fila: Sequence[CasillaDibujada]):
     return tira, len(trozos)
 
 
-def aceptar_lectura_recuadros(tsv: str, n: int) -> tuple[str, float, int] | None:
-    """Lo leído en una tira de `n` recuadros, si es seguro: `(texto, confianza mínima, palabras)`; si no, None (y
-    se queda el aviso). Seguro = `n` caracteres, letras o cifras, ninguno ambiguo, una cifra si es un recuadro
-    solo, y cada palabra con al menos `RECUADROS_CONFIANZA_MIN`."""
+def _lectura_de_tira(tsv: str | None) -> tuple[str | None, float]:
+    """Lo leído en una tira, sin espacios, y la confianza mínima de sus palabras; `(None, 0.0)` si nada."""
     palabras: list[tuple[str, float]] = []
-    for f in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
+    for f in csv.DictReader(io.StringIO(tsv or ""), delimiter="\t", quoting=csv.QUOTE_NONE):
         if f.get("level") != "5":
             continue
         texto = (f.get("text") or "").strip()
@@ -793,15 +800,46 @@ def aceptar_lectura_recuadros(tsv: str, n: int) -> tuple[str, float, int] | None
             continue
         if texto and conf >= 0:
             palabras.append((texto, conf / 100.0))
-    texto = "".join(t for t, _ in palabras)
-    if not palabras or len(texto) != n or not texto.isalnum() or set(texto) & _AMBIGUOS_EN_RECUADRO:
-        return None
-    if n == 1 and not texto.isdigit():
-        return None
-    conf = min(c for _, c in palabras)
-    if conf < RECUADROS_CONFIANZA_MIN:
-        return None
-    return texto, round(conf, 4), len(palabras)
+    if not palabras:
+        return None, 0.0
+    return "".join(t for t, _ in palabras), round(min(c for _, c in palabras), 4)
+
+
+def aceptar_lectura_recuadros(libre: str, cifras: str | None, n: int) -> tuple[str | None, float, str | None]:
+    """Lo que entra de una tira de `n` recuadros con tinta: `(texto, confianza, None)` si es seguro, o
+    `(None, confianza, motivo)`. `libre`: TSV de la lectura sin restricciones; `cifras`: con solo cifras
+    (`LISTA_DE_CIFRAS`), o None.
+
+    - La lectura libre entra si tiene `n` caracteres, letras o cifras, ninguno ambiguo (O, D, I, l…), una cifra si
+      es un recuadro solo, y confianza ≥ `RECUADROS_CONFIANZA_MIN`.
+    - Si no, la de solo cifras entra si tiene `n` cifras con esa confianza y coincide con la libre posición a
+      posición, salvo letras que se leen por una cifra (`CIFRA_POR_LETRA`, como mucho `RECUADROS_SUSTITUCIONES_MAX`
+      de ellas). Una posición que la libre da como otra letra («C», «K») es una letra: no entra (la lista de
+      cifras no convierte letras en cifras).
+
+    Motivos: `sin_lectura`, `caracteres`, `confianza`, `letra`, `ambiguo`."""
+    t_l, c_l = _lectura_de_tira(libre)
+    if t_l is None:
+        return None, 0.0, "sin_lectura"
+    segura = len(t_l) == n and t_l.isalnum() and not set(t_l) & _AMBIGUOS_EN_RECUADRO and (n > 1 or t_l.isdigit())
+    if segura and c_l >= RECUADROS_CONFIANZA_MIN:
+        return t_l, c_l, None
+    motivo = "confianza" if segura else "caracteres" if len(t_l) != n else "ambiguo"
+    t_c, c_c = _lectura_de_tira(cifras)
+    if t_c is None or len(t_c) != n or not t_c.isdigit() or len(t_l) != n:
+        return None, c_l, motivo
+    cambios = 0
+    for a, b in zip(t_l, t_c):
+        if a == b:
+            continue
+        if CIFRA_POR_LETRA.get(a) != b:
+            return None, c_l, "letra"
+        cambios += 1
+    if cambios > max(1, int(n * RECUADROS_SUSTITUCIONES_MAX)):
+        return None, c_l, "letra"
+    if c_c < RECUADROS_CONFIANZA_MIN:
+        return None, c_c, "confianza"
+    return t_c, c_c, None
 
 
 def _escribir_pgm(ruta: Path, img) -> None:
@@ -809,19 +847,92 @@ def _escribir_pgm(ruta: Path, img) -> None:
     ruta.write_bytes(b"P5\n%d %d\n255\n" % (ancho, alto) + img.astype("uint8").tobytes())
 
 
-def con_recuadros_leidos(lineas: Sequence[LineaOcr], nuevas: Sequence[LineaOcr]) -> list[LineaOcr]:
-    """Las líneas leídas de recuadros en su sitio: tras la línea de su fila más a la derecha que empieza a su
-    izquierda (su etiqueta), en su párrafo; sin ella, antes de la primera línea que empieza más abajo."""
-    out = list(lineas)
-    for n in nuevas:
-        cy = n.caja.y + n.caja.h / 2
-        fila = [i for i, x in enumerate(out) if x.caja.y <= cy <= x.caja.y + x.caja.h and x.caja.x < n.caja.x]
-        if fila:
-            i = max(fila, key=lambda i: out[i].caja.x)
-            out.insert(i + 1, replace(n, parrafo=out[i].parrafo))
+def tsv_con_recuadros(tsv: str, lecturas: Sequence[tuple[Caja, str, float]], pagina_tsv: int | None = None
+                      ) -> tuple[str, list[str]]:
+    """El TSV de la página con lo leído en las tiras (`lecturas`: caja de la tira normalizada sobre la imagen, texto,
+    confianza): las palabras que Tesseract leyó encima (la mitad de la palabra o más dentro de las tiras) salen, y la
+    lectura entra como una palabra en la línea de su etiqueta (la palabra de su fila más cercana a su izquierda),
+    en su sitio. Entre dos tiras seguidas de la misma fila, el separador que hubiera leído encima («/», «:») se
+    conserva. Devuelve el TSV y, por lectura, lo que había leído Tesseract encima."""
+    renglones = tsv.splitlines()
+    if not renglones or not lecturas:
+        return tsv, ["" for _ in lecturas]
+    cab = renglones[0].split("\t")
+    col = {k: i for i, k in enumerate(cab)}
+    filas = [r.split("\t") for r in renglones[1:]]
+    if not all(k in col for k in ("level", "page_num", "block_num", "par_num", "line_num", "word_num", "left",
+                                     "top", "width", "height", "conf", "text")):
+        return tsv, ["" for _ in lecturas]
+
+    def campo(f, k):
+        return f[col[k]] if col[k] < len(f) else ""
+    ancho = alto = None
+    for f in filas:
+        if campo(f, "level") == "1" and (pagina_tsv is None or campo(f, "page_num") == str(pagina_tsv)):
+            try:
+                ancho, alto = int(campo(f, "width")), int(campo(f, "height"))
+            except ValueError:
+                pass
+            break
+    if not ancho or not alto:
+        return tsv, ["" for _ in lecturas]
+    palabras: dict[int, Caja] = {}
+    for i, f in enumerate(filas):
+        if campo(f, "level") != "5" or not campo(f, "text").strip() or \
+                (pagina_tsv is not None and campo(f, "page_num") != str(pagina_tsv)):
+            continue
+        try:
+            palabras[i] = Caja(int(campo(f, "left")) / ancho, int(campo(f, "top")) / alto,
+                               int(campo(f, "width")) / ancho, int(campo(f, "height")) / alto)
+        except ValueError:
+            continue
+    # Sale la palabra que cae al menos la mitad sobre las tiras (una lectura de Tesseract puede tapar varias).
+    quitar = {i for i, p in palabras.items() if sum(_solape(p, c) for c, _, _ in lecturas) >= 0.5}
+    encima = [" ".join(campo(filas[i], "text").strip() for i in sorted(quitar, key=lambda i: palabras[i].x)
+                       if _solape(palabras[i], caja) > 0) for caja, _, _ in lecturas]
+    nuevas = list(lecturas)
+    orden = sorted(range(len(lecturas)), key=lambda k: lecturas[k][0].x)
+    for a, b in zip(orden, orden[1:]):             # separador leído encima, entre dos tiras de la misma fila
+        ca, cb = lecturas[a][0], lecturas[b][0]
+        if abs((ca.y + ca.h / 2) - (cb.y + cb.h / 2)) >= ca.h / 2 or cb.x - (ca.x + ca.w) > 3 * ca.h * alto / ancho:
+            continue
+        hueco = Caja(ca.x + ca.w, ca.y, max(cb.x - (ca.x + ca.w), 1e-6), ca.h)
+        for i in sorted(quitar, key=lambda i: palabras[i].x):
+            p = palabras[i]
+            sep = next((ch for ch in campo(filas[i], "text") if ch in SEPARADORES_DE_RECUADROS), None)
+            if sep and p.x < hueco.x + hueco.w and p.x + p.w > hueco.x:
+                nuevas.append((hueco, sep, float(campo(filas[i], "conf") or 0) / 100.0))
+                break
+    puestas: list[tuple[float, list[str]]] = [(float(i), f) for i, f in enumerate(filas) if i not in quitar]
+    for k, (caja, texto, conf) in enumerate(nuevas):
+        cy = caja.y + caja.h / 2
+        fila = [i for i, p in palabras.items() if i not in quitar and p.y <= cy <= p.y + p.h]
+        izquierda = [i for i in fila if palabras[i].x < caja.x]
+        if izquierda:
+            ref = max(izquierda, key=lambda i: palabras[i].x)
+            misma = [i for i in fila if campo(filas[i], "line_num") == campo(filas[ref], "line_num") and
+                     campo(filas[i], "block_num") == campo(filas[ref], "block_num") and
+                     campo(filas[i], "par_num") == campo(filas[ref], "par_num") and palabras[i].x < caja.x]
+            pos, clave = max(misma) + 0.5, filas[ref]
+        elif fila:
+            ref = min(fila, key=lambda i: palabras[i].x)
+            pos, clave = ref - 0.5, filas[ref]
         else:
-            out.insert(next((i for i, x in enumerate(out) if x.caja.y > n.caja.y), len(out)), n)
-    return out
+            ref = next((i for i, p in sorted(palabras.items()) if i not in quitar and p.y > caja.y), len(filas))
+            pos, clave = ref - 0.5, None
+        nueva = [""] * len(cab)
+        valores = {"level": "5", "page_num": campo(clave, "page_num") if clave else str(pagina_tsv or 1),
+                   "block_num": campo(clave, "block_num") if clave else str(9000 + k),
+                   "par_num": campo(clave, "par_num") if clave else "1",
+                   "line_num": campo(clave, "line_num") if clave else "1", "word_num": str(900 + k),
+                   "left": str(round(caja.x * ancho)), "top": str(round(caja.y * alto)),
+                   "width": str(max(1, round(caja.w * ancho))), "height": str(max(1, round(caja.h * alto))),
+                   "conf": f"{conf * 100:.2f}", "text": texto}
+        for kk, v in valores.items():
+            nueva[col[kk]] = v
+        puestas.append((pos + caja.x * 1e-3, nueva))
+    puestas.sort(key=lambda t: t[0])
+    return "\n".join(["\t".join(cab), *("\t".join(f) for _, f in puestas)]), encima
 
 
 def casillas_contadas(casillas: Sequence[CasillaDibujada], region: Caja = PAGINA_ENTERA) -> dict:
@@ -1113,6 +1224,9 @@ class PaginaOcr:
     recuadros_leidos: int | None = None
     #: Segundos de esa lectura aparte (tiras de recuadros y, sin formularios, su dibujo en gris): su coste, medido.
     segundos_lectura_recuadros: float = 0.0
+    #: Diagnóstico de cada tira leída aparte: caja, recuadros, lo leído (libre y con cifras), confianza, lo que entró
+    #: o el motivo por el que no, y lo que Tesseract había leído encima.
+    recuadros_tiras: list = field(default_factory=list)
 
     @property
     def palabras(self) -> int:
@@ -1430,11 +1544,14 @@ class MotorOcr:
                 "psm": self.config.psm, "dpi": self.config.dpi}
 
     # ------------------------------------------------------------ primitivas
-    def _tsv(self, imagen: Path, dpi: int | None, psm: int | None = None, plazo_s: float | None = None) -> str:
+    def _tsv(self, imagen: Path, dpi: int | None, psm: int | None = None, plazo_s: float | None = None,
+             config: str | None = None) -> str:
         argv = [self.tesseract, str(imagen), "stdout", "-l", "+".join(self.config.idiomas),
                 "--psm", str(psm or self.config.psm)]
         if dpi:
             argv += ["--dpi", str(dpi)]
+        if config:
+            argv += ["-c", config]
         with carga_pesada("ocr", "OCR con Tesseract", vigente=True):
             return _ejecutar(argv + ["tsv"], plazo_s=plazo_s or self.config.plazo_pagina_s).stdout.decode(
                 "utf-8", "replace")
@@ -1478,29 +1595,31 @@ class MotorOcr:
                 no_buscadas = "imagen_multipagina"
             else:
                 casillas, no_buscadas, gris, dpi_gris = self._casillas_de_imagen(imagen)
-        sin_leer = 0
-        nuevas: list[LineaOcr] = []
-        leidos: list[Caja] = []
+        sin_leer = leidos = 0
+        tiras: list[dict] = []
         s_lec = 0.0
         if casillas or getattr(casillas, "descartadas", None) or getattr(casillas, "quitadas", None):
             for n in paginas_tsv:                    # una sola página (las multipágina no buscan casillas)
                 fuente = tsv2 if psm_usado[n] != self.config.psm else tsv
                 suelo_n = suelo if psm_usado[n] == self.config.psm else max(suelo, self.config.confianza_minima_region)
-                casillas, leidas[n] = casillas_en_lineas(fuente, casillas, pagina_tsv=n, confianza_minima=suelo_n)
-                nuevas, leidos, s_lec = self._leer_recuadros(gris, dpi_gris, fuente, casillas, pagina_tsv=n)
-                sin_leer = recuadros_sin_leer(fuente, casillas, pagina_tsv=n, ademas=leidos)
+                halladas = casillas
+                casillas, leidas[n] = casillas_en_lineas(fuente, halladas, pagina_tsv=n, confianza_minima=suelo_n)
+                fuente, leidos, tiras, s_lec = self._leer_recuadros(gris, dpi_gris, fuente, casillas, pagina_tsv=n)
+                if leidos:
+                    casillas, leidas[n] = casillas_en_lineas(fuente, halladas, pagina_tsv=n, confianza_minima=suelo_n)
+                sin_leer = recuadros_sin_leer(fuente, casillas, pagina_tsv=n)
         segundos = (time.monotonic() - t0) / len(paginas_tsv)
         out = []
         for n in paginas_tsv:
             lineas, desc, w, h = leidas[n]
             unidas = 0
             if self.config.formularios:
-                lineas, unidas = unir_etiqueta_valor(con_recuadros_leidos(lineas, nuevas))
+                lineas, unidas = unir_etiqueta_valor(lineas)
             p = PaginaOcr(n, lineas, None if lineas else OCR_SIN_TEXTO, round(segundos, 3), w, h, None, desc)
             p.psm = psm_usado[n]
             if self.config.formularios:
                 p.recuadros_sin_leer = sin_leer
-                p.recuadros_leidos, p.segundos_lectura_recuadros = len(leidos), round(s_lec, 3)
+                p.recuadros_leidos, p.segundos_lectura_recuadros, p.recuadros_tiras = leidos, round(s_lec, 3), tiras
                 contadores_de_zonas(p, [{**casillas_contadas(casillas), "uniones_etiqueta_valor": unidas,
                                          **({"casillas_no_buscadas": no_buscadas} if no_buscadas else {})}])
             out.append(p)
@@ -1562,46 +1681,57 @@ class MotorOcr:
             return leer_pgm(pgm) if pgm.is_file() else None
 
     def _leer_recuadros(self, img, dpi: int | None, tsv: str, casillas: Sequence[CasillaDibujada], *,
-                        todas: bool = False, region: Caja = PAGINA_ENTERA, pagina_tsv: int | None = None,
-                        plazo_s: float | None = None) -> tuple[list[LineaOcr], list[Caja], float]:
-        """Lee aparte los recuadros con contenido que Tesseract no leyó en la página (los de `recuadros_sin_leer`),
-        tira a tira (`filas_de_recuadros`): el interior de cada uno sin su borde (`tira_de_recuadros`), con
-        Tesseract (una línea; un carácter si es un recuadro solo). Una tira con algún recuadro ya leído no se lee
-        (su texto ya está). Lo leído solo entra si es seguro (`aceptar_lectura_recuadros`); si no, nada, y el aviso
-        se queda. Devuelve las líneas nuevas (caja sobre la página, `lectura="recuadros"`), las cajas de los
-        recuadros leídos y los segundos."""
+                        region: Caja = PAGINA_ENTERA, pagina_tsv: int | None = None, plazo_s: float | None = None
+                        ) -> tuple[str, int, list[dict], float]:
+        """Lee aparte, tira a tira (`filas_de_recuadros`), los recuadros con tinta que no son casillas escritas (los
+        quitados por peine y los dudosos): el interior de cada uno sin su borde (`tira_de_recuadros`), con Tesseract
+        (una línea; un carácter si es un recuadro solo) dos veces, libre y con solo cifras. Lo seguro
+        (`aceptar_lectura_recuadros`) sustituye en el TSV a lo que Tesseract leyó encima (`tsv_con_recuadros`); lo
+        demás no entra y, si no se leyó nada, queda el aviso. Devuelve el TSV, los recuadros leídos, el diagnóstico
+        de cada tira (caja sobre la página, lo leído en la página, libre y con cifras, confianza, lo que entró o el
+        motivo) y los segundos."""
         t0 = time.monotonic()
-        nuevas: list[LineaOcr] = []
-        cajas: list[Caja] = []
-        cand = [*(getattr(casillas, "quitadas", None) or []), *(c for c in casillas if c.marcada is None or todas)]
-        leidas = _cajas_leidas(tsv, pagina_tsv) if cand and img is not None else None
-        if leidas is None:
-            return nuevas, cajas, time.monotonic() - t0
+        cand = [*(getattr(casillas, "quitadas", None) or []), *(c for c in casillas if c.marcada is None)]
+        if img is None or not cand:
+            return tsv, 0, [], time.monotonic() - t0
+        lecturas: list[tuple[Caja, str, float]] = []
+        tiras: list[dict] = []
+        leidos = 0
         with tempfile.TemporaryDirectory(prefix="s9k-tira-") as carpeta:
             for k, fila in enumerate(filas_de_recuadros(cand)):
                 con_tinta = [c for c in fila if CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN]
-                if not con_tinta or any(_solape(_interior(c.caja), p) > 0 for c in con_tinta for p in leidas):
+                if not con_tinta:
                     continue
                 tira, n = tira_de_recuadros(img, fila)
                 if tira is None:
                     continue
-                ruta = Path(carpeta) / f"t{k}.pgm"
-                _escribir_pgm(ruta, tira)
-                try:
-                    leido = aceptar_lectura_recuadros(self._tsv(ruta, dpi, 7 if n > 1 else 10, plazo_s=plazo_s), n)
-                except (subprocess.SubprocessError, OSError):
-                    continue
-                if leido is None:
-                    continue
-                texto, conf, palabras = leido
                 x0, y0 = min(c.caja.x for c in con_tinta), min(c.caja.y for c in con_tinta)
                 x1 = max(c.caja.x + c.caja.w for c in con_tinta)
                 y1 = max(c.caja.y + c.caja.h for c in con_tinta)
-                caja = Caja(region.x + x0 * region.w, region.y + y0 * region.h, (x1 - x0) * region.w,
-                            (y1 - y0) * region.h)
-                nuevas.append(LineaOcr(texto, conf, caja, palabras, (pagina_tsv or 1, -2, k), "recuadros"))
-                cajas += [c.caja for c in con_tinta]
-        return nuevas, cajas, time.monotonic() - t0
+                caja = Caja(x0, y0, x1 - x0, y1 - y0)
+                diag: dict = {"caja": [round(v, 4) for v in (region.x + x0 * region.w, region.y + y0 * region.h,
+                                                             (x1 - x0) * region.w, (y1 - y0) * region.h)],
+                              "recuadros": len(fila), "con_tinta": n}
+                tiras.append(diag)
+                ruta = Path(carpeta) / f"t{k}.pgm"
+                _escribir_pgm(ruta, tira)
+                psm = 7 if n > 1 else 10
+                try:
+                    libre = self._tsv(ruta, dpi, psm, plazo_s=plazo_s)
+                    cifras = self._tsv(ruta, dpi, psm, plazo_s=plazo_s, config=LISTA_DE_CIFRAS)
+                except (subprocess.SubprocessError, OSError):
+                    diag["motivo"] = "error"
+                    continue
+                texto, conf, motivo = aceptar_lectura_recuadros(libre, cifras, n)
+                diag.update(libre=_lectura_de_tira(libre)[0], cifras=_lectura_de_tira(cifras)[0], confianza=conf,
+                            entra=texto, motivo=motivo)
+                if texto is not None:
+                    lecturas.append((caja, texto, conf))
+                    leidos += n
+        nuevo, encima = tsv_con_recuadros(tsv, lecturas, pagina_tsv)
+        for d, en in zip((d for d in tiras if d.get("entra") is not None), encima):
+            d["en_pagina"] = en
+        return nuevo, leidos, tiras, time.monotonic() - t0
 
     def dpi_para(self, ancho_pt: float, alto_pt: float) -> int:
         lado_pulgadas = max(ancho_pt, alto_pt) / 72.0
@@ -1626,6 +1756,7 @@ class MotorOcr:
         zonas: list[dict] = []
         sin_leer, no_mirados, s_rec = 0, False, 0.0
         n_leidos, s_lec = 0, 0.0
+        todas_tiras: list[dict] = []
         with tempfile.TemporaryDirectory(prefix="s9k-ocr-") as carpeta:
             for i, reg in enumerate(regiones):
                 raiz = Path(carpeta) / f"r{i}"
@@ -1672,30 +1803,37 @@ class MotorOcr:
                     return _con(resultado, OCR_FALLIDO, t0)
                 finally:
                     png.unlink(missing_ok=True)
-                casillas, (lineas, desc, _, _) = casillas_en_lineas(tsv, casillas, region=reg, dpi=dpi,
+                halladas = casillas
+                casillas, (lineas, desc, _, _) = casillas_en_lineas(tsv, halladas, region=reg, dpi=dpi,
                                                                     confianza_minima=confianza_minima)
-                # Los recuadros con contenido sin leer se leen aparte; lo seguro entra en el texto, lo demás se avisa.
-                # Sin formularios, la región en gris a la resolución de lectura solo si hay alguno.
-                nuevas: list[LineaOcr] = []
-                leidos: list[Caja] = []
+                # Los recuadros con tinta que no son casillas escritas se leen aparte; lo seguro sustituye en el TSV a
+                # lo leído encima y se vuelve a agrupar; lo demás no entra y se avisa. Sin formularios, la región en
+                # gris a la resolución de lectura, solo si hay alguno.
+                leidos = 0
                 if self.config.formularios:
-                    nuevas, leidos, s = self._leer_recuadros(img, dpi, tsv, casillas, region=reg, plazo_s=plazo)
+                    tsv, leidos, tiras, s = self._leer_recuadros(img, dpi, tsv, casillas, region=reg, plazo_s=plazo)
                     s_lec += s
-                    sin_leer += recuadros_sin_leer(tsv, casillas, ademas=leidos)
                 elif getattr(recuadros, "motivo", None):
                     no_mirados = True
+                    tiras = []
                 else:
-                    n_sin = recuadros_sin_leer(tsv, recuadros, todas=True)
-                    if n_sin:
+                    tiras = []
+                    if any(c.marcada is None and CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN
+                           for c in [*(getattr(recuadros, "quitadas", None) or []), *recuadros]):
                         t_lec = time.monotonic()
                         gris = self._gris(pdf, pagina, reg, ancho_pt, alto_pt, dpi, plazo)
-                        nuevas, leidos, _ = self._leer_recuadros(gris, dpi, tsv, recuadros, todas=True, region=reg,
-                                                                 plazo_s=plazo)
+                        tsv, leidos, tiras, _ = self._leer_recuadros(gris, dpi, tsv, recuadros, region=reg,
+                                                                     plazo_s=plazo)
                         s_lec += time.monotonic() - t_lec
-                        n_sin = recuadros_sin_leer(tsv, recuadros, todas=True, ademas=leidos)
-                    sin_leer += n_sin
-                n_leidos += len(leidos)
-                lineas = con_recuadros_leidos(lineas, nuevas)
+                if leidos:
+                    casillas, (lineas, desc, _, _) = casillas_en_lineas(tsv, halladas, region=reg, dpi=dpi,
+                                                                        confianza_minima=confianza_minima)
+                if self.config.formularios:
+                    sin_leer += recuadros_sin_leer(tsv, casillas)
+                elif not getattr(recuadros, "motivo", None):
+                    sin_leer += recuadros_sin_leer(tsv, recuadros, todas=True)
+                n_leidos += leidos
+                todas_tiras += tiras
                 if self.config.formularios:
                     lineas, unidas = unir_etiqueta_valor(lineas)
                     zona.update(casillas_contadas(casillas, reg), uniones_etiqueta_valor=unidas)
@@ -1709,6 +1847,7 @@ class MotorOcr:
         resultado.segundos_recuadros = round(s_rec, 3)
         resultado.recuadros_leidos = None if no_mirados else n_leidos
         resultado.segundos_lectura_recuadros = round(s_lec, 3)
+        resultado.recuadros_tiras = todas_tiras
         resultado.diagnostico = None if resultado.lineas else OCR_SIN_TEXTO
         resultado.segundos = round(time.monotonic() - t0, 3)
         return resultado

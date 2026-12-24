@@ -614,6 +614,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             if getattr(r, "recuadros_leidos", None) is not None:
                 fila["recuadros_leidos"] = r.recuadros_leidos
                 fila["segundos_lectura_recuadros"] = getattr(r, "segundos_lectura_recuadros", 0.0)
+            if getattr(r, "recuadros_tiras", None):
+                fila["recuadros_tiras"] = list(r.recuadros_tiras)
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:

@@ -391,17 +391,19 @@ def test_recuadros_con_contenido_sin_leer_se_cuentan_y_se_avisa():
     assert aviso["pagina"] == 1 and "2 recuadros" in aviso["message_es"]
 
 
-def test_recuadros_con_contenido_sin_leer_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path, monkeypatch):
-    """Los dígitos de un código en recuadros que Tesseract no lee en la página se leen aparte: el interior de cada
-    recuadro con tinta sin su borde, en una tira por grupo de recuadros seguidos. Solo entra lo seguro (tantos
-    caracteres como recuadros con tinta, ninguno ambiguo, con confianza): tras su etiqueta, y deja de avisarse. Si
-    no, nada entra y el aviso se queda; una tira con algo ya leído no se vuelve a leer. Con y sin formularios."""
+def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path, monkeypatch):
+    """Los dígitos de un código o una fecha en recuadros, que Tesseract no lee (o lee como «|2|8|») en la página, se
+    leen aparte: el interior de cada recuadro con tinta sin su borde, en una tira por grupo de recuadros seguidos,
+    libre y con solo cifras. Solo entra lo seguro: tantos caracteres como recuadros, sin ambiguos en la libre o con
+    la de cifras coincidente salvo letras que se leen por cifras (nunca una letra clara convertida en cifra), con
+    confianza. Entra en la línea de su etiqueta, en su orden, con el separador leído entre tiras, en lugar de lo
+    que Tesseract leyó encima; si no, el aviso se queda. Con y sin formularios; cada tira, con su diagnóstico."""
     import contextlib
     import subprocess
     from dataclasses import replace
 
     from s9k_integracion import ocr
-    from s9k_integracion.ocr import aceptar_lectura_recuadros, filas_de_recuadros, tira_de_recuadros
+    from s9k_integracion.ocr import aceptar_lectura_recuadros, filas_de_recuadros, tira_de_recuadros, tsv_con_recuadros
     from s9k_integracion.paginas_pdf import PAGINA_ENTERA
 
     img = np.full((200, 600), 255, np.uint8)
@@ -421,24 +423,40 @@ def test_recuadros_con_contenido_sin_leer_se_leen_aparte_y_solo_entra_lo_seguro(
 
     def tsv_tira(*palabras):
         return _tsv([(1, 10 + 40 * i, 10, 30, 30, conf, t) for i, (t, conf) in enumerate(palabras)])
-    assert aceptar_lectura_recuadros(tsv_tira(("280", 93)), 3) == ("280", 0.93, 1)
-    assert aceptar_lectura_recuadros(tsv_tira(("28", 93), ("0", 90)), 3) == ("280", 0.9, 2)
-    assert aceptar_lectura_recuadros(tsv_tira(("7", 95)), 1) == ("7", 0.95, 1)
-    for malo, k in ((("28", 93), 3), (("2O0", 93), 3), (("280", 70), 3), (("2-0", 95), 3), (("A", 95), 1)):
-        assert aceptar_lectura_recuadros(tsv_tira(malo), k) is None, malo
+    casos = [((("280", 93),), None, 3, ("280", 0.93, None)),
+             ((("28", 93), ("0", 90)), None, 3, ("280", 0.9, None)),
+             ((("7", 95),), None, 1, ("7", 0.95, None)),
+             ((("2O0", 93),), (("200", 92),), 3, ("200", 0.92, None)),        # O por 0: la de cifras coincide
+             ((("O", 90),), (("0", 95),), 1, ("0", 0.95, None)),
+             ((("2CO", 93),), (("200", 92),), 3, (None, 0.93, "letra")),       # una letra clara no se cambia
+             ((("A", 95),), (("4", 95),), 1, (None, 0.95, "letra")),
+             ((("12O4SSS", 95),), (("1204555", 95),), 7, (None, 0.95, "letra")),   # demasiadas: son letras
+             ((("280", 70),), (("280", 72),), 3, (None, 0.72, "confianza")),
+             ((("28", 93),), (("280", 93),), 3, (None, 0.93, "caracteres"))]
+    for libre, cifras, k, esperado in casos:
+        assert aceptar_lectura_recuadros(tsv_tira(*libre), tsv_tira(*cifras) if cifras else None, k) == esperado, \
+            libre
+    assert aceptar_lectura_recuadros(_tsv([]), None, 2) == (None, 0.0, "sin_lectura")
+    # En el TSV: «Fecha» y lo que Tesseract leyó sobre día y mes («|1|2|/|0|3|») salen por «12», «/» y «03», en la
+    # línea de la etiqueta y en su orden; lo de otra línea no se toca.
+    fecha = _tsv([(1, 5, 68, 40, 25, 95, "Fecha"), (1, 100, 62, 200, 40, 40, "|1|2|/|0|3|"),
+                  (2, 5, 150, 40, 25, 95, "Firma")], ancho=600, alto=200)
+    dia, mes = Caja(100 / 600, 60 / 200, 94 / 600, 42 / 200), Caja(226 / 600, 60 / 200, 94 / 600, 42 / 200)
+    nuevo, encima = tsv_con_recuadros(fecha, [(mes, "03", 0.95), (dia, "12", 0.94)])
+    assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["Fecha 12 / 03", "Firma"]
+    assert encima == ["|1|2|/|0|3|", "|1|2|/|0|3|"]
 
-    # En la lectura de la página: etiqueta a la izquierda y otra línea debajo; Tesseract no lee nada en los recuadros.
+    # En la lectura de la página: etiqueta a la izquierda y otra línea debajo.
     etiqueta = [(1, 5, 68, 45, 25, 95, "Código"), (1, 52, 68, 40, 25, 95, "postal"), (2, 5, 150, 40, 25, 95, "Firma")]
-    pedidos = []
-    leido = {"pagina": _tsv(etiqueta, ancho=600, alto=200), "tira": tsv_tira(("280", 95))}
+    leido = {"pagina": _tsv(etiqueta, ancho=600, alto=200)}
 
     def ejecutar(argv, **k):
-        pedidos.append(list(argv))
         if argv[0] == "pdftoppm":
             ocr._escribir_pgm(Path(argv[-1] + (".png" if "-png" in argv else ".pgm")), img)
             return subprocess.CompletedProcess(argv, 0, b"", b"")
         tira = argv[argv.index("--psm") + 1] in ("7", "10")
-        return subprocess.CompletedProcess(argv, 0, leido["tira" if tira else "pagina"].encode(), b"")
+        clave = ("cifras" if "-c" in argv else "libre") if tira else "pagina"
+        return subprocess.CompletedProcess(argv, 0, leido[clave].encode(), b"")
     monkeypatch.setattr(ocr, "_ejecutar", ejecutar)
     monkeypatch.setattr(ocr, "carga_pesada", lambda *a, **k: contextlib.nullcontext())
     # Sin formularios, los recuadros se buscan en un dibujo aparte (a `RECUADROS_DPI`, probado en otra prueba).
@@ -448,24 +466,25 @@ def test_recuadros_con_contenido_sin_leer_se_leen_aparte_y_solo_entra_lo_seguro(
         m = object.__new__(ocr.MotorOcr)
         m.config, m.tesseract, m.pdftoppm, m.pdftotext, m.version = (ocr.ConfigOcr(formularios=formularios),
                                                                      "tesseract", "pdftoppm", None, "x")
-        pedidos.clear()
         return m.leer_pagina_pdf(tmp_path / "d.pdf", 1, (PAGINA_ENTERA,), 144, 48)
     for formularios in (True, False):
-        leido["tira"] = tsv_tira(("280", 95))
+        leido.update(libre=tsv_tira(("280", 95)), cifras=tsv_tira(("280", 95)))
         r = leer(formularios)
-        assert [(x.texto, x.lectura) for x in r.lineas] == [("Código postal", None), ("280", "recuadros"),
-                                                             ("Firma", None)], formularios
+        assert [x.texto for x in r.lineas] == ["Código postal 280", "Firma"], formularios
         assert (r.recuadros_sin_leer, r.recuadros_leidos) == (0, 3), formularios
-        # Lectura dudosa: no entra nada y se avisa.
-        leido["tira"] = tsv_tira(("280", 60))
+        assert [(t["entra"], t["motivo"]) for t in r.recuadros_tiras] == [("280", None)], formularios
+        # Lectura dudosa: no entra nada, se avisa y se dice por qué.
+        leido.update(libre=tsv_tira(("280", 60)), cifras=tsv_tira(("280", 60)))
         r = leer(formularios)
         assert [x.texto for x in r.lineas] == ["Código postal", "Firma"], formularios
         assert (r.recuadros_sin_leer, r.recuadros_leidos) == (3, 0), formularios
-    # Lo que Tesseract ya leyó en un recuadro: esa tira no se lee aparte (su texto ya está).
-    leido["pagina"] = _tsv([*etiqueta, (1, xs[0] + 12, 70, 20, 24, 80, "2")], ancho=600, alto=200)
+        assert [(t["libre"], t["motivo"]) for t in r.recuadros_tiras] == [("280", "confianza")], formularios
+    # Lo que Tesseract leyó mal encima de los recuadros («|2|8|») se sustituye por lo leído aparte.
+    leido.update(pagina=_tsv([*etiqueta, (1, 104, 66, 180, 30, 60, "|2|8|")], ancho=600, alto=200),
+                 libre=tsv_tira(("280", 95)), cifras=tsv_tira(("280", 95)))
     r = leer(True)
-    assert not [a for a in pedidos if "--psm" in a and a[a.index("--psm") + 1] in ("7", "10")]
-    assert r.recuadros_leidos == 0
+    assert [x.texto for x in r.lineas] == ["Código postal 280", "Firma"]
+    assert r.recuadros_tiras[0]["en_pagina"] == "|2|8|"
 
 
 def _l(texto, x, y, w=0.15, h=0.02, conf=0.9):
