@@ -279,7 +279,7 @@ def _fusionar(cx: Contexto, c: Correction) -> Efecto:
     for i in absorbidas:
         _bloquear(cx, i, superviviente, "retirado")
         if i in revelan and not confirmada:
-            quedan.append(equivalencias.proponer(cx, i, superviviente, c.correction_id, c.author))
+            quedan.append(equivalencias.proponer(cx, i, superviviente, c.author))
         else:
             fusionar(cx, i, superviviente)
     return Efecto(equivalencias=quedan, identidad_revelada=bool(revelan) and confirmada)

@@ -98,14 +98,14 @@ def test_fundir_lo_que_solo_dice_una_fuente_secreta_pide_confirmarlo(esc, consta
     if consta != "en ninguna parte":
         publicar(esc, *dicen(("secreto" if consta == "en secreto" else "general", "Aldo es el Zorro")))
     sabidas, antes = [q["id"] for q in nodos(esc, M.EQUIVALENCIA)], ven(esc)
-    previsto = esc.alcance_de(orden("fusionar", [ZORRO], {"superviviente": ALDO}))
+    previsto = esc.alcance_de(orden("fusionar", [ZORRO], {"superviviente": ALDO}, n="consulta").model_copy(update={"author": "direccion"}))
     r = corregir(esc, "fusionar", [ZORRO], {"superviviente": ALDO})
     assert nodo(esc, M.ENTIDAD, ZORRO)["estado"] == ("fusionada" if consta == "para todos" else "vigente")
     if consta == "para todos":
         assert not previsto.equivalencias and not previsto.identidad_revelada
         return
     dichas = [q["id"] for q in nodos(esc, M.EQUIVALENCIA, estado="vigente")]
-    assert r.equivalencias == dichas and not r.identidad_revelada and len(previsto.equivalencias) == 1
+    assert r.equivalencias == dichas and previsto.equivalencias == dichas and not r.identidad_revelada
     if consta != "en ninguna parte":
         assert dichas == sabidas and ven(esc) == antes
     else:

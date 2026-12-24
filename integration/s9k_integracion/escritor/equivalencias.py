@@ -7,6 +7,7 @@ cuenta como cosa de quien dirige. Todo se decide solo con lo que ve quien ordena
 """
 from __future__ import annotations
 
+from itertools import count
 from typing import Iterable
 
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, TipoElemento, comparar_restriccion
@@ -62,14 +63,15 @@ def _de_persona(entidades: Iterable[str]) -> str:
     return aporte((), SIN_DOCUMENTAR, entidades)
 
 
-def proponer(cx: Contexto, absorbida: str, superviviente: str, correccion_id: str, por: str) -> str:
+def proponer(cx: Contexto, absorbida: str, superviviente: str, por: str) -> str:
     """Deja dicho que son la misma, sin fundirlas. Si ya lo dice una que ve quien ordena, no hace falta otra."""
     b, par = cx.b, sorted([absorbida, superviviente])
     if dichas := [r["id"] for r in _que_ve(cx, *par) if not r.get("nota_de")]:           # con el nivel que ya tiene: otra lo abriría
         return dichas[0]
     ambito = b.nodo(M.ENTIDAD, absorbida)["ambito_id"]                                                 # type: ignore[index]
     clave, suyo = clave_par(*par, ambito), _de_persona(par)
-    ident = derive_id("idn", cx.vault, "persona", correccion_id, absorbida)
+    # Sale de quien lo dice y de cuántas veces lo ha dicho, no de la orden: al consultarla y al darla tiene que ser la misma.
+    ident = next(i for n in count() if b.nodo(M.EQUIVALENCIA, i := derive_id("idn", cx.vault, "persona", por, clave, str(n))) is None)
     ya = next(iter(b.buscar(M.EQUIVALENCIA, "clave_par", [clave])), None)
     if ya is not None and quien_ordena(cx).ve(M.EQUIVALENCIA, ya["id"]):         # la había retirado una persona, y ahora otra dice que sí
         b.cambiar(M.EQUIVALENCIA, ya["id"], estado="vigente", motivo_estado=None, aportes=sumar(ya.get("aportes"), [suyo]))
