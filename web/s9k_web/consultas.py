@@ -197,13 +197,11 @@ class Consultas:
 
     def historial(self, elemento: ElementoRef) -> list[CorreccionView]:
         """Las correcciones que tocaron el elemento, de la primera a la última. Las que tocaron además algo que no ve, no salen; las
-        revelaciones, en `revelaciones`."""
+        revelaciones, en `revelaciones`. Sin ninguna que enseñar, vacío, exista o no el elemento: una cita pública cuyo contenido está
+        oculto se puede leer, pero que conste como cita delata que de ahí se sacó algo, y su id se deduce del texto."""
         if not isinstance(elemento, ElementoRef):
             raise PeticionInvalida
-        res = self._p.historial(elemento)
-        if not res and self._p.texto(elemento) is None:
-            raise NoEncontrado
-        return res
+        return self._p.historial(elemento)
 
     def avisos(self) -> list[AvisoView]:
         return self._al_dia().avisos

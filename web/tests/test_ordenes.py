@@ -545,7 +545,7 @@ def test_deshacer_ensena_antes_lo_que_cambia_y_queda_en_el_historial(w):
     o.clasificar(d, V, P1_, af("rumor"), "secreto", "aún no se sabe")
     x, = del_rumor(w)
     assert (x.op, x.motivo_es, x.undone, x.deshacible) == ("cambiar_visibilidad", "aún no se sabe", False, True)
-    assert error(del_rumor, w, "jugador")[0] is NoEncontrado
+    assert del_rumor(w, "jugador") == [] == w.abrir("jugador", ambito_id=P1_).historial(af("no existe"))
     v = o.que_deshace(d, V, P1_, x.correction_id)
     assert [(c.elemento, c.nivel_actual.value, c.nivel_nuevo.value) for c in v.abre] == [(af("rumor"), "secreto", "partida")]
     assert not (v.cierra or v.vuelven or v.desaparecen or v.esperan) and v.aviso_es == textos.DESHACE_ABRE
@@ -558,6 +558,15 @@ def test_deshacer_ensena_antes_lo_que_cambia_y_queda_en_el_historial(w):
     assert [(r["accion"], r["resultado"]) for r in w.registro()[-2:]] == [("deshacer", "solicitada"), ("deshacer", "hecha")]
     assert {(y.op, y.undone, y.deshacible) for y in del_rumor(w)} == {("cambiar_visibilidad", True, False), ("deshacer", False, False)}
     assert error(o.que_deshace, d, V, P1_, x.correction_id)[0] is NoSePuedeDeshacer
+
+
+def test_una_correccion_que_no_se_ensena_es_como_si_no_existiera(w):
+    """Las del mundo de prueba son de la raíz: quien dirige una partida no las ve, tampoco las de citas que sí puede leer."""
+    todas = [r["id"] for (t, _, _), r in w.mundo.almacen.nodos.items() if t == M.CORRECCION]
+    for quien, amb in (("directora", P1_), ("directora2", P2_)):
+        for f in (lambda i: w.ordenes.que_deshace(w[quien], V, amb, i), lambda i: w.ordenes.deshacer(w[quien], V, amb, i, "m", huella="h")):
+            no = error(f, derive_id("cor", V, "no existe"))
+            assert no[0] is NoEncontrado and len(todas) > 5 and [i for i in todas if error(f, i) != no] == []
 
 
 def test_deshace_quien_podria_haber_dado_la_orden_y_el_motivo_es_de_quien_dirige(w):

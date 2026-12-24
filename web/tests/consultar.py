@@ -9,7 +9,8 @@ from s9k_web.errores import ErrorLectura
 PALABRAS = ("Ana", "bruno", "sombra", "heredera", "puerto", "la llave", "vive en puerto", "marta", "cuervo", "teme al mar",
             "conoce", "faro", "traiciona", "persona", "grano")
 
-TIPOS = {"ent": "entidad", "clm": "afirmacion", "evd": "evidencia", "doc": "documento", "chk": "fragmento", "idn": "equivalencia_identidad"}
+TIPOS = {"ent": ("entidad", "evento"), "clm": ("afirmacion",), "evd": ("evidencia",), "doc": ("documento",), "chk": ("fragmento",),
+         "idn": ("equivalencia_identidad",)}
 
 
 def _intentar(f, *a, **k):
@@ -36,13 +37,13 @@ def todo(q, ids) -> dict:
     if any(Permiso.clasificar in p for p in q._p._ctx.permisos_por_ambito.values()):      # lo que le ofrecería `ordenes`
         for i in ids:
             r[f"fragmentos {i}"] = q._p.fragmentos(i, q._cadena[-1])
-    if any(Permiso.dirigir in p for p in q._p._ctx.permisos_por_ambito.values()):
-        for i in ids:
-            if i[:3] in TIPOS:
-                r[f"historial {i}"] = _intentar(q.historial, ElementoRef(tipo=TIPOS[i[:3]], id=i))
+    for i in ids:
+        for tipo in TIPOS.get(i[:3], ()):
+            r[f"historial {tipo} {i}"] = _intentar(q.historial, ElementoRef(tipo=tipo, id=i))
     ents = [i for i in ids if i.startswith("ent:")]
     for i in ids:
-        r[i] = [_intentar(f, i) for f in (q.ficha, q.afirmacion, q.evento, q.afirmaciones, q.equivalencias, q.vecindad)]
+        for f in (q.ficha, q.afirmacion, q.evento, q.afirmaciones, q.equivalencias, q.vecindad):
+            r[f"{f.__name__} {i}"] = _intentar(f, i)
     for i in ents:
         r[f"entorno {i}"] = [_intentar(q.vecindad, i, saltos=3, limite=n) for n in (2, 3, 50)]
         r[f"tiempo {i}"] = [_intentar(q.linea_temporal, d, i) for d in DimensionTemporal]
@@ -52,3 +53,21 @@ def todo(q, ids) -> dict:
 
 def en_bytes(q, ids) -> bytes:
     return a_json(todo(q, ids))
+
+
+def diferencias(una, otra, almacen, cuantas=20) -> str:
+    """Vacío si las dos contestan lo mismo, byte a byte, a todo. Si no, qué consulta y qué elemento, y desde dónde cambia."""
+    ids = ids_de(almacen)
+    a, b = todo(una, ids), todo(otra, ids)
+    if a_json(a) == a_json(b):
+        return ""
+    dice = {i: f" [{e}: {next((r[k] for k in ('cita', 'texto', 'titulo', 'ruta', 'nombre', 'motivo_es') if r.get(k)), '')}]"
+            for (e, _, i), r in almacen.nodos.items()}
+    lineas = []
+    for k in sorted(a.keys() | b.keys()):
+        x, y = a_json(a.get(k)), a_json(b.get(k))
+        if x != y:
+            n = max(0, next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y))) - 60)
+            lineas.append(f"{k}{dice.get(k.rsplit(' ', 1)[-1], '')}\n    una:  {x[n:n + 200].decode(errors='replace')!r}\n"
+                          f"    otra: {y[n:n + 200].decode(errors='replace')!r}")
+    return f"{len(lineas)} consultas distintas\n" + "\n".join(lineas[:cuantas])

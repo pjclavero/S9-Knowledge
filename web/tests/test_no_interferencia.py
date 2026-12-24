@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from consultar import en_bytes, ids_de
+from consultar import diferencias, en_bytes, ids_de
 from mundo import LECTORES, OBRA, PARTES, PASAJE, PASAJE_CORTO, T, V, Accesos, Mundo, Seleccion, servicio
 from ocultaciones import cuaderno, ocultar_pasaje, sin_nombre, vaiven
 from podar import podar
@@ -20,11 +20,11 @@ def completo():
 def test_lo_que_nunca_se_publico_y_lo_que_no_se_ve_dan_la_misma_respuesta(completo, nombre):
     """El secreto existe o no existió nunca: todo, también los errores, es idéntico."""
     usuario, sel, ocultas = LECTORES[nombre]
-    ids = ids_de(completo.almacen)
-    con = en_bytes(servicio(completo.almacen).abrir(V, usuario, sel), ids)
+    con = servicio(completo.almacen).abrir(V, usuario, sel)
     assert ocultas < set(PARTES)
     pasaje = PASAJE_CORTO if "secreto" in ocultas else PASAJE      # ni lo que dice ni lo LARGO que es el pasaje que va delante
-    assert con == en_bytes(servicio(Mundo(sin=ocultas, pasaje=pasaje).almacen).abrir(V, usuario, sel), ids)
+    fuga = diferencias(con, servicio(Mundo(sin=ocultas, pasaje=pasaje).almacen).abrir(V, usuario, sel), completo.almacen)
+    assert not fuga, fuga
 
 
 def con_ocultaciones():
@@ -56,9 +56,8 @@ def test_quitar_del_almacen_lo_que_no_ve_no_cambia_nada(request, mundo, nombre):
         obra = podar(completo.almacen, resolver(b, Accesos(), usuario, Seleccion(ambito_id=OBRA.ambito_id), T).ctx)
         podado.nodos = {**obra.nodos, **podado.nodos}
     assert len(podado.nodos) < len(completo.almacen.nodos)
-    ids = ids_de(completo.almacen)
-    assert en_bytes(servicio(completo.almacen).abrir(V, usuario, sel), ids) == \
-        en_bytes(servicio(podado).abrir(V, usuario, sel), ids)
+    fuga = diferencias(servicio(completo.almacen).abrir(V, usuario, sel), servicio(podado).abrir(V, usuario, sel), completo.almacen)
+    assert not fuga, fuga
 
 
 def test_la_prueba_distingue_lo_que_si_se_ve(completo):

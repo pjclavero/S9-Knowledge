@@ -54,6 +54,8 @@ MUTACIONES = [
     ("C2", "la búsqueda mira nombres ocultos", C, "[e.label, *(a.text for a in e.aliases), e.tipo.label_es,",
      "[e.label, *(r['texto'] for r in self._p._b.buscar('S9KNombre', 'titular_id', [e.entity_id])), e.tipo.label_es,"),
     ("C3", "rumor servido sin decirlo", C, "texto_es=a.frase,\n", "texto_es=a.vista.predicate.label_es,\n"),
+    ("C5", "historial que delata si consta algo que no se enseña", C, "        return self._p.historial(elemento)\n",
+     "        if self._p.texto(elemento) is None:\n            raise NoEncontrado\n        return self._p.historial(elemento)\n"),
     ("C4", "dimensiones temporales mezcladas", C, "c.valid_time if d == DimensionTemporal.mundo else c.vigencia",
      "c.valid_time or c.vigencia"),
     ("T8", "ámbito particular ajeno", A, "a not in propios for a in completa):\n        raise NoEncontrado", "a not in propios for a in completa):\n        pass"),
