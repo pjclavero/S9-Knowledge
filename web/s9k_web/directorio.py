@@ -20,6 +20,7 @@ from .base import Base, motivo_valido
 from .errores import ConcesionPropia, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
 from .proyeccion import avisos_vivos, sin_permiso_que_los_abra, vista_ambito
 from .textos import SIN_NADIE, SIN_NADIE_CONCESION, SIN_NADIE_DENEGADO
+from .vista import DesdeUnaVista, de_lo_excepcional, de_una_boveda, interna, todas_declaradas
 from .vistas import AccesoAmbitoView, AccesoBovedaView, AccesoExcepcionalView, SinNadieView
 
 #: Lo que puede durar, como mucho, un acceso excepcional.
@@ -103,14 +104,16 @@ def cuenta_de(c: sqlite3.Connection, vault_id: str, persona_id: str) -> Cuenta |
 GESTION = frozenset({Permiso.dirigir, Permiso.administrar})
 
 
-class AdministracionAccesos:
+@todas_declaradas
+class AdministracionAccesos(DesdeUnaVista):
     """Órdenes sobre el directorio. La autorización se comprueba en la misma transacción que el cambio.
 
     - `administrar` en un ámbito (o en uno que lo contenga), o administrar el sistema: accesos y permisos;
     - además, `dirigir`: pertenencias, personajes, vínculos y topes de su ámbito.
     Administrar no abre contenido, y nadie se lo concede a sí mismo (`ConcesionPropia`) salvo donde ya dirige. Para
     leer, quien administra abre un acceso excepcional: no hace falta otra persona, pero caduca y consta.
-    Toda orden lleva motivo, y consta en el registro."""
+    Toda orden lleva motivo, y consta en el registro. Se dan con `en(seleccion)`: al ver como otro, ninguna; con un acceso excepcional, solo
+    ver y revocar los propios."""
 
     def __init__(self, base: Base, lectura) -> None:
         self._b, self._lectura, self._cuentas = base, lectura, Autenticacion(base)
@@ -129,6 +132,7 @@ class AdministracionAccesos:
                                             for a in [*(r.get("cadena") or []), ambito_id])):
             raise NoEncontrado
 
+    @interna
     def exigir(self, actor: str, vault_id: str, ambito_id: str, permisos: Iterable[Permiso]) -> None:
         """Para órdenes de gestión que no son del directorio."""
         with self._b.leer() as c:
@@ -162,6 +166,7 @@ class AdministracionAccesos:
         if not c.execute("SELECT 1 FROM personas WHERE persona_id=? AND activa=1 AND administra_sistema=1", (actor,)).fetchone():
             raise SinPermiso
 
+    @de_una_boveda
     def publicar_boveda(self, actor: str, vault_id: str, publica: bool, motivo: str, contrasena: str | None = None,
                         origen: str = "") -> None:
         """Una bóveda pública enseña lo general y la referencia a cualquiera, sin cuenta: también a quien la administra, que así lee sin un
@@ -181,6 +186,7 @@ class AdministracionAccesos:
             self._b.anotar(c, actor, "publicar_boveda" if publica is True else "dejar_de_publicar_boveda", vault_id=vault_id,
                            ambito_id=ambito_raiz(vault_id), motivo=motivo)
 
+    @de_una_boveda
     def fijar_acceso(self, actor: str, vault_id: str, persona_id: str, miembro: bool, motivo: str) -> None:
         """Retirarlo quita también todo lo que la persona tenía en la bóveda."""
         motivo = motivo_valido(motivo)
@@ -202,6 +208,7 @@ class AdministracionAccesos:
             self._anotar(c, actor, "fijar_acceso", vault_id, None, persona_id, miembro=miembro is True, motivo=motivo)
 
     # ------------------------------------------------------------- ámbito
+    @de_una_boveda
     def fijar_permisos(self, actor: str, vault_id: str, persona_id: str, ambito_id: str, permisos: Iterable[str],
                        motivo: str) -> None:
         """Sustituye los permisos de la persona en ese ámbito."""
@@ -222,6 +229,7 @@ class AdministracionAccesos:
             c.executemany("INSERT INTO permisos VALUES (?,?,?,?)", [(vault_id, persona_id, ambito_id, p) for p in nuevos])
             self._anotar(c, actor, "fijar_permisos", vault_id, ambito_id, persona_id, permisos=nuevos, motivo=motivo)
 
+    @de_una_boveda
     def fijar_pertenencia(self, actor: str, vault_id: str, persona_id: str, ambito_id: str, pertenece: bool, motivo: str) -> None:
         motivo = motivo_valido(motivo)
         with self._b.cambiar() as c:
@@ -233,6 +241,7 @@ class AdministracionAccesos:
                       "DELETE FROM pertenencias WHERE vault_id=? AND persona_id=? AND ambito_id=?", (vault_id, persona_id, ambito_id))
             self._anotar(c, actor, "fijar_pertenencia", vault_id, ambito_id, persona_id, pertenece=pertenece is True, motivo=motivo)
 
+    @de_una_boveda
     def registrar_personaje(self, actor: str, vault_id: str, personaje_id: str, ambito_id: str, motivo: str) -> None:
         """El ámbito en que se juega. El personaje tiene que verlo quien lo registra."""
         motivo = motivo_valido(motivo)
@@ -256,6 +265,7 @@ class AdministracionAccesos:
                          (vault_id, personaje_id, ambito_id)).fetchone():
             raise NoEncontrado
 
+    @de_una_boveda
     def vincular(self, actor: str, vault_id: str, persona_id: str, personaje_id: str, ambito_id: str, vinculado: bool,
                  motivo: str) -> None:
         """Quién encarna a un personaje de ese ámbito. Desvincular no borra lo que el personaje sabe."""
@@ -269,6 +279,7 @@ class AdministracionAccesos:
                       "DELETE FROM vinculos WHERE vault_id=? AND persona_id=? AND personaje_id=?", (vault_id, persona_id, personaje_id))
             self._anotar(c, actor, "vincular", vault_id, ambito_id, persona_id, personaje=personaje_id, vinculado=vinculado is True, motivo=motivo)
 
+    @de_una_boveda
     def fijar_tope(self, actor: str, vault_id: str, sujeto_id: str, ambito_id: str, orden: int | None, motivo: str, *,
                    personaje_de: str | None = None) -> None:
         """Última sesión de `ambito_id` que ve una persona o, con `personaje_de` (su ámbito), un personaje.
@@ -291,6 +302,7 @@ class AdministracionAccesos:
                 c.execute("INSERT INTO topes VALUES (?,?,?,?)", (vault_id, sujeto_id, ambito_id, orden))
             self._anotar(c, actor, "fijar_tope", vault_id, ambito_id, sujeto_id, orden=orden, motivo=motivo)
 
+    @de_una_boveda
     def miembros(self, actor: str, vault_id: str, ambito_id: str) -> list[dict]:
         """Personas de la bóveda y lo que tienen en ese ámbito. Los personajes, solo para quien lo dirige: que
         exista uno ya es contenido, y administrar no lo abre."""
@@ -307,6 +319,7 @@ class AdministracionAccesos:
                             "personajes": sorted(x.personajes & aqui) if dirige else None})
             return res
 
+    @de_una_boveda
     def accesos_de(self, actor: str, persona_id: str) -> list[AccesoBovedaView]:
         """Qué tiene una persona en lo que administra quien pregunta; quien administra el sistema, en todas las bóvedas a las que ella
         accede. Trae todos esos ámbitos, para poder concederle algo en ellos."""
@@ -334,6 +347,7 @@ class AdministracionAccesos:
                 tope=x.topes.get(a.ambito_id)) for a in ambitos]))
         return res
 
+    @de_una_boveda
     def avisos_sin_nadie(self, actor: str, vault_id: str, ambito_id: str) -> list[SinNadieView]:
         """Los pendientes de ese ámbito, y de los que cuelgan de él, que no le salen a nadie: por ámbito, cuántos."""
         with self._b.leer() as c:
@@ -357,6 +371,7 @@ class AdministracionAccesos:
         return res
 
     # ------------------------------------------------------------- acceso excepcional
+    @de_una_boveda
     def abrir_excepcional(self, actor: str, vault_id: str, ambito_id: str, motivo: str, duracion_s: int, contrasena: str,
                           origen: str) -> AccesoExcepcionalView:
         """Quien administra ese ámbito lee, y solo lee, lo que vería quien lo dirige, con `Seleccion(ambito_id=…, excepcional=True)`.
@@ -378,8 +393,9 @@ class AdministracionAccesos:
         return AccesoExcepcionalView(excepcional_id=ident, ambito_id=ambito_id, persona_id=actor, persona=p["nombre"], desde=desde,
                                      caduca=desde + duracion_s, motivo=motivo)
 
+    @de_lo_excepcional
     def excepcionales(self, actor: str, vault_id: str, ambito_id: str) -> list[AccesoExcepcionalView]:
-        """Los vigentes en ese ámbito, para quien lo administra o lo dirige."""
+        """Los vigentes en ese ámbito, para quien lo administra o lo dirige. Desde dentro de uno, solo los de quien mira."""
         with self._b.leer() as c:
             self._autorizar(c, actor, vault_id, ambito_id, GESTION)
             dirige = self._dirige(c, actor, vault_id, ambito_id)
@@ -387,14 +403,16 @@ class AdministracionAccesos:
                                           persona=r["nombre"], desde=r["desde"],
                                           caduca=r["caduca"], motivo=r["motivo"] if dirige or r["persona_id"] == actor else None)
                     for r in c.execute(f"SELECT * FROM excepcionales JOIN personas USING (persona_id) WHERE vault_id=? AND ambito_id=? AND {_VIGENTE}"
-                                       " ORDER BY desde", (vault_id, ambito_id, self._b.reloj()))]
+                                       " ORDER BY desde", (vault_id, ambito_id, self._b.reloj()))
+                    if not self._vista.excepcional or r["persona_id"] == actor]
 
+    @de_lo_excepcional
     def revocar_excepcional(self, actor: str, excepcional_id: str, motivo: str) -> None:
-        """Quien lo abrió, o quien administra o dirige ese ámbito."""
+        """Quien lo abrió, o quien administra o dirige ese ámbito. Es lo único que se ordena desde dentro de uno, y ahí solo sobre los propios."""
         motivo = motivo_valido(motivo)
         with self._b.cambiar() as c:
             r = c.execute("SELECT * FROM excepcionales WHERE excepcional_id=?", (excepcional_id,)).fetchone()
-            if r is None:
+            if r is None or (self._vista.excepcional and r["persona_id"] != actor):
                 raise NoEncontrado
             if r["persona_id"] != actor:
                 try:
@@ -407,6 +425,7 @@ class AdministracionAccesos:
             self._anotar(c, actor, "revocar_excepcional", r["vault_id"], r["ambito_id"], excepcional_id, motivo=motivo)
 
     # ------------------------------------------------------------- registro
+    @de_una_boveda
     def registro(self, actor: str, vault_id: str | None = None, ambito_id: str | None = None, limite: int = 100) -> list[dict]:
         """Con bóveda y ámbito, para quien los administra: quién hizo qué y cuándo, pero no sobre qué (administrar
         no abre contenido, y el objeto puede ser algo que no ve); el objeto solo se muestra en lo que hizo uno

@@ -21,6 +21,7 @@ from . import contrasenas, textos
 from .base import Base, motivo_valido
 from .errores import (CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SesionNoValida,
                       SinPermiso)
+from .vista import de_la_cuenta, del_sistema, interna, todas_declaradas
 from .vistas import AvisoCuentaView, CodigoView
 
 DURACION_S, INACTIVIDAD_S = 12 * 3600, 3600
@@ -69,6 +70,7 @@ def crear_persona(base_o_c: sqlite3.Connection, nombre: str, cifrada: str, ahora
     return persona
 
 
+@todas_declaradas
 class Autenticacion:
     def __init__(self, base: Base) -> None:
         self._b = base
@@ -121,6 +123,7 @@ class Autenticacion:
             raise CredencialesInvalidas
         return p
 
+    @de_la_cuenta
     def iniciar(self, nombre: str, contrasena: str, origen: str) -> str:
         """Valor de sesión, que solo se entrega aquí. `origen`: la dirección real del cliente, según el servidor.
         Detrás de un proxy no es la de la conexión, que sería la misma para todos (véase el README)."""
@@ -141,6 +144,7 @@ class Autenticacion:
             self._b.anotar(c, p["persona_id"], "inicio_de_sesion")
         return valor
 
+    @de_la_cuenta
     def persona_de(self, valor: str | None) -> str:
         """La persona de una sesión vigente, o `SesionNoValida`."""
         if not isinstance(valor, str):
@@ -156,6 +160,7 @@ class Autenticacion:
                 c.execute("UPDATE sesiones SET vista=? WHERE huella=? AND revocada IS NULL AND vista < ?", (ahora, huella, ahora))
         return r["persona_id"]
 
+    @de_la_cuenta
     def cerrar(self, valor: str) -> None:
         with self._b.cambiar() as c:
             c.execute("UPDATE sesiones SET revocada=? WHERE huella=? AND revocada IS NULL", (self._b.reloj(), _huella(valor)))
@@ -165,6 +170,7 @@ class Autenticacion:
         c.execute("UPDATE excepcionales SET revocada=? WHERE persona_id=? AND revocada IS NULL", (self._b.reloj(), persona_id))
         c.execute("UPDATE sesiones SET revocada=? WHERE persona_id=? AND revocada IS NULL", (self._b.reloj(), persona_id))
 
+    @interna
     def reautenticar(self, persona_id: str, contrasena: str, origen: str) -> sqlite3.Row:
         """Quien ya tiene sesión vuelve a dar su contraseña, con el mismo freno que al entrar. Comprobarla tarda: la orden que la pidió llama
         a `sigue_valiendo` con lo que devuelve, en la misma transacción que la aplica."""
@@ -175,11 +181,13 @@ class Autenticacion:
         return self._verificar(p["nombre"], contrasena, origen)
 
     @staticmethod
+    @interna
     def sigue_valiendo(c: sqlite3.Connection, p: sqlite3.Row) -> None:
         """Si entretanto cambió la contraseña, se restableció o se desactivó la cuenta, la orden no se hace."""
         if not c.execute("SELECT 1 FROM personas WHERE persona_id=? AND contrasena=? AND activa=1", (p["persona_id"], p["contrasena"])).fetchone():
             raise CredencialesInvalidas
 
+    @de_la_cuenta
     def cambiar_contrasena(self, persona_id: str, actual: str, nueva: str, origen: str) -> None:
         """La propia, con la actual. Cierra todas sus sesiones."""
         p = self.reautenticar(persona_id, actual, origen)
@@ -201,6 +209,7 @@ class Autenticacion:
         c.execute("INSERT OR REPLACE INTO codigos VALUES (?,?,?)", (persona_id, _huella(codigo), caduca))
         return CodigoView(persona_id=persona_id, codigo=codigo, caduca=caduca)
 
+    @de_la_cuenta
     def canjear_codigo(self, nombre: str, codigo: str, nueva: str, origen: str) -> None:
         """Pone la contraseña. No inicia sesión. La misma respuesta para una cuenta que no existe y un código equivocado, usado o caducado."""
         n = normalizar_nombre(nombre)
@@ -233,6 +242,7 @@ class Autenticacion:
             self._revocar(c, persona)
             self._b.anotar(c, persona, "canjear_codigo", objeto=persona)
 
+    @de_la_cuenta
     def avisos_de_cuenta(self, persona_id: str) -> list[AvisoCuentaView]:
         """Lo que se ha hecho con el acceso a su cuenta, y si se ha hecho pública o ha dejado de serlo una bóveda en la que dirige algo. Sale
         del registro: nadie puede quitarlo ni darlo por visto."""
@@ -254,10 +264,12 @@ class Autenticacion:
         if not c.execute("SELECT 1 FROM personas WHERE persona_id=? AND activa=1 AND administra_sistema=1", (actor,)).fetchone():
             raise SinPermiso
 
+    @interna
     def exigir_sistema(self, actor: str) -> None:
         with self._b.leer() as c:
             self._exigir_sistema(c, actor)
 
+    @interna
     def nombre_de(self, persona_id: str) -> str:
         with self._b.leer() as c:
             r = c.execute("SELECT nombre FROM personas WHERE persona_id=?", (persona_id,)).fetchone()
@@ -265,12 +277,14 @@ class Autenticacion:
             raise NoEncontrado
         return r["nombre"]
 
+    @del_sistema
     def cuentas(self, actor: str) -> list[dict]:
         with self._b.leer() as c:
             self._exigir_sistema(c, actor)
             return [dict(r) for r in c.execute(
                 "SELECT persona_id, nombre, administra_sistema, activa FROM personas ORDER BY nombre")]
 
+    @del_sistema
     def crear_cuenta(self, actor: str, nombre: str, motivo: str) -> CodigoView:
         """Nace sin acceso a ninguna bóveda, sin administrar nada y sin contraseña: la pone la persona con el código."""
         motivo = motivo_valido(motivo)
@@ -286,6 +300,7 @@ class Autenticacion:
             raise OrdenNoAplicable from None
         return codigo
 
+    @del_sistema
     def restablecer_contrasena(self, actor: str, persona_id: str, motivo: str) -> CodigoView:
         """La de otra persona: la anterior deja de valer ya, se cierran sus sesiones y pone una nueva con el código. La propia se cambia
         con `cambiar_contrasena`."""
@@ -301,6 +316,7 @@ class Autenticacion:
             self._b.anotar(c, actor, "restablecer_contrasena", objeto=persona_id, motivo=motivo)
         return codigo
 
+    @del_sistema
     def cambiar_cuenta(self, actor: str, persona_id: str, motivo: str, *, activa: bool | None = None, sistema: bool | None = None) -> None:
         """Siempre queda al menos una persona activa que administra el sistema."""
         motivo = motivo_valido(motivo)

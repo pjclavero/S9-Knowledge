@@ -1,6 +1,7 @@
 """Órdenes administrativas, cola y desaparecidos. Cada prueba protege una garantía (mutaciones O* y T*)."""
 from __future__ import annotations
 
+import copy
 import json
 from collections import Counter
 from dataclasses import replace
@@ -19,9 +20,9 @@ from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import ElementoAfectado
 from s9k_integracion.escritor.contexto import ref_de
 from s9k_integracion.escritor.lectura import registros_del_elemento
-from s9k_web import NoEncontrado, PeticionInvalida, Seleccion, ServicioOrdenes, SinPermiso, textos
-from s9k_web.ordenes import _todas_declaradas
+from s9k_web import AdministracionAccesos, Autenticacion, NoEncontrado, PeticionInvalida, Seleccion, ServicioOrdenes, SinPermiso, textos
 from s9k_web.proyeccion import Proyeccion
+from s9k_web.vista import declaradas, todas_declaradas
 from s9k_web.errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                              ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir,
                              NoSePuedeCorregir, NoSePuedeDeshacer, SoloLectura,
@@ -617,22 +618,41 @@ def test_fusionar_y_renombrar_en_la_propia_partida(w):
 
 
 def test_ninguna_orden_de_una_boveda_se_da_sin_decir_desde_donde_ni_desde_una_vista_de_solo_lectura(w):
-    """Recorre todas: una nueva tiene que declarar de cuáles es, y las del sistema son estas y ninguna más."""
-    todas = {n: f for n, f in vars(ServicioOrdenes).items() if not n.startswith("_") and n != "en"}
-    del_sistema = {"metricas", "paradas", "levantar_parada", "proveedores", "origenes"}
-    assert {n for n, f in todas.items() if f.vista == "sistema"} == del_sistema and {f.vista for f in todas.values()} == {"boveda", "sistema"}
-    sin_decirlo = w.ordenes.en(Seleccion())
-    sin_decirlo._vista = None                                  # como sale del constructor
-    assert ServicioOrdenes(w.lectura, w.mundo.esc, w.base)._vista is None
-    casos = [(sin_decirlo, SinSeleccion)] + [(sin_decirlo.en(Seleccion(ambito_id=P1_, **s)), SoloLectura) for s in ({"ver_como": ANA}, {"excepcional": True})]
-    for o, clase in casos:
-        for n in todas.keys() - del_sistema:
-            assert error(getattr(o, n))[0] is clase, n             # sin argumentos: se niega antes de mirarlos
-        for n in del_sistema - {"proveedores", "origenes"}:
-            assert error(getattr(o, n), w["directora"], *([[1], "m"] if n == "levantar_parada" else []))[0] is SinPermiso, n
+    """Recorre todas: una nueva tiene que declarar de cuáles es, y las que no son de una bóveda son estas y ninguna más."""
+    otras = {ServicioOrdenes: dict.fromkeys(("metricas", "paradas", "levantar_parada", "proveedores", "origenes"), "sistema"),
+             AdministracionAccesos: {"exigir": "interna", **dict.fromkeys(("excepcionales", "revocar_excepcional"), "excepcional")},
+             Autenticacion: declaradas(Autenticacion)}
+    for servicio in (w.ordenes, w.accesos):
+        cls = type(servicio)
+        todas = declaradas(cls)
+        assert {n: c for n, c in todas.items() if c != "boveda"} == otras[cls] and len(todas) > len(otras[cls])
+        sin_decirlo = copy.copy(servicio)
+        del sin_decirlo._vista                                 # como sale del constructor
+        for vista, clase in ((None, SinSeleccion), (Seleccion(ambito_id=P1_, ver_como=ANA), SoloLectura),
+                             (Seleccion(ambito_id=P1_, excepcional=True), SoloLectura)):
+            o = sin_decirlo if vista is None else sin_decirlo.en(vista)
+            for n, c in todas.items():
+                if c == "boveda" or (c == "excepcional" and not (vista and vista.excepcional)):
+                    assert error(getattr(o, n))[0] is clase, n     # sin argumentos: se niega antes de mirarlos
+        assert error(sin_decirlo.en, None)[0] is error(sin_decirlo.en, Seleccion(personaje_id=ANA, ver_como=ANA))[0] is PeticionInvalida
+    assert {n for n, c in otras[Autenticacion].items() if c == "sistema"} == {"cuentas", "crear_cuenta", "restablecer_contrasena", "cambiar_cuenta"}
+    assert set(otras[Autenticacion].values()) == {"sistema", "cuenta", "interna"}
     with pytest.raises(TypeError):
-        _todas_declaradas(type("Otras", (), {"nueva": lambda self: None}))
-    assert error(sin_decirlo.en, None)[0] is error(sin_decirlo.en, Seleccion(personaje_id=ANA, ver_como=ANA))[0] is PeticionInvalida
+        todas_declaradas(type("Otras", (), {"nueva": lambda self: None}))
+
+
+def test_desde_dentro_de_un_acceso_excepcional_solo_se_ven_y_se_cierran_los_propios(w):
+    q = w["administradora"]
+    propio, ajeno = (w.accesos.abrir_excepcional(x, V, P1_, "m", 600, CLAVE, "x").excepcional_id for x in (q, w.raiz))
+    a = w.accesos.en(w.abrir(q, ambito_id=P1_, excepcional=True).seleccion)
+    assert {x.excepcional_id for x in w.accesos.excepcionales(q, V, P1_)} == {propio, ajeno}
+    assert [x.excepcional_id for x in a.excepcionales(q, V, P1_)] == [propio]
+    assert error(a.revocar_excepcional, q, ajeno, "m")[0] is NoEncontrado         # fuera sí podría: administra ese ámbito
+    a.revocar_excepcional(q, propio, "ya está")
+    assert [x.excepcional_id for x in w.accesos.excepcionales(q, V, P1_)] == [ajeno]
+    with pytest.raises(NoEncontrado):
+        w.abrir(q, ambito_id=P1_, excepcional=True)
+    w.accesos.revocar_excepcional(q, ajeno, "m")
 
 
 def test_mirando_como_otro_o_con_acceso_excepcional_no_se_da_ninguna_orden(w):
@@ -648,7 +668,7 @@ def test_mirando_como_otro_o_con_acceso_excepcional_no_se_da_ninguna_orden(w):
     como = w.abrir("directora", ambito_id=P1_, ver_como=ANA)
     assert not como.permisos() and not w.abrir(w.raiz, ambito_id=P1_, excepcional=True).permisos()
     x, = w.accesos.excepcionales(d, V, P1_)
-    assert (x.persona_id, x.persona) == (w.raiz, "Raíz")
+    assert (x.persona_id, x.persona) == (w.raiz, "raíz")
 
 
 def test_los_permisos_y_el_nivel_de_cada_elemento_son_los_de_quien_mira(w):
@@ -1119,7 +1139,7 @@ def test_de_una_boveda_quien_administra_el_sistema_sabe_lo_que_consume_y_no_cuan
     for i in range(2):
         w.proveedores.historial.anotar(momento="2026-12-20T12:00:00+00:00", quien="w1", vault_id=V, job_id=f"trabajo-{i}", funcion="f", tarea="t",
                                        proveedor_id="local", local=True, modelo="m", privacidad="p", estado="enviada", tokens_entrada=50,
-                                       tokens_salida=5, pared_s=2.0)
+                                       tokens_salida=5, coste_eur=0.0, pared_s=2.0)
     suyo = {"tokens_entrada": 100, "tokens_salida": 10, "coste_eur": 0, "pared_s": 4.0}
     assert o.metricas(w.raiz, V) == {"vault_id": V, "consumo": suyo, "por_proveedor": {"local": suyo}}
     assert o.metricas(w.raiz)["uso"]["totales"]["enviadas"] == o.proveedores(w.raiz, "resumen_uso")["local"]["enviadas"] == 2
@@ -1274,7 +1294,7 @@ def test_los_proveedores_son_de_quien_administra_el_sistema(w):
     assert o.proveedores(w.raiz, "ajustes")["externos_permitidos"] is True
     for orden in ("construir", "configuracion", "_leer", "credenciales"):
         with pytest.raises(PeticionInvalida):
-            o.proveedores(w.raiz, orden)
+            o.proveedores(w.raiz, orden, motivo="m")
     with pytest.raises(ErrorIntegracion):
         o.proveedores(w.raiz, "guardar_credencial", "no-existe", "valor-falso-de-prueba", motivo="m")
     ultimas = w.registro()[-2:]

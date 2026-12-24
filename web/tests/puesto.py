@@ -25,7 +25,7 @@ class Puesto:
         self.base = Base(self.ruta, lambda: self.ahora)
         self.cuentas, self.directorio = Autenticacion(self.base), DirectorioPersistente(self.base)
         self.lectura = ServicioLectura(mundo.almacen, self.directorio, self.directorio.ver_como, reloj=lambda: T)
-        self.accesos = AdministracionAccesos(self.base, self.lectura)
+        self.accesos = AdministracionAccesos(self.base, self.lectura).en(Seleccion())
         (ruta / "montaje" / V).mkdir(parents=True)
         self.origen = ruta / "montaje" / V            # así la carpeta tiene el mismo id que la bóveda publicada
         self.cola = Cola(ruta / "cola.db")

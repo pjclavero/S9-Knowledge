@@ -16,7 +16,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[2]
 P, C, A, I, S = "proyeccion.py", "consultas.py", "acceso.py", "instantanea.py", "servicio.py"
 D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py", "cache.py"
-Z, W = "contrasenas.py", "perspectivas.py"
+Z, W, V = "contrasenas.py", "perspectivas.py", "vista.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
 DE_GESTION = ("D", "N", "O", "T", "A18")
 # (id, fuga, fichero, original, mutado)
@@ -59,7 +59,7 @@ MUTACIONES = [
      "        if self._p.texto(elemento) is None:\n            raise NoEncontrado\n        return self._correcciones(elemento)\n"),
     ("C4", "dimensiones temporales mezcladas", C, "c.valid_time if d == DimensionTemporal.mundo else c.vigencia",
      "c.valid_time or c.vigencia"),
-    ("T8", "ámbito particular ajeno", A, "a not in propios for a in completa):\n        raise NoEncontrado", "a not in propios for a in completa):\n        pass"),
+    ("A25", "ámbito particular ajeno", A, "a not in propios for a in completa):\n        raise NoEncontrado", "a not in propios for a in completa):\n        pass"),
     ("A2", "personaje no vinculado", A, "or sel.personaje_id not in cuenta.personajes", ""),
     ("A3", "«ver como» sin rol", A, "        raise SinPermiso", "        raise NoEncontrado"),
     ("A4", "«ver como» de un ámbito que no dirige", A,
@@ -123,7 +123,7 @@ MUTACIONES = [
     ("N17", "cada petición escribe en la base", N, 'if ahora - r["vista"] >= REFRESCO_S:', "if True:"),
     ("N8", "cuenta inexistente delatada por el tiempo", N,
      'bien = contrasenas.comprobar(contrasena, p["contrasena"] if p and p["contrasena"] else _NADIE)', 'bien = p is not None and contrasenas.comprobar(contrasena, p["contrasena"])'),
-    ("N9", "cualquiera gestiona cuentas", N, ".fetchone():\n            raise SinPermiso\n\n    def exigir_sistema", ".fetchone():\n            pass\n\n    def exigir_sistema"),
+    ("N9", "cualquiera gestiona cuentas", N, ".fetchone():\n            raise SinPermiso\n\n    @interna\n    def exigir_sistema", ".fetchone():\n            pass\n\n    @interna\n    def exigir_sistema"),
     ("N12", "reactivar una cuenta revive sus sesiones", N, "            self._revocar(c, persona_id)\n            self._b.anotar(c, actor, \"cambiar_cuenta\"", "            self._b.anotar(c, actor, \"cambiar_cuenta\""),
     ("N10", "instalación sin administradores", N, "                raise OrdenNoAplicable\n            self._revocar", "                pass\n            self._revocar"),
     ("N11", "la sesión se guarda en claro", N, '    return hashlib.sha256(valor.encode("utf-8")).hexdigest()', "    return valor"),
@@ -201,7 +201,7 @@ MUTACIONES = [
     ("O47", "rechazo de lo que se abre uno a uno sin explicarlo", O, "raise AbrirUnoAUno", "pass"),
     ("O48", "lo que dice algo ocultado, como texto nuevo", P, 'if self._b.nodo(M.FRAGMENTO, i).get("hereda_de")]', "if False]"),
     ("O49", "cita de otra versión que nadie sabe que espera", P, "*(ElementoRef(tipo=T.evidencia, id=i) for i in dudosas)", ""),
-    ("O51", "aviso con una cita que no ve", P, "all(self._citable(i) for i in dudosas)", "True"),
+    ("B45", "aviso con una cita que no ve", P, "all(self._citable(i) for i in dudosas)", "True"),
     ("D20", "aviso que nadie ve y de nadie se sabe", D, "and not any(le_sale(p, i, a) for i in desde for p in personas):", "and False:"),
     ("O52", "deshacer sin haber visto lo que cambia", O, "            if v.huella != huella:\n                raise DeshacerSinVer\n", ""),
     ("O53", "deshacer lo que afecta a algo que no ve", O, "if not cx.p.ve_afectados(a, permiso):", "if False:"),
@@ -214,7 +214,7 @@ MUTACIONES = [
     ("O59", "deshacer reenviado aunque cambie lo que ve", O, "if ahora.huella != v.huella:", "if False:"),
     ("O60", "decir que cambió algo que no ve, al deshacer", O, "if ahora.huella != v.huella:", "if True:"),
     ("D22", "lo denegado, sin decirlo", D, "[SIN_NADIE_DENEGADO] if denegados else []", "[]"),
-    ("O62", "pieza que delata que espera otra que no ve", P, "if r[\"id\"] in piezas or", "if r[\"id\"] in self._esperan or"),
+    ("B46", "pieza que delata que espera otra que no ve", P, "if r[\"id\"] in piezas or", "if r[\"id\"] in self._esperan or"),
     ("I13", "una carga entera por lectura tras no conseguirlo", I, "if fallo is None or self._cronometro() - fallo >= self.PAUSA_S:", "if True:"),
     ("I14", "respaldo sin caducar tras un fallo", I, ">= self.PAUSA_S:", ">= 1e9:"),
     ("D21", "avisos de otro ámbito a quien no lo administra", D, "if ambito_id in cadenas.get(a[\"ambito_id\"], ()) and", "if"),
@@ -244,10 +244,14 @@ MUTACIONES = [
     ("O82", "corregir sin ver o sin dirigir todo lo que cambia", O, "if not cx.p.ve_afectados(a, Permiso.dirigir) or a.codigo is not None:", "if a.codigo is not None:"),
     ("O83", "retirar una entidad de la que dice algo una partida que no ve", O, 'if not all(cx.p.ve_registro(e, r["id"]) for e, r in suyos):', "if False:"),
     ("O84", "referencia a algo que no ve al editar", O, " or not all(self._conoce(cx.p, i) for i in _ids_en(suyos))", ""),
-    ("O85", "órdenes al ver como otro", O, "if self._vista.ver_como is not None or self._vista.excepcional is not False:", "if self._vista.excepcional is not False:"),
-    ("O86", "órdenes con un acceso excepcional", O, "if self._vista.ver_como is not None or self._vista.excepcional is not False:", "if self._vista.ver_como is not None:"),
-    ("O87", "orden sin decir desde qué vista", O, "        if self._vista is None:\n            raise SinSeleccion\n", "        if self._vista is None:\n            return f(self, *args, **kw)\n"),
+    ("O85", "órdenes al ver como otro", V, "        if self._vista.ver_como is not None:\n            raise SoloLectura\n", ""),
+    ("O86", "órdenes con un acceso excepcional", V, "if self._vista.excepcional is not False and not desde_lo_excepcional:", "if False:"),
+    ("O87", "orden sin decir desde qué vista", V, "        if self._vista is None:\n            raise SinSeleccion\n", "        if self._vista is None:\n            return f(self, *args, **kw)\n"),
     ("O88", "orden de una bóveda declarada del sistema", O, "    @de_una_boveda\n    def retirar(", "    @del_sistema\n    def retirar("),
+    ("O89", "dar permisos al ver como otro", D, "    @de_una_boveda\n    def fijar_permisos(", "    @interna\n    def fijar_permisos("),
+    ("O90", "cerrar desde dentro el acceso excepcional de otra persona", D, 'if r is None or (self._vista.excepcional and r["persona_id"] != actor):', "if r is None:"),
+    ("O91", "accesos excepcionales ajenos desde dentro del propio", D, '                    if not self._vista.excepcional or r["persona_id"] == actor]', "                    ]"),
+    ("O92", "método nuevo sin declarar de qué es", V, "    if faltan := [n for n, clase in declaradas(cls).items() if clase is None]:", "    if faltan := []:"),
     ("C6", "nivel de un elemento a quien no lo clasifica ni lo dirige", P, 'nivel=r["nivel"] if any(self._tiene(p, r["ambito_id"])', 'nivel=r["nivel"] if any(True'),
     ("O76", "métricas a quien no administra el sistema", O, "        self._cuentas.exigir_sistema(persona_id)\n        _periodo(desde, hasta)", "        _periodo(desde, hasta)"),
     ("O77", "la cola de una bóveda, a quien no la gestiona", O, "GESTION, accion, \"cola\", motivo=motivo, gestion=True)", "None, accion, \"cola\", motivo=motivo)"),
