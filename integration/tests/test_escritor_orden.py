@@ -859,6 +859,26 @@ def test_abrir_una_pieza_a_proposito_no_dice_que_la_sostiene_una_fuente_mas_cerr
     assert leer(w, mirar) == (hace == "revela" and clase == "equivalencia", [], True)      # aún la sostiene la otra, que no se dice
 
 
+@pytest.mark.parametrize("cierra, abre, avisa", [
+    ("cita", ("cita",), False), ("fragmento", ("cita",), True), ("documento", ("fragmento", "cita"), True),
+    ("documento", ("documento", "cita"), True), ("documento", ("documento", "fragmento", "cita"), False)])
+def test_abrir_un_hecho_avisa_solo_si_su_cita_seguira_cerrada(esc, cierra, abre, avisa):  # noqa: F811
+    """La misma orden abre la cita y después el hecho. La cita no se enseña si siguen cerrados su fragmento o su documento."""
+    tres(esc)
+    l = Lote("una", ambito=P1, nivel="partida", doc="una")
+    cita = l.frase("Dora canta en la ermita")
+    hecho = l.afirma(l.referir(DORA), "canta", "en la ermita", cita)
+    publicar(esc, l)
+    de = {"cita": cita, "fragmento": nodo(esc, M.EVIDENCIA, cita)["chunk_id"], "documento": l.doc}
+    corregir(esc, "cambiar_visibilidad", [de[cierra]], {"nivel": "secreto"}, n="cierra")
+    objetivos, esperado = [*(de[x] for x in abre), hecho], {hecho: [cita]} if avisa else {}
+    assert esc.alcance_de(orden("cambiar_visibilidad", objetivos, {"nivel": "partida"})).abiertas_sin_cita == esperado
+    assert corregir(esc, "cambiar_visibilidad", objetivos, {"nivel": "partida"}).abiertas_sin_cita == esperado
+    if cierra == "fragmento":                                # a quien no ve el fragmento no se le dice que está cerrado
+        o = orden("cambiar_visibilidad", [hecho], {"nivel": "director"}, n="otra")
+        assert [esc.alcance_de(o, lectores=x).abiertas_sin_cita for x in (None, quien_dirige_sin_secretos(esc))] == [esperado, {}]
+
+
 @pytest.mark.parametrize("nivel", ["secreto", "usuario"])
 @pytest.mark.parametrize("clase", ["equivalencia", "descripción"])
 def test_abrir_lo_que_solo_sostiene_una_cita_cerrada_no_se_lo_ensena_a_nadie_mas(esc, clase, nivel):  # noqa: F811
