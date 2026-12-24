@@ -22,7 +22,7 @@ from . import modelo as M
 from .apoyos import siguen_a_sus_citas
 from .contexto import Contexto
 from .estado import Registro
-from .ocultacion import Herencia, Seguimiento, en_otras_versiones, heredado, restringe
+from .ocultacion import Herencia, Seguimiento, en_otras_versiones, expreso, heredado, restringe
 from .resolucion import ANULADA
 
 _FUENTE = (M.FRAGMENTO, M.EVIDENCIA)
@@ -36,11 +36,6 @@ def _mas(a: N | str, b: N | str) -> bool:
 
 def _marcas(r: Registro) -> set[str]:
     return {*(r.get("hereda_de") or []), *(r.get("cautela_de") or [])}
-
-
-def _expreso(r: Registro) -> bool:
-    """¿Decidió alguien su nivel nombrándola a ella?"""
-    return r["nivel_humano"] and not heredado(r) and not r.get("en_bloque")
 
 
 def _posteriores(cx: Contexto, desde: int) -> dict[int, str]:
@@ -184,7 +179,9 @@ class Recalculo:
             self.cx.por_decidir(ident, etiqueta)
 
     def _poner(self, etiqueta: str, ident: str, nivel: N, **props: Any) -> None:
-        cambia = self.b.nodo(etiqueta, ident)["nivel"] != nivel.value                                  # type: ignore[index]
+        r = self.b.nodo(etiqueta, ident)
+        nivel = self.cx.reabrir(etiqueta, r, nivel)                                                    # type: ignore[arg-type]
+        cambia = r["nivel"] != nivel.value                                                             # type: ignore[index]
         self.b.cambiar(etiqueta, ident, nivel=nivel.value, **props)
         if cambia:
             self.cx.anotar_restauracion(etiqueta, ident, self.por)
@@ -220,7 +217,7 @@ class Recalculo:
             return
         for etiqueta, i in [(e, r["id"]) for e in _FUENTE for r in self.b.buscar(e, "document_id", [documento]) if r["estado"] != ANULADA]:
             r = self.b.nodo(etiqueta, i)
-            if _expreso(r):                                                                           # type: ignore[arg-type]
+            if expreso(r):                                                                           # type: ignore[arg-type]
                 continue
             if _mas(antes, puesto):                           # vuelve a ser más reservado: también lo que se abrió o llegó entretanto
                 self.cx.cerrar(etiqueta, i, antes, self.por)
@@ -232,7 +229,7 @@ class Recalculo:
         ahora, recientes = self._releer(documento, revision, piezas), self._recientes(documento)
         for etiqueta, i in piezas:
             r, h, previa = self.b.nodo(etiqueta, i), ahora[(etiqueta, i)], antes[(etiqueta, i)]
-            if _expreso(r):                                                                           # type: ignore[arg-type]
+            if expreso(r):                                                                           # type: ignore[arg-type]
                 continue
             suyas = _marcas(r) | {x for d in ("decidido_de", "decidido_cautela") for x in r.get(d) or []}  # type: ignore[arg-type,union-attr]
             hereda, cautela = h.hereda_de - suyas, h.cautela_de - suyas
@@ -246,6 +243,8 @@ class Recalculo:
                 niveles = [n for x in hereda | cautela if (n := self._oculto(x))] or h.niveles or [N.secreto]
                 self._marcar(etiqueta, i, hereda, cautela, niveles)
             if etiqueta == M.EVIDENCIA:
+                if h.ya_visible and not hereda | cautela:     # sin nada oculto, al publicarla solo se miró si era idéntica letra a letra
+                    self.b.cambiar(etiqueta, i, ya_visible=True)
                 self._con_su_fragmento(i, h.ya_visible or bool((etiqueta, i) in self.abiertos and r.get("ya_visible")))   # type: ignore[union-attr]
 
     def _recientes(self, documento: str) -> set[str]:
@@ -313,7 +312,7 @@ class Recalculo:
         elif etiqueta == M.AFIRMACION:
             primero = min(b.buscar(M.APOYO, "afirmacion_id", [r["id"]]), key=lambda a: (a["revision"], a["id"]))
             niveles += [N(b.nodo(M.EVIDENCIA, i)["nivel"]) for i in primero["evidencias_conjuntas"]]   # type: ignore[index]
-        return combinar_restrictivo(*niveles)
+        return self.cx.reabrir(etiqueta, r, combinar_restrictivo(*niveles))
 
     def _sin_lo_deshecho(self, etiqueta: str, r: Registro, cambiadas: set[str], h: Herencia) -> bool:
         """Le quita lo que ya no está oculto; todo, si es idéntica a algo que vuelve a estar a la vista. `h`: lo que heredaría
@@ -339,7 +338,7 @@ class Recalculo:
                 self._espera(etiqueta, r["id"])
             return False
         # Sin marcas, le toca el nivel de su fuente o el de su fragmento. Si aun así queda más cerrada, no se sabe por qué.
-        justo = self._declarado(etiqueta, r)
+        justo = self.cx.reabrir(etiqueta, r, self._declarado(etiqueta, r))
         if etiqueta == M.EVIDENCIA and not (r.get("ya_visible") and heredado(self.b.nodo(M.FRAGMENTO, r["chunk_id"]))):   # type: ignore[arg-type]
             justo = combinar_restrictivo(justo, N(self.b.nodo(M.FRAGMENTO, r["chunk_id"])["nivel"]))   # type: ignore[index]
         if not seguro or (etiqueta in _FUENTE and restringe(nivel, justo)):

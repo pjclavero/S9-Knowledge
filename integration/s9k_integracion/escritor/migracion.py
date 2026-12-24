@@ -34,7 +34,7 @@ from .revelaciones import guardar_concesion
 
 NO_VERIFICADA = "MIGRACION_NO_VERIFICADA"
 #: Se heredan de la original en una separación.
-_HEREDADO = ("estado", "motivo_estado", "corregida", "nivel_humano", "instrucciones_version", "decidida_por", "auto_aceptada",
+_HEREDADO = ("estado", "motivo_estado", "corregida", "nivel_humano", "nivel_propio", "instrucciones_version", "decidida_por", "auto_aceptada",
              "lote_id")
 
 

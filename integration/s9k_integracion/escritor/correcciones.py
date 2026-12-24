@@ -66,7 +66,7 @@ from .identidad import (
     recordar_clave,
     reemplazar,
 )
-from .ocultacion import en_otras_versiones, heredado, nombra, restringe
+from .ocultacion import en_otras_versiones, expreso, heredado, nombra, restringe
 from .recalculo import Recalculo, impedimento
 from .resolucion import ANULADA, RETIRADA, id_elemento, referidos_de
 from .revelaciones import Efecto, aplicar, registro_de_revocacion, revelacion_de_propuesta, revocar_concesion
@@ -228,6 +228,10 @@ def _nivel_bloqueo(c: Correction) -> str:
     return N(c.payload.get("nivel_bloqueo", N.secreto)).value
 
 
+def _propio(r: dict[str, Any]) -> N | None:
+    return N(r["nivel_propio"]) if r.get("nivel_propio") else None
+
+
 def _separar(cx: Contexto, c: Correction) -> None:
     if len(c.target_ids) != 1:
         raise _no("se separa una entidad cada vez")
@@ -236,7 +240,7 @@ def _separar(cx: Contexto, c: Correction) -> None:
     tipo = Etiqueta.model_validate(c.payload["tipo"])
     nueva = derive_id("ent", cx.vault, "separada", c.correction_id)
     cx.crear_elemento(M.ENTIDAD, nueva, ElementoRef(tipo=T.entidad, id=nueva), r["ambito_id"], N(r["nivel"]),
-                      [N(x) for x in r["niveles_origen"]], origen=OrigenClasificacion.humano, por=c.author,
+                      [N(x) for x in r["niveles_origen"]], origen=OrigenClasificacion.humano, por=c.author, propio=_propio(r),
                       tipo_codigo=tipo.code, tipo_es=tipo.label_es, tipo_humano=True, es_evento=False, evidencias=[], separada_de=origen)
     _nombre_preferido(cx, nueva, c.payload["nombre"], r["ambito_id"], c.author)
     for e in c.payload.get("nombres") or []:
@@ -384,7 +388,7 @@ def _decidir_lo_pendiente(cx: Contexto, documento_id: str, nivel: N, por: str) -
              if e["chunk_id"] in abiertos and e["estado"] != ANULADA}
     for i in antes:
         if not ajeno(e := b.nodo(M.EVIDENCIA, i)) and not e.get("ya_visible"):
-            cx.clasificar_humano(M.EVIDENCIA, i, nivel, por, en_bloque=True)
+            cx.clasificar_humano(M.EVIDENCIA, i, N(b.nodo(M.FRAGMENTO, e["chunk_id"])["nivel"]), por, en_bloque=True)
     for etiqueta, r, nuevo in siguen_a_sus_citas(cx, documento_id, antes):
         cx.clasificar_humano(etiqueta, r["id"], nuevo, por, en_bloque=True)
 
@@ -480,7 +484,11 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
             r = cx.b.cambiar(M.AFIRMACION, ident, **{k: v for k, v in props_afirmacion(contenido, r["ambito_id"]).items() if k in _DERIVADAS})
             if (h := cx.b.nodo(M.CLAVE_HISTORICA, r["clave_logica"])) is not None and h["registro_id"] == ident:
                 cx.b.cambiar(M.CLAVE_HISTORICA, h["id"], estado=ANULADA)      # vuelve a ser su clave actual
+    for etiqueta, ident, props in huella["cambios"]:
         if "nivel" in props:
+            r = cx.b.nodo(etiqueta, ident)
+            if not expreso(r):                               # lo que la restringió mientras estaba cerrada
+                cx.b.cambiar(etiqueta, ident, nivel=cx.reabrir(etiqueta, r, N(r["nivel"]), fusiones_desde=desde).value)
             cx.anotar_restauracion(etiqueta, ident, c.author)
     if recalculo is not None:
         recalculo.aplicar()
@@ -553,8 +561,9 @@ def _tiene_algo(cx: Contexto, entidad: str) -> bool:
 def _sin_fusion(cx: Contexto, etiqueta: str, r: dict[str, Any], por: str) -> None:
     """Lo que nació restringido por colgar de una fusión recupera el nivel de su fuente al deshacerla."""
     if r.get("nivel_sin_fusion") and not r["nivel_humano"]:
-        cambia = r["nivel"] != r["nivel_sin_fusion"]
-        cx.b.cambiar(etiqueta, r["id"], nivel=r["nivel_sin_fusion"], niveles_origen=[r["nivel_sin_fusion"]], nivel_sin_fusion=None)
+        nivel = cx.reabrir(etiqueta, r, N(r["nivel_sin_fusion"])).value
+        cambia = r["nivel"] != nivel
+        cx.b.cambiar(etiqueta, r["id"], nivel=nivel, niveles_origen=[r["nivel_sin_fusion"]], nivel_sin_fusion=None)
         if cambia:
             cx.anotar_restauracion(etiqueta, r["id"], por)
 
@@ -646,12 +655,16 @@ def _sin_correccion(cx: Contexto, a: dict[str, Any]) -> tuple[Claim, dict[str, A
 
 
 def _parte(cx: Contexto, r: dict[str, Any], a: dict[str, Any], props: dict[str, Any]) -> str:
-    """Afirmación propia para un apoyo que solo la corrección había juntado. No hereda concesiones."""
+    """Afirmación propia para un apoyo que solo la corrección había juntado. No hereda concesiones; sí lo que la restringe: lo
+    que propuso el motor para ese apoyo y lo que decidió una persona sobre la que se parte."""
     ident = derive_id("clm", cx.vault, "separada", r["id"], props["clave_logica"], str(cx.revision + 1))
     niveles = [N(cx.b.nodo(M.EVIDENCIA, e)["nivel"]) for e in a["evidencias_conjuntas"]]
+    propuesta = Claim.model_validate_json(a["afirmacion_lote"]).restriccion_propuesta
+    suyos = [*([propuesta.nivel] if propuesta else []), *([N(r["nivel"])] if expreso(r) else [])]
+    propio = combinar_restrictivo(*suyos) if suyos else None
     props = props_afirmacion(Claim.model_validate_json(props["contenido"]).model_copy(update={"claim_id": ident}), r["ambito_id"])
-    cx.crear_elemento(M.AFIRMACION, ident, ElementoRef(tipo=T.afirmacion, id=ident), r["ambito_id"], combinar_restrictivo(*niveles),
-                      niveles, **props, separada_de=r["id"], claves_anteriores=[], corregida=False,
+    cx.crear_elemento(M.AFIRMACION, ident, ElementoRef(tipo=T.afirmacion, id=ident), r["ambito_id"], combinar_restrictivo(*niveles, *suyos),
+                      niveles, propio=propio, **props, separada_de=r["id"], claves_anteriores=[], corregida=False,
                       revision=cx.revision + 1, **{k: r.get(k) for k in (
                           "clave_logica_version", "instrucciones_version", "decidida_por", "auto_aceptada", "lote_id")})
     enlazar_precision(cx.b, ident)
