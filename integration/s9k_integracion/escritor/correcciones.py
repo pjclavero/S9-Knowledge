@@ -54,7 +54,7 @@ from s9k_contrato.publicacion import (
 )
 
 from . import equivalencias, modelo as M, resolucion, visto
-from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas
+from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas, sin_notas
 from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Borrador, Plan, Registro
 from .identidad import (
@@ -165,8 +165,9 @@ def _calculados(b: Borrador, plan: Plan) -> dict[str, list[str]]:
     puede venir de una fuente que no ve quien ordena: con esto se sabe que no lo decidió nadie y no hay que contarlo. Cada lado por
     separado, porque la orden puede ser justo la que lo decide, o la que deshace esa decisión. Van siempre, aunque estén vacías: sin
     ellas, no consta."""
+    antes = b.publicado()                                    # el registro entero: `plan.antes` solo lleva lo que cambia
     suyas = [(e, i) for e in M.CON_APOYOS for i, _ in plan.cambiar.get(e, ())]
-    return {"niveles_calculados_antes": sorted(f"{e} {i}" for e, i in suyas if libre(plan.antes[e][i])),
+    return {"niveles_calculados_antes": sorted(f"{e} {i}" for e, i in suyas if libre(antes.nodo(e, i))),      # type: ignore[arg-type]
             "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i)))}      # type: ignore[arg-type]
 
 
@@ -432,13 +433,13 @@ def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str
     def otras(rs: Iterable[Registro]) -> list[N]:
         return [N(e["nivel"]) for e in rs if e["document_id"] != documento_id and e["estado"] not in (RETIRADA, ANULADA)]
 
-    def usos(entidad: str) -> list[Registro]:
-        return [r for e, campo in ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
-                for r in b.buscar(e, campo, [entidad]) if r["estado"] in ("vigente", "reemplazada")]
+    def usos(entidad: str, de: Registro) -> list[Registro]:
+        return sin_notas(b, de, [r for e, campo in ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
+                                 for r in b.buscar(e, campo, [entidad]) if r["estado"] in ("vigente", "reemplazada")])
 
     def la_nombran(n: Registro) -> list[Registro]:
         """Las citas de lo que se dice de ella que contienen ese nombre, aunque la ingesta no lo apuntara."""
-        suyos = [r for r in usos(n["titular_id"]) if r["ambito_id"] == n["ambito_id"]]
+        suyos = [r for r in usos(n["titular_id"], n) if r["ambito_id"] == n["ambito_id"]]
         ids = {i for r in suyos for i in r.get("evidencias") or []} | {
             a["evidencia_id"] for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"] for r in suyos])}
         return [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])]
@@ -448,7 +449,7 @@ def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str
             continue
         niveles = otras([*suyas, *(la_nombran(r) if etiqueta == M.NOMBRE else [])])
         if etiqueta == M.ENTIDAD:
-            de_ella = usos(r["id"])
+            de_ella = usos(r["id"], r)
             if any(x["ambito_id"] != r["ambito_id"] for x in de_ella):
                 continue                                     # la usa otra partida: con el nivel de esta dejaría de alcanzarla
             niveles += [N(x["nivel"]) for x in de_ella]
@@ -577,7 +578,9 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     esperaban = [x for x in huella["cambios"] if _de_espera(cx, x[0], x[1])]
     huella["altas"] = [x for x in huella["altas"] if not _de_espera(cx, *x)]
     huella["cambios"] = [x for x in huella["cambios"] if x not in esperaban]
-    huella["cambios"], por_sus_apoyos = _sin_lo_de_sus_apoyos(cx, equivalencias.sin_lo_de_las_vacias(cx, huella["cambios"]))
+    huella["cambios"], por_sus_apoyos = _sin_lo_de_sus_apoyos(
+        cx, equivalencias.sin_lo_de_las_vacias(cx, huella["cambios"]), previa)
+    decididas = {i for e, i, _ in huella["cambios"] if e in M.CON_APOYOS and not libre(cx.b.nodo(e, i))}      # y quizá dejen de estarlo
     desde = previa["revision"]
     quien = quien_ordena(cx)
     if op == CorrectionOp.cambiar_visibilidad and cx.lectores is not None:
@@ -681,8 +684,9 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
         equivalencias.quitar(cx, ident)
     if absorbidas:
         equivalencias.recolocar(cx, [*absorbidas, *(cx.resolver(s) for s in absorbidas.values())])
+        equivalencias.vuelven(cx, absorbidas)
     for e, i in sorted(x for x in conocidos if x[0] in M.CON_APOYOS and x not in cx.sin_restaurar):
-        asentar(cx, e, i, tambien_cerrar=i in por_sus_apoyos)
+        asentar(cx, e, i, tambien_cerrar=i in por_sus_apoyos or i in decididas)
     afectadas = {i for e, i in conocidos if e == M.AFIRMACION}
     _recolocar_apoyos(cx, afectadas | {r["id"] for s in absorbidas.values() for r in
                                        cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}, afectadas, desde, quien)
@@ -701,12 +705,16 @@ def _se_fue(cx: Contexto, etiqueta: str, ident: str) -> bool:
     return r.get("estado") == ANULADA and r.get("motivo_estado") == resolucion.RECLASIFICADO
 
 
-def _sin_lo_de_sus_apoyos(cx: Contexto, cambios: list[Any]) -> tuple[list[Any], set[str]]:
+def _sin_lo_de_sus_apoyos(cx: Contexto, cambios: list[Any], previa: dict[str, Any]) -> tuple[list[Any], set[str]]:
     """El nivel de lo que se sostiene en sus apoyos cambia con cada fuente que llega: que haya llegado otra desde entonces no impide
-    deshacer. No se restaura, se vuelve a calcular; y de los apoyos solo se va el que puso la orden."""
+    deshacer. No se restaura, se vuelve a calcular; y de los apoyos solo se va el que puso la orden. Si después alguien ha decidido el
+    nivel, el que le dieron entonces sus apoyos ni lo cambia ni lo impide."""
+    calculadas = {*(previa.get("niveles_calculados_antes") or [])} & {*(previa.get("niveles_calculados_despues") or [])}
     res, suyas = [], set()
     for etiqueta, ident, props in cambios:
         r = cx.b.nodo(etiqueta, ident)
+        if f"{etiqueta} {ident}" in calculadas and not libre(r):
+            props = {k: v for k, v in props.items() if k not in ("nivel", "niveles_origen")}
         if etiqueta in M.CON_APOYOS and libre(r):
             if any(k in props and r.get(k) != props[k][1] for k in ("nivel", "niveles_origen")):
                 props = {k: v for k, v in props.items() if k not in ("nivel", "niveles_origen")}

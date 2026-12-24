@@ -17,6 +17,7 @@ from s9k_integracion.escritor.contexto import CIERRE_COPIADO
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, descripciones_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
+from test_escritor_ocultacion import MOTOR
 from test_escritor_reingesta import clasificador
 from test_escritor_quien import iguala, orden, quien_dirige_sin_secretos
 
@@ -212,6 +213,97 @@ def test_lo_que_alguien_cerro_sigue_cerrado_aunque_acabe_dentro_de_otra_que_acab
     assert lo_que_ve(esc, bruno) == set()
 
 
+@pytest.mark.parametrize("alguien", [None, "cambiar_visibilidad", "retractar"])
+def test_lo_que_se_dice_mientras_son_una_queda_como_si_se_hubiera_dicho_antes(alguien):
+    res = []
+    for antes in (True, False):
+        w = _escritor_en_memoria()
+        bruno = tres(w)
+        dice(w, "uno", "Dora", "Eva")
+        if antes:
+            dice(w, "dos", "Eva", "Dora")
+        igual, = nodos(w, M.EQUIVALENCIA)
+        if alguien:
+            corregir(w, alguien, [igual["id"]], {"nivel": "secreto"} if alguien != "retractar" else {})
+        corregir(w, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+        dice(w, "dos", "Eva", "Dora")
+        copia = w.almacen.volcado(V)
+        assert dice(w, "dos", "Eva", "Dora").rejected == [] and w.almacen.volcado(V) == copia and lo_que_ve(w, bruno) == set()
+        pasos = []
+        for n, op in enumerate(["fusionar", *([alguien] if alguien else [])]):
+            corregir(w, "deshacer", [EVA], undo_of=derive_id("cor", V, op, "1"), n=str(n))
+            vigentes = nodos(w, M.EQUIVALENCIA, estado="vigente")
+            pasos.append((lo_que_ve(w, bruno), [(q["nivel"], q["entidades"]) for q in vigentes]))
+        res.append(pasos)
+    assert res[0] == res[1] and res[0][-1][0] == {"Dora es Eva, según uno", "Eva es Dora, según dos"}
+    assert not alguien or res[0][0][0] == set()
+
+
+def test_lo_dicho_de_dos_que_llegaron_a_ser_una_por_otras_vuelve_a_la_pareja_que_toca(esc):  # noqa: F811
+    """Dora y Eva se funden en Gil: al salir una, lo que se dijo de las dos es de ella y de Gil; al salir la otra, de las dos."""
+    bruno = tres(esc)
+    for n, quien in enumerate((DORA, EVA)):
+        corregir(esc, "fusionar", [quien], {"superviviente": GIL, "revela_identidad": True}, n=str(n))
+    dice(esc, "uno", "Dora", "Eva")
+    for n, par in (("1", (EVA, GIL)), ("0", (DORA, EVA))):
+        corregir(esc, "deshacer", [GIL], undo_of=derive_id("cor", V, "fusionar", n), n=n)
+        igual, = nodos(esc, M.EQUIVALENCIA, estado="vigente")
+        assert igual["entidades"] == sorted(par) and lo_que_ve(esc, bruno) == {"Dora es Eva, según uno"}
+
+
+@pytest.mark.parametrize("deshace", ["0", "1"])              # la primera que se fundió, o la última
+@pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
+def test_lo_cerrado_sigue_cerrado_aunque_se_deshaga_solo_una_de_las_fusiones(op, payload, deshace):
+    """Quien funde Dora y Eva en Gil no ve que alguien cerró «Dora es Eva». Lo que otra fuente diga de ellas va con lo cerrado, lo diga
+    mientras son una, con una sola fusión deshecha o con las dos; y si se deshace el cierre, se ve."""
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    dice(w, "uno", "Dora", "Eva", nivel="secreto" if op == "retractar" else "partida")       # lo retirado lo sigue viendo quien lo veía
+    vieja, = nodos(w, M.EQUIVALENCIA)
+    corregir(w, op, [vieja["id"]], payload)
+    no_la_ve = quien_dirige_sin_secretos(w, Permiso.dirigir)
+    for n, quien in enumerate((DORA, EVA)):
+        o = orden("fusionar", [quien], {"superviviente": GIL, "revela_identidad": True}, n=str(n))
+        assert w.apply_correction(o, lectores=no_la_ve).state == "publicado"
+    dice(w, "juntas", "Eva", "Dora")
+    assert nodo(w, M.EQUIVALENCIA, vieja["id"])["estado"] == "retractada" and lo_que_ve(w, bruno) == set()
+    for n in (deshace, "1" if deshace == "0" else "0"):
+        o = orden("deshacer", [GIL], undo_of=derive_id("cor", V, "fusionar", n), n=n)
+        r = w.apply_correction(o, lectores=no_la_ve)
+        assert r.state == "publicado", r.rejected
+        assert lo_que_ve(w, bruno) == set()
+        dice(w, f"tras {n}", "Dora", "Eva")
+        assert lo_que_ve(w, bruno) == set()
+        antes = w.almacen.volcado(V)
+        dice(w, f"tras {n}", "Dora", "Eva")
+        assert w.almacen.volcado(V) == antes
+    corregir(w, "deshacer", [vieja["id"]], undo_of=derive_id("cor", V, op, "1"), n="cierre")
+    dice(w, "al final", "Dora", "Eva")
+    suyas = {"Eva es Dora, según juntas", *(f"Dora es Eva, según {x}" for x in ("tras 0", "tras 1", "al final"))}
+    assert lo_que_ve(w, bruno) == suyas | (set() if op == "retractar" else {"Dora es Eva, según uno"})
+    assert [q["entidades"] for q in nodos(w, M.EQUIVALENCIA, estado="vigente")] == [sorted([DORA, EVA])]
+
+
+@pytest.mark.parametrize("clase", ["equivalencia", "descripción"])
+def test_las_mismas_citas_con_lo_que_propone_el_motor_dan_lo_mismo_en_cualquier_orden(clase):
+    res = []
+    for orden_ in ((None, MOTOR), (MOTOR, None)):
+        w = _escritor_en_memoria()
+        bruno = tres(w)
+        for n, restriccion in enumerate(orden_):
+            l = Lote(f"pasada {n}", ambito=P1, nivel="partida", doc="uno")
+            e = l.frase("Dora es Eva, y canta")
+            if clase == "equivalencia":
+                l.opera("equivalencia", [l.referir(DORA), l.referir(EVA)], e)
+                l.ops[-1]["restriccion_propuesta"] = restriccion
+            else:
+                l.entidad("Dora", e, description_es="Canta", description_evidence_ids=[e], restriccion_propuesta=restriccion)
+            publicar(w, l)
+        r, = nodos(w, M.EQUIVALENCIA if clase == "equivalencia" else M.DESCRIPCION)
+        res.append((r["nivel"], r["niveles_origen"], r["aportes"], lo_que_ve(w, bruno), se_lee(w, DORA, bruno)))
+    assert res[0] == res[1] and res[0][0] == MOTOR["nivel"] and res[0][3:] == (set(), [])
+
+
 # ----------------------------------------------------------------- lo que se cerró siendo una, y se copia al separarlas
 def copiados(esc, lectores=None):  # noqa: F811
     """Los avisos de esas copias: a quien clasifica y lo ve todo o, con `lectores`, a esa persona."""
@@ -257,6 +349,27 @@ def test_no_se_recupera_la_copia_de_lo_que_otra_orden_sigue_cerrando(esc):  # no
         r = corregir(esc, "deshacer", [junta], {"copias": [copia]}, undo_of=derive_id("cor", V, "cambiar_visibilidad", n), n=n)
         assert getattr(r, "copias_cerradas", []) == siguen
         assert len(lo_que_ve(esc, bruno)) == (0 if siguen else 2)
+
+
+@pytest.mark.parametrize("primero", ["cambiar_visibilidad", "retractar"])
+def test_recuperar_copias_de_una_que_se_quedo_vacia_espera_a_las_dos_ordenes(esc, primero):  # noqa: F811
+    """Cerrada y después retirada, sus apoyos se van a dos parejas: en ella ya no se nota que siga retirada."""
+    bruno = tres(esc)
+    l = Lote("fede", ambito=P1, nivel="partida", doc="fede")
+    fede = l.entidad("Fede", l.frase("Fede calla"))
+    publicar(esc, l)
+    corregir(esc, "fusionar", [EVA, fede], {"superviviente": DORA, "revela_identidad": True})
+    dice(esc, "uno", "Eva", "Gil")
+    dice(esc, "dos", "Fede", "Gil")
+    junta, = nodos(esc, M.EQUIVALENCIA)
+    for op, payload in (("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})):
+        corregir(esc, op, [junta["id"]], payload)
+    corregir(esc, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"), n="fusion")
+    copias = sorted(q["id"] for q in nodos(esc, M.EQUIVALENCIA, estado="retractada"))
+    assert len(copias) == 2 and nodo(esc, M.EQUIVALENCIA, junta["id"])["estado"] == "anulada"
+    for op in sorted(("cambiar_visibilidad", "retractar"), key=lambda x: x != primero):
+        r = corregir(esc, "deshacer", [junta["id"]], {"copias": copias}, undo_of=derive_id("cor", V, op, "1"), n=op)
+        assert (r.copias_cerradas, len(lo_que_ve(esc, bruno))) == ((copias, 0) if op == primero else ([], 2))
 
 
 def test_del_aviso_de_una_copia_no_se_entera_quien_no_la_ve(esc):  # noqa: F811
@@ -320,13 +433,13 @@ def test_lo_que_se_responde_al_fundir_no_dice_que_haya_una_concesion_que_no_ve()
     assert dichos[True, True] == ("publicado", True, False)
 
 
-@pytest.mark.parametrize("semilla", range(26))
+@pytest.mark.parametrize("semilla", range(48))
 def test_al_azar_nada_abre_la_equivalencia_que_alguien_cerro(semilla):
-    """Fundir (viéndolo todo o sin ver lo secreto), ingerir, cerrar, retirar y deshacer, en cualquier orden."""
+    """Ingerir, cerrar, retirar, y fundir (también en cadena) y deshacer viéndolo todo o sin ver lo secreto, en cualquier orden."""
     azar, w, historia = random.Random(semilla), _escritor_en_memoria(), []
     bruno, cerradas, fusiones = tres(w), set(), []
-    for n in range(14):
-        paso = azar.choice(["dice", "dice", "dice", "cierra", "retira", "funde", "funde", "deshace"])
+    for n in range(20):
+        paso = azar.choice(["dice", "dice", "dice", "cierra", "retira", "funde", "funde", "deshace", "deshace"])
         vivas = [r["id"] for r in nodos(w, M.ENTIDAD, estado="vigente") if r["id"] in (DORA, EVA, GIL)]
         dichas = [q for q in nodos(w, M.EQUIVALENCIA, estado="vigente") if q["evidencias"]]
         if paso == "dice":
@@ -351,9 +464,10 @@ def test_al_azar_nada_abre_la_equivalencia_que_alguien_cerro(semilla):
                 cerradas -= {a.split("|")[2] for a in nodo(w, M.EQUIVALENCIA, i)["aportes"]}
         elif paso == "deshace" and fusiones:
             cual = azar.choice(fusiones)
-            r = w.apply_correction(orden("deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", cual), n=str(n)))
-            hecho = r.state == "publicado" and cual
-            fusiones = [x for x in fusiones if x != hecho]
+            lectores = azar.choice([None, quien_dirige_sin_secretos(w)])
+            r = w.apply_correction(orden("deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", cual), n=str(n)), lectores=lectores)
+            hecho = r.state == "publicado" and (cual, lectores is None)
+            fusiones = [x for x in fusiones if not hecho or x != cual]
         else:
             continue
         historia.append((paso, hecho))
@@ -387,13 +501,28 @@ def calculados(esc, correccion):  # noqa: F811
     return r["niveles_calculados_antes"], r["niveles_calculados_despues"]
 
 
+@pytest.mark.parametrize("decidido", [False, True])
+def test_el_nivel_que_decidio_alguien_no_consta_como_calculado_aunque_la_orden_cambie_otra_cosa(esc, decidido):  # noqa: F811
+    tres(esc)
+    dice(esc, "uno", "Dora", "Eva")
+    igual, = nodos(esc, M.EQUIVALENCIA)
+    if decidido:
+        corregir(esc, "cambiar_visibilidad", [igual["id"]], {"nivel": "secreto"})
+    corregir(esc, "fusionar", [DORA], {"superviviente": GIL, "revela_identidad": True})
+    assert nodo(esc, M.EQUIVALENCIA, igual["id"])["entidades"] == sorted([EVA, GIL])
+    suya = [] if decidido else [f"{M.EQUIVALENCIA} {igual['id']}"]
+    assert calculados(esc, derive_id("cor", V, "fusionar", "1")) == (suya, suya)
+
+
 @pytest.mark.parametrize("ambito, suyo, pone, oculto, permisos, queda", [
     (P1, "partida", "referencia", "secreto", (Permiso.clasificar, Permiso.ver_referencia), None),
     (RAIZ, "general", "referencia", "campana", (Permiso.ver_referencia,), "referencia"),
     (RAIZ, "general", "referencia", "partida", (Permiso.dirigir, Permiso.ver_referencia), "referencia"),
     (RAIZ, "referencia", "denegado", "campana", (Permiso.dirigir, Permiso.ver_referencia), None)])     # la pieza sigue en «campana»
-def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, oculto, permisos, queda):
-    """La misma orden sobre su documento; solo cambia de quién habla el otro, que no ve."""
+@pytest.mark.parametrize("nombrada", [False, True])
+def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, oculto, permisos, queda, nombrada):
+    """La misma orden sobre su documento; solo cambia de quién habla el otro, que no ve. `nombrada`: antes de deshacerla, alguien decide el
+    nivel de la pieza."""
     dichos = []
     for de_ella in (True, False):
         w = _escritor_en_memoria()
@@ -417,12 +546,20 @@ def test_cambiar_un_documento_no_delata_el_apoyo_que_no_ve(ambito, suyo, pone, o
         ensayos = [w.alcance_de(da, lectores=lectores)]
         assert w.apply_correction(da, lectores=lectores).state == "publicado"
         assert (nodo(w, M.EQUIVALENCIA, igual)["nivel"] == oculto) == de_ella
+        decidido = "general" if ambito is RAIZ else "partida"
+        if nombrada:
+            corregir(w, "cambiar_visibilidad", [igual], {"nivel": decidido}, n="nombrada")
         ensayos += [w.alcance_de_deshacer(V, da.correction_id, lectores=lectores), w.alcance_de(quita, lectores=lectores)]
         assert w.apply_correction(quita, lectores=lectores).state == "publicado"
-        for c in (da, quita):
+        assert all(a.codigo is None and oculto not in a.niveles for a in ensayos)
+        if nombrada:                                         # lo decidido sigue; y si también se deshace, vuelve el de sus apoyos
+            assert nodo(w, M.EQUIVALENCIA, igual)["nivel"] == decidido
+            corregir(w, "deshacer", [igual], undo_of=derive_id("cor", V, "cambiar_visibilidad", "nombrada"), n="nombrada")
+            assert nodo(w, M.EQUIVALENCIA, igual)["nivel"] == (oculto if de_ella and pone == "denegado" else suyo)
+        for c in () if nombrada else (da, quita):
             suyas = [] if de_ella and pone == "denegado" else [f"{M.EQUIVALENCIA} {igual}"]
             assert calculados(w, c.correction_id) == (suyas, suyas)
-        for a, vistos in zip(ensayos, ((suyo, queda), (queda, suyo), (queda, suyo))):
+        for a, vistos in () if nombrada else zip(ensayos, ((suyo, queda), (queda, suyo), (queda, suyo))):
             suya, = (e for e in a.elementos if e.id == igual)
             assert (suya.nivel_visto_antes, suya.nivel_visto_despues) == vistos and set(suya.niveles) == {*vistos} - {None}
         dichos.append([[(e.etiqueta, e.id, e.ambitos, e.niveles, e.cambio, e.nivel_visto_antes, e.nivel_visto_despues) for e in a.elementos]

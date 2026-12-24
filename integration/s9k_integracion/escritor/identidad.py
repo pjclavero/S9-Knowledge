@@ -240,7 +240,7 @@ def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
             aparte = _se_aparta(cx, q, otra) if otra is not None else None
             se_va, queda = (otra, q) if otra is not None and aparte is otra else (q, otra)
             # Lo que alguien retiró no sostiene a la que queda.
-            retirada = queda is not None and se_va["estado"] != "vigente"
+            retirada = se_va["estado"] != "vigente"
             b.cambiar(M.EQUIVALENCIA, se_va["id"], estado="retractada", clave_par=None,
                       motivo_estado="absorbida_por_una_fusion", absorbida_en=queda["id"] if queda is not None else None,
                       union_revision=cx.revision + 1, union_aparte=True if aparte is not None else None,

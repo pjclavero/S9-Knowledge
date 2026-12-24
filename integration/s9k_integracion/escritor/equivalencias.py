@@ -20,7 +20,7 @@ from . import modelo as M
 from .contexto import CIERRE_COPIADO, Contexto, NoAplicable, volcar
 from .estado import Borrador, Registro
 from .identidad import clave_par
-from .niveles import aporte, apoyos_de, asentar, partes, sumar
+from .niveles import aporte, apoyos_de, asentar, partes, sumar_a
 from .ocultacion import libre
 from .quien import quien_ordena
 from .resolucion import ANULADA
@@ -78,7 +78,8 @@ def proponer(cx: Contexto, absorbida: str, superviviente: str, por: str) -> str:
     ya = next(iter(b.buscar(M.EQUIVALENCIA, "clave_par", [clave])), None)
     if ya is not None and quien_ordena(cx).ve(M.EQUIVALENCIA, ya["id"]):         # la había retirado una persona, y ahora otra dice que sí
         cx.ya_no_es_copia(M.EQUIVALENCIA, ya)
-        b.cambiar(M.EQUIVALENCIA, ya["id"], estado="vigente", motivo_estado=None, aportes=sumar(ya.get("aportes"), [suyo]))
+        b.cambiar(M.EQUIVALENCIA, ya["id"], estado="vigente", motivo_estado=None)
+        sumar_a(cx, M.EQUIVALENCIA, ya["id"], [suyo])
         asentar(cx, M.EQUIVALENCIA, ya["id"])
         return ya["id"]
     if ya is not None:                                       # no se le dice que está: la suya es otra, y quien veía aquella la sigue viendo
@@ -102,7 +103,7 @@ def quitar(cx: Contexto, ident: str) -> None:
         return
     b.cambiar(M.EQUIVALENCIA, ident, estado=ANULADA, clave_par=None, motivo_estado="correccion_deshecha")
     if quedan:
-        llevar_apoyos(cx, otra["id"], quedan)                                                          # type: ignore[index]
+        sumar_a(cx, M.EQUIVALENCIA, otra["id"], quedan)                                                          # type: ignore[index]
         con_lo_decidido(cx, otra["id"], r)                                                             # type: ignore[index,arg-type]
 
 
@@ -117,14 +118,17 @@ def _las_de_dentro(b: Borrador, r: Registro, aparte: bool = False,
             yield from _las_de_dentro(b, q, suya, de)
 
 
+def _camino(b: Borrador, i: str) -> list[str]:
+    """La entidad y aquellas en las que se fue fundiendo, por orden."""
+    res = [i]
+    while (e := b.nodo(M.ENTIDAD, res[-1])) is not None and e["estado"] == "fusionada":
+        res.append(e["fusionada_en"])
+    return res
+
+
 def _pasan_por(b: Borrador, ingesta: list[str], par: list[str]) -> bool:
     """¿Es esa pareja, o entidades que se fundieron en ella?"""
-    def camino(i: str) -> set[str]:
-        res = {i}
-        while (e := b.nodo(M.ENTIDAD, i)) is not None and e["estado"] == "fusionada":
-            res.add(i := e["fusionada_en"])
-        return res
-    una, otra = (camino(i) for i in ingesta)
+    una, otra = (_camino(b, i) for i in ingesta)
     return (par[0] in una and par[1] in otra) or (par[1] in una and par[0] in otra)
 
 
@@ -141,12 +145,41 @@ def apartada_que_manda(cx: Contexto, r: Registro, ingesta: list[str]) -> Registr
     return min(suyas, key=lambda x: x[:2])[2] if suyas else None
 
 
+def _aparte_de_todas(cx: Contexto, ambito_id: str, nota: list[str] | None, ingesta: Iterable[str], nivel: N,
+                     ya: Registro | None) -> list[Registro]:
+    """Las que ya hablaban de esa pareja, y alguien retiró o dejó más cerradas que `nivel`, pero hoy no se encuentran por su clave ni
+    dentro de `ya`: las dos se fundieron en otra sin que lo supiera quien lo ordenó, y no todo se ha deshecho."""
+    b, par = cx.b, sorted(ingesta)
+    dentro = {ya["id"], *(q["id"] for q, *_ in _las_de_dentro(b, ya))} if ya is not None else set()
+    suyas = [q for q in b.buscar(M.EQUIVALENCIA, "entidades_ingesta", par[:1])
+             if q["entidades_ingesta"] == par and (q["ambito_id"], q.get("nota_de")) == (ambito_id, nota) and q["id"] not in dentro
+             and q["estado"] != ANULADA and not q.get("dicha_siendo_una")
+             and (retirada(q) or (not libre(q) and comparar_restriccion(N(q["nivel"]), nivel) not in ("menor", "igual")))]
+    return sorted(suyas, key=lambda q: (not retirada(q), q["id"]))
+
+
+def la_que_manda(cx: Contexto, ambito_id: str, nota: list[str] | None, ingesta: Iterable[str], nivel: N,
+                 ya: Registro | None) -> Registro | None:
+    """ÚNICO punto que dice qué decidió alguien, y sigue valiendo, sobre lo que una fuente diga de esa pareja en ese ámbito. `ingesta`:
+    las entidades de las que habla la fuente; `nivel`: el que tendría lo que dice; `ya`: la que hoy ocupa su lugar, si la hay, y cuya
+    propia decisión mira quien llama. Lo que se diga va con la que se devuelve: cerrada, suma ahí su apoyo; `retirada`, espera."""
+    ingesta = list(ingesta)
+    if ya is not None and nota is None and (dentro := apartada_que_manda(cx, ya, ingesta)) is not None:
+        return dentro
+    return next(iter(_aparte_de_todas(cx, ambito_id, nota, ingesta, nivel, ya)), None)
+
+
+def _retiradas(cx: Contexto, desde: int = -1) -> set[str]:
+    """Lo que nombran las órdenes de retirar que siguen valiendo, dadas después de esa revisión."""
+    return {i for c in cx.b.listar(M.CORRECCION) if c["op"] == "retractar" and c["estado"] == "vigente" and c["revision"] > desde
+            for i in c["objetivos"]}
+
+
 def cerradas_mientras(cx: Contexto, cambios: Iterable[tuple[str, str, dict]], desde: int) -> list[tuple[str, Registro]]:
     """Al deshacer una fusión: las equivalencias que vuelven y aquella con la que fueron una, si alguien la cerró o la retiró entretanto.
     Lo decidió sobre las dos, así que vale para las dos."""
     b, res = cx.b, []
-    retiradas = {i for c in b.listar(M.CORRECCION) if c["op"] == "retractar" and c["estado"] == "vigente" and c["revision"] > desde
-                 for i in c["objetivos"]}
+    retiradas = _retiradas(cx, desde)
     for etiqueta, ident, props in cambios:
         una = b.nodo(M.EQUIVALENCIA, props["absorbida_en"][1]) if etiqueta == M.EQUIVALENCIA and "absorbida_en" in props else None
         if una is not None and (una["id"] in retiradas or (una.get("copia_revision") or 0) > desde or any(
@@ -177,6 +210,11 @@ def con_lo_decidido(cx: Contexto, ident: str, de: Registro) -> None:
 
 def _retirada_por_alguien(r: Registro) -> bool:
     return r["estado"] == "retractada" and r.get("motivo_estado") == "correccion_humana"
+
+
+def retirada(r: Registro) -> bool:
+    """¿La retiró alguien? También si después acabó dentro de una fusión, que cambia el motivo que consta."""
+    return bool(r.get("union_retirada")) or _retirada_por_alguien(r)
 
 
 def _anotar_copia(cx: Contexto, r: Registro, de: Registro) -> None:
@@ -221,7 +259,8 @@ def tras_deshacer(cx: Contexto, previa: Registro, pedidas: list[str], por: str) 
             raise NoAplicable("CORRECCION_NO_APLICABLE", "no es una de las que siguen cerradas o retiradas por esa orden", i)
         if not copias[i].get("clave_par"):
             raise NoAplicable("CORRECCION_NO_APLICABLE", "hoy es parte de otra por una fusión: deshazla antes", i)
-        if any(_decidida(o) for x in copias[i]["copia_de"] if (o := b.nodo(M.EQUIVALENCIA, x)) is not None):
+        if any(_decidida(cx, o) for x in copias[i]["copia_de"]
+               if (o := b.nodo(M.EQUIVALENCIA, x)) is not None):
             continue                                         # la cierra, además, otra decisión
         r = b.cambiar(M.EQUIVALENCIA, i, **json.loads(copias[i]["antes_de_copiar"]))
         if libre(r):
@@ -235,15 +274,58 @@ def tras_deshacer(cx: Contexto, previa: Registro, pedidas: list[str], por: str) 
                   ya_no_estan=sorted(i for i in suyas if _vacia(b.nodo(M.EQUIVALENCIA, i)) and quien.ve(M.EQUIVALENCIA, i)))      # type: ignore[arg-type]
 
 
-def _decidida(r: Registro) -> bool:
-    return _retirada_por_alguien(r) or not libre(r)
+def _decidida(cx: Contexto, r: Registro) -> bool:
+    """¿Sigue alguien cerrándola o retirándola? Si se quedó vacía, en su estado ya no se nota."""
+    return _retirada_por_alguien(r) or not libre(r) or (_vacia(r) and r["id"] in _retiradas(cx))
 
 
-def llevar_apoyos(cx: Contexto, ident: str, aportes: list[str]) -> None:
-    r = cx.b.nodo(M.EQUIVALENCIA, ident) or {}
-    citas = {*(r.get("evidencias") or []), *(i for a in aportes for i in partes(a)[0])}
-    cx.b.cambiar(M.EQUIVALENCIA, ident, aportes=sumar(r.get("aportes"), aportes), evidencias=sorted(citas))
-    asentar(cx, M.EQUIVALENCIA, ident)
+# ----------------------------------------------------------------- lo que se dice de dos que ya son una
+def guardar_siendo_una(cx: Contexto, op_id: str, ambito_id: str, suyo: str, nota: list[str] | None, nivel: N, origenes: Iterable[N],
+                       **props: Any) -> None:
+    """Una fuente dice que son la misma cuando ya están fundidas. No hay nada que enseñar, pero se guarda: si se deshace la fusión tiene
+    que quedar como si lo hubiera dicho antes (`vuelven`)."""
+    b, (citas, _, de) = cx.b, partes(suyo)
+    una, otra = (_camino(b, i) for i in de)
+    for r in b.buscar(M.EQUIVALENCIA, "entidades", sorted({*una, *otra})):
+        if (r["ambito_id"], r.get("nota_de")) == (ambito_id, nota) and r["estado"] != ANULADA and (
+                r.get("dicha_siendo_una") and r["entidades_ingesta"] == de or any(partes(a)[::2] == (citas, de) for a in r.get("aportes") or [])):
+            sumar_a(cx, M.EQUIVALENCIA, r["id"], [suyo])
+            return
+    junta = next(i for i in una if i in otra)                # las dos que se fundieron: al deshacerlo se busca por ellas
+    par = sorted(c[max(c.index(junta) - 1, 0)] for c in (una, otra))
+    ident = op_id if b.nodo(M.EQUIVALENCIA, op_id) is None else derive_id("idn", cx.vault, clave_par(*par, ambito_id, nota), *de)
+    cx.crear_elemento(M.EQUIVALENCIA, ident, ElementoRef(tipo=TipoElemento.equivalencia_identidad, id=ident), ambito_id, nivel, origenes,
+                      estado="retractada", motivo_estado="dicha_siendo_una", dicha_siendo_una=True, entidades=par, entidades_ingesta=de,
+                      aportes=[suyo], evidencias=citas, nota_de=nota, revision=cx.revision + 1, **props)
+
+
+def vuelven(cx: Contexto, entidades: Iterable[str]) -> None:
+    """Al deshacer una fusión: lo que se dijo mientras eran una pasa a decirse de las dos, donde habría ido si hubiera llegado antes."""
+    b = cx.b
+    for m in b.buscar(M.EQUIVALENCIA, "entidades", sorted(set(entidades))):
+        par = sorted({cx.resolver(i) for i in m["entidades_ingesta"]})
+        if not m.get("dicha_siendo_una") or m["estado"] == ANULADA or len(par) < 2:
+            continue
+        clave = clave_par(*par, m["ambito_id"], m.get("nota_de"))
+        ya = next(iter(b.buscar(M.EQUIVALENCIA, "clave_par", [clave])), None)
+        manda = la_que_manda(cx, m["ambito_id"], m.get("nota_de"), m["entidades_ingesta"], N(m["nivel"]), ya)
+        if ya is None and manda is None:
+            b.cambiar(M.EQUIVALENCIA, m["id"], estado="vigente", motivo_estado=None, dicha_siendo_una=None, entidades=par, clave_par=clave)
+            asentar(cx, M.EQUIVALENCIA, m["id"], tambien_cerrar=True)
+            continue
+        b.cambiar(M.EQUIVALENCIA, m["id"], estado=ANULADA, motivo_estado="correccion_deshecha", dicha_siendo_una=None)
+        ya = manda or ya
+        if not retirada(ya):                                                                           # type: ignore[arg-type]
+            sumar_a(cx, M.EQUIVALENCIA, ya["id"], m["aportes"])
+        else:                                                # alguien la retiró: espera a que se deshaga, como lo que llega después
+            docs = {e["document_id"] for i in m["evidencias"] if (e := b.nodo(M.EVIDENCIA, i)) is not None}
+            b.cambiar(M.EQUIVALENCIA, ya["id"], en_espera=sorted({*(ya.get("en_espera") or []), *docs}))
+
+
+def _manda_en_otra(cx: Contexto, r: Registro, a: str, ya: Registro | None) -> Registro | None:
+    """De un apoyo que sale de `r`: la que manda sobre lo que dice, si no es ella misma."""
+    de = r["ambito_id"], r.get("nota_de"), partes(a)[2], N(r["nivel"]), ya
+    return next((q for q in (la_que_manda(cx, *de), *_aparte_de_todas(cx, *de)) if q is not None and q["id"] != r["id"]), None)
 
 
 def recolocar(cx: Contexto, entidades: Iterable[str]) -> None:
@@ -253,17 +335,23 @@ def recolocar(cx: Contexto, entidades: Iterable[str]) -> None:
     for r in b.buscar(M.EQUIVALENCIA, "entidades", sorted(set(entidades))):
         if not r.get("clave_par") or not r.get("aportes"):
             continue
+        # Si no se deshizo en orden, puede haber recuperado la pareja y no la clave, o al revés.
+        propia = clave_par(*r["entidades"], r["ambito_id"], r.get("nota_de"))
+        if r["clave_par"] != propia and not b.buscar(M.EQUIVALENCIA, "clave_par", [propia]):
+            r = b.cambiar(M.EQUIVALENCIA, r["id"], clave_par=propia)
+        mia = tuple(r["entidades"]) if r["clave_par"] == propia else None
         sitio: dict[tuple[str, ...], list[str]] = {}
         for a in r["aportes"]:
             par = tuple(sorted({cx.resolver(i) for i in partes(a)[2]}))
             sitio.setdefault(par if len(par) == 2 else tuple(r["entidades"]), []).append(a)
-        fuera = {par: suyos for par, suyos in sitio.items() if list(par) != r["entidades"]}
+        fuera = {par: suyos for par, suyos in sitio.items() if par != mia}
         if not fuera:
             continue
-        quedan = sitio.get(tuple(r["entidades"]), [])
+        quedan = sitio.get(mia, []) if mia is not None else []
         if not quedan and len(fuera) == 1:                   # toda ella es de la otra pareja
             par, = fuera
-            if not b.buscar(M.EQUIVALENCIA, "clave_par", [clave := clave_par(*par, r["ambito_id"], r.get("nota_de"))]):
+            if not b.buscar(M.EQUIVALENCIA, "clave_par", [clave := clave_par(*par, r["ambito_id"], r.get("nota_de"))]) and not any(
+                    _manda_en_otra(cx, r, a, None) for a in r["aportes"]):
                 b.cambiar(M.EQUIVALENCIA, r["id"], entidades=list(par), clave_par=clave, nivel_sin_fusion=None)
                 asentar(cx, M.EQUIVALENCIA, r["id"], tambien_cerrar=True)
                 continue
@@ -273,8 +361,14 @@ def recolocar(cx: Contexto, entidades: Iterable[str]) -> None:
         for par, suyos in sorted(fuera.items()):
             clave = clave_par(*par, r["ambito_id"], r.get("nota_de"))
             ya = next(iter(b.buscar(M.EQUIVALENCIA, "clave_par", [clave])), None)
+            for a, manda in [(a, q) for a in suyos if (q := _manda_en_otra(cx, r, a, ya)) is not None]:
+                sumar_a(cx, M.EQUIVALENCIA, manda["id"], [a])
+                con_lo_decidido(cx, manda["id"], r)
+                suyos = [x for x in suyos if x != a]
+            if not suyos:
+                continue
             if ya is not None:
-                llevar_apoyos(cx, ya["id"], suyos)
+                sumar_a(cx, M.EQUIVALENCIA, ya["id"], suyos)
                 con_lo_decidido(cx, ya["id"], r)
                 continue
             ident = derive_id("idn", cx.vault, clave, str(cx.revision + 1))

@@ -21,7 +21,6 @@ from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
 from .lectura import la_abre, registros_del_elemento
-from .ocultacion import libre
 from .reclasificacion import reproyectar
 from .quien import DE_CONTROL, DE_OTRAS, QuienOrdena, avisar_de_lo_que_no_ve, puede_nombrarse, quien_ordena
 from .revelaciones import Efecto
@@ -165,8 +164,7 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
     """`cx` se gasta en planificarla; `hoy`, sobre otro borrador de la misma lectura, conserva lo publicado."""
     tocado: list[tuple[str, str, list[str]]] = []            # (etiqueta, id, otros niveles que ha tenido)
     if c.op == CorrectionOp.deshacer:                        # sus objetivos no dicen de qué trata: lo dice lo que registró
-        registrado = json.loads(_previa(hoy.b, c.undo_of)["cambios"])
-        tocado = [(e, i, _registrados(e, hoy.b.nodo(e, i), props)) for e, i, props in registrado["cambios"]] + [(e, i, []) for e, i in registrado["altas"]]
+        tocado = _registrado(_previa(hoy.b, c.undo_of))
     motivo: NoAplicable | None = None
     efecto = Efecto()
     escritos: list[Clave] = []
@@ -225,12 +223,21 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
                    registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x) and (r := cx.b.nodo(*x)) is not None})
 
 
-def _registrados(etiqueta: str, r: Registro | None, props: dict[str, list]) -> list[str]:
-    """Los niveles que tuvo con esa orden, antes y después; no el que le daban entonces sus apoyos, que quien ordena puede no ver."""
-    niveles = props.get("nivel") or []
-    if etiqueta not in M.CON_APOYOS or r is None:
-        return niveles
-    return [n for k, n in enumerate(niveles) if not libre({**r, **{campo: v[k] for campo, v in props.items()}})]
+def _registrado(previa: Registro) -> list[tuple[str, str, list[str]]]:
+    """De qué trataba esa orden, con los niveles que tuvo cada pieza antes y después. No el que le daban entonces sus apoyos, que quien
+    ordena puede no ver: lo dice la propia corrección (si es de cuando no lo decía, ninguno), no cómo esté hoy la pieza. Si solo
+    cambió ese, la orden no trataba de ella: que saliera, o no, diría si la sostiene algo más."""
+    registrado, res = json.loads(previa["cambios"]), []
+    listas = [previa.get(campo) for campo in ("niveles_calculados_antes", "niveles_calculados_despues")]
+    for etiqueta, i, props in registrado["cambios"]:
+        niveles = props.get("nivel") or []
+        if etiqueta in M.CON_APOYOS:
+            calculado = [lista is None or f"{etiqueta} {i}" in lista for lista in listas]
+            if None not in listas and all(calculado) and set(props) <= {"nivel", "niveles_origen", "aportes"}:
+                continue
+            niveles = [n for n, suyo in zip(niveles, calculado) if not suyo]
+        res.append((etiqueta, i, niveles))
+    return res + [(e, i, []) for e, i in registrado["altas"]]
 
 
 def _con_otros_apoyos(cx: Contexto, quienes: list[QuienOrdena], escritos: list[Clave]) -> list[Clave]:

@@ -20,6 +20,7 @@ from s9k_contrato.publicacion import Correction, CorrectionOp
 from s9k_contrato.web import ContextoLector, decidir_visibilidad
 
 from . import modelo as M
+from .apoyos import sin_notas
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import concedida, estado_de
@@ -30,7 +31,8 @@ from .ocultacion import libre
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
                         "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "union_revision",
                         "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes", "union_retirada",
-                        "copia_de", "copia_revision", "antes_de_copiar", *M.DE_REPASO})
+                        "copia_de", "copia_revision", "antes_de_copiar", "dicha_siendo_una",
+                        *M.DE_REPASO})
 #: Tampoco se leen, y pueden cambiar por otra pieza que no se ve (se le une, se liga a ella).
 DE_OTRAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores", "clave_par", "precisa_a"})
 _ELEMENTOS = frozenset(ETIQUETA_DE.values())
@@ -173,7 +175,7 @@ def _reserva(b: Borrador, etiqueta: str, r: Registro) -> N:
         if (x := entidad or b.nodo(M.AFIRMACION, i)) is not None:
             niveles.append(N(x["nivel"]))
         if entidad is not None and (nombres := _nombres(b, entidad)):
-            niveles.append(mas_permisivo(N(n["nivel"]) for n in nombres))
+            niveles.append(mas_permisivo(N(n["nivel"]) for n in sin_notas(b, entidad, nombres) or nombres))
     return combinar_restrictivo(*niveles)
 
 

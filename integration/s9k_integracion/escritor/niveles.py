@@ -121,6 +121,18 @@ def asentar(cx: Contexto, etiqueta: str, ident: str, *, tambien_cerrar: bool = F
         cx.registrar_nivel(r, OrigenClasificacion.fuente, ESCRITOR)
 
 
+def sumar_a(cx: Contexto, etiqueta: str, ident: str, nuevos: Iterable[str]) -> None:
+    """Le añade esos apoyos y le pone el nivel que le dan. Uno nuevo solo puede abrirla; pero si las mismas citas llegan ahora con algo que
+    las restringe, el que ya estaba se cierra, y ella con él: igual que si hubiera llegado así la primera vez."""
+    r = cx.b.nodo(etiqueta, ident)
+    tenia, nuevos = r.get("aportes") or [], list(nuevos)                                               # type: ignore[union-attr]
+    aportes = sumar(tenia, nuevos)
+    citas = {*(r.get("evidencias") or []), *(i for a in nuevos for i in partes(a)[0])}                 # type: ignore[union-attr]
+    if aportes != tenia:
+        cx.b.cambiar(etiqueta, ident, aportes=aportes, evidencias=sorted(citas))
+        asentar(cx, etiqueta, ident, tambien_cerrar=not set(tenia) <= set(aportes))
+
+
 def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = (), *, la_mas_general: bool = False) -> Registro | None:
     """De las descripciones de una entidad, la que se enseña donde solo cabe una. `registros`: SOLO las que ve quien lee; así, que se
     elija una no dice que haya otras. Primero una sobre la que decidió una persona; después, la del ámbito más cercano y la más

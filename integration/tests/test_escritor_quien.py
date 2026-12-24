@@ -14,7 +14,7 @@ from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.revelaciones import generacion_libre
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_de, estado_para, evidencias_para, ver_afirmacion, visible
 from test_escritor import _activar, _lote_revelado, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar, ve  # noqa: F401
-from test_escritor_ambito import _escritor_en_memoria
+from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MAR, NUEVA, OTRA, V1, CANTA, avisados, cita_de, revision, version
 from test_escritor_reingesta import clasificador
 
@@ -278,6 +278,69 @@ def reservadas(esc, nivel):  # noqa: F811
 def lo_que_se_lee(esc, lectores):  # noqa: F811
     """Sin el id de los nombres, que no se enseña: el de uno nuevo depende de si el suyo ya lo tiene otro registro."""
     return sorted((e, "" if e == M.NOMBRE else i, str(x)) for (e, i), x in lo_que_ve(esc, lectores).items())
+
+
+ORDENES_CON_NOTA = {
+    "cerrar el documento": lambda a, cita: ("cambiar_visibilidad", [a.doc], {"nivel": "secreto"}),
+    "cerrar la cita": lambda a, cita: ("cambiar_visibilidad", [cita], {"nivel": "secreto"}),
+    "fundir": lambda a, cita: ("fusionar", [ent("Eva")], {"superviviente": ent("Dora"), "revela_identidad": True}),
+    "retirar": lambda a, cita: ("retractar", [ent("Eva")], {})}
+
+
+@pytest.mark.parametrize("cuando", ["antes", "entre medias"])
+@pytest.mark.parametrize("con_otra", [True, False])          # otra fuente de la partida también habla de ella
+@pytest.mark.parametrize("caso", ORDENES_CON_NOTA)
+def test_la_nota_de_otra_persona_no_cambia_una_orden_ni_deshacerla(caso, con_otra, cuando):
+    """Todo igual, hable la nota de Eva o de otra: lo que se consulta, lo que se responde, lo que queda y lo que vuelve al deshacer."""
+    con, sin = _orden_con_nota(caso, con_otra, cuando, "Eva"), _orden_con_nota(caso, con_otra, cuando, "Zoe")
+    for paso, (a, b) in enumerate(zip(con, sin)):
+        assert a == b, f"paso {paso}"
+
+
+def _orden_con_nota(caso, con_otra, cuando, de_quien):
+    esc = _escritor_en_memoria()  # noqa: F811
+    docs = []
+    for doc, hace in (("uno", "canta"), ("dos", "baila"))[:1 + con_otra]:
+        docs.append(l := Lote(doc, ambito=P1, nivel="partida", doc=doc))
+        cita = l.frase(f"Eva {hace} de noche con Dora")
+        l.entidad("Dora", cita)
+        l.afirma(l.entidad("Eva", cita), hace, "de noche", cita)
+        publicar(esc, l)
+    n = Lote("nota", ambito=P1, nivel="usuario", doc="nota")
+    e = n.frase(f"{de_quien} me da miedo")
+    n.afirma(n.entidad(de_quien, e), "da", "miedo", e)
+    if cuando == "antes":
+        publicar(esc, n)
+    lectores = quien_dirige_sin_secretos(esc)
+    op, objetivos, payload = ORDENES_CON_NOTA[caso](docs[0], next(iter(docs[0].evs)))
+    o = orden(op, objetivos, payload)
+
+    def pasos(c):
+        a = esc.alcance_de(c, lectores=lectores)
+        r = esc.apply_correction(c, lectores=lectores)
+        assert r.state == "publicado", r.rejected
+        niveles = sorted((x["id"], x["nivel"], x["estado"]) for e in (M.ENTIDAD, M.NOMBRE) for x in nodos(esc, e) if x["nivel"] != "usuario")
+        return [[(x.etiqueta, x.id, x.niveles, x.cambio) for x in a.elementos], r.model_dump(exclude={"published_at"}),
+                lo_que_se_lee(esc, lectores), niveles]
+    al_principio, hechos = lo_que_se_lee(esc, lectores), pasos(o)
+    if caso == "cerrar el documento":
+        assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == ("partida" if con_otra else "secreto")
+    if cuando != "antes":
+        esc.publish(*n.lote())
+    vuelta = pasos(orden("deshacer", objetivos, undo_of=o.correction_id))
+    assert vuelta[2] == al_principio
+    return [al_principio, *hechos, *vuelta]
+
+
+def test_llevarse_un_documento_a_otra_partida_no_cierra_lo_que_queda_por_una_nota(esc):  # noqa: F811
+    docs = []
+    for doc, nivel, hace in (("uno", "partida", "canta"), ("dos", "partida", "baila"), ("nota", "usuario", "miente")):
+        docs.append(l := Lote(doc, ambito=P1, nivel=nivel, doc=doc))
+        l.afirma(l.entidad("Eva", e := l.frase(f"Eva {hace} de noche")), hace, "de noche", e)
+        publicar(esc, l)
+    mover(esc, docs[0], P2)
+    assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == "partida"
+    assert {r["nivel"] for r in nodos(esc, M.NOMBRE, titular_id=ent("Eva"), ambito_id=P1.ambito_id)} == {"partida"}
 
 
 @pytest.mark.parametrize("notas_antes", [True, False])

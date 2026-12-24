@@ -105,7 +105,7 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     APOYO: {"afirmacion_id": False, "document_id": False, "afirmacion_origen_id": False},
     EVENTO: {"entidad_id": False, "referidos": True},
     PARTICIPACION: {"evento_id": False, "entidad_id": False, "afirmacion_id": False},
-    EQUIVALENCIA: {"clave_par": False, "entidades": True},
+    EQUIVALENCIA: {"clave_par": False, "entidades": True, "entidades_ingesta": True},
     CONTRADICCION: {"afirmaciones": True},
     CLASIFICACION: {"elemento_clave": False},
     ENTIDAD: {"ambito_id": False},
