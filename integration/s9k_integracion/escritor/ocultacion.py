@@ -634,3 +634,40 @@ class Seguimiento:
         return self._heredar(iguales, declarado, dichas,
                              lambda o: bool(set(o.trozos) & suyos), lambda o: not suyos or bool(suyos - self._trozos_leidos(o.nivel)),
                              [o for o in self.ocultos if o.revision < self.revision])
+
+
+def huella_de_cita(documento_id: str, texto: str) -> str:
+    """Para encontrar en un documento la misma cita, letra a letra, sin recorrerlo."""
+    return M.huella("cita", documento_id, texto)
+
+
+class SinOcultos(Seguimiento):
+    """El mismo resultado cuando consta que en el documento no hay nada oculto (`DOCUMENTO.con_oculto`). Entonces una pieza nueva no
+    hereda nada: solo se mira si ese texto exacto ya estaba a la vista, y para eso basta con buscarlo por su huella."""
+
+    def __init__(self, b: Borrador, documento_id: str, revision: int) -> None:
+        self.b, self.documento_id, self.revision = b, documento_id, revision
+        self.ocultos, self._literal = [], True
+        self._huellas: dict[str, str | None] = {}            # fragmento -> la de su texto, para no trocearlo dos veces
+
+    def precargar(self, fragmentos: Iterable[SourceChunk], citas: Iterable[Evidence]) -> None:
+        self._huellas |= {c.chunk_id: huella_de(c) for c in fragmentos}
+        self.b.buscar(M.FRAGMENTO, "texto_huella", [h for h in self._huellas.values() if h])
+        iguales = self.b.buscar(M.EVIDENCIA, "cita_huella", [huella_de_cita(self.documento_id, e.quote) for e in citas])
+        self.b.precargar(M.FRAGMENTO, {e["chunk_id"] for e in iguales})
+
+    def fragmento(self, ch: SourceChunk, declarado: N) -> Herencia:
+        huella = self._huellas[ch.chunk_id] if ch.chunk_id in self._huellas else huella_de(ch)
+        return self._sin_ocultos(self._mismo_fragmento(huella), declarado)
+
+    def _revision(self, r: Registro) -> int:
+        return (self.b.nodo(M.FRAGMENTO, r.get("chunk_id") or r["id"]) or {}).get("revision_documento") or 0
+
+    def _anteriores(self, rs: Iterable[Registro]) -> list[Registro]:
+        return [r for r in rs if r["document_id"] == self.documento_id and self._revision(r) < self.revision]
+
+    def _iguales(self, texto: str) -> list[Registro]:
+        return self._anteriores(self.b.buscar(M.EVIDENCIA, "cita_huella", [huella_de_cita(self.documento_id, texto)]))
+
+    def _mismo_fragmento(self, huella: str | None) -> list[Registro]:
+        return self._anteriores(self.b.buscar(M.FRAGMENTO, "texto_huella", [huella])) if huella else []

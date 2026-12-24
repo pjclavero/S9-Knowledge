@@ -283,7 +283,10 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
         b.cambiar(M.CLAVE_HISTORICA, r["id"], estado=ANULADA)
     fuente = [d, *b.buscar(M.FRAGMENTO, "document_id", [d["id"]]), *(b.nodo(M.EVIDENCIA, i) for i in sorted(citas))]
     claves = [r["elemento_clave"] for r in [*(r for _, r in quitados), *fuente] if r.get("elemento_clave")]
+    ids = {r["id"] for r in [*(r for _, r in quitados), *fuente]}
     for c in b.buscar(M.CONCESION, "elemento_clave", claves):
+        if set(c.get("registros") or ()) - ids:              # también abre el mismo nombre dicho en otro registro, que se queda
+            continue
         inf.concesiones_revocadas += revocar_concesion(cx, c["id"], por, motivo)
     inf.retiradas = len(quitados)
     return quitados, sin_datos
@@ -513,8 +516,9 @@ class _Decisiones:
             for c in lote.claims:
                 clave = lote.batch_id, c.claim_id
                 hoy = {i: s for i in resolucion.referidos_de(c) if (s := cx.resolver(i)) != i}
+                nota = resolucion.nota_de(b, ((e.document_id, e.chunk_id) for e in lote.evidences if e.evidence_id in c.evidence_ids))
                 try:
-                    claves = [props_afirmacion(canonica(c, m), origen)["clave_logica"] for m in ({}, hoy)]
+                    claves = [props_afirmacion(canonica(c, m), origen, nota)["clave_logica"] for m in ({}, hoy)]
                 except ValidationError:                      # sus extremos son hoy la misma entidad
                     continue
                 h = resolucion.afirmacion(b, *claves)
@@ -599,7 +603,7 @@ class _Decisiones:
         b = self.cx.b
         contenido = sustituir_ids(json.loads(antes["contenido"]), mapa)
         try:
-            props = props_afirmacion(Claim.model_validate({**contenido, "claim_id": r["id"]}), r["ambito_id"])
+            props = props_afirmacion(Claim.model_validate({**contenido, "claim_id": r["id"]}), r["ambito_id"], r.get("nota_de"))
         except ValidationError:
             return False
         if any(b.nodo(M.AFIRMACION, i) is None and self.cx.disponible(i, cadena) for i in props["referidos"]) or \
@@ -607,7 +611,8 @@ class _Decisiones:
             return False
         for h in b.buscar(M.CLAVE_HISTORICA, "registro_id", [r["id"]]):
             b.cambiar(M.CLAVE_HISTORICA, h["id"], sustituida=True)
-        resolucion.recordar(b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], self.cx.revision + 1, sustituida=True)
+        resolucion.recordar(b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], self.cx.revision + 1, sustituida=True,
+                            nota=r.get("nota_de"))
         for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):
             b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
         b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True, precisa_a=None, claves_anteriores=[r["clave_logica"]])

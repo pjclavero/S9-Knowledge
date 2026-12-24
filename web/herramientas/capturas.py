@@ -33,8 +33,8 @@ from escritor_fabrica import decision  # noqa: E402
 from http_cliente import ORIGEN, Navegador  # noqa: E402
 from mundo import ANA, BRUNO, EVA, P1_, P2_, R, T, V, Lote, Mundo, derive_id, ent  # noqa: E402
 from ocultaciones import COMPRA, DAMA, cuaderno, dama, ocultar_pasaje  # noqa: E402
-from puesto import CLAVE, Puesto  # noqa: E402
-from s9k_contrato.comun import subclave_texto  # noqa: E402
+from puesto import CASI, CLAVE, Puesto  # noqa: E402
+from s9k_contrato.comun import ElementoRef, subclave_texto  # noqa: E402
 from s9k_web.http import Ajustes, Servicios, crear_aplicacion  # noqa: E402
 from s9k_web.http.nucleo import personajes_de  # noqa: E402
 from s9k_web.http.sesion import COOKIE  # noqa: E402
@@ -42,6 +42,7 @@ from test_direccion import P1  # noqa: E402
 from test_http_administracion import con_la_cola_en_marcha  # noqa: E402
 from test_http_direccion import con_una_propuesta  # noqa: E402
 from test_http_lectura import con, con_lo_del_sistema, rutas  # noqa: E402
+from test_http_ordenes import orden_a_ciegas  # noqa: E402
 
 B = "/bovedas/{vault_id}"
 DE_P1 = f"?ambito={P1_}"
@@ -81,6 +82,10 @@ def poblar(w: Puesto) -> None:
                                        tokens_salida=678, coste_eur=0.0, pared_s=95.0)
     w.ordenes.autorizar_externo(w.raiz, V, "externo", True, "prueba")
     con_una_propuesta(m)
+    doc, d = orden_a_ciegas(w), w["directora"]
+    vista = w.ordenes.que_cierra(d, V, P1_, doc, "partida").huella
+    w.ordenes.clasificar(d, V, P1_, ElementoRef(tipo="documento", id=doc), "partida", "es de la partida", vista=vista)
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, CASI, "prueba")
     l = Lote("por corregir", ambito=P1, nivel="partida", sesion=2, doc="por corregir")
     for x in MODOS:                                           # una de cada para cada tamaño: la orden la cambia
         l.afirma(l.referir(BRUNO), "vende", f"un barril ({x})", l.frase(f"Bruno vende un barril ({x})"), clave=f"editar-{x}")
@@ -155,6 +160,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("aviso-nivel", "general", B + "/avisos/{aviso_id}", ids=aviso("general", "nivel", R)),
         Pagina("aviso-otro-dato", "general", B + "/avisos/{aviso_id}", ids=aviso("general", "contradiccion", R)),
         Pagina("aviso-espera", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "por_decidir", P1_)),
+        Pagina("aviso-sin-verlo", "general", B + "/avisos/{aviso_id}", DE_P1, aviso("general", "sin_verlo", P1_)),
         Pagina("personas", "directora", B + "/personas", DE_P1),
         Pagina("partida", "directora", B + "/partida", DE_P1), Pagina("partida-jugador", "jugador", B + "/partida", DE_P1),
         Pagina("sesion-nueva", "directora", B + "/partida/sesion", DE_P1), Pagina("sesion-cambiar", "directora", B + "/partida/sesion", DE_P1 + "&numero=2"),

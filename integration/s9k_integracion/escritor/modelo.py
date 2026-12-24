@@ -50,6 +50,13 @@ ETIQUETAS: tuple[str, ...] = (
     CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_HISTORICA, AVISO, MIGRACION,
     RECIBO, LOTE, TEXTO)
 
+#: Llevan en `cambio_revision` la última que las creó o cambió: por ella se sabe si alguien las ha tocado desde que se miraron.
+SELLADAS = (SESION, GRUPO, MEMBRESIA, PROPUESTA)
+#: Contabilidad del documento para no recorrerlo entero con cada lote (`repaso`): cambiarla no cambia lo que ve nadie.
+DE_REPASO = ("confirmados", "repasado", "por_repasar", "con_oculto")
+#: Su id lleva la revisión que los crea: no pueden existir ya, y si existieran la unicidad del almacén revertiría la orden.
+SIN_MIRAR = frozenset({CLASIFICACION, PARTICIPACION})
+
 #: Registros que solo se añaden: el borrador rechaza cualquier cambio posterior.
 SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, MIGRACION, RECIBO, LOTE, TEXTO})
 
@@ -88,8 +95,8 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     SESION: {"ambito_id": False},
     GRUPO: {"ambito_id": False},
     MEMBRESIA: {"grupo_id": False, "ambito_id": False},
-    FRAGMENTO: {"document_id": False},
-    EVIDENCIA: {"clave_cita": False, "document_id": False},
+    FRAGMENTO: {"document_id": False, "texto_huella": False},
+    EVIDENCIA: {"clave_cita": False, "document_id": False, "cita_huella": False},
     LOTE: {"documentos": True},
     NOMBRE: {"titular_id": False, "elemento_clave": False, "evidencias": True},
     DESCRIPCION: {"titular_id": False, "elemento_clave": False},
@@ -119,8 +126,9 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 
 
 #: Versión de lo que el escritor guarda de cada pieza (`S9KBoveda.formato`, puesta con la primera escritura y nunca después).
-#: Súbela cuando se dependa de un dato que lo ya publicado no tenga: lo escrito con otra versión solo se puede leer.
-FORMATO = 1
+#: Súbela cuando se dependa de un dato que lo ya publicado no tenga: lo escrito con otra versión solo se puede leer. También si cambia
+#: una clave por la que la ingesta reconoce lo publicado. 3: clave propia de las notas, y qué registro se clasificó o se reveló.
+FORMATO = 3
 
 
 def huella(*partes: str | None) -> str:

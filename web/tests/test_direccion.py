@@ -6,6 +6,7 @@ import pytest
 from consultar import diferencias
 from mundo import (ANA, BRUNO, CAMPANA, EVA, LECTORES, P1, P1_, P2_, PASAJE_CORTO, R, RAIZ, SOMBRA, TODOS, V, Accesos, Destinatario, Lote, Mundo,
                    Perspectiva, Seleccion, corregir, derive_id, elemento, grupo, membresia, revelacion, servicio, sesion, usr)
+from ocultaciones import dos_nombres
 from s9k_contrato.web import Permiso
 from s9k_web import Cuenta, NoEncontrado, SinPermiso, acceso, textos
 
@@ -141,6 +142,20 @@ def test_lo_que_se_conto_por_separado_lo_sabe_el_grupo_desde_que_lo_supo_el_ulti
     assert [lo_sabe(n) for n in (1, 2, 3, 4)] == [False, False, False, True]
     w.ok(w.esc.registrar_membresia(membresia(grupo(P1), EVA, 4)))      # quien entra después no lo sabe
     assert not lo_sabe(4)
+
+
+def test_un_nombre_que_consta_dos_veces_lo_sabe_el_grupo_solo_donde_lo_saben_todos():
+    """A Ana se le dijo el de la raíz, el único que había; a Bruno, los dos. Que uno sepa los dos no se los da al grupo."""
+    w = Mundo(sin={"correccion", "sesion9"})
+
+    def se_lo_dicen(quien, n, nombre):
+        w.ok(w.esc.apply_revelation(revelacion(P1, [nombre], Destinatario(tipo="personaje", id=quien), n)))
+    nombre = dos_nombres(w, lambda nombre: se_lo_dicen(ANA, 2, nombre), "director")
+    se_lo_dicen(BRUNO, 4, nombre)
+    s = servicio(w.almacen)
+    donde = lambda como: {x.ambito_id for x in s.abrir(  # noqa: E731
+        V, usr("general"), Seleccion(ver_como=como, sesiones={P1_: 4}))._p.publicado_en(nombre)}
+    assert (donde(ANA), donde(BRUNO), donde(GRUPO)) == ({R}, {R, P1_}, {R})
 
 
 def test_ver_como_una_persona_no_ensena_sus_notas_ni_que_las_tiene():

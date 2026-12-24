@@ -154,6 +154,12 @@ class SinDestinatarios(OrdenNoAplicable):
     mensaje_es = "No hay a quién revelarlo: no lo recibiría nadie que veas. No ha cambiado nada."
 
 
+class RevelacionNoAdmitida(OrdenNoAplicable):
+    """También al repetir una que no abrió todo lo que ve quien la repite. No dice qué falta."""
+
+    mensaje_es = "No se puede revelar así. Si ya lo habías revelado, revócalo y vuelve a revelarlo. No ha cambiado nada."
+
+
 class NoSePuedeDeshacer(OrdenNoAplicable):
     """La misma si afecta a algo que quien la pide no ve, si algo posterior lo impide o si ya está deshecha."""
 

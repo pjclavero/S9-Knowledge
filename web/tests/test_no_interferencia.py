@@ -7,7 +7,7 @@ from consultar import diferencias, en_bytes, ids_de
 from mundo import LECTORES, OBRA, P1_, PARTES, PASAJE, PASAJE_CORTO, T, V, Accesos, Mundo, Seleccion, servicio
 from ocultaciones import COMPRA, cuaderno, espera_a_medias, ocultar_pasaje, sin_nombre, vaiven
 from podar import podar
-from s9k_integracion.escritor.alcance import _DE_CONTROL
+from s9k_integracion.escritor.quien import DE_CONTROL
 from s9k_web import textos
 from s9k_web.acceso import resolver
 from s9k_web.instantanea import Instantaneas
@@ -90,7 +90,7 @@ def test_lo_que_el_escritor_guarda_para_si_no_sale(ocultado, nombre):
     """La lista es la del escritor: una propiedad de control nueva queda cubierta sin tocar esta prueba."""
     usuario, sel, _ = LECTORES[nombre]
     dicho = en_bytes(servicio(ocultado.almacen).abrir(V, usuario, sel), ids_de(ocultado.almacen)).decode()
-    assert not [x for x in _DE_CONTROL if f'"{x}"' in dicho or f'\\"{x}\\"' in dicho]
+    assert not [x for x in DE_CONTROL if f'"{x}"' in dicho or f'\\"{x}\\"' in dicho]
 
 
 def test_la_prueba_distingue_lo_que_si_se_ve(completo):

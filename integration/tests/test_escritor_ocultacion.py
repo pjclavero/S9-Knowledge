@@ -603,6 +603,18 @@ def test_deshacer_una_retirada_no_publica_lo_que_dijo_una_fuente_que_no_se_ha_vi
     assert len(nodos(esc, M.APOYO, afirmacion_id=hecho)) == 2
 
 
+def test_cuenta_como_cambio_que_su_documento_deje_de_decirlo(esc):  # noqa: F811
+    """No añade ni quita apoyos: otra fuente lo sigue diciendo y sigue vigente. Pero lo que se miró no es lo que hay."""
+    publicar(esc, version(1, V1))
+    publicar(esc, ajeno())
+    hecho, visto = derive_id("clm", V, f"1-{CANTA}"), {"revision": revision(esc)}
+    publicar(esc, version(2, [[SECRETO], [MAR]]))
+    assert nodo(esc, M.AFIRMACION, hecho)["estado"] == "vigente"
+    r = corregir(esc, "editar", [hecho], {"cambios": {"polarity": "negativa"}, "vista": visto}, n="tarde", estado="rechazado")
+    assert codigos(r) == {"VISTA_CAMBIADA"}
+    corregir(esc, "editar", [hecho], {"cambios": {"polarity": "negativa"}, "vista": {"revision": revision(esc)}}, n="vista")
+
+
 @pytest.mark.parametrize("caso", ["cierra el documento", "cierra un fragmento", "abre uno a uno", "abre de una vez", "deshace",
                                   "deshace una apertura"])
 def test_la_consulta_dice_lo_mismo_que_luego_hace_la_orden(esc, caso):  # noqa: F811
@@ -755,6 +767,24 @@ def test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_
     corregir(esc, "fusionar", [eva], {"superviviente": ent("Dora")})
     deshacer(esc, l, "todo", "d")
     assert nodo(esc, M.AFIRMACION, rie)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO, MAR)
+
+
+@pytest.mark.parametrize("como", ["editar", "separar"])
+def test_lo_que_una_persona_atribuye_a_alguien_reservado_no_se_abre_al_deshacer(esc, como):  # noqa: F811
+    """Su fuente nunca nombró a esa persona: consta por la fusión, no por lo que se ingirió."""
+    l = version(1, V1)
+    quien, suyo = l.entidad("Eva", next(iter(l.evs))), derive_id("clm", V, f"1-{MAR}")
+    publicar(esc, l)
+    if como == "editar":
+        corregir(esc, "editar", [suyo], {"cambios": {"subject_id": quien}})
+    else:
+        corregir(esc, "separar", [ent("Dora")], {"nombre": "La otra", "tipo": {"code": "persona", "label_es": "persona"}, "afirmaciones": [suyo]})
+        quien = derive_id("ent", V, "separada", derive_id("cor", V, "separar", "1"))
+    corregir(esc, "cambiar_visibilidad", [quien], {"nivel": "director"}, n="quien")
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="todo")
+    corregir(esc, "fusionar", [quien], {"superviviente": ent("Dora")})
+    deshacer(esc, l, "todo", "d")
+    assert nodo(esc, M.AFIRMACION, suyo)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO)
 
 
 def _fundida_con_reservada(esc, *ordenes):  # noqa: F811

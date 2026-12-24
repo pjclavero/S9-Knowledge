@@ -3,6 +3,17 @@
 {% block titulo %}Aviso · {{ boveda.nombre }}{% endblock %}
 {% block contenido %}
 {% set ruta = "/avisos/" ~ a.aviso_id %}
+{% macro por_visto(que_pasa) %}
+<section>
+<h2>Darlo por visto</h2>
+<p>{{ que_pasa }}</p>
+<form method="post" action="{{ boveda.enlace(ruta) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {{ m.motivo("motivo", motivo) }}
+  <button>Dar por visto</button>
+</form>
+</section>
+{% endmacro %}
 <p><a href="{{ boveda.enlace("/avisos") }}">Avisos</a></p>
 {% if a.clase == "por_decidir" %}
 <h1>Decidir lo que espera en <bdi>{{ a.texto_es }}</bdi></h1>
@@ -30,6 +41,26 @@
   <button>Confirmar para todo lo de la lista</button>
 </form>
 </section>
+{% elif a.clase == "sin_verlo" %}
+<h1>Una orden cambió algo que quien la dio no ve</h1>
+{% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
+<p>{{ a.ocultacion_es }}</p>
+<dl>
+  <dt>Nivel antes de la orden</dt><dd>{{ a.nivel_publicado|es }}</dd>
+  <dt>Nivel después</dt><dd>{{ a.nivel_fuente|es }}</dd>
+</dl>
+<h2>Lo que cambió <span class="cuenta">({{ a.afectados|length }})</span></h2>
+<ul class="afirmaciones">
+  {% for x in a.afectados %}
+  <li class="afirmacion">
+    <p>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi></p>
+    {% if x.elemento.id in paginas %}<p><a href="{{ boveda.enlace(paginas[x.elemento.id]) }}">Abrir</a></p>{% endif +%}
+  </li>
+  {% endfor %}
+</ul>
+<p>Las órdenes que se han dado, y cómo deshacerlas, están en <a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a>.</p>
+{{ m.errores_de(errores) }}
+{{ por_visto("Todo se queda como está ahora y el aviso se cierra.") }}
 {% else %}
 <h1>{{ "Una fuente con otro nivel" if a.clase == "nivel" else "Una fuente que da otro dato" }}</h1>
 <p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>
@@ -46,15 +77,7 @@
 {% if a.evidences %}<h2>Lo que dice la fuente nueva</h2>{{ m.citas(a.evidences) }}{% endif %}
 {{ m.errores_de(errores) }}
 {% if a.clase == "contradiccion" %}
-<section>
-<h2>Darlo por visto</h2>
-<p>Lo publicado se queda como está y el aviso se cierra. Para cambiar el dato publicado, ábrelo y elige «Corregir o retirar».</p>
-<form method="post" action="{{ boveda.enlace(ruta) }}">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  {{ m.motivo("motivo", motivo) }}
-  <button>Dar por visto</button>
-</form>
-</section>
+{{ por_visto("Lo publicado se queda como está y el aviso se cierra. Para cambiar el dato publicado, ábrelo y elige «Corregir o retirar».") }}
 {% elif decide_aqui %}
 {{ m.que_cambiaria(boveda, ruta, {}, propuesta.nivel.value if propuesta else "") }}
 {% if propuesta %}{{ m.confirmar(boveda, boveda.enlace(ruta), csrf, propuesta, motivo) }}{% endif %}

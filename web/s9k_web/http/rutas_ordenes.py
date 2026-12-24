@@ -29,6 +29,8 @@ from .sesion import Formulario
 #: Con más piezas que estas se elige un nivel para todas: un formulario tiene un máximo de campos.
 UNA_A_UNA = 120
 FRAGMENTOS = 20
+#: Avisos que no piden un nivel: se cierran sin cambiar nada.
+SE_DA_POR_VISTO = ("contradiccion", "sin_verlo")
 NOMBRES = (T.nombre, T.alias)
 #: Lo que se clasifica desde su propia página. Un fragmento, con sus citas.
 AQUI_SE_CLASIFICA = (*NOMBRES, T.descripcion, T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.documento, T.evidencia)
@@ -268,6 +270,13 @@ def registrar(app: FastAPI, web: Web) -> None:
     def esperados(a: AvisoView) -> list[str]:
         return [x.id for x in (*a.elementos, *a.uno_a_uno)]
 
+    def su_pagina(request: Request, b: Boveda, e: ElementoRef) -> str | None:
+        """Lo que cambió una orden puede no estar ya publicado: entonces no hay página a la que ir."""
+        try:
+            return como_se_lee(request, b, e)[2] if e.tipo in (T.afirmacion, T.entidad, T.evento, T.documento) else None
+        except NoEncontrado:
+            return None
+
     def un_aviso(request: Request, b: Boveda, aviso_id: str, nivel: NivelVisibilidad | None, estado: int = 200, errores: list[str] | None = None,
                  motivo: str = "") -> Response:
         a = el_aviso(b, aviso_id)
@@ -280,7 +289,8 @@ def registrar(app: FastAPI, web: Web) -> None:
                 dice = [c.texto_es for c in v.citas]
                 piezas += [(x, suyo, x.elemento in a.uno_a_uno, dice if x is v.fragmento else []) for x in (v.fragmento, *v.citas) if x.elemento.id in esperan]
         decide_aqui = a.clase == "nivel" and a.elemento.tipo != T.fragmento
-        return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui,
+        paginas = {x.elemento.id: p for x in a.afectados if (p := su_pagina(request, b, x.elemento))}
+        return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui, paginas=paginas,
                           propuesta=proponer(b, a.elemento, nivel) if nivel and decide_aqui else None, vista=huella(esperados(a)),
                           errores=errores or [], motivo=motivo)
 
@@ -293,7 +303,7 @@ def registrar(app: FastAPI, web: Web) -> None:
     def resolver(request: Request, vault_id: str, aviso_id: str) -> Response:
         b, f = Boveda(web, request, vault_id), formulario(request)
         a, motivo = el_aviso(b, aviso_id), f.texto("motivo")
-        nivel = None if a.clase == "contradiccion" else nivel_valido(f.texto("nivel"))
+        nivel = None if a.clase in SE_DA_POR_VISTO else nivel_valido(f.texto("nivel"))
 
         def otra_vez(estado: int, errores: list[str]) -> Response:
             return un_aviso(request, Boveda(web, request, vault_id), aviso_id, nivel, estado, errores, motivo)
