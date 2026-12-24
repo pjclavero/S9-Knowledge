@@ -435,6 +435,7 @@ def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde
     monkeypatch.setattr(fs, "medir_caso", medir)
     monkeypatch.setattr(fs, "crear_motor", lambda *a: None)
     monkeypatch.setattr(fs, "version_tesseract", lambda: None)
+    monkeypatch.setattr(fs, "admision_previa", lambda: None)
     todos = fs.casos(7)
     partes = [fs.reparto(todos, (i, 4)) for i in range(1, 5)]
     assert sorted(c.nombre for p in partes for c in p) == sorted(c.nombre for c in todos)
@@ -513,3 +514,57 @@ def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacio
     comp = fs.comparacion_sin_formularios([{"caso": c.nombre, "degradacion": "limpio", **f}
                                           for c, f in zip(pdfs, filas)])
     assert comp["casos"] == 2 and comp["sin_formularios"]["paginas"] == 2
+
+
+def test_la_medicion_no_gasta_su_tiempo_esperando_recursos(tmp_path, monkeypatch):
+    """El plazo del caso distingue «esperando recursos» de un OCR lento; si la carga de OCR no se admite antes del
+    primer caso, no se mide y se dice por qué; si los primeros casos fallan todos por lo mismo, se para; y un informe
+    sin un solo caso medido no saca tablas de ceros."""
+    import contextlib
+    import json
+    import time
+
+    import pytest
+
+    from s9k_integracion import recursos
+    from s9k_integracion.recursos import Coordinador
+
+    c = Coordinador(tmp_path / "cola", capacidad_mib=10 ** 5, memoria=lambda: 0, intervalo_s=0.02)
+    t = c.solicitar("ocr")
+    with pytest.raises(fs.PlazoDelCaso, match="esperando recursos"):
+        with fs.plazo_caso(0.2):
+            c.esperar(t)
+    c.liberar(t)
+    with pytest.raises(fs.PlazoDelCaso, match="plazo del caso agotado"):
+        with fs.plazo_caso(0.2):
+            time.sleep(2)
+
+    @contextlib.contextmanager
+    def sin_admitir(*a, **k):
+        time.sleep(5)
+        yield
+    monkeypatch.setattr(recursos, "carga_pesada", sin_admitir)
+    monkeypatch.setattr(fs, "bloqueos_actuales", lambda: ["sin_vigilancia: suspendida"])
+    assert "sin_vigilancia: suspendida" in fs.admision_previa(0.2)
+    monkeypatch.setattr(recursos, "carga_pesada", lambda *a, **k: contextlib.nullcontext())
+    assert fs.admision_previa(0.2) is None
+
+    medidos = []
+
+    def medir(caso, motor, semilla):
+        medidos.append(caso.nombre)
+        raise RuntimeError(f"Tesseract murió en {len(medidos)} s")
+    monkeypatch.setattr(fs, "medir_caso", medir)
+    monkeypatch.setattr(fs, "crear_motor", lambda *a: None)
+    monkeypatch.setattr(fs, "version_tesseract", lambda: None)
+    monkeypatch.setattr(fs, "admision_previa", lambda: "la carga de OCR no se admite en 180 s: suspendida")
+    assert fs.main(["--salida", str(tmp_path / "a")]) == 1 and medidos == []
+    inf = json.loads((tmp_path / "a" / "formularios_sinteticos.json").read_text())
+    assert "suspendida" in inf["parada"] and inf["casos"] == []
+    md = (tmp_path / "a" / "formularios_sinteticos.md").read_text()
+    assert "SIN RESULTADOS" in md and "## Por página" not in md and "| Grupo |" not in md
+    monkeypatch.setattr(fs, "admision_previa", lambda: None)
+    assert fs.main(["--salida", str(tmp_path / "b")]) == 1 and len(medidos) == fs.PARAR_TRAS_FALLOS_IGUALES
+    inf = json.loads((tmp_path / "b" / "formularios_sinteticos.json").read_text())
+    assert "primeros casos fallaron por lo mismo" in inf["parada"] and len(inf["casos"]) == 3
+    assert "SIN RESULTADOS" in (tmp_path / "b" / "formularios_sinteticos.md").read_text()

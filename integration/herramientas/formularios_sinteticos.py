@@ -916,8 +916,17 @@ def markdown(informe: dict) -> str:
          f"Semilla {informe['semilla']}, Tesseract {informe.get('tesseract')}, idiomas {informe['idiomas']}, "
          f"{informe['dpi_ocr']} ppp de primera lectura. Parte {informe.get('parte') or 'única'}: "
          f"{len(informe['casos'])} de {informe.get('casos_previstos', len(informe['casos']))} casos medidos, "
-         f"**{errores} con error**{'' if informe.get('completo', True) else ', MEDICIÓN INCOMPLETA'}.", "",
-         "## Por página (con relectura; Δ = ganancia de la relectura)", "",
+         f"**{errores} con error**{'' if informe.get('completo', True) else ', MEDICIÓN INCOMPLETA'}.", ""]
+    if informe.get("parada"):
+        L += [f"**MEDICIÓN PARADA:** {informe['parada']}", ""]
+    if not any("error" not in r for r in informe["casos"]):
+        # Sin un solo caso medido no hay resultado: ni tablas de ceros ni totales que parezcan cifras.
+        errores_vistos = sorted({r["error"] for r in informe["casos"] if "error" in r})
+        L += ["## SIN RESULTADOS: 0 casos medidos", "",
+              "Este informe no contiene ninguna cifra de calidad." +
+              (" Errores: " + "; ".join(f"`{x}`" for x in errores_vistos[:5]) if errores_vistos else ""), ""]
+        return "\n".join(L) + "\n"
+    L += ["## Por página (con relectura; Δ = ganancia de la relectura)", "",
          "| Caso (conjunto) | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | Estado ✗ | Omisión | "
          "Invención | Filas tabla | Señalada | Releída | Δ campos | Δ casillas |",
          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|"]
@@ -1008,10 +1017,33 @@ class PlazoDelCaso(BaseException):
     para que ningún `except Exception` del producto la trague y siga trabajando fuera de plazo."""
 
 
+class PlazoDeAdmision(BaseException):
+    """La carga de OCR no se admitió dentro del plazo de la comprobación previa."""
+
+
+class MedicionDetenida(Exception):
+    """Los primeros casos fallaron todos por lo mismo: seguir solo gastaría el tiempo de la medición."""
+
+    def __init__(self, motivo: str, resultados: list[dict]):
+        super().__init__(motivo)
+        self.resultados = resultados
+
+
+def esperando_recursos(frame) -> bool:
+    """¿Está el proceso esperando la admisión del coordinador o la guarda (no haciendo OCR)?"""
+    while frame is not None:
+        if frame.f_code.co_name in ("esperar", "guarda_acotada", "_tomar") and \
+                frame.f_code.co_filename.endswith("recursos.py"):
+            return True
+        frame = frame.f_back
+    return False
+
+
 @contextmanager
-def plazo_caso(segundos: float | None):
+def plazo_caso(segundos: float | None, excepcion: type[BaseException] = PlazoDelCaso):
     """Plazo de un caso con SIGALRM (hilo principal; el OCR con un proceso corre en él). Al vencer salta
-    `PlazoDelCaso` dentro del caso: subprocess.run mata a su hijo al recibir la excepción."""
+    `PlazoDelCaso` dentro del caso: subprocess.run mata a su hijo al recibir la excepción. El mensaje distingue
+    «esperando recursos» (admisión del coordinador o guarda) de un OCR lento."""
     import signal
 
     if not segundos or not hasattr(signal, "SIGALRM"):
@@ -1019,7 +1051,9 @@ def plazo_caso(segundos: float | None):
         return
 
     def vencido(signum, frame):
-        raise PlazoDelCaso(f"plazo del caso agotado ({segundos:g} s)")
+        if esperando_recursos(frame):
+            raise excepcion(f"esperando recursos: la carga de OCR no se admitió en {segundos:g} s")
+        raise excepcion(f"plazo del caso agotado ({segundos:g} s)")
     anterior = signal.signal(signal.SIGALRM, vencido)
     signal.setitimer(signal.ITIMER_REAL, segundos)
     try:
@@ -1027,6 +1061,54 @@ def plazo_caso(segundos: float | None):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, anterior)
+
+
+#: Plazo de la comprobación previa de admisión (la reanudación del coordinador pide unos 120 s de estabilidad).
+ADMISION_PLAZO_S = 180.0
+
+
+def bloqueos_actuales() -> list[str]:
+    """Lo que el coordinador dice que impide ahora una carga de OCR (sin tocar su configuración)."""
+    from s9k_integracion import recursos
+
+    try:
+        c = recursos._coordinador("diagnóstico de la admisión de OCR")
+        with c._estado() as e:
+            x = recursos.Entrada(0, "ocr", recursos.TIPOS["ocr"].reserva_mib, [], c.reloj(), "diagnóstico")
+            motivos = list(c.bloqueos_vigilancia(e, x))
+            if not motivos and not c._cabe(e, x):
+                vivas = ", ".join(f"{r.tipo}#{r.ticket}" for r in e["reservas"])
+                motivos.append(f"no cabe en memoria o en la cola (reservas vivas: {vivas or 'ninguna'})")
+        return motivos
+    except Exception as exc:  # noqa: BLE001 - es un diagnóstico: que diga por qué no pudo
+        return [f"sin diagnóstico del coordinador ({type(exc).__name__}: {exc})"]
+
+
+def admision_previa(plazo_s: float = ADMISION_PLAZO_S) -> str | None:
+    """Antes del primer caso: ¿se admite una carga de OCR en `plazo_s`? None si sí; si no, el motivo (los bloqueos
+    del coordinador), para no gastar el plazo de cada caso esperando recursos que no llegan."""
+    from s9k_integracion import recursos
+    from s9k_integracion.errores import ParadaFinal, RecursosInsuficientes
+
+    try:
+        with plazo_caso(plazo_s, PlazoDeAdmision):
+            with recursos.carga_pesada("ocr", "comprobación previa de la medición de formularios"):
+                pass
+    except PlazoDeAdmision:
+        motivos = bloqueos_actuales()
+        return (f"la carga de OCR no se admite en {plazo_s:g} s; el coordinador dice: "
+                f"{'; '.join(motivos) or 'ningún bloqueo propio (¿guarda externa?)'}")
+    except (ParadaFinal, RecursosInsuficientes) as exc:
+        return f"la carga de OCR no se admite: {exc}"
+    return None
+
+
+#: Si los primeros casos fallan todos por lo mismo, la medición se para.
+PARAR_TRAS_FALLOS_IGUALES = 3
+
+
+def _clase_de_error(texto: str) -> str:
+    return re.sub(r"\d+(\.\d+)?", "#", texto)
 
 
 def crear_motor(idiomas: tuple[str, ...], dpi_ocr: int, formularios: bool):
@@ -1126,6 +1208,11 @@ def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[st
         out.append(fila)
         if al_terminar_caso is not None:
             al_terminar_caso(out)
+        primeros = out[:PARAR_TRAS_FALLOS_IGUALES]
+        if len(out) == PARAR_TRAS_FALLOS_IGUALES and all("error" in r for r in primeros) and \
+                len({_clase_de_error(r["error"]) for r in primeros}) == 1:
+            raise MedicionDetenida(f"los {len(primeros)} primeros casos fallaron por lo mismo: {primeros[0]['error']}",
+                                   out)
     return out
 
 
@@ -1226,9 +1313,21 @@ def main(argv: list[str] | None = None) -> int:
                                     "totales": resumen(resultados),
                                     "sin_formularios": comparacion_sin_formularios(resultados)}, sufijo)
 
+    motivo = admision_previa()
+    if motivo:
+        escribir_informe(a.salida, {**cabecera, "completo": False, "casos": [], "totales": {}, "parada": motivo},
+                         sufijo)
+        print(f"no se mide: {motivo}")
+        return 1
     guardar([])
-    resultados = ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, parte=a.parte, plazo_s=a.plazo_caso or None,
-                          al_terminar_caso=guardar, comparar=a.comparar_sin_formularios)
+    try:
+        resultados = ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, parte=a.parte, plazo_s=a.plazo_caso or None,
+                              al_terminar_caso=guardar, comparar=a.comparar_sin_formularios)
+    except MedicionDetenida as exc:
+        escribir_informe(a.salida, {**cabecera, "completo": False, "casos": exc.resultados,
+                                    "totales": resumen(exc.resultados), "parada": str(exc)}, sufijo)
+        print(f"medición parada: {exc}")
+        return 1
     completo = len(resultados) == previstos
     guardar(resultados, completo)
     errores = sum(1 for r in resultados if "error" in r)
