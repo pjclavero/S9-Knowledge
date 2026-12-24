@@ -56,6 +56,10 @@ MINIMOS = {**{f"{c} {q}": 1 for c in CLASES for q in ("cierra", "abre")}, "bloqu
            "versión con algo oculto": 5, "textos a la vista": 200, "textos ocultos": 50, "sigue a la vista": 40, "espera": 3, "reservado": 20}
 
 
+class GuionRoto(Exception):
+    """La historia no ha llegado a donde tenía que llegar: no dice nada de la propiedad, y un sabotaje no vale por esto."""
+
+
 def dentro(corto, largo):
     return any(largo[i:i + len(corto)] == corto for i in range(len(largo) - len(corto) + 1))
 
@@ -191,7 +195,7 @@ class Historia:
             partes = [(self.parte(lote, i), {i: c}) for i, c in chunks.items()]
         for lote, suyos in partes:
             r = self.esc.publish(lote, suyos, version=chunks)
-            self.exige(r.state != "rechazado", f"no se publica: {r.rejected}")
+            self.llega(r.state != "rechazado", f"no se publica: {r.rejected}")
 
     def suyo(self, clave, cuanto):
         """El nivel propio de lo que sale de ese texto, o None. Siempre el mismo."""
@@ -355,7 +359,7 @@ class Historia:
         prefijo = {"cita": "evd", "fragmento": "chk"}[clase]
         antes = len(self.ordenes)
         self.ordenar(clase, min(x for x, ts in self.dicho.items() if ts == dice and self.version_de[x] == self.rev and x.startswith(prefijo)))
-        self.exige(len(self.ordenes) > antes, "no se puede ocultar lo recién publicado")
+        self.llega(len(self.ordenes) > antes, "no se puede ocultar lo recién publicado")
         self.comprobar()
         return i, j
 
@@ -383,14 +387,14 @@ class Historia:
             nuevas.append(self.nueva())
             contadas = self.cuenta["espera"]
             self.version(editar=False)
-            self.exige(self.cuenta["espera"] > contadas, "el guion no ha llegado a que algo espere")
+            self.llega(self.cuenta["espera"] > contadas, "el guion no ha llegado a que algo espere")
             avisados = {x for n in nodos(self.esc, M.AVISO, clase="por_decidir", estado="pendiente") for x in n["elementos"]}
             callados = {x for x in self.nuevas if x.startswith("chk")} - avisados
             self.exige(not callados, f"lo nuevo está cerrado y nadie lo sabe: {callados}")
             self.comprobar()
         contadas = self.cuenta["bloque"]
         self.bloque(ABIERTO)
-        self.exige(self.cuenta["bloque"] > contadas, "lo que espera no se puede decidir de una vez")
+        self.llega(self.cuenta["bloque"] > contadas, "lo que espera no se puede decidir de una vez")
         faltan = {x for x in self.de_ahora() if self.dicho[x] in nuevas} - self.a_la_vista()
         self.exige(not faltan, f"se ha abierto de una vez y lo que no dice nada de lo ocultado sigue cerrado: {faltan}")
         self.comprobar()
@@ -405,7 +409,7 @@ class Historia:
         self.comprobar()
         contadas = self.cuenta["deshacer cierra"]
         self.deshacer(la_ultima=True)
-        self.exige(self.cuenta["deshacer cierra"] > contadas, "no se puede deshacer lo último")
+        self.llega(self.cuenta["deshacer cierra"] > contadas, "no se puede deshacer lo último")
         self.exige(self.a_la_vista() == self.de_ahora(), "se deshizo lo único que ocultaba algo y no se lee todo")
         self.siempre = False
         self.comprobar()
@@ -468,6 +472,10 @@ class Historia:
     # ------------------------------------------------------------- lo que se exige
     def exige(self, bien, que):
         assert bien, f"semilla {self.semilla}: {que}\n  " + "\n  ".join(map(str, self.historia))
+
+    def llega(self, bien, que):
+        if not bien:
+            raise GuionRoto(f"semilla {self.semilla}: {que}\n  " + "\n  ".join(map(str, self.historia)))
 
     def se_lee(self):
         """(clase, pieza) de lo que ve quien juega; de una afirmación, una cita suya, que dice lo mismo."""
@@ -570,7 +578,7 @@ def test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre(
     (Contexto, "reabrir", lambda _, e, r, nivel, **__: nivel),  # lo reservado por sí mismo se abre con lo que lo tapaba
     ], ids=["marcar", "abrir", "falta", "retoca", "anterior", "propio"])
 def test_la_propiedad_ve_cada_garantia_rota(monkeypatch, donde, que, roto):
-    """Calibración: sin una de las garantías, alguna historia tiene que fallar (`calibrar_mutaciones.py`, DO102-DO106)."""
+    """Calibración: sin una de las garantías, alguna historia tiene que incumplir la propiedad; cualquier otro error no cuenta (`calibrar_mutaciones.py`, DO102-DO106)."""
     monkeypatch.setattr(donde, que, roto)
     with pytest.raises(AssertionError, match="semilla"):
         for semilla in range(150):

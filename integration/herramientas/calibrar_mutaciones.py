@@ -848,6 +848,9 @@ MUTACIONES = [
     ('DO115', 'cada versión vuelve a trocear las citas publicadas', 'escritor/ocultacion.py',
      'return texto if self._literal else', 'return texto if False else',
      'tests/test_escritor_ocultacion.py::test_una_version_nueva_no_vuelve_a_trocear_las_citas_publicadas'),
+    ('DO116', 'un documento con regiones visuales no se puede volver a leer', 'escritor/reclasificacion.py',
+     'region["extracted_text"] = region["extracted_text"] or SIN_TEXTO', 'pass',
+     'tests/test_escritor_ambito.py::test_se_vuelve_a_leer_un_documento_con_regiones_visuales'),
 ]
 
 

@@ -43,6 +43,7 @@ from .fuentes import descartada
 from .identidad import dicha_por, orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
+from .ocultacion import SIN_TEXTO
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
 
@@ -99,7 +100,8 @@ def _no(mensaje: str, objeto: str | None = None) -> NoAplicable:
 def guardar_lote(cx: Contexto, lote: KnowledgeBatch, chunks: dict[str, SourceChunk]) -> None:
     """El lote tal como llegó, sin el texto de los fragmentos (las citas ya van en sus evidencias)."""
     sin_texto = [c.model_copy(update={
-        "text": "·" * len(c.text), "visual_regions": [r.model_copy(update={"extracted_text": None, "description": None}) for r in c.visual_regions],
+        "text": SIN_TEXTO * len(c.text),
+        "visual_regions": [r.model_copy(update={"extracted_text": None, "description": None}) for r in c.visual_regions],
         "prior_context": c.prior_context.model_copy(update={"text": None}) if c.prior_context else None})
         for _, c in sorted(chunks.items())]
     contenido, fragmentos = volcar(lote), json.dumps([c.model_dump(mode="json") for c in sin_texto], sort_keys=True, ensure_ascii=False)
@@ -144,7 +146,11 @@ def _releer(cx: Contexto, documentos: set[str]) -> None:
 
 
 def _guardado(r: Registro) -> tuple[KnowledgeBatch, list[SourceChunk]]:
-    return KnowledgeBatch.model_validate_json(r["contenido"]), [SourceChunk.model_validate(c) for c in json.loads(r["fragmentos"])]
+    """Se guardó sin textos y el contrato exige que toda región visual tenga uno: se le pone el que dice que no está."""
+    fragmentos = json.loads(r["fragmentos"])
+    for region in (x for c in fragmentos for x in c["visual_regions"]):
+        region["extracted_text"] = region["extracted_text"] or SIN_TEXTO
+    return KnowledgeBatch.model_validate_json(r["contenido"]), [SourceChunk.model_validate(c) for c in fragmentos]
 
 
 def _lotes(cx: Contexto, documento_id: str) -> list[tuple[KnowledgeBatch, list[SourceChunk]]]:

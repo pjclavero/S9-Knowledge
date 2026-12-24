@@ -299,6 +299,37 @@ def resolucion_hoy(esc, afirmacion):  # noqa: F811
     return r["unida_a"] if r["estado"] == "unida" else r["id"]
 
 
+@pytest.mark.parametrize("paso", ["mover", "deshacer"])
+def test_se_vuelve_a_leer_un_documento_con_regiones_visuales(mundo, paso):  # noqa: F811
+    """El lote se guarda sin los textos de sus regiones. También un fragmento que solo es imagen y una región que nadie cita."""
+    l = Lote("lamina", ambito=P1, nivel="partida", doc="lamina")
+    l.frase("Lámina del puerto", citada=False)
+    plano = l.region("Plano de una bodega tapiada", "director")
+    l.frases[0]["regiones"].append({"region_id": derive_id("reg", V, "barco"), "description": "Un barco", "origin": "vision_model", "model": "m"})
+    l.frase("", citada=False)
+    pie = l.region("Dora teme al mar", None)
+    d = l.entidad("Dora", pie)
+    l.afirma(d, "dibuja", "una bodega", plano)
+    l.afirma(d, "teme", "al mar", pie)
+    teme, = [r["id"] for r in nodos(mundo, M.AFIRMACION, predicado_codigo="teme", sujeto_id=DORA)]
+    if paso == "deshacer":                                   # llega mientras lo que dice está retirado, y al deshacer se vuelve a leer
+        corregir(mundo, "retractar", [teme])
+        publicar(mundo, l)
+        assert not nodos(mundo, M.APOYO, document_id=l.doc, afirmacion_id=teme)
+        corregir(mundo, "deshacer", [teme], undo_of=derive_id("cor", V, "retractar", "1"))
+        assert len(nodos(mundo, M.APOYO, document_id=l.doc, afirmacion_id=teme)) == 1
+    else:
+        publicar(mundo, l)
+        mover(mundo, l, P2)
+        en(l, P2)
+    ambito = l.ambito.ambito_id
+    assert {r["cita"]: (r["nivel"], r["ambito_id"]) for r in nodos(mundo, M.EVIDENCIA, document_id=l.doc)} == {
+        "Plano de una bodega tapiada": ("director", ambito), "Dora teme al mar": ("partida", ambito)}
+    assert [(r["nivel"], r["ambito_id"]) for r in nodos(mundo, M.AFIRMACION, predicado_codigo="dibuja", estado="vigente")] == [
+        ("director", ambito)]
+    estable(mundo, l)
+
+
 def test_lo_que_ya_decia_otra_fuente_en_el_destino_no_se_cierra_y_queda_aviso(mundo):  # noqa: F811
     uno, _, _, _ = wanda("uno")
     dos, w, c, e = wanda("dos")
