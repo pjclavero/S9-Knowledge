@@ -10,7 +10,7 @@ import uuid
 from dataclasses import replace
 from typing import Iterable
 
-from s9k_contrato.ids import VAULT_ID_PATTERN, derive_id
+from s9k_contrato.ids import VAULT_ID_PATTERN, ambito_raiz, derive_id
 from s9k_contrato.web import AccesoBoveda, Permiso
 from s9k_integracion.escritor import modelo as M
 
@@ -24,6 +24,8 @@ from .vistas import AccesoAmbitoView, AccesoBovedaView, AccesoExcepcionalView, S
 
 #: Lo que puede durar, como mucho, un acceso excepcional.
 EXCEPCIONAL_S = 4 * 3600
+#: Lo ordena quien administra el sistema y afecta a una bóveda: consta en los dos registros.
+DE_AMBOS = ("publicar_boveda", "dejar_de_publicar_boveda", "proveedores_autorizar_boveda", "proveedores_retirar_boveda")
 _VIGENTE = "revocada IS NULL AND caduca > ?"
 
 
@@ -160,14 +162,24 @@ class AdministracionAccesos:
         if not c.execute("SELECT 1 FROM personas WHERE persona_id=? AND activa=1 AND administra_sistema=1", (actor,)).fetchone():
             raise SinPermiso
 
-    def publicar_boveda(self, actor: str, vault_id: str, publica: bool, motivo: str) -> None:
-        """Una bóveda pública enseña lo general y la referencia a cualquiera, sin cuenta."""
+    def publicar_boveda(self, actor: str, vault_id: str, publica: bool, motivo: str, contrasena: str | None = None,
+                        origen: str = "") -> None:
+        """Una bóveda pública enseña lo general y la referencia a cualquiera, sin cuenta: también a quien la administra, que así lee sin un
+        acceso excepcional. Por eso pide de nuevo la contraseña (dejar de publicarla, no), consta en el registro de la bóveda y en el del
+        sistema, y se avisa a quien dirige algo en ella (`Autenticacion.avisos_de_cuenta`)."""
         motivo = motivo_valido(motivo)
+        if not isinstance(vault_id, str) or not re.fullmatch(VAULT_ID_PATTERN, vault_id):
+            raise PeticionInvalida
+        self._cuentas.exigir_sistema(actor)
+        p = self._cuentas.reautenticar(actor, contrasena, origen) if publica is True else None
         with self._b.cambiar() as c:
             self._sistema(c, actor)
+            if p is not None:
+                self._cuentas.sigue_valiendo(c, p)
             c.execute("INSERT OR IGNORE INTO bovedas_publicas VALUES (?)" if publica is True else
                       "DELETE FROM bovedas_publicas WHERE vault_id=?", (vault_id,))
-            self._b.anotar(c, actor, "publicar_boveda", vault_id=vault_id, publica=publica is True, motivo=motivo)
+            self._b.anotar(c, actor, "publicar_boveda" if publica is True else "dejar_de_publicar_boveda", vault_id=vault_id,
+                           ambito_id=ambito_raiz(vault_id), motivo=motivo)
 
     def fijar_acceso(self, actor: str, vault_id: str, persona_id: str, miembro: bool, motivo: str) -> None:
         """Retirarlo quita también todo lo que la persona tenía en la bóveda."""
@@ -353,16 +365,17 @@ class AdministracionAccesos:
         if type(duracion_s) is not int or not 0 < duracion_s <= EXCEPCIONAL_S:
             raise PeticionInvalida
         self.exigir(actor, vault_id, ambito_id, {Permiso.administrar})
-        nombre = self._cuentas.reautenticar(actor, contrasena, origen)["nombre"]
+        p = self._cuentas.reautenticar(actor, contrasena, origen)
         ident, desde = uuid.uuid4().hex, self._b.reloj()
         with self._b.cambiar() as c:
+            self._cuentas.sigue_valiendo(c, p)
             self._autorizar(c, actor, vault_id, ambito_id, {Permiso.administrar})
             c.execute("UPDATE excepcionales SET revocada=? WHERE persona_id=? AND vault_id=? AND ambito_id=? AND revocada IS NULL",
                       (desde, actor, vault_id, ambito_id))
             c.execute("INSERT INTO excepcionales VALUES (?,?,?,?,?,?,?,NULL)",
                       (ident, actor, vault_id, ambito_id, motivo, desde, desde + duracion_s))
             self._anotar(c, actor, "abrir_excepcional", vault_id, ambito_id, ident, caduca=desde + duracion_s, motivo=motivo)
-        return AccesoExcepcionalView(excepcional_id=ident, ambito_id=ambito_id, persona=nombre, desde=desde, caduca=desde + duracion_s, motivo=motivo)
+        return AccesoExcepcionalView(excepcional_id=ident, ambito_id=ambito_id, persona=p["nombre"], desde=desde, caduca=desde + duracion_s, motivo=motivo)
 
     def excepcionales(self, actor: str, vault_id: str, ambito_id: str) -> list[AccesoExcepcionalView]:
         """Los vigentes en ese ámbito, para quien lo administra o lo dirige."""
@@ -395,13 +408,14 @@ class AdministracionAccesos:
     def registro(self, actor: str, vault_id: str | None = None, ambito_id: str | None = None, limite: int = 100) -> list[dict]:
         """Con bóveda y ámbito, para quien los administra: quién hizo qué y cuándo, pero no sobre qué (administrar
         no abre contenido, y el objeto puede ser algo que no ve); el objeto solo se muestra en lo que hizo uno
-        mismo. Sin bóveda, lo del sistema y lo que es de una bóveda entera (quién accede a ella, si es pública)."""
+        mismo. Sin bóveda, lo del sistema y lo que es de una bóveda entera (quién accede a ella, si es pública, si sale a un externo)."""
         if type(limite) is not int or not 1 <= limite <= 500:
             raise PeticionInvalida
         with self._b.leer() as c:
             if vault_id is None:
                 self._sistema(c, actor)
-                rs = c.execute("SELECT * FROM registro WHERE ambito_id IS NULL ORDER BY n DESC LIMIT ?", (limite,)).fetchall()
+                rs = c.execute(f"SELECT * FROM registro WHERE ambito_id IS NULL OR accion IN ({','.join('?' * len(DE_AMBOS))}) ORDER BY n DESC LIMIT ?",
+                               (*DE_AMBOS, limite)).fetchall()
             else:
                 self._autorizar(c, actor, vault_id, ambito_id, {Permiso.administrar})
                 rs = c.execute("SELECT * FROM registro WHERE vault_id=? AND ambito_id=? ORDER BY n DESC LIMIT ?",

@@ -71,6 +71,12 @@ EXCEPCIONAL = "Estás usando un acceso excepcional: es de solo lectura, caduca y
 #: Para la pantalla que concede `dirigir`.
 CONCEDER_DIRIGIR = ("Quien dirige ve todo lo de ese ámbito y de lo que cuelga de él: secretos, futuro y lo que sabe cada personaje. Si además "
                     "juega en una de esas partidas, verá lo de los demás personajes salvo que mire con el suyo o use «ver como».")
+#: Para la pantalla que hace pública una bóveda.
+PUBLICAR_BOVEDA = ("Cualquiera podrá leer lo general y la referencia de esta bóveda, también sin cuenta y también quien solo administra; no lo de "
+                   "campañas y partidas ni lo reservado. Queda en el registro y se avisa a quienes dirigen algo en ella.")
+AVISOS_DE_BOVEDA = {
+    "publicar_boveda": "Una bóveda en la que diriges se ha hecho pública: cualquiera puede leer lo general y la referencia, también sin cuenta.",
+    "dejar_de_publicar_boveda": "Una bóveda en la que diriges ha dejado de ser pública."}
 AVISOS_DE_CUENTA = {
     "crear_cuenta": "Se creó tu cuenta, con un código para poner la contraseña.",
     "restablecer_contrasena": "Se restableció el acceso a tu cuenta: la contraseña anterior dejó de valer y se generó un código para poner otra.",

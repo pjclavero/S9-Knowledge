@@ -15,6 +15,8 @@ import sqlite3
 import unicodedata
 import uuid
 
+from s9k_contrato.web import Permiso
+
 from . import contrasenas, textos
 from .base import Base, motivo_valido
 from .errores import (CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SesionNoValida,
@@ -164,12 +166,19 @@ class Autenticacion:
         c.execute("UPDATE sesiones SET revocada=? WHERE persona_id=? AND revocada IS NULL", (self._b.reloj(), persona_id))
 
     def reautenticar(self, persona_id: str, contrasena: str, origen: str) -> sqlite3.Row:
-        """Quien ya tiene sesión vuelve a dar su contraseña. Con el mismo freno que al entrar."""
+        """Quien ya tiene sesión vuelve a dar su contraseña, con el mismo freno que al entrar. Comprobarla tarda: la orden que la pidió llama
+        a `sigue_valiendo` con lo que devuelve, en la misma transacción que la aplica."""
         with self._b.leer() as c:
             p = c.execute("SELECT nombre FROM personas WHERE persona_id=?", (persona_id,)).fetchone()
         if p is None:
             raise SesionNoValida
         return self._verificar(p["nombre"], contrasena, origen)
+
+    @staticmethod
+    def sigue_valiendo(c: sqlite3.Connection, p: sqlite3.Row) -> None:
+        """Si entretanto cambió la contraseña, se restableció o se desactivó la cuenta, la orden no se hace."""
+        if not c.execute("SELECT 1 FROM personas WHERE persona_id=? AND contrasena=? AND activa=1", (p["persona_id"], p["contrasena"])).fetchone():
+            raise CredencialesInvalidas
 
     def cambiar_contrasena(self, persona_id: str, actual: str, nueva: str, origen: str) -> None:
         """La propia, con la actual. Cierra todas sus sesiones."""
@@ -225,14 +234,18 @@ class Autenticacion:
             self._b.anotar(c, persona, "canjear_codigo", objeto=persona)
 
     def avisos_de_cuenta(self, persona_id: str) -> list[AvisoCuentaView]:
-        """Lo que se ha hecho con el acceso a su cuenta, para enseñárselo. Sale del registro: nadie puede quitarlo ni darlo por visto."""
-        acciones = list(textos.AVISOS_DE_CUENTA)
+        """Lo que se ha hecho con el acceso a su cuenta, y si se ha hecho pública o ha dejado de serlo una bóveda en la que dirige algo. Sale
+        del registro: nadie puede quitarlo ni darlo por visto."""
+        acciones, de_boveda, desde = list(textos.AVISOS_DE_CUENTA), list(textos.AVISOS_DE_BOVEDA), self._b.reloj() - AVISOS_S
         with self._b.leer() as c:
             rs = c.execute(
-                "SELECT r.instante, r.accion, r.persona_id, p.nombre FROM registro r LEFT JOIN personas p ON p.persona_id = r.persona_id"
-                f" WHERE r.objeto=? AND r.resultado='hecha' AND r.instante > ? AND r.accion IN ({','.join('?' * len(acciones))}) ORDER BY r.n DESC",
-                (persona_id, self._b.reloj() - AVISOS_S, *acciones)).fetchall()
-        return [AvisoCuentaView(instante=r["instante"], accion=r["accion"], texto_es=textos.AVISOS_DE_CUENTA[r["accion"]],
+                "SELECT r.instante, r.accion, r.persona_id, r.vault_id, p.nombre FROM registro r LEFT JOIN personas p ON p.persona_id = r.persona_id"
+                f" WHERE r.resultado='hecha' AND r.instante > ? AND (r.objeto=? AND r.accion IN ({','.join('?' * len(acciones))})"
+                f" OR r.accion IN ({','.join('?' * len(de_boveda))}) AND r.vault_id IN (SELECT vault_id FROM permisos JOIN accesos"
+                " USING (vault_id, persona_id) WHERE persona_id=? AND permiso=?)) ORDER BY r.n DESC",
+                (desde, persona_id, *acciones, *de_boveda, persona_id, Permiso.dirigir.value)).fetchall()
+        return [AvisoCuentaView(instante=r["instante"], accion=r["accion"], vault_id=r["vault_id"],
+                                texto_es={**textos.AVISOS_DE_CUENTA, **textos.AVISOS_DE_BOVEDA}[r["accion"]],
                                 por=r["nombre"] if r["persona_id"] != persona_id else None) for r in rs]
 
     # ------------------------------------------------------------- cuentas (administración del sistema)

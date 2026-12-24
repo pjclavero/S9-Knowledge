@@ -4,8 +4,8 @@ from __future__ import annotations
 import pytest
 
 from consultar import diferencias
-from mundo import (ANA, BRUNO, EVA, LECTORES, P1, P1_, P2_, PASAJE_CORTO, R, SOMBRA, V, Accesos, Destinatario, Lote, Mundo, Seleccion, derive_id, elemento, grupo, membresia,
-                   revelacion, servicio, usr)
+from mundo import (ANA, BRUNO, CAMPANA, EVA, LECTORES, P1, P1_, P2_, PASAJE_CORTO, R, RAIZ, SOMBRA, V, Accesos, Destinatario, Lote, Mundo,
+                   Perspectiva, Seleccion, derive_id, elemento, grupo, membresia, revelacion, servicio, sesion, usr)
 from s9k_contrato.web import Permiso
 from s9k_web import Cuenta, NoEncontrado, SinPermiso, textos
 
@@ -165,10 +165,13 @@ def test_ver_como_no_da_lo_que_no_tiene_quien_mira(m):
     for quien, como, amb in (
             ("director2", usr("jugador"), P1_), ("director2", GRUPO, P1_), ("director2", ANA, P1_), ("director", usr("otra"), P2_),
             ("director", usr("nadie"), P1_), ("director", usr("expulsada"), P1_), ("director", "basura", P1_),
-            ("director", grupo(P1, "Otro").grupo_id, P1_), ("director", usr("doble"), P2_),
-            ("director", usr("con_llave"), P1_), ("director", usr("general"), P1_)):       # estas dos pueden más que quien mira
+            ("director", grupo(P1, "Otro").grupo_id, P1_), ("director", usr("doble"), P2_)):
         with pytest.raises(NoEncontrado):
             abre(quien, como, amb)
+    fuga = diferencias(abre("director", usr("con_llave")), abre("director", usr("jugador")), m.almacen)     # su permiso de más no se nota
+    assert not fuga, fuga
+    del_general, mia = abre("director", usr("general")), s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
+    assert SOMBRA not in del_general._p.entidades and sabe(del_general) <= sabe(mia) and clm("ana-sombra") not in sabe(del_general)
     de = lambda quien: {x.ambito_id for x in abre(quien, usr("doble")).ambitos()}  # noqa: E731
     assert P2_ not in de("director") and P2_ in de("general")
     for quien in ("jugador", "admin", "miembro"):
@@ -177,10 +180,51 @@ def test_ver_como_no_da_lo_que_no_tiene_quien_mira(m):
                 abre(quien, como)
 
 
+def con_secretos_de_arriba(sin=False) -> Mundo:
+    """Un secreto de la campaña y otro de la bóveda, revelados en la partida a Ana y a quien la juega. Quien dirige la partida no los ve."""
+    w = Mundo()
+    for n, ambito in () if sin else (("de-campana", CAMPANA), ("de-raiz", RAIZ)):
+        l = Lote(n, ambito=ambito, nivel="secreto", doc=n)
+        l.afirma(l.referir(ANA), "custodia", f"el sello {n}", l.frase(f"Ana custodia el sello {n}"), clave=n)
+        w.lote(l)
+        for d in (Destinatario(tipo="personaje", id=ANA), Destinatario(tipo="usuario", id=usr("jugador"))):
+            w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", clm(n))], d, 3)))
+    return w
+
+
+@pytest.mark.parametrize("como, suya", [(usr("jugador"), Seleccion(ambito_id=P1_)), (ANA, Seleccion(personaje_id=ANA))])
+def test_ver_como_omite_lo_que_quien_mira_no_alcanza_y_no_lo_dice(como, suya):
+    con, sin = con_secretos_de_arriba(), con_secretos_de_arriba(sin=True)
+    arriba, sel = {clm("de-campana"), clm("de-raiz")}, Seleccion(ver_como=como, ambito_id=P1_)
+    s = servicio(con.almacen)
+    assert arriba <= sabe(s.abrir(V, usr("jugador"), suya)) and not arriba & sabe(s.abrir(V, usr("director"), Seleccion(ambito_id=P1_)))
+    mira = s.abrir(V, usr("director"), sel)
+    fuga = diferencias(mira, servicio(sin.almacen).abrir(V, usr("director"), sel), con.almacen)
+    assert not fuga and mira.advertencia_es == textos.VER_COMO, fuga
+    fuga = diferencias(s.abrir(V, usr("general"), sel), s.abrir(V, usr("jugador"), suya), con.almacen)         # quien los ve, los recibe
+    assert not fuga, fuga
+
+
+def test_ver_como_no_pasa_de_las_sesiones_de_quien_mira():
+    w, a, c = Mundo(), Accesos(), CAMPANA.ambito_id
+    w.ok(w.esc.registrar_sesion(sesion(CAMPANA, 1, compartida=True)))
+    w.ok(w.esc.registrar_sesion(sesion(CAMPANA, 2, (ANA,))))
+    j = a.cuentas[usr("jugador")]
+    a.cuentas[usr("jugador")] = Cuenta(j.usuario_id, pertenencias=j.pertenencias, topes={**j.topes, c: 2}, personajes=j.personajes)
+    a.perspectivas[ANA] = Perspectiva(ANA, P1_, {P1_: 4, c: 2})
+    s = servicio(w.almacen, a)
+    van = lambda quien, **sel: [x.orden for x in s.abrir(V, usr(quien), Seleccion(ambito_id=c, **sel)).sesiones()]  # noqa: E731
+    assert van("jugador") == van("general", ver_como=usr("jugador")) == [1] and van("jugador", personaje_id=ANA) == van("general", ver_como=ANA) == [1, 2]
+    assert van("director", ver_como=usr("jugador")) == van("director", ver_como=ANA) == []
+    d = a.cuentas[usr("director")]
+    a.cuentas[usr("director")] = Cuenta(d.usuario_id, pertenencias=d.pertenencias, topes={**d.topes, c: 2}, permisos=d.permisos)
+    assert van("director", ver_como=ANA) == van("director") == [1]                 # la 2 no se compartió, y él no dirige la campaña
+
+
 def test_las_opciones_de_ver_como_son_las_de_su_partida(m):
     s = servicio(m.almacen)
     salen = lambda q: {(x.clase, x.id) for x in s.perspectivas(V, usr(q), P1_)}  # noqa: E731
-    assert salen("director") == {("personaje", ANA), ("personaje", BRUNO), ("grupo", GRUPO), ("persona", usr("jugador"))}
+    assert salen("director") == {("personaje", ANA), ("personaje", BRUNO), ("grupo", GRUPO), ("persona", usr("jugador")), ("persona", usr("general"))}
     assert ("persona", usr("director")) in salen("general")
     with pytest.raises(SinPermiso):
         s.perspectivas(V, usr("jugador"), P1_)

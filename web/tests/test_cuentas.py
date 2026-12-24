@@ -12,11 +12,11 @@ import time
 import pytest
 
 from consultar import en_bytes, ids_de
-from mundo import ANA, BRUNO, EVA, LECTORES, P1_, P2_, R, SOMBRA, V, Mundo, derive_id, elemento, servicio
+from mundo import ANA, BRUNO, CAMPANA, EVA, LECTORES, P1_, P2_, R, SOMBRA, V, Lote, Mundo, derive_id, elemento, servicio
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.web import Permiso
 from s9k_web import Autenticacion, Base, NoEncontrado, PeticionInvalida, SinPermiso, contrasenas, primer_administrador, textos
-from s9k_web.base import BaseNoUtilizable
+from s9k_web.base import ESQUEMA_VERSION, BaseNoUtilizable
 from s9k_web.autenticacion import CODIGO_S
 from s9k_web.directorio import EXCEPCIONAL_S
 from s9k_web.errores import ConcesionPropia, CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, OrdenNoAplicable, SesionNoValida
@@ -59,12 +59,14 @@ def test_una_base_vacia_danada_o_legible_por_otros_no_arranca(tmp_path):
         primer_administrador.crear(vacia, "raíz", CLAVE)
     ruta = tmp_path / "web.db"
     primer_administrador.crear(ruta, "raíz", CLAVE)
+    Base(ruta)
+    for otra in (int(ESQUEMA_VERSION) - 1, int(ESQUEMA_VERSION) + 1):
+        with sqlite3.connect(ruta) as c:
+            c.execute("UPDATE ajustes SET valor=? WHERE clave='esquema'", (str(otra),))
+        with pytest.raises(BaseNoUtilizable, match=f"esquema {otra} .*usa el {ESQUEMA_VERSION}.*crea otra con s9k_web.primer_administrador"):
+            Base(ruta)
     with sqlite3.connect(ruta) as c:
-        c.execute("UPDATE ajustes SET valor='0' WHERE clave='esquema'")
-    with pytest.raises(BaseNoUtilizable):
-        Base(ruta)
-    with sqlite3.connect(ruta) as c:
-        c.execute("UPDATE ajustes SET valor='1' WHERE clave='esquema'")
+        c.execute("UPDATE ajustes SET valor=? WHERE clave='esquema'", (ESQUEMA_VERSION,))
     Base(ruta)
     os.chmod(ruta, 0o644)
     with pytest.raises(BaseNoUtilizable):
@@ -327,7 +329,7 @@ def test_las_cuentas_las_gestiona_quien_administra_el_sistema(w):
     a = w.cuentas
     for f in (lambda q: a.crear_cuenta(q, "nueva", "m"), lambda q: a.cuentas(q), lambda q: a.cambiar_cuenta(q, w["jugador"], "m", sistema=True),
               lambda q: a.restablecer_contrasena(q, w["jugador"], "m"),
-              lambda q: w.accesos.fijar_acceso(q, V, w["ajena"], True, "m"), lambda q: w.accesos.publicar_boveda(q, V, True, "m")):
+              lambda q: w.accesos.fijar_acceso(q, V, w["ajena"], True, "m"), lambda q: w.accesos.publicar_boveda(q, V, True, "m", CLAVE, "x")):
         for q in ("administradora", "general"):
             with pytest.raises(SinPermiso):
                 f(w[q])
@@ -341,7 +343,7 @@ def test_las_ordenes_sobre_accesos_y_cuentas_dicen_por_que(w):
     ordenes = {
         "crear_cuenta": lambda m: c.crear_cuenta(w.raiz, "nueva", m), "cambiar_cuenta": lambda m: c.cambiar_cuenta(w.raiz, j, m, activa=True),
         "restablecer_contrasena": lambda m: c.restablecer_contrasena(w.raiz, j, m),
-        "publicar_boveda": lambda m: a.publicar_boveda(w.raiz, V, True, m), "fijar_acceso": lambda m: a.fijar_acceso(w.raiz, V, w["ajena"], True, m),
+        "publicar_boveda": lambda m: a.publicar_boveda(w.raiz, V, True, m, CLAVE, "x"), "fijar_acceso": lambda m: a.fijar_acceso(w.raiz, V, w["ajena"], True, m),
         "fijar_permisos": lambda m: a.fijar_permisos(w.raiz, V, j, P1_, [], m), "fijar_pertenencia": lambda m: a.fijar_pertenencia(d, V, j, P1_, True, m),
         "registrar_personaje": lambda m: a.registrar_personaje(d, V, BRUNO, P1_, m), "vincular": lambda m: a.vincular(d, V, j, BRUNO, P1_, True, m),
         "fijar_tope": lambda m: a.fijar_tope(d, V, j, P1_, 3, m)}
@@ -364,7 +366,7 @@ def test_las_ordenes_sobre_accesos_y_cuentas_dicen_por_que(w):
 # ------------------------------------------------------------- directorio
 def test_el_directorio_persistente_da_la_misma_lectura_que_el_de_prueba(w, m):
     """La propiedad de no interferencia se probó con `Accesos`; con la base, las respuestas son las mismas."""
-    w.accesos.publicar_boveda(w.raiz, V, True, "m")
+    w.accesos.publicar_boveda(w.raiz, V, True, "m", CLAVE, "x")
     ids = ids_de(m.almacen)
     for papel, quien, sel in (("directora de P1", "directora", dict(ambito_id=P1_)), ("ana", "jugador", dict(personaje_id=ANA)),
                               ("jugador sin personaje", "jugador", dict(ambito_id=P1_)), ("administradora", "administradora", {}),
@@ -455,10 +457,40 @@ def test_que_tiene_una_persona_lo_ve_quien_administra_y_solo_lo_suyo(w):
 def test_las_bovedas_de_una_persona_son_las_suyas_y_las_publicas(w):
     d, otra = w.directorio, "otra-boveda"
     assert d.bovedas_de(w["jugador"]) == [V] and d.bovedas_de(w["ajena"]) == d.bovedas_de(None) == []
-    w.accesos.publicar_boveda(w.raiz, otra, True, "m")
+    w.accesos.publicar_boveda(w.raiz, otra, True, "m", CLAVE, "x")
     assert d.bovedas_de(w["jugador"]) == sorted([V, otra]) and d.bovedas_de(None) == [otra]
     w.cuentas.cambiar_cuenta(w.raiz, w["jugador"], "m", activa=False)
     assert d.bovedas_de(w["jugador"]) == [otra]
+
+
+def test_hacer_publica_una_boveda_pide_la_contrasena_y_se_dice_a_quien_dirige_en_ella(w):
+    a, d = w.accesos, w.directorio
+    for clave in (None, "equivocada del todo"):
+        with pytest.raises((PeticionInvalida, CredencialesInvalidas)):
+            a.publicar_boveda(w.raiz, V, True, "m", clave, "x")
+        assert not d.es_publica(V)
+    a.publicar_boveda(w.raiz, V, True, "para enseñarla", CLAVE, "x")
+    assert d.es_publica(V) and a.registro(w["administradora"], V, R)[0]["accion"] == a.registro(w.raiz)[0]["accion"] == "publicar_boveda"
+    aviso = lambda q: [(x.accion, x.vault_id, x.por) for x in w.cuentas.avisos_de_cuenta(w[q]) if x.vault_id]  # noqa: E731
+    for q in ("general", "directora", "directora2"):
+        assert aviso(q) == [("publicar_boveda", V, "raíz")]
+    assert aviso("jugador") == aviso("administradora") == aviso("ajena") == []
+    a.publicar_boveda(w.raiz, V, False, "m")                   # cerrarla no espera a ninguna contraseña
+    assert not d.es_publica(V) and aviso("general")[0][0] == "dejar_de_publicar_boveda"
+
+
+@pytest.mark.parametrize("orden", ["excepcional", "publicar"])
+def test_la_contrasena_tiene_que_seguir_valiendo_cuando_se_aplica_la_orden(w, monkeypatch, orden):
+    a, real = w.accesos, w.accesos._cuentas.reautenticar
+
+    def entretanto(*x):
+        p = real(*x)
+        w.cuentas.cambiar_contrasena(w.raiz, CLAVE, "otra clave falsa larga", "y")
+        return p
+    monkeypatch.setattr(a._cuentas, "reautenticar", entretanto)
+    with pytest.raises(CredencialesInvalidas):
+        a.publicar_boveda(w.raiz, V, True, "m", CLAVE, "x") if orden == "publicar" else a.abrir_excepcional(w.raiz, V, P1_, "m", 60, CLAVE, "x")
+    assert not w.directorio.es_publica(V) and not a.excepcionales(w["directora"], V, P1_)
 
 
 # ------------------------------------------------------------- acceso excepcional
@@ -502,6 +534,17 @@ def test_el_acceso_excepcional_lee_su_ambito_y_nada_mas(w):
     assert w.abrir(w.raiz, ambito_id=P1_, excepcional=True)
     with pytest.raises(NoEncontrado):
         w.abrir(w.raiz)
+
+
+def test_el_acceso_excepcional_a_una_partida_no_da_nada_de_su_campana(tmp_path):
+    w, texto = Puesto(tmp_path, Mundo()), "Eva escribe a la corte"
+    l = Lote("campana", ambito=CAMPANA, nivel="campana", doc="campana")
+    l.afirma(l.referir(EVA), "escribe", "a la corte", l.frase(texto), clave="de-campana")
+    w.mundo.lote(l)
+    w.accesos.abrir_excepcional(w.raiz, V, P1_, "m", 60, CLAVE, "x")
+    assert texto in w.abrir("jugador", ambito_id=P1_).exportar().decode()
+    v = w.abrir(w.raiz, ambito_id=P1_, excepcional=True)
+    assert texto not in v.exportar().decode() and "a la corte" not in v.exportar().decode() and clm("traicion") in v._p.afirmaciones
 
 
 def test_el_acceso_excepcional_se_acaba(w):
