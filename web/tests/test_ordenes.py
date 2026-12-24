@@ -14,7 +14,7 @@ from s9k_contrato.ejecucion import JobState, Stage
 from s9k_integracion.errores import ErrorIntegracion
 from s9k_integracion.escritor import modelo as M
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
-from s9k_web.errores import AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanPiezas, OrdenNoAplicable
+from s9k_web.errores import AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanPiezas, OrdenNoAplicable, SinConfirmar
 
 
 @pytest.fixture
@@ -221,6 +221,44 @@ def test_una_confirmacion_perdida_no_se_da_por_fallo(con_dama, monkeypatch):
     assert not w.cerrar({x.clave: "secreto" for x in w.hay.values()}).piezas and len(hechas) == 3
 
 
+def test_lo_publicado_mientras_se_oculta_un_nombre_se_muestra(con_dama, monkeypatch):
+    w, real, veces = con_dama, con_dama.mundo.esc.apply_correction, []
+
+    def f(c):
+        veces.append(c)
+        if len(veces) == 1:
+            l = Lote("entretanto", doc="entretanto")
+            l.afirma(l.referir(ANA), "sueña", "algo", l.frase("Ana sueña con la Dama Gris"), clave="entretanto")
+            w.mundo.lote(l)
+        return real(c)
+    monkeypatch.setattr(w.mundo.esc, "apply_correction", f)
+    r = w.cerrar({x.clave: "secreto" for x in w.hay.values()})
+    assert [x.pieza.texto_es for x in r.piezas] == ["«Ana sueña con la Dama Gris»"] and textos.NOMBRE_SE_LEE in r.aviso_es
+
+
+# ------------------------------------------------------------- registro
+def test_toda_orden_solicitada_se_cierra_y_dice_por_que(w, monkeypatch):
+    o, d = w.ordenes, w["directora"]
+    real, crear = w.mundo.esc.apply_revelation, w.mundo.esc.crear_ambito
+
+    def perdida(f):
+        def g(*a, **k):
+            f(*a, **k)
+            raise RuntimeError("confirmación perdida")
+        return g
+    monkeypatch.setattr(w.mundo.esc, "apply_revelation", perdida(real))
+    o.revelar(d, V, P1_, [af("conoce-nadie")], A_ANA, None, "se lo cuenta Eva")      # consta publicada: se da por hecha
+    monkeypatch.setattr(w.mundo.esc, "crear_ambito", perdida(crear))
+    assert error(o.crear_ambito, w["administradora"], V, R, "campana", "Otra", "m")[0] is SinConfirmar
+    fallar(w, monkeypatch, 1)
+    with pytest.raises(RuntimeError):                                                # consta que no se aplicó
+        o.clasificar(d, V, P1_, af("rumor"), "secreto", "m")
+    filas = [(x["accion"], x["resultado"], json.loads(x["detalle"])) for x in w.registro()[-6:]]
+    assert [(a, r) for a, r, _ in filas] == [("revelar", "solicitada"), ("revelar", "hecha"), ("crear_ambito", "solicitada"),
+                                             ("crear_ambito", "sin_confirmar"), ("clasificar", "solicitada"), ("clasificar", "fallida")]
+    assert filas[0][2]["motivo"] == "se lo cuenta Eva" and all(filas[i][2]["orden"] == filas[i + 1][2]["orden"] for i in (0, 2, 4))
+
+
 def test_un_nombre_se_reconoce_por_palabras_enteras():
     assert textos.nombra("«ÁNA, dijo", "Ana") and textos.nombra("la  Dama\nGris.", "la Dama Gris")
     assert not textos.nombra("Mañana en Anatolia", "Ana")
@@ -368,19 +406,19 @@ def test_reanudar_y_cancelar_un_trabajo(w):
     j = encolar(w, ruta, derive_id("doc", V, "diario1"), JobState.parcial, decision=True)
     v, = o.trabajos(g, V, P1_)
     assert v.requiere_decision and v.progreso.state is JobState.parcial
-    assert error(o.cancelar_trabajo, g, V, P1_, j)[0] is OrdenNoAplicable
+    assert error(o.cancelar_trabajo, g, V, P1_, j, "m")[0] is OrdenNoAplicable
     o.reanudar_trabajo(g, V, P1_, j, "sigue")
     vs = {t.progreso.job_id: t for t in o.trabajos(g, V, P1_)}
     nuevo = next(i for i in vs if i != j)
     assert len(vs) == 2 and not vs[j].requiere_decision and vs[nuevo].progreso.continuation_of == j
-    o.cancelar_trabajo(g, V, P1_, nuevo)
+    o.cancelar_trabajo(g, V, P1_, nuevo, "m")
     assert w.cola.trabajo(nuevo)["estado"] == "cancelado"
     assert error(o.descartar_trabajo, g, V, P1_, j, "m")[0] is OrdenNoAplicable          # ya no espera ninguna decisión
     otro = encolar(w, ruta, derive_id("doc", V, "diario1"), JobState.fallido, decision=True, contenido="1")
     o.descartar_trabajo(g, V, P1_, otro, "no hace falta")
     assert not w.cola.trabajo(otro)["requiere_decision"] and w.cola.registro_decisiones()[-1]["autor"] == "directora"
     oculto = encolar(w, "secretos/el heredero.md")
-    assert error(o.cancelar_trabajo, g, V, P1_, oculto) == error(o.cancelar_trabajo, g, V, P1_, derive_id("job", V, "no existe"))
+    assert error(o.cancelar_trabajo, g, V, P1_, oculto, "m") == error(o.cancelar_trabajo, g, V, P1_, derive_id("job", V, "no existe"), "m")
     assert w.cola.trabajo(oculto)["estado"] == "pendiente"
 
 
@@ -455,7 +493,7 @@ def test_pasar_un_documento_a_otro_ambito(w):
 
 def test_registrar_una_partida_y_ofrecer_solo_los_ambitos_que_alcanza(w):
     o, g = w.ordenes, w["general"]
-    crear = lambda q, padre=R, nivel="campana", nombre="Las  Marismas": o.crear_ambito(w[q], V, padre, nivel, nombre)  # noqa: E731
+    crear = lambda q, padre=R, nivel="campana", nombre="Las  Marismas": o.crear_ambito(w[q], V, padre, nivel, nombre, "empieza en enero")  # noqa: E731
     for q in ("general", "directora", "jugador", "ajena"):
         assert error(crear, q)[0] is SinPermiso
     for k in (dict(nivel="boveda"), dict(nivel="nada"), dict(nombre=" "), dict(nombre=None)):
@@ -464,6 +502,8 @@ def test_registrar_una_partida_y_ofrecer_solo_los_ambitos_que_alcanza(w):
     a = crear("administradora")
     assert (a.nombre, a.nivel.value, a.padre_id) == ("Las Marismas", "campana", R) and crear("administradora") == a
     assert a.siguiente == "asignar_direccion" and not w.registro()[-1]["accion"].startswith("fijar")
+    x = w.registro()[-1]
+    assert x["objeto"] == a.ambito_id and "Marismas" not in str(w.registro())
     partida = crear("administradora", a.ambito_id, "partida", "Primera mesa")
     destinos = lambda q, amb: {x.ambito_id for x in o.destinos(w[q], V, amb)}  # noqa: E731
     assert destinos("directora2", P2_) == set() and {R, P1_} <= destinos("general", P2_)
@@ -481,13 +521,14 @@ def test_los_proveedores_son_de_quien_administra_el_sistema(w):
         for orden in ("listar", "permitir_externos", "no existe"):
             with pytest.raises(SinPermiso):
                 o.proveedores(w[q], orden)
-    o.proveedores(w.raiz, "permitir_externos", True)
+    assert error(lambda: o.proveedores(w.raiz, "permitir_externos", True))[0] is PeticionInvalida      # sin motivo
+    o.proveedores(w.raiz, "permitir_externos", True, motivo="m")
     assert o.proveedores(w.raiz, "ajustes")["externos_permitidos"] is True
     for orden in ("construir", "configuracion", "_leer", "credenciales"):
         with pytest.raises(PeticionInvalida):
             o.proveedores(w.raiz, orden)
     with pytest.raises(ErrorIntegracion):
-        o.proveedores(w.raiz, "guardar_credencial", "no-existe", "valor-falso-de-prueba")
+        o.proveedores(w.raiz, "guardar_credencial", "no-existe", "valor-falso-de-prueba", motivo="m")
     ultimas = w.registro()[-2:]
     assert [x["resultado"] for x in ultimas] == ["solicitada", "rechazada"] and "valor-falso" not in str(w.registro())
     assert CLAVE not in str(w.registro())

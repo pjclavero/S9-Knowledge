@@ -125,25 +125,82 @@ def test_cambiar_la_contrasena_o_desactivar_cierra_las_sesiones(w):
         w.abrir("jugador")
 
 
-def test_el_limite_de_intentos_no_distingue_cuentas_que_no_existen(w):
-    def tanda(nombre):
-        res = []
-        for i in range(6):
-            with pytest.raises((CredencialesInvalidas, DemasiadosIntentos)) as e:
-                w.cuentas.iniciar(nombre, "clave equivocada", f"{nombre}{i}")
-            res.append((type(e.value), str(e.value)))
-        return res
-    assert tanda("jugador") == tanda("no existe") and tanda("jugador")[-1][0] is DemasiadosIntentos
-    with pytest.raises(DemasiadosIntentos):                   # ni con la buena, hasta que pase el plazo
-        w.cuentas.iniciar("jugador", CLAVE, "z")
-    w.ahora += 901
-    assert w.cuentas.iniciar("jugador", CLAVE, "z")
+def fallar(w, nombre, origen, veces=1):
+    res = []
+    for _ in range(veces):
+        with pytest.raises((CredencialesInvalidas, DemasiadosIntentos)) as e:
+            w.cuentas.iniciar(nombre, "clave equivocada", origen)
+        res.append((type(e.value), str(e.value)))
+    return res
+
+
+def test_el_freno_no_distingue_cuentas_que_no_existen_y_crece(w):
+    a, b = fallar(w, "jugador", "x", 6), fallar(w, "no existe", "y", 6)
+    assert a == b and [t is DemasiadosIntentos for t, _ in a] == [False] * 5 + [True]
+    with pytest.raises(DemasiadosIntentos):                   # desde donde se falla, ni con la buena hasta que pase el plazo
+        w.cuentas.iniciar("jugador", CLAVE, "x")
+    w.ahora += 31
+    assert [t is DemasiadosIntentos for t, _ in fallar(w, "jugador", "x", 2)] == [False, True]
+    w.ahora += 31                                             # el segundo plazo es el doble
+    assert fallar(w, "jugador", "x")[0][0] is DemasiadosIntentos
+    w.ahora += 30
+    assert w.cuentas.iniciar("jugador", CLAVE, "x") and fallar(w, "jugador", "x")[0][0] is CredencialesInvalidas
+
+
+def test_nadie_deja_fuera_a_otra_persona_fallando_con_su_nombre(w, monkeypatch):
+    monkeypatch.setattr("s9k_web.autenticacion.TOPE_GLOBAL", 20)
+    for i in range(8):
+        fallar(w, "raíz", f"atacante{i}", 5)
+    assert w.cuentas.iniciar("raíz", CLAVE, "su casa")
+    assert fallar(w, "otro nombre", "atacante0")[0][0] is DemasiadosIntentos      # con el tope global, quien ya falló espera
+    w.ahora += 61
+    assert fallar(w, "otro nombre", "atacante0")[0][0] is CredencialesInvalidas
+
+
+def test_en_ipv6_cuenta_la_red_entera(w):
+    for i in range(5):
+        fallar(w, "jugador", f"2001:db8:0:1::{i + 1}")
+    assert fallar(w, "jugador", "2001:db8:0:1::ffff")[0][0] is DemasiadosIntentos
+    assert fallar(w, "jugador", "2001:db8:0:2::1")[0][0] is CredencialesInvalidas
+
+
+def test_un_intento_frenado_consta_una_vez_por_minuto(w):
+    fallar(w, "jugador", "x", 5)
+    antes = len(w.registro())
+    fallar(w, "jugador", "x", 10)
+    x, = w.registro()[antes:]
+    assert (x["accion"], x["resultado"], x["persona_id"]) == ("inicio_de_sesion", "frenada", w["jugador"])
+
+
+def test_un_restablecimiento_gana_a_un_cambio_en_curso(w, monkeypatch):
+    real = w.cuentas._verificar
+
+    def verificar(*a):
+        p = real(*a)
+        w.cuentas.restablecer_contrasena(w.raiz, w["jugador"], "la que puso administración")
+        return p
+    monkeypatch.setattr(w.cuentas, "_verificar", verificar)
+    with pytest.raises(CredencialesInvalidas):
+        w.cuentas.cambiar_contrasena(w["jugador"], CLAVE, "la de quien tenía la vieja", "x")
+    monkeypatch.setattr(w.cuentas, "_verificar", real)
+    assert w.cuentas.iniciar("jugador", "la que puso administración", "y")
+
+
+def test_consultar_la_sesion_no_escribe_cada_vez(w, monkeypatch):
+    s, escrituras, real = w.cuentas.iniciar("jugador", CLAVE, "x"), [], w.base.cambiar
+    monkeypatch.setattr(w.base, "cambiar", lambda: escrituras.append(1) or real())
+    for _ in range(5):
+        w.cuentas.persona_de(s)
+    assert not escrituras
+    w.ahora += 60
+    for _ in range(5):
+        w.cuentas.persona_de(s)
+    assert len(escrituras) == 1
 
 
 def test_el_limite_por_origen_frena_probar_muchos_nombres(w):
     for i in range(30):
-        with pytest.raises(CredencialesInvalidas):
-            w.cuentas.iniciar(f"nombre{i}", "clave equivocada", "mismo origen")
+        assert fallar(w, f"nombre{i}", "mismo origen")[0][0] is CredencialesInvalidas
     with pytest.raises(DemasiadosIntentos):
         w.cuentas.iniciar("jugador", CLAVE, "mismo origen")
     assert w.cuentas.iniciar("jugador", CLAVE, "otro origen")
@@ -217,6 +274,8 @@ def test_cada_cual_gestiona_su_ambito_y_no_averigua_nada(w):
         a.registrar_personaje(w["directora"], V, SOMBRA, P1_)
     with pytest.raises(NoEncontrado):                         # ni uno registrado en otra partida
         a.vincular(w["general"], V, w["jugador"], ANA, P2_, True)
+    with pytest.raises(NoEncontrado):                         # ni dice que ya lo es de otra partida
+        a.registrar_personaje(w["directora2"], V, ANA, P2_)
     with pytest.raises(PeticionInvalida):
         a.fijar_permisos(w["administradora"], V, w["jugador"], P1_, ["todo"])
 

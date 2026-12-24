@@ -5,7 +5,6 @@ import os
 import time
 
 from mundo import ANA, BRUNO, CAMPANA, P1_, P2_, R, T, V, Mundo, TODOS
-from s9k_contrato.web import Permiso
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import Cola
 from s9k_integracion.lector_bovedas import LectorBovedas

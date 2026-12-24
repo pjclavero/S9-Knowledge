@@ -3,13 +3,15 @@ protege una regla y se pone roja con su mutación (`herramientas/calibrar_mutaci
 from __future__ import annotations
 
 import copy
+import time
+from concurrent.futures import ThreadPoolExecutor
 from enum import StrEnum
 
 import escritor_fabrica as fabrica
 import pytest
 
 from consultar import en_bytes, ids_de
-from mundo import (ANA, BRUNO, CUERVO, EVA, LECTORES, P1, P1_, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Accesos, Lote, Mundo, Seleccion,
+from mundo import (ANA, BRUNO, CUERVO, EVA, LECTORES, P1, P1_, P2_, PASAJE, PUERTO, R, SOMBRA, T, TREGUA, V, Accesos, Lote, Mundo, Seleccion,
                    corregir, derive_id, elemento, revelacion, servicio, usr, Destinatario)
 from ocultaciones import BAILE, BUSCA, DAMA, FUE, sin_nombre, vaiven
 from s9k_contrato.web import DimensionTemporal
@@ -301,6 +303,60 @@ def test_una_frase_que_vuelve_en_otra_version_se_cita_una_vez():
     c = q.afirmacion(clm("vaiven-1"))
     assert len(c.evidences) == 1 and c.state == "vigente"
     assert next(d.fragmentos for d in q.documentos(limite=200).elementos if "vaiven" in d.ruta) == 1
+
+
+def test_la_posicion_de_una_cita_solo_la_ve_quien_clasifica(m):
+    def cita(lector):
+        return abrir(m, lector).afirmacion(clm("mixto")).evidences[0]
+    e = cita("anónimo")
+    assert (e.char_start, e.char_end) == (0, len(e.quote)) and cita("dirección general").char_start == len(PASAJE) + 1
+
+
+# ----------------------------------------------------------------- coste
+class Contado:
+    """Un almacén que cuenta las cargas enteras y tarda en darlas."""
+
+    def __init__(self, almacen):
+        self.almacen, self.cargas = almacen, 0
+
+    def leer_con(self, vault_id, trabajo):
+        def contado(tx):
+            fuera = self
+
+            class Tx:
+                vault_id = tx.vault_id
+
+                def leer(self, *a):
+                    return tx.leer(*a)
+
+                def listar(self, etiqueta):
+                    if etiqueta == M.ENTIDAD:
+                        fuera.cargas += 1
+                        time.sleep(0.05)
+                    return tx.listar(etiqueta)
+            return trabajo(Tx())
+        return self.almacen.leer_con(vault_id, contado)
+
+
+def test_sin_acceso_no_se_carga_nada_y_una_carga_sirve_a_todos(m):
+    a, puertas = Contado(m.almacen), Accesos()
+    puertas.publica = False
+    s = servicio(a, puertas)
+    for quien in (None, usr("nadie"), usr("expulsada")):
+        with pytest.raises(NoEncontrado):
+            s.abrir(V, quien)
+    assert a.cargas == 0
+    with ThreadPoolExecutor(6) as e:
+        assert len({id(x) for x in e.map(lambda _: s.publicado(V), range(6))}) == 1
+    assert a.cargas == 1
+
+
+def test_la_cache_se_acota_por_memoria(m):
+    for maximo, quedan in ((1, 1), (1 << 40, len(LECTORES))):
+        s = servicio(m.almacen, cache_bytes=maximo)
+        for usuario, sel, _ in LECTORES.values():
+            s.abrir(V, usuario, sel)
+        assert len(s._proyecciones._hechas) == quedan
 
 
 def test_correcciones_solo_para_quien_ve_todo_lo_que_tocaron(m):

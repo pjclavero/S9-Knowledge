@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from consultar import en_bytes, ids_de
-from mundo import LECTORES, OBRA, PARTES, T, V, Accesos, Mundo, Seleccion, servicio
+from mundo import LECTORES, OBRA, PARTES, PASAJE, PASAJE_CORTO, T, V, Accesos, Mundo, Seleccion, servicio
 from ocultaciones import cuaderno, ocultar_pasaje, sin_nombre, vaiven
 from podar import podar
 from s9k_web.acceso import resolver
@@ -23,7 +23,8 @@ def test_lo_que_nunca_se_publico_y_lo_que_no_se_ve_dan_la_misma_respuesta(comple
     ids = ids_de(completo.almacen)
     con = en_bytes(servicio(completo.almacen).abrir(V, usuario, sel), ids)
     assert ocultas < set(PARTES)
-    assert con == en_bytes(servicio(Mundo(sin=ocultas).almacen).abrir(V, usuario, sel), ids)
+    pasaje = PASAJE_CORTO if "secreto" in ocultas else PASAJE      # ni lo que dice ni lo LARGO que es el pasaje que va delante
+    assert con == en_bytes(servicio(Mundo(sin=ocultas, pasaje=pasaje).almacen).abrir(V, usuario, sel), ids)
 
 
 def con_ocultaciones():

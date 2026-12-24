@@ -38,6 +38,20 @@ class Lote(fabrica.Lote):
 
 
 # ----------------------------------------------------------------- partes
+PASAJE = "Ulises esconde el mapa del heredero bajo la noria vieja, y nadie más lo sabe"
+PASAJE_CORTO = "Ulises calla"
+
+
+def _mixto(e, pasaje):
+    """Lo oculto va ANTES de lo público: en el orden de publicación, en el mismo lote y en el mismo documento."""
+    l = Lote("mixto", doc="mixto")
+    s = l.frase(pasaje, nivel="secreto")
+    a = l.frase("Tomás vive en el molino")
+    l.afirma(l.entidad("Ulises", s), "oculta", pasaje, s, clave="mixto-oculto")
+    l.afirma(l.entidad("Tomás", a), "vive_en", "el molino", a, clave="mixto")
+    e.lote(l)
+
+
 def _general(e):
     l = Lote("general", doc="cronica")
     a, b = l.frase("Ana vive en Puerto"), l.frase("Bruno, el Herrero, vive en Puerto")
@@ -222,11 +236,12 @@ PARTES = {"versiones": _versiones, "p1": _p1, "personal": _personal,
 
 
 class Mundo:
-    def __init__(self, sin=()) -> None:
+    def __init__(self, sin=(), pasaje=PASAJE) -> None:
         self.almacen = AlmacenMemoria()
         self.esc = EscritorCanonico(self.almacen, lambda: T)
         for a, n in ((RAIZ, "Bóveda de prueba"), (CAMPANA, "Campaña"), (P1, "Partida 1"), (P2, "Partida 2"), (OBRA, "El libro")):
             self.ok(self.esc.registrar_ambito(a, n, "direccion"))
+        _mixto(self, pasaje)
         _general(self)
         self.catalogo()
         for nombre, parte in PARTES.items():
