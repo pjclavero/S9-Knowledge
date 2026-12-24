@@ -30,8 +30,8 @@ from .sesion import Formulario
 UNA_A_UNA = 120
 FRAGMENTOS = 20
 NOMBRES = (T.nombre, T.alias)
-#: Lo que se clasifica desde su propia página. Una descripción no: la ficha no dice qué registro es. Un fragmento, con sus citas.
-AQUI_SE_CLASIFICA = (*NOMBRES, T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.documento, T.evidencia)
+#: Lo que se clasifica desde su propia página. Un fragmento, con sus citas.
+AQUI_SE_CLASIFICA = (*NOMBRES, T.descripcion, T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.documento, T.evidencia)
 
 
 class NombreEnOtroAmbito(OrdenNoAplicable):
@@ -69,6 +69,60 @@ class Propuesta:
     @property
     def una_a_una(self) -> bool:
         return len(self.decidibles) <= UNA_A_UNA
+
+
+def elemento(request: Request, tipo: str, elemento_id: str, admite: tuple[T, ...] = AQUI_SE_CLASIFICA) -> ElementoRef:
+    try:
+        e = ElementoRef(tipo=T(tipo), id=elemento_id, subclave=request.query_params.get("sub") or None)
+    except (ValueError, ValidationError):
+        raise NoEncontrado from None
+    if e.tipo not in admite:
+        raise NoEncontrado
+    return e
+
+
+def como_se_lee(request: Request, b: Boveda, e: ElementoRef) -> tuple[str, NivelVisibilidad | None, str]:
+    """(texto, nivel si se conoce, página a la que volver). `NoEncontrado` si no lo ve."""
+    q = b.q
+
+    def nivel() -> NivelVisibilidad | None:
+        try:
+            return next((v.nivel for v in q.elemento(e) if v.ambito_id == b.activo), None)
+        except NoEncontrado:
+            return None
+    if e.tipo == T.afirmacion:
+        c = q.afirmacion(e.id)
+        quien = b.nombrar(c.attribution.speaker_entity_id) if c.attribution else None
+        dicho = textos.cita(c.evidences[0].quote) if etiquetas.anonima(c) and c.evidences else textos.frase(c, quien)
+        return dicho, c.nivel_visibilidad, f"/afirmaciones/{e.id}"
+    if e.tipo == T.documento:
+        return b.q.documento(e.id).documento.titulo, nivel(), f"/documentos/{e.id}"
+    if e.tipo == T.evento:
+        return q.evento(e.id).label, nivel(), f"/eventos/{e.id}"
+    if e.tipo == T.equivalencia_identidad:
+        i = next((x for x in q.equivalencias() if x.equivalencia_id == e.id), None)
+        if i is None:
+            raise NoEncontrado
+        return " es la misma identidad que ".join(i.nombres), nivel(), f"/entidades/{i.entidades[0]}"
+    if e.tipo == T.evidencia:
+        doc = request.query_params.get("documento") or ""
+        for v in b.ordenar("fragmentos", doc):
+            for x in v.citas:
+                if x.elemento == e:
+                    return x.texto_es, x.nivel, f"/documentos/{doc}/fragmentos/{v.fragmento.elemento.id}"
+        raise NoEncontrado
+    f = q.ficha(e.id)
+    if e.tipo == T.entidad:
+        return f.preferred_label, nivel(), f"/entidades/{e.id}"
+    if e.tipo == T.descripcion:
+        v = next((v for v in q.nombres_y_descripciones(e.id) if v.elemento == e and v.ambito_id == b.activo), None)
+        if v is None:
+            raise NoEncontrado
+        return v.texto_es, v.nivel, f"/entidades/{e.id}"
+    nombre = next((t for t in (f.preferred_label, *(a.text for a in f.aliases)) if subclave_texto(t) == e.subclave), None)
+    if nombre is None:
+        raise NoEncontrado
+    return nombre, nivel(), f"/entidades/{e.id}"
 
 
 def registrar(app: FastAPI, web: Web) -> None:
@@ -109,47 +163,6 @@ def registrar(app: FastAPI, web: Web) -> None:
             return otra_vez(e.estado, [e.mensaje_es])
 
     # ------------------------------------------------------------- clasificar
-    def elemento(request: Request, tipo: str, elemento_id: str) -> ElementoRef:
-        try:
-            e = ElementoRef(tipo=T(tipo), id=elemento_id, subclave=request.query_params.get("sub") or None)
-        except (ValueError, ValidationError):
-            raise NoEncontrado from None
-        if e.tipo not in AQUI_SE_CLASIFICA:
-            raise NoEncontrado
-        return e
-
-    def como_se_lee(request: Request, b: Boveda, e: ElementoRef) -> tuple[str, NivelVisibilidad | None, str]:
-        """(texto, nivel si se conoce, página a la que volver). `NoEncontrado` si no lo ve."""
-        q = b.q
-        if e.tipo == T.afirmacion:
-            c = q.afirmacion(e.id)
-            quien = b.nombrar(c.attribution.speaker_entity_id) if c.attribution else None
-            dicho = textos.cita(c.evidences[0].quote) if etiquetas.anonima(c) and c.evidences else textos.frase(c, quien)
-            return dicho, c.nivel_visibilidad, f"/afirmaciones/{e.id}"
-        if e.tipo == T.documento:
-            return b.q.documento(e.id).documento.titulo, None, f"/documentos/{e.id}"
-        if e.tipo == T.evento:
-            return q.evento(e.id).label, None, f"/eventos/{e.id}"
-        if e.tipo == T.equivalencia_identidad:
-            i = next((x for x in q.equivalencias() if x.equivalencia_id == e.id), None)
-            if i is None:
-                raise NoEncontrado
-            return " es la misma identidad que ".join(i.nombres), None, f"/entidades/{i.entidades[0]}"
-        if e.tipo == T.evidencia:
-            doc = request.query_params.get("documento") or ""
-            for v in b.ordenar("fragmentos", doc):
-                for x in v.citas:
-                    if x.elemento == e:
-                        return x.texto_es, x.nivel, f"/documentos/{doc}/fragmentos/{v.fragmento.elemento.id}"
-            raise NoEncontrado
-        f = q.ficha(e.id)
-        if e.tipo == T.entidad:
-            return f.preferred_label, None, f"/entidades/{e.id}"
-        nombre = next((t for t in (f.preferred_label, *(a.text for a in f.aliases)) if subclave_texto(t) == e.subclave), None)
-        if nombre is None:
-            raise NoEncontrado
-        return nombre, None, f"/entidades/{e.id}"
-
     def pantalla(request: Request, b: Boveda, e: ElementoRef, nivel: NivelVisibilidad | None, estado: int = 200, errores: list[str] | None = None,
                  motivo: str = "") -> Response:
         texto, actual, volver = como_se_lee(request, b, e)

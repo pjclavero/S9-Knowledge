@@ -11,7 +11,7 @@
   <tr>
     <th scope="row" class="ruta">{{ v }}</th>
     <td data-titulo="Quién la lee">{{ "Es pública: cualquiera, lo general y la referencia" if v in publicas else "Solo quien tiene acceso" }}</td>
-    <td data-titulo="Órdenes"><a href="/administracion/bovedas/{{ v }}/publica">{{ "Dejar de publicarla" if v in publicas else "Hacerla pública" }}</a></td>
+    <td data-titulo="Órdenes"><a href="/administracion/bovedas/{{ v }}/publica">{{ "Dejar de publicarla" if v in publicas else "Hacerla pública" }}</a><br><a href="/administracion/ambitos/{{ v }}/{{ raiz(v) }}">Crear una campaña u otro ámbito</a></td>
   </tr>
   {% endfor %}
   </tbody>

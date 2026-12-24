@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block titulo %}{{ boveda.nombre_ambito(boveda.activo) or "Partida" }} · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1><bdi>{{ boveda.nombre_ambito(boveda.activo) or "Este ámbito" }}</bdi></h1>
+{% if not boveda.en_partida() %}
+<p>Aquí no se juega: las sesiones, los personajes y los grupos son de una campaña o de una partida. Si la hay, elígela arriba.</p>
+{% else %}
+{% if propuestas %}<p><a href="{{ boveda.enlace("/revelaciones") }}">Hay {{ propuestas }} {{ "revelación propuesta" if propuestas == 1 else "revelaciones propuestas" }} por decidir</a></p>{% endif %}
+{% if personajes %}
+<section>
+<h2>Personajes <span class="cuenta">({{ personajes|length }})</span></h2>
+<ul>{% for v, quienes in personajes %}<li><a href="{{ boveda.enlace("/personajes/" ~ v.id) }}"><bdi>{{ v.nombre }}</bdi></a>{{ ", " ~ quienes|join(", ") if quienes else ", sin nadie que lo juegue" }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% if sesiones %}
+<section>
+<h2>Sesiones <span class="cuenta">({{ sesiones|length }})</span></h2>
+<ol class="lisa">{% for s in sesiones %}<li>{{ s.orden }}: <bdi>{{ s.titulo }}</bdi>{% if s.fecha_juego %}, {{ s.fecha_juego.strftime("%d-%m-%Y") }}{% endif %}{% if s.participantes %}. Participan: {{ s.participantes|join(", ") }}{% endif %}</li>{% endfor %}</ol>
+</section>
+{% endif %}
+{% if grupos %}
+<section>
+<h2>Grupos <span class="cuenta">({{ grupos|length }})</span></h2>
+{% for g in grupos %}
+<h3><bdi>{{ g.nombre }}</bdi></h3>
+<ul>{% for x in g.miembros %}<li><bdi>{{ x.nombre }}</bdi>, desde la sesión {{ x.desde_sesion_orden }}{% if x.hasta_sesion_orden is not none %} hasta la {{ x.hasta_sesion_orden }}{% endif %}</li>{% else %}<li>Nadie todavía</li>{% endfor %}</ul>
+{% endfor %}
+</section>
+{% endif %}
+{% if not (personajes or sesiones or grupos) %}<p>Todavía no hay sesiones ni personajes a tu vista.</p>{% endif %}
+{% if boveda.dirige() %}
+<section>
+<h2>Añadir</h2>
+<p>Un personaje se registra desde su ficha: <a href="{{ boveda.enlace() }}">búscalo en el árbol</a> y elige «Quién lo juega».</p>
+<p class="pendiente">Añadir una sesión o un grupo, y meter o sacar a alguien de un grupo: todavía no disponible desde la web.</p>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

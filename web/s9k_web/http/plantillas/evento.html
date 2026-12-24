@@ -8,5 +8,6 @@
 {% if boveda.puede_clasificar(evento.ambito_id) %}
 <p><a href="{{ boveda.enlace("/clasificar/evento/" ~ evento.event_id, ambito=evento.ambito_id) }}">Cambiar quién puede verlo</a></p>
 {% endif %}
+{{ m.dirigir(boveda, "evento", evento.event_id, None) }}
 {{ m.historial(boveda, historial) }}
 {% endblock %}

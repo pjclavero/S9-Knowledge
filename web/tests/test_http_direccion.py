@@ -7,7 +7,7 @@ import re
 import pytest
 
 from http_cliente import Navegador, a_la_vista, campos, montar
-from mundo import ANA, BRUNO, P1_, V, Mundo, derive_id
+from mundo import ANA, BRUNO, EVA, P1_, P2_, R, V, Mundo, derive_id
 from puesto import CLAVE, Puesto
 from s9k_web import textos
 from s9k_web.acceso import Seleccion
@@ -123,3 +123,97 @@ def test_publicar_una_boveda_y_dejar_de_publicarla(w):
     datos = {**campos(raiz.ver(ruta).texto, ruta), "motivo": "fue un error"}
     assert "clave" not in datos and raiz.enviar(ruta, datos).estado == 303 and not abierta()
     assert raiz.ver("/administracion/bovedas/no-existe/publica").estado == 404
+
+
+def test_solo_donde_se_juega_se_habla_de_sesiones_y_personajes(w):
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    assert "/partida" not in j.ver(B).texto and "/partida" not in d.ver(B).texto and "Aquí no se juega" in d.ver(f"{B}/partida").texto
+    p = d.ver(f"{B}/partida{DE_P1}").texto
+    leido = " ".join(a_la_vista(p).split())
+    assert f"/partida{DE_P1}" in p and "Ana , jugador" in leido and "Bruno , sin nadie que lo juegue" in leido and "Participan: Ana" in leido
+    leido = a_la_vista(j.ver(f"{B}/partida{DE_P1}").texto)     # quien juega ve las sesiones que alcanza, y ni personajes ni grupos ajenos
+    assert "Sesiones" in leido and not any(x in leido for x in ("Personajes", "Grupos", "Participan", "todavía no disponible"))
+
+
+def test_un_personaje_se_registra_se_da_a_quien_lo_juega_y_se_le_quita(w):
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    ruta = f"/personajes/{EVA}"
+    con_eva = f"{B}{DE_P1}&personaje={EVA}"
+    csrf = d.csrf()
+    pedir = lambda que, **k: d.enviar(B + ruta + DE_P1, {"csrf": csrf, "que": que, "motivo": "m", **k})  # noqa: E731
+    assert ruta in d.ver(f"{B}/entidades/{EVA}{DE_P1}").texto and "Registrarlo como personaje" in d.ver(B + ruta + DE_P1).texto
+    assert pedir("registrar", motivo=" ").estado == 400 and pedir("otra").estado == 400 and pedir("vincular", persona_id=w["jugador"]).estado == 404
+    assert pedir("registrar").estado == 303 and "Nadie todavía" in d.ver(B + ruta + DE_P1).texto
+    assert j.ver(con_eva).estado == 404 and pedir("vincular", persona_id=w["jugador"]).estado == 303 and j.ver(con_eva).estado == 200
+    assert pedir("tope", tope="cuatro").estado == 400 and pedir("tope", tope="4").estado == 303
+    assert j.enviar(B + ruta + DE_P1, {"csrf": j.csrf(), "que": "registrar", "motivo": "m"}).estado == 403
+    assert pedir("desvincular", persona_id=w["jugador"]).estado == 303 and j.ver(con_eva).estado == 404
+
+
+def test_revelar_a_un_personaje_y_anularlo(w):
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    ruta, mirando = f"/revelar/afirmacion/{derive_id('clm', V, 'conoce-nadie')}", f"{DE_P1}&personaje={ANA}"
+    assert ruta in d.ver(clm("conoce-nadie") + DE_P1).texto and j.ver(clm("conoce-nadie") + mirando).estado == 404
+    p = d.ver(B + ruta + DE_P1).texto
+    segunda = re.search('value="([^"]+)">2: ', p)[1]
+    datos = {**campos(p, ruta), "motivo": "se lo cuenta Eva", "destinatario": ANA, "sesion": segunda}
+    antes = w.mundo.almacen.escrituras
+    for cambio in ({"motivo": ""}, {"destinatario": ""}, {"destinatario": "sesion", "sesion": ""}, {"destinatario": w["jugador"]}, {"sesion": "otra"}):
+        assert d.enviar(B + ruta + DE_P1, {**datos, **cambio}).estado == 400 and w.mundo.almacen.escrituras == antes, cambio
+    assert j.enviar(B + ruta + DE_P1, {**datos, "csrf": j.csrf()}).estado == 403
+    assert d.enviar(B + ruta + DE_P1, datos).estado == 303 and j.ver(clm("conoce-nadie") + mirando).estado == 200
+    assert "la verdad" in j.ver(f"{B}/revelaciones{mirando}").texto and "Anular" not in j.ver(f"{B}/revelaciones{mirando}").texto
+    p = d.ver(f"{B}/revelaciones{DE_P1}").texto
+    suya = next(x for x in w.abrir("directora", ambito_id=P1_).revelaciones() if x.nota_es == "se lo cuenta Eva")
+    anular = f"/revelaciones/{suya.revelacion_id}/anular"
+    datos = campos(p, anular)
+    assert d.enviar(B + anular + DE_P1, {**datos, "motivo": " "}).estado == 400 and j.ver(clm("conoce-nadie") + mirando).estado == 200
+    assert d.enviar(B + anular + DE_P1, {**datos, "motivo": "aún no"}).estado == 303 and j.ver(clm("conoce-nadie") + mirando).estado == 404
+
+
+def test_lo_que_cambiaria_una_correccion_se_ensena_y_no_se_puede_confirmar(w):
+    d = dentro(montar(w), "directora")
+    rumor, antes = f"{B}/corregir/afirmacion/{derive_id('clm', V, 'rumor')}{DE_P1}", w.mundo.almacen.escrituras
+    p = d.ver(f"{rumor}&que=polaridad&valor=negativa").texto
+    assert "Cambiaría su contenido o sus citas" in p and "roba" in p
+    assert "Dejaría de estar publicado" in d.ver(f"{rumor}&que=retirar").texto
+    eva = f"{B}/corregir/entidad/{EVA}{DE_P1}"
+    assert "Eva la Roja" in d.ver(f"{eva}&que=nombre&valor=Eva%20la%20Roja").texto and BRUNO in d.ver(f"{eva}&que=fusion&busca=bru").texto
+    for malo in ("&que=otra&valor=x", "&que=polaridad&valor=x"):
+        assert d.ver(rumor + malo).estado == 400, malo
+    r = d.ver(f"{B}/corregir/entidad/{ANA}{DE_P1}&que=retirar")            # Ana es de la bóveda, que no dirige
+    assert r.estado == 409 and "Lo que cambiaría" not in r.texto
+    for x in (rumor, eva):
+        assert d.enviar(x, {"csrf": d.csrf(), "motivo": "m"}).estado == 405
+    assert w.mundo.almacen.escrituras == antes and not re.search(f'method="post" action="[^"]*/corregir/', p)
+
+
+def test_un_documento_se_ensaya_antes_de_pasarlo_a_otro_ambito(w):
+    g = dentro(montar(w), "general")
+    doc, de_p2 = derive_id("doc", V, "diario2"), f"?ambito={P2_}"
+    ruta = f"{B}/documentos/{doc}/ambito{de_p2}"
+    suyo = lambda: w.lectura.publicado(V).nodo("S9KDocumento", doc)["ambito_id"]  # noqa: E731
+    datos = {**campos(g.ver(ruta).texto, "/ambito"), "destino": R, "motivo": "era de todos"}
+    p = g.enviar(ruta, datos)
+    huella = re.search('name="huella" value="([^"]+)"', p.texto)[1]
+    assert p.estado == 200 and "Deja este ámbito" in p.texto and suyo() == P2_
+    assert g.enviar(ruta, {**datos, "huella": "otra"}).estado == 409 and suyo() == P2_
+    p = g.enviar(ruta, {**datos, "huella": huella})
+    assert p.estado == 200 and "ha pasado a" in p.texto and suyo() == R
+
+
+def test_crear_una_partida_la_hace_quien_administra_y_despues_se_da_acceso(w):
+    app = montar(w)
+    a, ruta = dentro(app, "administradora"), f"/administracion/ambitos/{V}/{R}"
+    datos = {**campos(a.ver(ruta).texto, ruta), "nombre": "Las Marismas", "motivo": "empieza en enero"}
+    assert datos["nivel"] == "campana" and a.enviar(ruta, {**datos, "nombre": " "}).estado == 400
+    p = a.enviar(ruta, datos)
+    assert p.estado == 200 and "Las Marismas" in p.texto
+    nuevo = re.search(f"/administracion/accesos/{w['general']}/{V}/([^\"]+)", p.texto)[1]
+    assert a.ver(f"/administracion/accesos/{w['general']}/{V}/{nuevo}").estado == 200
+    assert a.enviar(ruta, {**datos, "nombre": "LAS MARISMAS"}).estado == 409
+    general = dentro(app, "general")
+    assert general.ver(ruta).estado == 403 and general.enviar(ruta, {**datos, "csrf": general.csrf()}).estado == 403

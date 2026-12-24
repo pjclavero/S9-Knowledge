@@ -30,7 +30,7 @@ import uvicorn  # noqa: E402
 
 from escritor_fabrica import decision  # noqa: E402
 from http_cliente import ORIGEN, Navegador  # noqa: E402
-from mundo import ANA, BRUNO, P1_, R, T, V, Lote, Mundo, derive_id, ent  # noqa: E402
+from mundo import ANA, BRUNO, EVA, P1_, P2_, R, T, V, Lote, Mundo, derive_id, ent  # noqa: E402
 from ocultaciones import COMPRA, DAMA, cuaderno, dama, ocultar_pasaje  # noqa: E402
 from puesto import CLAVE, Puesto  # noqa: E402
 from s9k_contrato.comun import subclave_texto  # noqa: E402
@@ -135,6 +135,15 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("aviso-otro-dato", "general", B + "/avisos/{aviso_id}", ids=aviso("general", "contradiccion", R)),
         Pagina("aviso-espera", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "por_decidir", P1_)),
         Pagina("personas", "directora", B + "/personas", DE_P1),
+        Pagina("partida", "directora", B + "/partida", DE_P1), Pagina("partida-jugador", "jugador", B + "/partida", DE_P1),
+        Pagina("personaje", "directora", B + "/personajes/{entity_id}", DE_P1),
+        Pagina("personaje-nuevo", "directora", B + "/personajes/{entity_id}", DE_P1, {"entity_id": EVA}),
+        Pagina("revelar", "directora", B + "/revelar/{tipo}/{elemento_id}", DE_P1, {"elemento_id": clm("conoce-nadie")}),
+        Pagina("revelaciones", "directora", B + "/revelaciones", DE_P1), Pagina("lo-revelado", "jugador", B + "/revelaciones", f"{DE_P1}&personaje={ANA}"),
+        Pagina("corregir", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=polaridad&valor=negativa", {"elemento_id": clm("rumor")}),
+        Pagina("fusionar", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=fusion&busca=bru", {"tipo": "entidad", "elemento_id": EVA}),
+        Pagina("mover", "general", B + "/documentos/{document_id}/ambito", f"?ambito={P2_}", doc("diario2")),
+        Pagina("crear-ambito", "raíz", "/administracion/ambitos/{vault_id}/{ambito_id}"),
         Pagina("ver-como", "directora", B + "/ver-como", DE_P1),
         Pagina("mirando-como", "directora", entidad, f"{DE_P1}&como={w['jugador']}&sesion=2"),
         Pagina("con-su-personaje", "jugador", entidad, f"{DE_P1}&personaje={ANA}"),
@@ -152,6 +161,10 @@ def ordenes(modo: str) -> list[Pagina]:
     """Las páginas que solo salen después de una orden. Van al final: cambian lo que se ve."""
     otra = derive_id("clm", V, "rumor" if modo == "escritorio" else "deseo")
     return [
+        Pagina("mover-ensayado", "general", B + "/documentos/{document_id}/ambito", f"?ambito={P2_}", {"document_id": derive_id("doc", V, "diario2")},
+               hacer=enviar("/ambito", destino=R, motivo="era de todos")),
+        Pagina("ambito-creado", "raíz", "/administracion/ambitos/{vault_id}/{ambito_id}", ids={"ambito_id": R},
+               hacer=enviar(f"/administracion/ambitos/{V}/{R}", nombre=f"Campaña {modo}", motivo="empieza en enero")),
         Pagina("codigo-nuevo", "raíz", "/administracion/cuentas",
                hacer=enviar("/administracion/cuentas", nombre=f"nueva {modo}", motivo="se incorpora")),
         Pagina("excepcional-leyendo", "administradora", "/administracion/excepcional/{vault_id}/{ambito_id}",

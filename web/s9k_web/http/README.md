@@ -19,6 +19,8 @@
 - El código de una cuenta nueva o restablecida sale una sola vez, en la respuesta de la orden. La persona pone su contraseña en `/codigo`.
 - `?excepcional=si` lee con un acceso excepcional abierto. Cada lectura se anota. Mientras tanto no se admite ninguna orden sobre la bóveda.
 - `?como=…` mira como otro (personaje, grupo o persona) en `ambito` y, si se quiere, hasta una `sesion` suya; `?personaje=…`, con un personaje propio. Con cualquiera de las tres miradas no se da ninguna orden sobre la bóveda, y la elección se conserva en todos los enlaces (`Boveda.enlace`). Ver como otro también deja rastro en cada página.
+- Sesiones, personajes, grupos y revelaciones son de campañas y partidas, y optativos: el menú solo los enseña ahí.
+- Corregir, retirar y unir solo enseñan lo que cambiaría (`/corregir/…`): no hay forma de confirmarlo. Pasar un documento a otro ámbito se ensaya antes, con un formulario, porque el ensayo consta en el registro.
 - El grafo pide las relaciones por vecindades (`POR_PASO`) y no dibuja más de `EN_PANTALLA` entidades. La tabla vale sin JavaScript.
 - `web/herramientas/capturas.py` retrata todas las pantallas, solo en un ejecutor de GitHub. Una ruta de lectura nueva sin su imagen es un fallo.
 - No hay registro de accesos: las direcciones llevan lo que cada persona busca. El del proxy, si se activa, no debería guardar la parte de la consulta.

@@ -12,7 +12,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from s9k_contrato.comun import subclave_texto
+from s9k_contrato.comun import NivelAmbito, subclave_texto
 from s9k_contrato.ids import ambito_raiz
 from s9k_contrato.web import Permiso, VaultSummary
 
@@ -47,6 +47,11 @@ AVISOS = {
     "excepcional_cerrado": "Acceso excepcional cerrado.",
     "aviso_visto": "Aviso dado por visto. Lo publicado sigue igual.",
     "boveda_publicada": "La bóveda es pública desde ahora. Se ha avisado a quienes dirigen algo en ella.",
+    "personaje_cambiado": "Personaje cambiado. Vale desde ahora.",
+    "revelado": "Revelado. Quien lo recibe ya puede verlo.",
+    "revelacion_anulada": "Revelación anulada. Deja de verse por ella; queda en el historial.",
+    "propuesta_aceptada": "Propuesta aceptada: ya está revelado.",
+    "propuesta_descartada": "Propuesta descartada. No se ha revelado nada.",
     "boveda_no_publicada": "La bóveda ya no es pública. Se ha avisado a quienes dirigen algo en ella.",
 }
 
@@ -112,7 +117,7 @@ class Web:
         self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas, reservado=etiquetas.reservado,
                                     SIN_NOMBRE=textos.SIN_NOMBRE,
                                     NIVELES=etiquetas.NIVELES, subclave=subclave_texto,
-                                    PERMISOS=tuple(Permiso), CONCEDER_DIRIGIR=textos.CONCEDER_DIRIGIR, ayuda_nivel=etiquetas.AYUDA_NIVEL)
+                                    PERMISOS=tuple(Permiso), ADMINISTRAR=Permiso.administrar, CONCEDER_DIRIGIR=textos.CONCEDER_DIRIGIR, ayuda_nivel=etiquetas.AYUDA_NIVEL)
 
     # ------------------------------------------------------------- quién pide
     def persona(self, request: Request) -> str | None:
@@ -137,6 +142,10 @@ class Web:
         except SinPermiso:
             return False
         return True
+
+    def ordenes_del_panel(self) -> ServicioOrdenes:
+        """Sin ninguna bóveda abierta. Desde una, `Boveda.ordenar`."""
+        return self.s.ordenes.en(Seleccion())
 
     def accesos(self, seleccion: Seleccion = Seleccion()) -> AdministracionAccesos:
         """El ÚNICO paso a los accesos y personajes: sin `seleccion`, desde el panel; desde una bóveda, con la de su vista. Al mirar como
@@ -222,6 +231,7 @@ class Boveda:
         self.activo = self.ambito or ambito_raiz(vault_id)
         self._web = web
         self._clasifica: dict[str, bool] = {}
+        self._dirige: dict[str, bool] = {}
         self.ruta = f"/bovedas/{quote(vault_id, safe='')}"
 
     # ------------------------------------------------------------- órdenes
@@ -279,9 +289,25 @@ class Boveda:
             return False
         return True
 
-    def dirige(self) -> bool:
-        """El ámbito elegido."""
-        return self.tiene(Permiso.dirigir)
+    def dirige(self, ambito_id: str | None = None) -> bool:
+        """El ámbito elegido, u otro que ve. Para enseñar el enlace a una orden: la orden lo vuelve a comprobar."""
+        a = ambito_id or self.activo
+        if a == self.activo or self.persona is None or self.solo_lectura:
+            return self.tiene(Permiso.dirigir)
+        if a not in self._dirige:
+            try:
+                self._web.s.lectura.perspectivas(self.id, self.persona, a)
+                self._dirige[a] = True
+            except (SinPermiso, NoEncontrado):
+                self._dirige[a] = False
+        return self._dirige[a]
+
+    def es_campana(self) -> bool:
+        return any(a.ambito_id == self.activo and a.nivel == NivelAmbito.campana for a in self.ambitos)
+
+    def en_partida(self) -> bool:
+        """El ámbito elegido es una campaña o una partida: lo único que tiene sesiones, personajes y revelaciones."""
+        return any(a.ambito_id == self.activo and a.nivel in (NivelAmbito.campana, NivelAmbito.partida) for a in self.ambitos)
 
     def tiene(self, permiso: Permiso) -> bool:
         """En el ámbito elegido, para dar órdenes: ninguno si solo se mira."""

@@ -5,6 +5,8 @@ from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import Response
 
+from s9k_contrato.ids import ambito_raiz
+
 from .. import textos
 from ..errores import CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, NoEncontrado, OrdenNoAplicable, PeticionInvalida
 from .nucleo import Web, falta_motivo, formulario, ir
@@ -27,7 +29,7 @@ def registrar(app: FastAPI, web: Web) -> None:
     def bovedas(request: Request) -> Response:
         quien(request)
         p = publicas()
-        return web.pagina(request, "bovedas_sistema.html", todas=sorted(web.todas() | p), publicas=p)
+        return web.pagina(request, "bovedas_sistema.html", todas=sorted(web.todas() | p), publicas=p, raiz=ambito_raiz)
 
     def pantalla(request: Request, vault_id: str, estado: int = 200, errores: list[str] | None = None, motivo: str = "") -> Response:
         p = publicas()

@@ -57,6 +57,7 @@ def registrar(app: FastAPI, web: Web) -> None:
         por_nombre = lambda cs: sorted(cs, key=lambda c: (natural(c.predicate.label_es), natural(c.object_label or ""), natural(c.subject_label)))  # noqa: E731
         f = f.model_copy(update={k: por_nombre(getattr(f, k)) for k in ("attributes", "outgoing", "incoming")})
         return web.pagina(request, "ficha.html", boveda=b, f=f, evento=propio, eventos=[b.q.evento(i) for i in f.events],
+                          nombres=[v for v in b.q.nombres_y_descripciones(entity_id) if b.puede_clasificar(v.ambito_id)] if b.persona else [],
                           iguales=b.q.equivalencias(entity_id), limite=EN_LA_FICHA,
                           historial=b.q.historial(ElementoRef(tipo=T.entidad, id=entity_id)))
 

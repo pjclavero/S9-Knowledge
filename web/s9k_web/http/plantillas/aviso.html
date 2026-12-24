@@ -48,7 +48,7 @@
 {% if a.clase == "contradiccion" %}
 <section>
 <h2>Darlo por visto</h2>
-<p>Lo publicado se queda como está y el aviso se cierra. Cambiar el dato publicado desde la web: todavía no disponible.</p>
+<p>Lo publicado se queda como está y el aviso se cierra. Cambiar el dato publicado: desde su página se ve qué cambiaría; confirmarlo, todavía no disponible.</p>
 <form method="post" action="{{ boveda.enlace(ruta) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {{ m.motivo("motivo", motivo) }}

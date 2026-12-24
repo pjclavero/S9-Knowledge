@@ -20,10 +20,10 @@ from s9k_web.http import etiquetas
 from s9k_web.http.aplicacion import CABECERAS
 
 HTTP = Path(etiquetas.__file__).parent
-NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "doc", "chk", "evd", "cor")}
+NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "doc", "chk", "evd", "cor", "rev", "rvp")}
 NUNCA["aviso"] = "0" * 40                                      # el de un aviso no lleva prefijo: es una huella del escritor
 #: Órdenes y gestión. Se responde lo mismo exista o no lo pedido: 403 a quien no tiene el permiso, 404 a quien lo tiene en otro ámbito.
-DE_ORDEN = ("/clasificar/", "/fragmentos", "/avisos", "/deshacer", "/personas")
+DE_ORDEN = ("/clasificar/", "/corregir/", "/revelar/", "/personajes/", "}/ambito", "/fragmentos", "/avisos", "/deshacer", "/personas")
 
 
 def trozo(doc: str) -> str:
@@ -44,6 +44,8 @@ IDS = {
     "evidence_id": (derive_id("evd", V, trozo("cronica")), derive_id("evd", V, trozo("archivo")), NUNCA["evd"]),
     "correction_id": (CORRECCION, CORRECCION, NUNCA["cor"]),
     "ambito_id": (P1_, P2_, NUNCA["amb"]),
+    "revelacion_id": (NUNCA["rev"],) * 3,                      # estas dos solo llegan con un formulario
+    "propuesta_id": (NUNCA["rvp"],) * 3,
 }
 
 

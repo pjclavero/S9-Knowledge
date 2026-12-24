@@ -73,6 +73,12 @@
       {% if boveda.puede_clasificar() %}
       <li><a href="{{ boveda.enlace("/avisos") }}">Avisos</a></li>
       {% endif %}
+      {% if boveda.en_partida() %}
+      <li><a href="{{ boveda.enlace("/partida") }}">{{ "Campaña" if boveda.es_campana() else "Partida" }}</a></li>
+      {% endif %}
+      {% if (boveda.dirige() and boveda.en_partida()) or boveda.q.revelaciones() %}
+      <li><a href="{{ boveda.enlace("/revelaciones") }}">Revelaciones</a></li>
+      {% endif %}
       {% if boveda.dirige() %}
       <li><a href="{{ boveda.enlace("/ver-como") }}">Ver como</a></li>
       {% endif %}

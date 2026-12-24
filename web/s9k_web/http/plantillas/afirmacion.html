@@ -30,5 +30,6 @@
 {% if boveda.puede_clasificar(c.ambito_id) %}
 <p><a href="{{ boveda.enlace("/clasificar/afirmacion/" ~ c.claim_id, ambito=c.ambito_id) }}">Cambiar quién puede verla</a></p>
 {% endif %}
+{{ m.dirigir(boveda, "afirmacion", c.claim_id, c.ambito_id) }}
 {{ m.historial(boveda, historial) }}
 {% endblock %}

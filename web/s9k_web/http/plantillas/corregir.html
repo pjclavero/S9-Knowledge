@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Qué cambiaría · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+{% set ruta = "/corregir/" ~ e.tipo.value ~ "/" ~ e.id %}
+<p><a href="{{ boveda.enlace(volver) }}">Volver</a></p>
+<h1>Qué cambiaría si se corrigiera</h1>
+<p class="tipo">{{ e.tipo|es }}{% if boveda.nombre_ambito(boveda.activo) %} · {{ boveda.nombre_ambito(boveda.activo) }}{% endif %}</p>
+<p class="dicho"><bdi>{{ texto }}</bdi></p>
+<p class="pendiente">Confirmar una corrección: todavía no disponible. Aquí se ve lo que cambiaría, y no se escribe nada.</p>
+{{ m.errores_de(errores) }}
+<nav aria-label="Qué se corrige">
+<ul>{% for k, t in opciones.items() %}<li>{% if k == que %}<strong aria-current="true">{{ t }}</strong>{% else %}<a href="{{ boveda.enlace(ruta, que=k) }}">{{ t }}</a>{% endif %}</li>{% endfor %}</ul>
+</nav>
+{% macro pregunta(etiqueta, boton) %}
+<form method="get" action="{{ boveda.ruta ~ ruta }}" class="en-linea">
+  {% for k, x in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor %}
+  <input type="hidden" name="que" value="{{ que }}">
+  <label for="valor">{{ etiqueta }}</label>
+  {{ caller() }}
+  <button>{{ boton }}</button>
+</form>
+{% endmacro %}
+{% if que == "nombre" %}
+{% call pregunta("Nombre nuevo", "Ver qué cambiaría") %}<input id="valor" name="valor" maxlength="200" required value="{{ valor or texto }}">{% endcall %}
+{% elif que == "tipo" %}
+{% call pregunta("Tipo nuevo", "Ver qué cambiaría") %}<select id="valor" name="valor">{% for n in tipos %}<option value="{{ n.key }}"{% if n.key == valor %} selected{% endif %}>{{ n.label_es }}</option>{% endfor %}</select>{% endcall %}
+{% elif que == "polaridad" %}
+{% call pregunta("La afirmación es", "Ver qué cambiaría") %}<select id="valor" name="valor">{% for x in polaridades %}<option value="{{ x.value }}"{% if x.value == valor %} selected{% endif %}>{{ x|es }}</option>{% endfor %}</select>{% endcall %}
+{% elif que == "modalidad" %}
+{% call pregunta("Se dice como", "Ver qué cambiaría") %}<select id="valor" name="valor">{% for x in modalidades %}<option value="{{ x.value }}"{% if x.value == (valor or c.modality.value) %} selected{% endif %}>{{ x|es }}</option>{% endfor %}</select>{% endcall %}
+{% elif que == "fusion" %}
+<form method="get" action="{{ boveda.ruta ~ ruta }}" class="en-linea" role="search">
+  {% for k, x in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor %}
+  <input type="hidden" name="que" value="fusion">
+  <label for="busca">Nombre de la otra</label>
+  <input id="busca" name="busca" type="search" maxlength="200" required value="{{ busca }}">
+  <button>Buscarla</button>
+</form>
+{% if hallados %}<ul>{% for x in hallados %}<li><a href="{{ boveda.enlace(ruta, que="fusion", valor=x.entity_id) }}">{{ x.etiqueta }}{% if x.texto != x.etiqueta %} ({{ x.texto }}){% endif %}</a></li>{% endfor %}</ul>
+{% elif busca %}<p>No hay ninguna otra que empiece así.</p>{% endif %}
+{% if otra %}<p>Quedaría esta, con los nombres y las afirmaciones de las dos. La otra es <strong><bdi>{{ otra }}</bdi></strong>.</p>{% endif %}
+{% endif %}
+{% if v %}
+<section>
+<h2>Lo que cambiaría</h2>
+{{ m.lo_que_cambia(v) }}
+</section>
+{% endif %}
+{% endblock %}

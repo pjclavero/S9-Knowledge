@@ -7,18 +7,23 @@ from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import Response
 
+from s9k_contrato.comun import NivelAmbito
+from s9k_contrato.ids import ambito_raiz
 from s9k_contrato.web import Permiso
 
-from ..directorio import EXCEPCIONAL_S
+from .. import textos
+from ..directorio import EXCEPCIONAL_S, GESTION
 from ..errores import (CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, ErrorLectura, NoDisponible, NoEncontrado, OrdenNoAplicable,
                        PeticionInvalida, SinPermiso)
+from ..vistas import AmbitoCreadoView
 from .nucleo import Boveda, Web, falta_motivo, formulario, ir
 from .rutas_boveda import BASE
-from .sesion import origen_de
+from .sesion import Formulario, origen_de
 
 ACCESOS = "/administracion/accesos/{persona_id}"
 AMBITO = ACCESOS + "/{vault_id}/{ambito_id}"
 EXCEPCIONAL = "/administracion/excepcional/{vault_id}/{ambito_id}"
+AMBITOS = "/administracion/ambitos/{vault_id}/{ambito_id}"
 DURACIONES = {1800: "Media hora", 3600: "1 hora", 7200: "2 horas", EXCEPCIONAL_S: "4 horas"}
 
 
@@ -127,12 +132,50 @@ def registrar(app: FastAPI, web: Web) -> None:
             return en_ambito(request, persona_id, vault_id, ambito_id, e.estado, [e.mensaje_es])
         return ir(f"/administracion/accesos/{persona_id}/{vault_id}/{ambito_id}", aviso=aviso)
 
+    # ------------------------------------------------------------- campañas, partidas y otros ámbitos
+    def nuevo_ambito(request: Request, vault_id: str, padre_id: str, estado: int = 200, errores: list[str] | None = None,
+                     f: Formulario | None = None, creado: AmbitoCreadoView | None = None) -> Response:
+        yo, sin_publicar = web.exigir_persona(request), False
+        try:
+            a.exigir(yo, vault_id, padre_id, GESTION)
+        except NoEncontrado:                                  # aún no se ha publicado nada en ella: se le explica a quien administra el sistema
+            sin_publicar = padre_id == ambito_raiz(vault_id) and web.administra(yo) and vault_id in web.todas()
+            if not sin_publicar:
+                raise
+        if not sin_publicar:
+            a.exigir(yo, vault_id, padre_id, {Permiso.administrar})
+        return web.pagina(request, "ambito_nuevo.html", estado, vault_id=vault_id, padre_id=padre_id, sin_publicar=sin_publicar, creado=creado,
+                          donde="la bóveda" if padre_id == ambito_raiz(vault_id) else nombre_de_ambito(yo, yo, vault_id, padre_id),
+                          personas=a.miembros(yo, vault_id, padre_id) if creado else [],
+                          niveles=[n for n in NivelAmbito if n != NivelAmbito.boveda],
+                          puesto={k: f.texto(k) if f else "" for k in ("nivel", "nombre", "motivo")}, errores=errores or [])
+
+    @app.get(AMBITOS, response_model=None)
+    def ver_nuevo_ambito(request: Request, vault_id: str, ambito_id: str) -> Response:
+        return nuevo_ambito(request, vault_id, ambito_id)
+
+    @app.post(AMBITOS, response_model=None)
+    def crear_ambito(request: Request, vault_id: str, ambito_id: str) -> Response:
+        f, yo = formulario(request), web.exigir_persona(request)
+        a.exigir(yo, vault_id, ambito_id, GESTION)
+        errores = falta_motivo(f.texto("motivo"))
+        if not 0 < len(f.texto("nombre").strip()) <= 200:
+            errores = [*errores, "Escribe su nombre, de hasta 200 caracteres."]
+        if errores:
+            return nuevo_ambito(request, vault_id, ambito_id, PeticionInvalida.estado, errores, f)
+        try:
+            creado = web.ordenes_del_panel().crear_ambito(yo, vault_id, ambito_id, f.texto("nivel"), f.texto("nombre"), f.texto("motivo"))
+        except OrdenNoAplicable as e:
+            return nuevo_ambito(request, vault_id, ambito_id, e.estado, [e.mensaje_es], f)
+        return nuevo_ambito(request, vault_id, ambito_id, creado=creado)
+
     # ------------------------------------------------------------- acceso excepcional
     def excepcional(request: Request, vault_id: str, ambito_id: str, estado: int = 200, errores: list[str] | None = None, motivo: str = "") -> Response:
         yo = web.exigir_persona(request)
         abiertos = a.excepcionales(yo, vault_id, ambito_id)   # quien solo dirige los ve y los puede cerrar
         return web.pagina(request, "excepcional.html", estado, vault_id=vault_id, ambito_id=ambito_id, abiertos=abiertos,
-                          puede=administra(yo, vault_id, ambito_id), donde=nombre_de_ambito(yo, yo, vault_id, ambito_id), duraciones=DURACIONES,
+                          puede=administra(yo, vault_id, ambito_id), que_significa=textos.ABRIR_EXCEPCIONAL, yo=yo,
+                          donde=nombre_de_ambito(yo, yo, vault_id, ambito_id), duraciones=DURACIONES,
                           errores=errores or [], motivo=motivo)
 
     @app.get(EXCEPCIONAL, response_model=None)

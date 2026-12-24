@@ -222,3 +222,49 @@
 </form>
 </section>
 {% endmacro %}
+
+{# --------------------------------------------------------- lo que cambia una corrección, o deshacerla #}
+{% macro grupo(titulo, cs) %}
+{% if cs %}
+<h3>{{ titulo }} <span class="cuenta">({{ cs|length }})</span></h3>
+<ul>{% for c in cs %}<li>{{ c.elemento.tipo|es }}: {{ c.texto_es }}{% if c.nivel_actual and c.nivel_nuevo and c.nivel_actual != c.nivel_nuevo %} <span class="cuenta">de «{{ c.nivel_actual|es }}» a «{{ c.nivel_nuevo|es }}»</span>{% endif %}</li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{% macro lo_que_cambia(v) %}
+{% if v.aviso_es %}<p>{{ v.aviso_es }}</p>{% endif %}
+{{ grupo("Quedaría más a la vista", v.abre) }}
+{{ grupo("Quedaría más reservado", v.cierra) }}
+{{ grupo("Volvería a estar publicado", v.vuelven) }}
+{{ grupo("Dejaría de estar publicado", v.desaparecen) }}
+{{ grupo("Cambiaría su contenido o sus citas", v.cambian) }}
+{{ grupo("Quedaría por decidir", v.esperan) }}
+{{ sustituidas(v.sustituidas) }}
+{% if v.arrastra is defined and v.arrastra %}
+<h3>Deja de verse con ella <span class="cuenta">({{ v.arrastra|length }})</span></h3>
+<ul>{% for x in v.arrastra %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
+{% endif %}
+{% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan) %}<p>Nada de lo publicado cambiaría.</p>{% endif %}
+{% endmacro %}
+
+{# Enlaces a las órdenes de quien dirige. `donde`: el ámbito de lo que se corrige; `None`, si no se corrige desde su página. #}
+{% macro dirigir(boveda, tipo, id, donde) %}
+{% if donde and boveda.dirige(donde) %}<p><a href="{{ boveda.enlace("/corregir/" ~ tipo ~ "/" ~ id, ambito=donde) }}">Qué cambiaría si se corrigiera o se retirara</a></p>{% endif +%}
+{% if boveda.dirige() and boveda.en_partida() %}<p><a href="{{ boveda.enlace("/revelar/" ~ tipo ~ "/" ~ id) }}">Revelar a alguien</a></p>{% endif %}
+{% endmacro %}
+
+{# Lo que pasa, o pasó, al llevar un documento a otro ámbito. Solo lo que no es cero. #}
+{% macro informe_de_paso(boveda, i) %}
+{% if i.vacia %}<p>De este documento no hay nada publicado que pasar.</p>{% else %}
+<dl>
+{% for n, t in ((i.retiradas, "Deja este ámbito"), (i.compartidas, "Se queda también aquí, porque lo dicen otras fuentes"),
+  (i.concesiones_revocadas, "Revelaciones que se anulan: no se trasladan"), (i.propuestas_descartadas, "Revelaciones propuestas que se descartan"),
+  (i.entidades_desdobladas, "Entidades que allí serán otras, porque desde allí no se ven las de aquí"), (i.eventos_sin_lugar_ni_fecha, "Acontecimientos de aquí que se quedan sin lugar o sin fecha"),
+  (i.entidades_sin_nombre|length, "Entidades de aquí que se quedan sin nombre"), (i.afectadas|length, "Cosas que se dicen de ellas y se leerán sin ese nombre"),
+  (i.decisiones_trasladadas, "Decisiones de personas que se conservan"), (i.decisiones_en_aviso|length, "Decisiones que allí habrá que mirar: quedan en los avisos"),
+  (i.correcciones_sin_trasladar|length, "Correcciones que allí hay que decidir de nuevo"), (i.retenidos|length, "Cosas que no se pueden publicar allí")) if n %}
+  <dt>{{ t }}</dt><dd>{{ n }}</dd>
+{% endfor %}
+</dl>
+{% endif %}
+{% endmacro %}

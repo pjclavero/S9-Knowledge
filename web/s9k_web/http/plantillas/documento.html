@@ -10,6 +10,7 @@
 <ul>
   <li><a href="{{ boveda.enlace("/clasificar/documento/" ~ d.document_id, ambito=d.ambito_id) }}">Cambiar quién puede ver el documento</a></li>
   <li><a href="{{ boveda.enlace("/documentos/" ~ d.document_id ~ "/fragmentos", ambito=d.ambito_id) }}">Decidir la visibilidad de sus fragmentos</a></li>
+  <li><a href="{{ boveda.enlace("/documentos/" ~ d.document_id ~ "/ambito", ambito=d.ambito_id) }}">Pasarlo a otro ámbito</a></li>
 </ul>
 {% endif %}
 <section>
@@ -18,6 +19,6 @@
 {{ m.citas(citas.elementos, boveda) }}
 {{ m.paginas(citas.total, citas.desde, citas.limite, boveda.enlace("/documentos/" ~ d.document_id, desde=[citas.desde - citas.limite, 0]|max), boveda.enlace("/documentos/" ~ d.document_id, desde=citas.desde + citas.limite)) }}
 </section>
-<p class="pendiente">Pasarlo a otro ámbito: todavía no disponible.</p>
+{{ m.dirigir(boveda, "documento", d.document_id, None) }}
 {{ m.historial(boveda, historial) }}
 {% endblock %}
