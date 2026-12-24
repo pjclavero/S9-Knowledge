@@ -64,7 +64,17 @@ SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábre
 SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
              "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")
 SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo abre, así que nadie puede decidirlo ni deshacerlo desde la web."
-SIN_NADIE_CONCESION = "Alguno está reservado a un grupo, un personaje o una persona: ningún permiso lo abre, solo una revelación."
+SIN_NADIE_CONCESION = "Alguno no lo abre ningún permiso, así que nadie puede decidirlo desde la web."
+#: Siempre la misma, haya o no algo que no salga: así no engaña y no delata nada.
+VER_COMO = "Estás viendo la bóveda como otro. Puede haber cosas que ve y tú no: aquí no salen, y no se dice si las hay."
+EXCEPCIONAL = "Estás usando un acceso excepcional: es de solo lectura, caduca y cada consulta queda en el registro."
+#: Para la pantalla que concede `dirigir`.
+CONCEDER_DIRIGIR = ("Quien dirige ve todo lo de ese ámbito y de lo que cuelga de él: secretos, futuro y lo que sabe cada personaje. Si además "
+                    "juega en una de esas partidas, verá lo de los demás personajes salvo que mire con el suyo o use «ver como».")
+AVISOS_DE_CUENTA = {
+    "crear_cuenta": "Se creó tu cuenta, con un código para poner la contraseña.",
+    "restablecer_contrasena": "Se restableció el acceso a tu cuenta: la contraseña anterior dejó de valer y se generó un código para poner otra.",
+    "canjear_codigo": "Se usó el código y se puso una contraseña nueva. Si no fuiste tú, dilo: quien lo generó también podía usarlo."}
 DESHACE_ABRE = "Al deshacerla, vuelve a estar más a la vista lo que se indica, también lo que llegó después."
 DESHACE_CIERRA = "Al deshacerla, queda más reservado lo que se indica, también lo que llegó después."
 DESHACE_ESPERA = "Lo que no se puede saber queda oculto, a la espera de que alguien lo decida."

@@ -43,7 +43,6 @@ from s9k_contrato.publicacion import (
     TipoDestinatario,
 )
 from s9k_contrato.web import (
-    NIVELES_SOLO_POR_CONCESION,
     AliasView,
     AtribucionView,
     AuditEntry,
@@ -153,12 +152,13 @@ def avisos_vivos(b: Instantanea) -> list[Registro]:
 
 
 def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
-    """SIN FILTRAR. (algo del aviso está denegado, algo solo se abre por concesión)."""
+    """SIN FILTRAR. (algo del aviso está denegado, algo es de nivel «usuario» o sale de ahí: ningún permiso lo abre)."""
     f, c = _en_espera(b, a)
     piezas = [*(b.nodo(M.FRAGMENTO, i) for i in f), *(b.nodo(M.EVIDENCIA, i) for i in c)]
     rs = [*registros_del_elemento(b, ref_de(a)), *piezas, *(b.nodo(M.DOCUMENTO, x["document_id"]) for x in piezas)]
     niveles = {NivelVisibilidad(n) for n in (a.get("nivel_publicado"), a.get("nivel_fuente"), *(r["nivel"] for r in rs)) if n}
-    return NivelVisibilidad.denegado in niveles, bool(niveles & NIVELES_SOLO_POR_CONCESION)
+    origen = {n for r in rs if r["nivel"] == NivelVisibilidad.pendiente_clasificacion.value for n in r.get("niveles_origen") or ()}
+    return NivelVisibilidad.denegado in niveles, NivelVisibilidad.usuario in niveles or NivelVisibilidad.usuario.value in origen
 
 
 def es_deshacible(correccion: Registro) -> bool:
@@ -281,8 +281,20 @@ class Proyeccion:
         return self._ve(M.EVIDENCIA, evidencia_id) and self._ve(M.FRAGMENTO, e["chunk_id"]) and \
             self._ve(M.DOCUMENTO, e["document_id"])
 
+    def _concesion(self, etiqueta: str, r: Registro) -> DecisionVisibilidad | None:
+        """Si lo ve y además se le ha concedido, con la sesión. No basta el motivo: quien dirige lo ve ya por su nivel. Se pregunta a la
+        regla única por lo mismo en un nivel que solo abre una concesión."""
+        d = self._decidir(etiqueta, r)
+        if not d.visible or d.motivo == "concesion":
+            return d if d.visible else None
+        e = estado_de(self._b, r)
+        if not e.concesiones:
+            return None
+        d = decidir_visibilidad(e.model_copy(update={"nivel": NivelVisibilidad.usuario}), self._ctx)
+        return d if d.visible else None
+
     def _por_concesion(self, etiqueta: str, r: Registro) -> bool:
-        return self._decidir(etiqueta, r).motivo == "concesion"
+        return self._concesion(etiqueta, r) is not None
 
     # ------------------------------------------------------------- sesiones
     def _en_tope(self, ambito_id: str, orden: int) -> bool:
@@ -386,10 +398,16 @@ class Proyeccion:
         return d.get("titulo") or (d.get("ruta") or "").rsplit("/", 1)[-1] or "Documento sin título"
 
     @cached_property
+    def citadas(self) -> dict[str, tuple[str, EvidenceView]]:
+        """Las citas de lo que ve, con su documento, en el orden en que se leen."""
+        citas = {e.evidence_id: e for x in [*(a.vista for a in self.afirmaciones.values()), *self.eventos.values()] for e in x.evidences}
+        rs = sorted((self._b.nodo(M.EVIDENCIA, i) for i in citas), key=lambda r: (r["document_id"], r["inicio"], r["id"]))
+        return {r["id"]: (r["document_id"], citas[r["id"]]) for r in rs}
+
+    @cached_property
     def documentos(self) -> set[str]:
         """Documentos de las citas que este lector puede leer."""
-        citas = [e for x in [*(a.vista for a in self.afirmaciones.values()), *self.eventos.values()] for e in x.evidences]
-        return {self._b.nodo(M.EVIDENCIA, e.evidence_id)["document_id"] for e in citas}
+        return {d for d, _ in self.citadas.values()}
 
     def _citas(self, ids: Iterable[str]) -> list[EvidenceView]:
         """Una frase que consta en varias versiones del documento sale una vez: la más reciente de las que ve."""
@@ -457,7 +475,7 @@ class Proyeccion:
 
     def _afirmacion(self, r: Registro, a: _Afirmacion) -> AfirmacionVisible:
         c = a.contenido
-        concedida = self._por_concesion(M.AFIRMACION, r)
+        concedida = self._concesion(M.AFIRMACION, r)
         nombre = {i: self.entidades[i].label for i in r["referidos"] if i in self.entidades}
         valor = c.object_value
         at = c.attribution
@@ -471,8 +489,8 @@ class Proyeccion:
             valid_time=c.valid_time, vigencia=c.vigencia, qualifiers=c.qualifiers, evidences=self._citas(a.citas),
             decided_by=r["decidida_por"], auto_accepted=r["auto_aceptada"], corrected=bool(r.get("corregida")),
             state=self._estado(r, a.citas), ambito_id=r["ambito_id"], registrado_en=a.registrado_en,
-            revelada_desde_sesion=a.decision.revelada_desde_sesion if concedida else None,
-            fuente_revelacion_es=textos.revelado(a.decision.revelada_desde_sesion) if concedida else None,
+            revelada_desde_sesion=concedida.revelada_desde_sesion if concedida else None,
+            fuente_revelacion_es=textos.revelado(concedida.revelada_desde_sesion) if concedida else None,
             nivel_visibilidad=NivelVisibilidad(r["nivel"]) if self._dirige(r["ambito_id"]) else None)
         anonima = any(i not in nombre for i in (c.subject_id, c.object_entity_id) if i)
         frase = textos.cita(vista.evidences[0].quote) if anonima else textos.frase(vista, nombre.get(at.speaker_entity_id) if at else None)
@@ -659,7 +677,7 @@ class Proyeccion:
         eje = c.ambito_id if self._b.buscar(M.SESION, "ambito_id", [c.ambito_id]) else None
         return decidir_visibilidad(EstadoElemento(
             elemento=c.elemento, vault_id=c.vault_id, ambito_id=c.ambito_id, nivel_ambito=ambito.nivel if ambito else None,
-            nivel=NivelVisibilidad.personaje, concesiones=[c], eje_sesiones=eje), self._ctx).visible
+            nivel=NivelVisibilidad.usuario, concesiones=[c], eje_sesiones=eje), self._ctx).visible
 
     def _destinatario(self, tipo: str, ident: str | None) -> str | None:
         if tipo == TipoDestinatario.participantes_sesion.value:

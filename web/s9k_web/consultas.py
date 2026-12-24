@@ -32,7 +32,9 @@ from s9k_contrato.web import (
 from .errores import NoEncontrado, PeticionInvalida
 from .proyeccion import AfirmacionVisible, EntidadVisible, Proyeccion
 from .vistas import (
+    CitaView,
     CorreccionView,
+    DocumentoLeidoView,
     AmbitoView,
     AristaView,
     AvisoView,
@@ -115,8 +117,11 @@ class _PorNodo(dict):
 
 class Consultas:
     def __init__(self, vault_id: str, proyeccion: Proyeccion, ambitos: list[AmbitoView], cadena: list[str],
-                 puntuador: Puntuador | None = None, al_dia: Callable[[], Proyeccion] | None = None) -> None:
-        """`al_dia`: la proyección de lo último publicado, para la lista de trabajo de quien decide. Lo demás admite retraso."""
+                 puntuador: Puntuador | None = None, al_dia: Callable[[], Proyeccion] | None = None,
+                 advertencia_es: str | None = None) -> None:
+        """`al_dia`: la proyección de lo último publicado, para la lista de trabajo de quien decide. Lo demás admite retraso.
+        `advertencia_es`: lo que la pantalla tiene que decir siempre a quien mira como otro o con un acceso excepcional."""
+        self.advertencia_es = advertencia_es
         self._al_dia = al_dia or (lambda: proyeccion)
         self.vault_id, self._p, self._ambitos, self._cadena, self._puntuador = vault_id, proyeccion, ambitos, cadena, puntuador
 
@@ -390,6 +395,26 @@ class Consultas:
 
     def documentos(self, desde: int = 0, limite: int = 50) -> Pagina[DocumentoView]:
         return paginar(sorted(self._p.fuentes.values(), key=lambda d: (_orden(d.titulo), d.ruta, d.document_id)), desde, limite)
+
+    def etiqueta(self, entity_id: str) -> str | None:
+        """El nombre con que este lector ve la entidad, o `None`."""
+        e = self._p.entidades.get(entity_id) if isinstance(entity_id, str) else None
+        return e.label if e else None
+
+    def cita(self, evidence_id: str) -> CitaView:
+        """Una cita de algo que ve, con su documento."""
+        documento, cita = self._p.citadas.get(evidence_id, (None, None)) if isinstance(evidence_id, str) else (None, None)
+        if cita is None or documento not in self._p.fuentes:
+            raise NoEncontrado
+        return CitaView(cita=cita, documento=self._p.fuentes[documento])
+
+    def documento(self, document_id: str) -> DocumentoLeidoView:
+        """El documento y, en orden, las citas de lo que ve. No da el texto entero de un fragmento visible: dentro puede haber una cita
+        oculta; darlo la contaría, y quitarlo diría que está."""
+        d = self._p.fuentes.get(document_id) if isinstance(document_id, str) else None
+        if d is None:
+            raise NoEncontrado
+        return DocumentoLeidoView(documento=d, citas=[c for i, c in self._p.citadas.values() if i == document_id])
 
     def revelaciones(self) -> list[RevelacionView]:
         return self._p.revelaciones

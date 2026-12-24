@@ -10,7 +10,7 @@ from escritor_fabrica import decision
 
 from mundo import ANA, BRUNO, EVA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento
 from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
-from puesto import CASI, CLAVE, Puesto
+from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
 from s9k_contrato.publicacion import PublicationState, Rejection
@@ -89,7 +89,7 @@ def test_lo_que_no_ve_quien_tiene_permiso_es_como_si_no_existiera(w):
         assert error(o.clasificar, d, V, P1_, e, "general", "m") == no
     assert error(o.revelar, d, V, P1_, [af("ana-sombra")], A_ANA, None, "m") == no
     assert error(o.revelar, d, V, P1_, [af("eva-puerto")], Destinatario(tipo="personaje", id=SOMBRA), None, "m") == no
-    assert error(o.revelar, d, V, P1_, [af("eva-puerto")], A_ANA, sesion_id(V, P1_, 9), "m") == no
+    assert error(o.revelar, d, V, P1_, [af("eva-puerto")], A_ANA, sesion_id(V, P2_, 1), "m") == no
 
 
 def test_clasificar_y_reclasificar(w):
@@ -210,12 +210,13 @@ def test_ocultar_un_nombre_obliga_a_decidir_todo_aquello_en_lo_que_se_lee(con_da
 
 
 def test_el_aviso_es_el_mismo_alcance_o_no_otros_ambitos(con_dama):
-    """No dice si hay algo donde no llega: quien no pertenece a P1 recibe lo mismo que si allí no hubiera nada."""
+    """No dice si hay algo donde no llega: con una nota personal de alguien que lo nombra, la respuesta es la misma que sin ella."""
     w = con_dama
-    w.accesos.fijar_pertenencia(w.raiz, V, w["general"], P1_, False, "m")
-    r = w.ordenes.donde_se_lee(w["general"], V, R, w.nombre, "secreto")
-    assert w.hay[VIO].clave not in {x.clave for x in r.piezas} and len(r.piezas) == 4
-    assert r.aviso_es == f"{textos.NOMBRE_SE_LEE} {textos.NOMBRE_EN_TITULOS} {textos.NOMBRE_LIMITES}" and VIO not in r.model_dump_json()
+    mirar = lambda: w.ordenes.donde_se_lee(w["general"], V, R, w.nombre, "secreto")  # noqa: E731
+    r = mirar()
+    suena(w, ambito=P1, nivel="usuario")
+    assert mirar() == r and len(r.piezas) == 5 and "Ana sueña" not in r.model_dump_json()
+    assert r.aviso_es == f"{textos.NOMBRE_SE_LEE} {textos.NOMBRE_EN_TITULOS} {textos.NOMBRE_LIMITES}"
 
 
 def test_ocultar_un_nombre_a_medias_se_puede_repetir(con_dama, monkeypatch):
@@ -361,9 +362,8 @@ def test_un_nombre_que_se_empieza_a_leer_en_otro_sitio_no_se_da_por_oculto(con_d
 
 def test_lo_que_no_alcanza_no_le_impide_ocultar_un_nombre_ni_se_le_cuenta(con_dama, monkeypatch):
     w = con_dama
-    w.accesos.fijar_pertenencia(w.raiz, V, w["general"], P1_, False, "m")
-    todas = {x.clave: "secreto" for x in w.hay.values() if x.ambito_id == R}
-    mandadas = entremedias(w, monkeypatch, lambda n: suena(w, ambito=P1, nivel="partida"))
+    todas = {x.clave: "secreto" for x in w.hay.values()}
+    mandadas = entremedias(w, monkeypatch, lambda n: suena(w, ambito=P1, nivel="usuario"))      # una nota personal: ni quien dirige todo
     r = w.cerrar(todas)
     assert not r.piezas and "Ana sueña" not in r.model_dump_json()
     vistas, ids = [c.payload["vista"] for c in mandadas], [c.correction_id for c in mandadas]
@@ -1030,7 +1030,7 @@ def test_pasar_un_documento_a_otro_ambito(w):
 
 
 def test_registrar_una_partida_y_ofrecer_solo_los_ambitos_que_alcanza(w):
-    o, g = w.ordenes, w["general"]
+    o = w.ordenes
     crear = lambda q, padre=R, nivel="campana", nombre="Las  Marismas": o.crear_ambito(w[q], V, padre, nivel, nombre, "empieza en enero")  # noqa: E731
     for q in ("general", "directora", "jugador", "ajena"):
         assert error(crear, q)[0] is SinPermiso
@@ -1048,10 +1048,14 @@ def test_registrar_una_partida_y_ofrecer_solo_los_ambitos_que_alcanza(w):
     destinos = lambda q, amb: {x.ambito_id for x in o.destinos(w[q], V, amb)}  # noqa: E731
     assert destinos("directora2", P2_) == set() and {R, P1_} <= destinos("general", P2_)
     assert error(o.destinos, w["jugador"], V, P1_)[0] is SinPermiso
-    assert not {a.ambito_id, partida.ambito_id, P2_} & destinos("general", P2_)
+    assert {a.ambito_id, partida.ambito_id} <= destinos("general", P2_) and P2_ not in destinos("general", P2_)      # dirige la bóveda entera
+    w.accesos.fijar_permisos(w.raiz, V, w["directora2"], C_, CASI, "m")            # dirigir una campaña no alcanza la de al lado ni la bóveda
+    assert destinos("directora2", P2_) == {C_, P1_}
+    ve = {x.ambito_id for x in w.abrir("directora2").ambitos()}
+    assert {C_, P1_, P2_} <= ve and not {a.ambito_id, partida.ambito_id} & ve
     for x in (a, partida):
-        w.accesos.fijar_pertenencia(w.raiz, V, g, x.ambito_id, True, "m")
-    assert {a.ambito_id, partida.ambito_id} <= destinos("general", P2_)
+        with pytest.raises(NoEncontrado):
+            w.abrir("directora2", ambito_id=x.ambito_id)
 
 
 # ------------------------------------------------------------- proveedores

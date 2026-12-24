@@ -151,7 +151,7 @@ def test_c_d_o_cada_personaje_conserva_lo_suyo(m):
             q.afirmacion(clm(i))
     assert bruno.afirmacion(clm("conoce-bruno")).revelada_desde_sesion == 5
     assert {r.destinatario_es for r in ana.revelaciones()} == {None}          # no se dice a quién más
-    assert {r.destinatario_es for r in abrir(m, "directora de P1").revelaciones()} == {"Bruno", "Grupo Compañía"}
+    assert {r.destinatario_es for r in abrir(m, "directora de P1").revelaciones()} == {"Ana", "Bruno", "Grupo Compañía"}
 
 
 def test_g_identidad_oculta_son_dos_fichas(m):

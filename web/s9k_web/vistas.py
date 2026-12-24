@@ -40,6 +40,44 @@ class PerspectivaView(Modelo):
     nombre: str
 
 
+class CodigoView(Modelo):
+    """Para entregárselo a la persona. Solo sale aquí: se guarda su huella."""
+
+    persona_id: str
+    codigo: str = Field(repr=False)
+    caduca: float
+
+
+class AvisoCuentaView(Modelo):
+    instante: float
+    accion: str
+    texto_es: str
+    por: str | None = Field(default=None, description="Quien lo hizo, si no consta la propia persona.")
+
+
+class AccesoExcepcionalView(Modelo):
+    excepcional_id: str
+    ambito_id: str
+    persona: str
+    desde: float
+    caduca: float
+    motivo: str | None = Field(default=None, description="Solo para quien lo abrió y para quien dirige el ámbito.")
+
+
+class AccesoAmbitoView(Modelo):
+    ambito: AmbitoView
+    permisos: list[str]
+    pertenece: bool
+    tope: int | None = None
+
+
+class AccesoBovedaView(Modelo):
+    """Una bóveda a la que accede una persona y lo que tiene en cada ámbito que administra quien pregunta, también donde no tiene nada."""
+
+    vault_id: str
+    ambitos: list[AccesoAmbitoView]
+
+
 class AmbitoCreadoView(AmbitoView):
     siguiente: str = Field(default="asignar_direccion", description="`fijar_pertenencia` y `fijar_permisos`, de `AdministracionAccesos`.")
     siguiente_es: str
@@ -105,6 +143,18 @@ class DocumentoView(Modelo):
     titulo: str
     ruta: str
     fragmentos: int = Field(ge=0, description="Los que ve este lector; no se dice si hay más.")
+
+
+class CitaView(Modelo):
+    cita: EvidenceView
+    documento: DocumentoView
+
+
+class DocumentoLeidoView(Modelo):
+    """Lo que este lector puede leer de un documento: las citas de lo que ve, en orden. No dice si hay más texto."""
+
+    documento: DocumentoView
+    citas: list[EvidenceView]
 
 
 class PiezaView(Modelo):

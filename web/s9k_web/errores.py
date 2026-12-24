@@ -79,6 +79,11 @@ class OrdenNoAplicable(ErrorLectura):
     mensaje_es = "No se ha podido aplicar la orden. Comprueba que los datos siguen siendo actuales."
 
 
+class ConcesionPropia(OrdenNoAplicable):
+    mensaje_es = ("No puedes concederte a ti mismo acceso a lo que se cuenta en la bóveda. Si lo necesitas para administrar, abre un acceso "
+                  "excepcional: pide tu contraseña y un motivo, caduca y queda en el registro.")
+
+
 class OtraParada(OrdenNoAplicable):
     mensaje_es = "Ha habido otra parada. Revísala: no se ha levantado ninguna."
 

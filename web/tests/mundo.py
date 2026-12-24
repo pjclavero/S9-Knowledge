@@ -96,7 +96,7 @@ def _p1(e):
 
 
 def _personal(e):
-    """Cuatro hechos ocultos de P1: para Ana (sesión 3, de nivel personaje: tampoco lo abre dirigir), para
+    """Cuatro hechos ocultos de P1: para Ana (sesión 3, de nivel personaje), para
     Bruno (5), para el grupo (2) y para nadie."""
     l = Lote("personal", ambito=P1, nivel="secreto", sesion=1, doc="cartas")
     for clave, valor in (("ana", "la contraseña"), ("bruno", "el mapa"), ("grupo", "el santo y seña"), ("nadie", "la verdad")):
@@ -325,12 +325,12 @@ LECTORES = {
     "jugador sin personaje": (usr("jugador"), Seleccion(ambito_id=P1_),
                               _NIVEL | {"futuro", "p2", "personal", "rev_ana", "rev_bruno", "rev_grupo", "sesion9"}),
     "otra partida": (usr("otra"), Seleccion(ambito_id=P2_), _NIVEL | _DE_P1),
-    "directora de P1": (usr("director"), Seleccion(ambito_id=P1_), _NIVEL | {"p2", "rev_ana"}),
+    "directora de P1": (usr("director"), Seleccion(ambito_id=P1_), _NIVEL | {"p2"}),
     "directora de P2": (usr("director2"), Seleccion(ambito_id=P2_), _NIVEL | _DE_P1),
     "miembro sin partida": (usr("miembro"), Seleccion(), _NIVEL | _DE_P1 | {"p2"}),
     "administradora": (usr("admin"), Seleccion(), _NIVEL | _DE_P1 | {"p2"}),
     "anónimo": (None, Seleccion(), _NIVEL | _DE_P1 | {"p2"}),
-    "dirección general": (usr("general"), Seleccion(ambito_id=P1_), {"p2", "rev_ana"}),
+    "dirección general": (usr("general"), Seleccion(ambito_id=P1_), {"p2"}),
 }
 #: Quitar lo revelado sin quitar la revelación no es posible: van juntos.
 for _n, (_u, _s, _o) in LECTORES.items():

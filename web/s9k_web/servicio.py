@@ -12,6 +12,7 @@ from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.estado import Borrador
 
+from . import textos
 from .acceso import Auditar, Directorio, Lector, Seleccion, acceso_de, compartidos, resolver
 from .consultas import Consultas, Puntuador
 from .errores import NoEncontrado, SinPermiso
@@ -48,7 +49,9 @@ class ServicioLectura:
 
         def al_dia() -> Proyeccion:
             return self.perspectiva(vault_id, usuario_id, seleccion, respaldo=False)[2]
-        return Consultas(vault_id, p, ambitos, lector.ctx.cadena(), self._puntuador, al_dia if _decide(lector) else None)
+        r = lector.ver_como
+        return Consultas(vault_id, p, ambitos, lector.ctx.cadena(), self._puntuador, al_dia if _decide(lector) else None,
+                         None if r is None else textos.EXCEPCIONAL if r.clase == "excepcional" else textos.VER_COMO)
 
     def perspectivas(self, vault_id: str, usuario_id: str, ambito_id: str) -> list[PerspectivaView]:
         """Para elegir en «ver como»: los personajes, grupos y personas de un ámbito que quien pregunta dirige."""
@@ -89,7 +92,7 @@ class ServicioLectura:
         orden parte de lo último y, si no se consigue cargar, el escritor comprueba si lo que se miró ha cambiado. Sin `respaldo`,
         lo último o `NoDisponible`."""
         seleccion.comprobar_forma()
-        acceso_de(self._directorio, vault_id, usuario_id)
+        acceso_de(self._directorio, vault_id, usuario_id, seleccion)
         b = self._instantaneas.de(vault_id, margen_s, respaldo=respaldo)
         if b is None:
             raise NoEncontrado
@@ -125,27 +128,27 @@ class ServicioLectura:
     def _en(self, b: Instantanea, usuario_id: str | None, seleccion: Seleccion) -> tuple[Lector, Proyeccion, list[AmbitoView]]:
         if b.nodo(M.AMBITO, ambito_raiz(b.vault_id)) is None:
             raise NoEncontrado
-        elige = seleccion.ambito_id is not None and seleccion.personaje_id is None and seleccion.ver_como is None
+        elige = seleccion.ambito_id is not None and seleccion.personaje_id is None and seleccion.ver_como is None and not seleccion.excepcional
         # Lo que puede elegir se calcula sin mirar qué pide: un ámbito ajeno, uno compartido en el que no ve nada y uno que
         # no existe cuestan lo mismo.
         lector = resolver(b, self._directorio, usuario_id, Seleccion() if elige else seleccion, self._reloj())
-        ambitos = self._ambitos(b, usuario_id, lector, seleccion.ver_como)
+        ambitos = self._ambitos(b, usuario_id, lector, seleccion)
         if (seleccion.ambito_id if elige else lector.ctx.ambito_activo_id) not in {a.ambito_id for a in ambitos}:
             raise NoEncontrado
         if elige:
             lector = resolver(b, self._directorio, usuario_id, seleccion, self._reloj())
         return lector, self._proyecciones.de(b, lector.ctx, lector.leida, lector.variante), ambitos
 
-    def _ambitos(self, b: Instantanea, usuario_id: str | None, lector: Lector, ver_como: str | None) -> list[AmbitoView]:
+    def _ambitos(self, b: Instantanea, usuario_id: str | None, lector: Lector, sel: Seleccion) -> list[AmbitoView]:
         """Los suyos y, sin personaje, los compartidos (mundo, obra…) en los que ve algo: el nombre de uno en
         el que no ve nada delataría que existe."""
         ids = set(lector.propios)
-        if lector.ctx.personaje_activo_id is None:
+        if lector.ctx.personaje_activo_id is None and not sel.excepcional:
             for a in compartidos(b):
                 if a in ids:
                     continue
                 try:
-                    otro = resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=a, ver_como=ver_como), self._reloj())
+                    otro = resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=a, ver_como=sel.ver_como), self._reloj())
                 except NoEncontrado:                          # al ver como alguien que allí ve más que quien mira
                     continue
                 if self._proyecciones.con_algo_en(b, otro.ctx, a, otro.leida, otro.variante):

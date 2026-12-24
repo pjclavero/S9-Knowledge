@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import uuid
+from dataclasses import replace
 from typing import Iterable
 
 from s9k_contrato.ids import VAULT_ID_PATTERN, derive_id
@@ -13,11 +15,16 @@ from s9k_contrato.web import AccesoBoveda, Permiso
 from s9k_integracion.escritor import modelo as M
 
 from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion, Sujetos
+from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
-from .errores import NoEncontrado, PeticionInvalida, SinPermiso
-from .proyeccion import avisos_vivos, sin_permiso_que_los_abra
+from .errores import ConcesionPropia, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
+from .proyeccion import avisos_vivos, sin_permiso_que_los_abra, vista_ambito
 from .textos import SIN_NADIE, SIN_NADIE_CONCESION, SIN_NADIE_DENEGADO
-from .vistas import SinNadieView
+from .vistas import AccesoAmbitoView, AccesoBovedaView, AccesoExcepcionalView, SinNadieView
+
+#: Lo que puede durar, como mucho, un acceso excepcional.
+EXCEPCIONAL_S = 4 * 3600
+_VIGENTE = "revocada IS NULL AND caduca > ?"
 
 
 def usuario_de(vault_id: str, persona_id: str) -> str:
@@ -32,9 +39,20 @@ class DirectorioPersistente:
         with self._b.leer() as c:
             return c.execute("SELECT 1 FROM bovedas_publicas WHERE vault_id=?", (vault_id,)).fetchone() is not None
 
+    def bovedas_de(self, persona_id: str | None) -> list[str]:
+        """Las públicas y aquellas a las que accede. Puede haber alguna que aún no tenga nada publicado."""
+        with self._b.leer() as c:
+            return [r[0] for r in c.execute(
+                "SELECT vault_id FROM bovedas_publicas UNION SELECT vault_id FROM accesos JOIN personas USING (persona_id)"
+                " WHERE persona_id=? AND activa=1 ORDER BY vault_id", (persona_id,))]
+
     def cuenta(self, vault_id: str, usuario_id: str) -> Cuenta | None:
         with self._b.leer() as c:
-            return cuenta_de(c, vault_id, usuario_id)
+            x = cuenta_de(c, vault_id, usuario_id)
+            e = frozenset(r[0] for r in c.execute(
+                f"SELECT ambito_id FROM excepcionales JOIN personas USING (persona_id) WHERE vault_id=? AND persona_id=? AND activa=1 AND {_VIGENTE}",
+                (vault_id, usuario_id, self._b.reloj())))
+        return replace(x or Cuenta(usuario_de(vault_id, usuario_id), AccesoBoveda.ninguno), excepcionales=e) if e else x
 
     def perspectiva(self, vault_id: str, personaje_id: str) -> Perspectiva | None:
         with self._b.leer() as c:
@@ -51,11 +69,12 @@ class DirectorioPersistente:
     def ver_como(self, r: RegistroVerComo) -> None:
         """`acceso.Auditar`. Si la base no admite la anotación, lanza y la perspectiva no se abre."""
         with self._b.cambiar() as c:
-            persona = next((p["persona_id"] for p in c.execute("SELECT persona_id FROM accesos WHERE vault_id=?", (r.vault_id,))
+            persona = next((p["persona_id"] for p in c.execute("SELECT persona_id FROM personas WHERE activa=1")
                             if usuario_de(r.vault_id, p["persona_id"]) == r.usuario_id), None)
             if persona is None:
                 raise SinPermiso
-            self._b.anotar(c, persona, "ver_como", vault_id=r.vault_id, ambito_id=r.ambito_id, objeto=r.personaje_id,
+            accion = "leer_excepcional" if r.clase == "excepcional" else "ver_como"
+            self._b.anotar(c, persona, accion, vault_id=r.vault_id, ambito_id=r.ambito_id, objeto=r.personaje_id,
                            clase=r.clase, sesiones=dict(r.sesiones))
 
 
@@ -87,11 +106,12 @@ class AdministracionAccesos:
 
     - `administrar` en un ámbito (o en uno que lo contenga), o administrar el sistema: accesos y permisos;
     - además, `dirigir`: pertenencias, personajes, vínculos y topes de su ámbito.
-    Administrar no abre contenido. Concederse permisos a uno mismo está permitido (una instalación puede
-    tener una sola persona) y queda señalado en el registro. Toda orden lleva motivo, y consta en él."""
+    Administrar no abre contenido, y nadie se lo concede a sí mismo (`ConcesionPropia`) salvo donde ya dirige. Para
+    leer, quien administra abre un acceso excepcional: no hace falta otra persona, pero caduca y consta.
+    Toda orden lleva motivo, y consta en el registro."""
 
     def __init__(self, base: Base, lectura) -> None:
-        self._b, self._lectura = base, lectura
+        self._b, self._lectura, self._cuentas = base, lectura, Autenticacion(base)
 
     # ------------------------------------------------------------- autorización
     def _autorizar(self, c: sqlite3.Connection, actor: str, vault_id: str, ambito_id: str, permisos: Iterable[Permiso], *,
@@ -111,6 +131,22 @@ class AdministracionAccesos:
         """Para órdenes de gestión que no son del directorio."""
         with self._b.leer() as c:
             self._autorizar(c, actor, vault_id, ambito_id, permisos)
+
+    def _dirige(self, c: sqlite3.Connection, actor: str, vault_id: str, ambito_id: str) -> bool:
+        try:
+            self._autorizar(c, actor, vault_id, ambito_id, {Permiso.dirigir}, sistema=False)
+        except (NoEncontrado, SinPermiso):
+            return False
+        return True
+
+    def _no_a_si_mismo(self, c: sqlite3.Connection, actor: str, vault_id: str, ambito_id: str) -> None:
+        """Quien ya dirige el ámbito no gana nada; quien solo administra ganaría contenido."""
+        if not self._dirige(c, actor, vault_id, ambito_id):
+            raise ConcesionPropia
+
+    def _sin_excepcionales(self, c: sqlite3.Connection, vault_id: str, persona_id: str) -> None:
+        c.execute("UPDATE excepcionales SET revocada=? WHERE vault_id=? AND persona_id=? AND revocada IS NULL",
+                  (self._b.reloj(), vault_id, persona_id))
 
     def _miembro(self, c: sqlite3.Connection, vault_id: str, persona_id: str) -> None:
         if cuenta_de(c, vault_id, persona_id) is None:
@@ -142,12 +178,15 @@ class AdministracionAccesos:
             self._sistema(c, actor)
             if not c.execute("SELECT 1 FROM personas WHERE persona_id=?", (persona_id,)).fetchone():
                 raise NoEncontrado
+            if miembro is True and actor == persona_id and cuenta_de(c, vault_id, actor) is None:
+                raise ConcesionPropia
             if miembro is True:
                 c.execute("INSERT OR IGNORE INTO accesos VALUES (?,?)", (vault_id, persona_id))
             else:
                 for tabla in ("accesos", "permisos", "pertenencias", "vinculos"):
                     c.execute(f"DELETE FROM {tabla} WHERE vault_id=? AND persona_id=?", (vault_id, persona_id))
                 c.execute("DELETE FROM topes WHERE vault_id=? AND sujeto_id=?", (vault_id, persona_id))
+                self._sin_excepcionales(c, vault_id, persona_id)
             self._anotar(c, actor, "fijar_acceso", vault_id, None, persona_id, miembro=miembro is True, motivo=motivo)
 
     # ------------------------------------------------------------- ámbito
@@ -162,6 +201,11 @@ class AdministracionAccesos:
         with self._b.cambiar() as c:
             self._autorizar(c, actor, vault_id, ambito_id, {Permiso.administrar})
             self._miembro(c, vault_id, persona_id)
+            tenia = {p.value for p in cuenta_de(c, vault_id, persona_id).permisos.get(ambito_id, ())}
+            if actor == persona_id and {*nuevos} - tenia - {Permiso.administrar.value}:
+                self._no_a_si_mismo(c, actor, vault_id, ambito_id)
+            if Permiso.administrar.value in tenia - {*nuevos}:
+                self._sin_excepcionales(c, vault_id, persona_id)
             c.execute("DELETE FROM permisos WHERE vault_id=? AND persona_id=? AND ambito_id=?", (vault_id, persona_id, ambito_id))
             c.executemany("INSERT INTO permisos VALUES (?,?,?,?)", [(vault_id, persona_id, ambito_id, p) for p in nuevos])
             self._anotar(c, actor, "fijar_permisos", vault_id, ambito_id, persona_id, permisos=nuevos, motivo=motivo)
@@ -171,6 +215,8 @@ class AdministracionAccesos:
         with self._b.cambiar() as c:
             self._autorizar(c, actor, vault_id, ambito_id, GESTION)
             self._miembro(c, vault_id, persona_id)
+            if pertenece is True and actor == persona_id:
+                self._no_a_si_mismo(c, actor, vault_id, ambito_id)
             c.execute("INSERT OR IGNORE INTO pertenencias VALUES (?,?,?)" if pertenece is True else
                       "DELETE FROM pertenencias WHERE vault_id=? AND persona_id=? AND ambito_id=?", (vault_id, persona_id, ambito_id))
             self._anotar(c, actor, "fijar_pertenencia", vault_id, ambito_id, persona_id, pertenece=pertenece is True, motivo=motivo)
@@ -205,6 +251,8 @@ class AdministracionAccesos:
         with self._b.cambiar() as c:
             self._de_personaje(c, actor, vault_id, personaje_id, ambito_id)
             self._miembro(c, vault_id, persona_id)
+            if vinculado is True and actor == persona_id:
+                self._no_a_si_mismo(c, actor, vault_id, ambito_id)
             c.execute("INSERT OR IGNORE INTO vinculos VALUES (?,?,?)" if vinculado is True else
                       "DELETE FROM vinculos WHERE vault_id=? AND persona_id=? AND personaje_id=?", (vault_id, persona_id, personaje_id))
             self._anotar(c, actor, "vincular", vault_id, ambito_id, persona_id, personaje=personaje_id, vinculado=vinculado is True, motivo=motivo)
@@ -222,6 +270,10 @@ class AdministracionAccesos:
                 self._de_personaje(c, actor, vault_id, sujeto_id, personaje_de)
             else:
                 self._miembro(c, vault_id, sujeto_id)
+            suyo = sujeto_id == actor or c.execute("SELECT 1 FROM vinculos WHERE vault_id=? AND persona_id=? AND personaje_id=?",
+                                                   (vault_id, actor, sujeto_id)).fetchone()
+            if suyo and orden is not None and orden > _topes(c, vault_id, sujeto_id).get(ambito_id, -1):
+                self._no_a_si_mismo(c, actor, vault_id, ambito_id)
             c.execute("DELETE FROM topes WHERE vault_id=? AND sujeto_id=? AND ambito_id=?", (vault_id, sujeto_id, ambito_id))
             if orden is not None:
                 c.execute("INSERT INTO topes VALUES (?,?,?,?)", (vault_id, sujeto_id, ambito_id, orden))
@@ -232,11 +284,7 @@ class AdministracionAccesos:
         exista uno ya es contenido, y administrar no lo abre."""
         with self._b.leer() as c:
             self._autorizar(c, actor, vault_id, ambito_id, GESTION)
-            try:
-                self._autorizar(c, actor, vault_id, ambito_id, {Permiso.dirigir}, sistema=False)
-                dirige = True
-            except (NoEncontrado, SinPermiso):
-                dirige = False
+            dirige = self._dirige(c, actor, vault_id, ambito_id)
             aqui = {r[0] for r in c.execute("SELECT personaje_id FROM personajes WHERE vault_id=? AND ambito_id=?", (vault_id, ambito_id))}
             res = []
             for p in c.execute("SELECT persona_id, nombre FROM personas JOIN accesos USING (persona_id) WHERE vault_id=? AND activa=1"
@@ -246,6 +294,33 @@ class AdministracionAccesos:
                             "permisos": sorted(v.value for v in x.permisos.get(ambito_id, ())), "tope": x.topes.get(ambito_id),
                             "personajes": sorted(x.personajes & aqui) if dirige else None})
             return res
+
+    def accesos_de(self, actor: str, persona_id: str) -> list[AccesoBovedaView]:
+        """Qué tiene una persona en lo que administra quien pregunta; quien administra el sistema, en todas las bóvedas a las que ella
+        accede. Trae todos esos ámbitos, para poder concederle algo en ellos."""
+        with self._b.leer() as c:
+            sistema = c.execute("SELECT 1 FROM personas WHERE persona_id=? AND activa=1 AND administra_sistema=1", (actor,)).fetchone()
+            administra: dict[str, set[str]] = {}
+            for r in c.execute("SELECT vault_id, ambito_id FROM permisos JOIN personas USING (persona_id) WHERE persona_id=? AND permiso=? AND activa=1",
+                               (actor, Permiso.administrar.value)):
+                administra.setdefault(r["vault_id"], set()).add(r["ambito_id"])
+            if not sistema and not administra:
+                raise SinPermiso
+            suyas = [r[0] for r in c.execute("SELECT vault_id FROM accesos WHERE persona_id=? ORDER BY vault_id", (persona_id,))]
+            cuentas = {v: x for v in suyas if (sistema or v in administra) and (x := cuenta_de(c, v, persona_id)) is not None}
+            existe = sistema and c.execute("SELECT 1 FROM personas WHERE persona_id=?", (persona_id,)).fetchone()
+        if not cuentas and not existe:                       # sin acceso a lo suyo o inexistente: lo mismo
+            raise NoEncontrado
+        res = []
+        for v, x in cuentas.items():
+            b = self._lectura.publicado(v)
+            cadenas = {r["id"]: [*(r.get("cadena") or []), r["id"]] for r in b.todos(M.AMBITO)} if b is not None else {}
+            ambitos = sorted((vista_ambito(b, i) for i, suya in cadenas.items() if sistema or administra[v] & {*suya}),
+                             key=lambda a: (len(cadenas[a.ambito_id]), a.nombre, a.ambito_id))
+            res.append(AccesoBovedaView(vault_id=v, ambitos=[AccesoAmbitoView(
+                ambito=a, permisos=sorted(p.value for p in x.permisos.get(a.ambito_id, ())), pertenece=a.ambito_id in x.pertenencias,
+                tope=x.topes.get(a.ambito_id)) for a in ambitos]))
+        return res
 
     def avisos_sin_nadie(self, actor: str, vault_id: str, ambito_id: str) -> list[SinNadieView]:
         """Los pendientes de ese ámbito, y de los que cuelgan de él, que no le salen a nadie: por ámbito, cuántos."""
@@ -269,17 +344,64 @@ class AdministracionAccesos:
             res.append(SinNadieView(ambito_id=i, avisos=len(xs), denegados=denegados, aviso_es=" ".join(avisos)))
         return res
 
+    # ------------------------------------------------------------- acceso excepcional
+    def abrir_excepcional(self, actor: str, vault_id: str, ambito_id: str, motivo: str, duracion_s: int, contrasena: str,
+                          origen: str) -> AccesoExcepcionalView:
+        """Quien administra ese ámbito lee, y solo lee, lo que vería quien lo dirige, con `Seleccion(ambito_id=…, excepcional=True)`.
+        Pide de nuevo la contraseña. Sustituye al que tuviera en ese ámbito."""
+        motivo = motivo_valido(motivo)
+        if type(duracion_s) is not int or not 0 < duracion_s <= EXCEPCIONAL_S:
+            raise PeticionInvalida
+        self.exigir(actor, vault_id, ambito_id, {Permiso.administrar})
+        nombre = self._cuentas.reautenticar(actor, contrasena, origen)["nombre"]
+        ident, desde = uuid.uuid4().hex, self._b.reloj()
+        with self._b.cambiar() as c:
+            self._autorizar(c, actor, vault_id, ambito_id, {Permiso.administrar})
+            c.execute("UPDATE excepcionales SET revocada=? WHERE persona_id=? AND vault_id=? AND ambito_id=? AND revocada IS NULL",
+                      (desde, actor, vault_id, ambito_id))
+            c.execute("INSERT INTO excepcionales VALUES (?,?,?,?,?,?,?,NULL)",
+                      (ident, actor, vault_id, ambito_id, motivo, desde, desde + duracion_s))
+            self._anotar(c, actor, "abrir_excepcional", vault_id, ambito_id, ident, caduca=desde + duracion_s, motivo=motivo)
+        return AccesoExcepcionalView(excepcional_id=ident, ambito_id=ambito_id, persona=nombre, desde=desde, caduca=desde + duracion_s, motivo=motivo)
+
+    def excepcionales(self, actor: str, vault_id: str, ambito_id: str) -> list[AccesoExcepcionalView]:
+        """Los vigentes en ese ámbito, para quien lo administra o lo dirige."""
+        with self._b.leer() as c:
+            self._autorizar(c, actor, vault_id, ambito_id, GESTION)
+            dirige = self._dirige(c, actor, vault_id, ambito_id)
+            return [AccesoExcepcionalView(excepcional_id=r["excepcional_id"], ambito_id=ambito_id, persona=r["nombre"], desde=r["desde"],
+                                          caduca=r["caduca"], motivo=r["motivo"] if dirige or r["persona_id"] == actor else None)
+                    for r in c.execute(f"SELECT * FROM excepcionales JOIN personas USING (persona_id) WHERE vault_id=? AND ambito_id=? AND {_VIGENTE}"
+                                       " ORDER BY desde", (vault_id, ambito_id, self._b.reloj()))]
+
+    def revocar_excepcional(self, actor: str, excepcional_id: str, motivo: str) -> None:
+        """Quien lo abrió, o quien administra o dirige ese ámbito."""
+        motivo = motivo_valido(motivo)
+        with self._b.cambiar() as c:
+            r = c.execute("SELECT * FROM excepcionales WHERE excepcional_id=?", (excepcional_id,)).fetchone()
+            if r is None:
+                raise NoEncontrado
+            if r["persona_id"] != actor:
+                try:
+                    self._autorizar(c, actor, r["vault_id"], r["ambito_id"], GESTION)
+                except SinPermiso:                           # lo mismo que si no existiera
+                    raise NoEncontrado from None
+            if not c.execute(f"UPDATE excepcionales SET revocada=? WHERE excepcional_id=? AND {_VIGENTE}",
+                             (self._b.reloj(), excepcional_id, self._b.reloj())).rowcount:
+                raise OrdenNoAplicable
+            self._anotar(c, actor, "revocar_excepcional", r["vault_id"], r["ambito_id"], excepcional_id, motivo=motivo)
+
     # ------------------------------------------------------------- registro
     def registro(self, actor: str, vault_id: str | None = None, ambito_id: str | None = None, limite: int = 100) -> list[dict]:
         """Con bóveda y ámbito, para quien los administra: quién hizo qué y cuándo, pero no sobre qué (administrar
         no abre contenido, y el objeto puede ser algo que no ve); el objeto solo se muestra en lo que hizo uno
-        mismo. Sin bóveda, lo del sistema."""
+        mismo. Sin bóveda, lo del sistema y lo que es de una bóveda entera (quién accede a ella, si es pública)."""
         if type(limite) is not int or not 1 <= limite <= 500:
             raise PeticionInvalida
         with self._b.leer() as c:
             if vault_id is None:
                 self._sistema(c, actor)
-                rs = c.execute("SELECT * FROM registro WHERE vault_id IS NULL ORDER BY n DESC LIMIT ?", (limite,)).fetchall()
+                rs = c.execute("SELECT * FROM registro WHERE ambito_id IS NULL ORDER BY n DESC LIMIT ?", (limite,)).fetchall()
             else:
                 self._autorizar(c, actor, vault_id, ambito_id, {Permiso.administrar})
                 rs = c.execute("SELECT * FROM registro WHERE vault_id=? AND ambito_id=? ORDER BY n DESC LIMIT ?",
@@ -287,4 +409,5 @@ class AdministracionAccesos:
             nombres = {r["persona_id"]: r["nombre"] for r in c.execute("SELECT persona_id, nombre FROM personas")}
         return [{"n": r["n"] if vault_id is None else None, "instante": r["instante"], "persona": nombres.get(r["persona_id"]),
                  "accion": r["accion"], "resultado": r["resultado"],
-                 "objeto": r["objeto"] if vault_id is None or r["persona_id"] == actor else None} for r in rs]
+                 "vault_id": r["vault_id"], "objeto": r["objeto"] if r["persona_id"] == actor or (
+                     vault_id is None and (r["vault_id"] is None or r["accion"] == "fijar_acceso")) else None} for r in rs]
