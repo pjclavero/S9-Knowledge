@@ -230,6 +230,10 @@ def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
         b.cambiar(M.PARTICIPACION, p["id"], entidad_id=superviviente)
     for q in b.buscar(M.EQUIVALENCIA, "entidades", [absorbida]):
         par = sorted(mapa.get(i, i) for i in q["entidades"])
+        if q["estado"] != "vigente" and not q.get("clave_par"):
+            if par[0] != par[1]:                             # ya es parte de otra: la sigue, pero no vuelve a ocupar su lugar
+                b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par)
+            continue
         clave = clave_par(*par, q["ambito_id"], q.get("nota_de"))
         otra = next((o for o in b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if o["id"] != q["id"]), None)
         if par[0] == par[1] or otra is not None:

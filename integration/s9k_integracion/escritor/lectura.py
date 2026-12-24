@@ -29,7 +29,7 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
-from .niveles import citas_de, elegir_descripcion, sostenida_para
+from .niveles import apoyos_vistos, elegir_descripcion, sostenida_para
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
 
@@ -229,8 +229,10 @@ def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, reve
 
 def evidencias_para(b: Borrador, r: Registro, ctx: ContextoLector) -> list[str]:
     """Citas de un elemento que ve este lector: la lista completa delataría cuántas fuentes no ve."""
-    citas = citas_de(b, r) if r.get("aportes") else r.get("evidencias") or []
-    return [i for i in citas if visible(b, M.EVIDENCIA, i, ctx)]
+    if r.get("aportes"):                                     # ni se le dan las de lo que alguien cerró y hoy es parte de ella
+        vistos = apoyos_vistos(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
+        return sorted({i for a in vistos for i in a.citas})
+    return [i for i in r.get("evidencias") or [] if visible(b, M.EVIDENCIA, i, ctx)]
 
 
 def descripciones_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Registro]:

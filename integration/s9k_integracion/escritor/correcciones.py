@@ -583,6 +583,8 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
                 raise _no("un cambio posterior afecta al mismo objeto: deshazlo antes", ident)
             else:
                 cx.sin_restaurar.add((etiqueta, ident))
+                if any("clave_par" in p and p["clave_par"][0] == r["clave_par"] for e, _, p in huella["cambios"] if e == M.EQUIVALENCIA):
+                    cx.b.cambiar(etiqueta, ident, clave_par=None)          # vuelve a ser de la que se había apartado
             continue
         if etiqueta == M.ENTIDAD and (posterior := _contenido_nuevo(cx, ident, huella, desde)):
             if any(quien.ve(*x) for x in posterior):
@@ -597,6 +599,7 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
             cx.b.cambiar(etiqueta, ident, preferido=False)
         else:
             cx.b.cambiar(etiqueta, ident, estado=ANULADA, motivo_estado="correccion_deshecha")
+    cerradas = equivalencias.cerradas_mientras(cx, huella["cambios"], desde)
     situar = [i for e, i, p in huella["cambios"] if "precisa_a" in p and cx.b.nodo(e, i).get("precisa_a") != p["precisa_a"][1]]
     for etiqueta, ident, props in huella["cambios"]:
         r = cx.b.cambiar(etiqueta, ident, **{k: antes for k, (antes, _) in props.items()})
@@ -644,6 +647,9 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
         if not cx.b.nodo(M.ENTIDAD, absorbida).get("evidencias") and not _tiene_algo(cx, absorbida):
             cx.b.cambiar(M.ENTIDAD, absorbida, estado=ANULADA, motivo_estado=resolucion.RECLASIFICADO)   # su documento se fue
         _bloquear(cx, absorbida, superviviente, "vigente", _nivel_bloqueo(c))   # el motor no la vuelve a fundir
+    for ident, una in cerradas:
+        if cx.b.nodo(M.EQUIVALENCIA, ident)["estado"] != ANULADA:
+            equivalencias.con_lo_decidido(cx, ident, una)
     for ident in propuestas:
         equivalencias.quitar(cx, ident)
     if absorbidas:
