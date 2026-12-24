@@ -122,11 +122,13 @@ class DocumentoPublicado:
     #: Ámbito y nivel vigentes: los publicados, no los que tuviera al ingerirse. `ambito_y_nivel` da la cadena completa.
     ambito_id: str | None = None
     nivel: str | None = None
+    #: Su fuente está retirada (baja confirmada): si el fichero vuelve, es una revisión nueva del mismo documento.
+    retirado: bool = False
 
 
 class LectorPublicado(Protocol):
-    """Lo que el escritor sabe de una bóveda: los documentos con conocimiento publicado (fuente no retirada),
-    con su ruta y su hash vigentes. Lo implementa el escritor (B06); aquí se prueba con un doble."""
+    """Lo que el escritor sabe de una bóveda: los documentos con conocimiento publicado, con su ruta, su
+    hash y su revisión vigentes; los de fuente retirada, marcados. Lo implementa el escritor (B06); aquí se prueba con un doble."""
 
     def documentos_publicados(self, vault_id: str) -> Iterable[DocumentoPublicado]: ...
 
@@ -470,7 +472,7 @@ class LectorBovedas:
         """Rehace el inventario perdido de cada bóveda desde lo publicado: mismos `document_id` y revisiones, sin
         encolar nada. Solo para bóvedas sin inventario (nunca mezcla dos fuentes de verdad). La pasada siguiente
         compara por hash: lo igual no genera sucesos, lo movido es un renombrado con su id y lo ausente queda
-        señalado."""
+        señalado. Lo retirado vuelve como baja; si hoy otro documento ocupa su ruta, sin ruta propia."""
         bovedas, _ = self.bovedas()
         hechos: dict[str, int] = {}
         ahora = self.reloj()
@@ -479,14 +481,18 @@ class LectorBovedas:
                 if c.execute("SELECT 1 FROM documentos WHERE vault_id=? LIMIT 1", (vault_id,)).fetchone():
                     continue
                 n = 0
-                for d in publicado.documentos_publicados(vault_id):
+                ocupadas: set[str] = set()
+                for d in sorted(publicado.documentos_publicados(vault_id), key=lambda d: d.retirado):     # lo vigente, primero
                     if not d.document_id.startswith(f"doc:{vault_id}:"):
                         raise ConfiguracionInvalida(f"{vault_id}: lo publicado trae un documento de otra bóveda")
                     # tamaño y mtime desconocidos (-1): la pasada siguiente vuelve a calcular el hash.
-                    c.execute("INSERT OR IGNORE INTO documentos (vault_id, directorio, ruta, source_hash, tamano,"
-                              " mtime_ns, estado, actualizado, document_id, revision) VALUES (?,?,?,?,-1,-1,'vigente',?,?,?)",
-                              (vault_id, directorio, d.vault_path, d.source_hash, ahora, d.document_id,
-                               int(getattr(d, "revision", 1) or 1)))
+                    sin_ruta = d.retirado and d.vault_path in ocupadas
+                    ocupadas.add(d.vault_path)
+                    c.execute("INSERT OR IGNORE INTO documentos (vault_id, directorio, ruta, ruta_anterior, source_hash, tamano,"
+                              " mtime_ns, estado, actualizado, document_id, revision) VALUES (?,?,?,?,?,-1,-1,?,?,?,?)",
+                              (vault_id, directorio, DESPLAZADO + d.document_id if sin_ruta else d.vault_path,
+                               d.vault_path if sin_ruta else None, d.source_hash, "baja" if d.retirado else "vigente", ahora,
+                               d.document_id, int(getattr(d, "revision", 1) or 1)))
                     n += c.execute("SELECT changes()").fetchone()[0]
                 hechos[vault_id] = n
         return hechos

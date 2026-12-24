@@ -130,9 +130,10 @@ def _nivel_vigente(d: Registro) -> N:
 
 
 def publicados(b: Borrador) -> list[dict[str, Any]]:
-    """Documentos con su fuente sin retirar: id, ruta, hash y revisión de la última versión ingerida, y su ámbito y nivel vigentes."""
+    """Todos los documentos, también los de fuente retirada (`retirado`): id, ruta, hash y revisión de la última versión
+    ingerida, y su ámbito y nivel vigentes."""
     ultimas = [(d, json.loads(d["ultima_version"]) if d.get("ultima_version") else d)
-               for d in b.listar(M.DOCUMENTO) if d["estado"] == "vigente"]
+               for d in b.listar(M.DOCUMENTO) if d["estado"] in ("vigente", RETIRADA)]
     return [{"document_id": d["id"], "vault_path": u["ruta"], "source_hash": u["source_hash"],
              "revision": u["revision"], "ambito_id": d["ambito_id"],
-             "nivel": _nivel_vigente(d).value} for d, u in ultimas if u.get("ruta")]
+             "nivel": _nivel_vigente(d).value, "retirado": d["estado"] == RETIRADA} for d, u in ultimas if u.get("ruta")]

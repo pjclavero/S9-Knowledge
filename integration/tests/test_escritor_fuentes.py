@@ -17,7 +17,7 @@ from s9k_integracion.errores import ConfiguracionInvalida
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.candidatas import CandidatasPublicadas
 from s9k_integracion.escritor.contexto import NoAplicable, sustituir_ids
-from s9k_integracion.lector_bovedas import LectorBovedas
+from s9k_integracion.lector_bovedas import DocumentoPublicado, LectorBovedas
 from test_escritor import codigos, esc, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import lectores, mover, traspapelado
 from test_escritor_reingesta import CUERVO, OPERACIONES, lote_cuervo, mundo, reingerir  # noqa: F401
@@ -220,9 +220,32 @@ def test_baja_confirmada_e_inventario_rehecho_con_los_puertos_de_la_ingesta(esc,
     assert nodo(esc, M.DOCUMENTO, uno)["estado"] == "retirada"
 
     otro = LectorBovedas(tmp_path / "raiz", tmp_path / "nuevo.db", None, estable_s=1, reloj=lambda: ahora[0])
-    assert otro.reconstruir(esc) == {V: 1}
+    assert {d.document_id: d.retirado for d in esc.documentos_publicados(V)} == {
+        uno: True, inventario["dos.txt"]["document_id"]: False}
+    assert otro.reconstruir(esc) == {V: 2} and otro.documentos(V)["uno.txt"]["estado"] == "baja"
     otro.pasada()
     assert otro.pasada() == [] and otro.documentos(V)["dos.txt"]["document_id"] == inventario["dos.txt"]["document_id"]
+    # El que se dio de baja vuelve: es el mismo documento, con la revisión siguiente.
+    (boveda / "uno.txt").write_text("El Cuervo", encoding="utf-8")
+    ahora[0] = os.stat(boveda / "uno.txt").st_mtime + 1000
+    otro.pasada()
+    (alta,) = otro.pasada()
+    assert (alta.tipo, alta.document_id, alta.revision) == ("alta", uno, inventario["uno.txt"]["revision"] + 1)
+
+
+def test_el_inventario_rehecho_no_pierde_un_documento_por_un_retirado_con_su_misma_ruta(tmp_path):
+    (tmp_path / "raiz" / V).mkdir(parents=True)
+    viejo, nuevo = (derive_id("doc", V, x) for x in ("viejo", "nuevo"))
+
+    class Publicado:
+        def documentos_publicados(self, vault_id):
+            return [DocumentoPublicado(viejo, "uno.txt", "sha256:" + "a" * 64, 4, retirado=True),
+                    DocumentoPublicado(nuevo, "uno.txt", "sha256:" + "b" * 64, 2)]
+    lector = LectorBovedas(tmp_path / "raiz", tmp_path / "inv.db", None)
+    assert lector.reconstruir(Publicado()) == {V: 2}
+    assert {(d["document_id"], d["estado"], d["revision"]) for d in lector.documentos(V).values()} == {
+        (viejo, "baja", 4), (nuevo, "vigente", 2)}
+    assert lector.documentos(V)["uno.txt"]["document_id"] == nuevo
 
 
 def test_crear_escritor_solo_se_conecta_por_entorno(monkeypatch, tmp_path):
