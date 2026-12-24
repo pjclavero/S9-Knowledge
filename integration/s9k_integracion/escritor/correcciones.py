@@ -53,7 +53,7 @@ from s9k_contrato.publicacion import (
     Revelacion,
 )
 
-from . import equivalencias, modelo as M, resolucion, visto
+from . import equivalencias, fundidas, modelo as M, resolucion, visto
 from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas, sin_notas
 from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Borrador, Plan, Registro
@@ -75,7 +75,7 @@ from .identidad import (
     repasar_avisos,
     reemplazar,
 )
-from .niveles import apoyos_en_texto, asentar, de_lectura, poner_palabras
+from .niveles import apoyos_en_texto, asentar, de_lectura, nivel_de_sus_fuentes, poner_palabras
 from .ocultacion import en_otras_versiones, expreso, heredado, libre, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
 from .recalculo import Recalculo, impedimento, tapados
@@ -147,6 +147,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
     except (ValidationError, KeyError, TypeError) as e:
         raise _no(f"datos de la corrección incompletos o inválidos ({type(e).__name__})", c.correction_id) from e
     if c.op != CorrectionOp.deshacer:                        # al deshacer, tras volver a leer (`alcance.planificar_correccion`)
+        cx.hermanas = fundidas.hermanas(cx, cx.decidido, cx.vale_para)
         avisar_de_lo_que_no_ve(cx, c)
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
@@ -155,6 +156,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
                **_calculados(cx.b, plan),
                identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
                decisiones_sustituidas=sorted(cx.sustituidas) or None,
+               decidido_de=sorted(cx.decidido) or None, vale_para=sorted(cx.vale_para) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
 
@@ -309,7 +311,9 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
 
 def _retractar(cx: Contexto, c: Correction) -> None:
     for i in c.target_ids:
-        etiqueta, _ = _vigente(cx, i, M.AFIRMACION, M.ENTIDAD, M.EQUIVALENCIA)
+        etiqueta, r = _vigente(cx, i, M.AFIRMACION, M.ENTIDAD, M.EQUIVALENCIA)
+        if etiqueta == M.ENTIDAD:
+            fundidas.anotar(cx, r, fundidas.RETIRADA)
         cx.ya_no_es_copia(etiqueta, cx.b.cambiar(etiqueta, i, estado="retractada", motivo_estado="correccion_humana"))
 
 
@@ -388,8 +392,18 @@ def _separar(cx: Contexto, c: Correction) -> None:
 
 def _clasificar(cx: Contexto, etiqueta: str, ident: str, nivel: N, por: str) -> None:
     """Nombrándola. Si con eso la abre, abre lo que ve quien lo decide: no lo que dice de ella una fuente más cerrada."""
-    abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, cx.b.nodo(etiqueta, ident))              # type: ignore[arg-type]
+    r = cx.b.nodo(etiqueta, ident)
+    if etiqueta in (M.ENTIDAD, M.EVENTO):
+        fundidas.anotar(cx, r, nivel.value if _cierra(cx, etiqueta, r, nivel) else fundidas.NO_CIERRA)      # type: ignore[arg-type]
+    abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, r)                                       # type: ignore[arg-type]
     cx.clasificar_humano(etiqueta, ident, nivel, por, abierto=abierto)
+
+
+def _cierra(cx: Contexto, etiqueta: str, r: Registro, nivel: N) -> bool:
+    """¿Es cerrarla ponerle ese nivel? No, si es menos de lo que ya dicen sus fuentes, ni si se le devuelve justo ese tras haberla cerrado."""
+    fuentes = nivel_de_sus_fuentes(cx.b, r) if etiqueta == M.EVENTO else mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]])
+    como = comparar_restriccion(nivel, fuentes) if fuentes is not None else "mayor"
+    return como != "menor" and not (como == "igual" and comparar_restriccion(nivel, N(r["nivel"])) == "menor")
 
 
 def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
@@ -745,6 +759,7 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
         if (M.AFIRMACION, i) not in cx.sin_restaurar:
             asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)
     cx.b.cambiar(M.CORRECCION, c.undo_of, estado="deshecha")
+    fundidas.tras_deshacer(cx, previa, absorbidas, [i for e, i in conocidos if e == M.ENTIDAD], c.author)
 
 
 def _de_dos_datos(cx: Contexto, etiqueta: str, ident: str) -> bool:

@@ -292,13 +292,16 @@ def _con_otros_apoyos(cx: Contexto, quienes: list[QuienOrdena], escritos: list[C
     sostiene, además, algo que no ve. Y el lugar y la fecha de un acontecimiento sobre el que alguien decide."""
     citas = {i for e, i in escritos if e == M.EVIDENCIA}
     bases = [cx.b.nodo(e, i) for e, i in escritos if e == M.EVENTO]
-    if cx.lectores is None or not (citas or bases):
+    otras = [cx.b.nodo(*x) for x in sorted(cx.hermanas)]     # las que eran una con la que nombra la orden
+    if cx.lectores is None or not (citas or bases or otras):
         return []
     antes, despues = quienes
     suyas = {i for a in cx.b.buscar(M.APOYO, "document_id", {cx.b.nodo(M.EVIDENCIA, i)["document_id"] for i in citas})      # type: ignore[index]
              if citas & set(a["evidencias_conjuntas"]) for i in (a["afirmacion_id"], a["afirmacion_origen_id"])}
     rs = [(e, r) for e in M.CON_APOYOS if e != M.AFIRMACION for r in cx.b.listar(e) if citas & set(r.get("evidencias") or [])]
-    rs += [(M.EVENTO, d) for x in bases for d in _detalles(cx.b, x) if not citas & set(d.get("evidencias") or [])]      # type: ignore[arg-type]
+    rs += [(M.EVENTO, d) for x in [*bases, *otras] for d in _detalles(cx.b, x)      # type: ignore[arg-type]
+           if not citas & set(d.get("evidencias") or [])]
+    rs += [(M.EVENTO, x) for x in otras]                                                               # type: ignore[misc]
     rs += [(M.AFIRMACION, r) for i in sorted(suyas) if (r := cx.b.nodo(M.AFIRMACION, i)) is not None]
     return [(e, r["id"]) for e, r in rs if r["estado"] in _PUBLICADO and (e, r["id"]) not in escritos
             and antes.nivel_visto(e, antes.registro(e, r["id"])) != despues.nivel_visto(e, r)]

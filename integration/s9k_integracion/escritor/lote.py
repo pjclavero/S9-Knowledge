@@ -50,7 +50,7 @@ from s9k_contrato.publicacion import OrigenClasificacion, PublicationReceipt, Pu
 from s9k_contrato.validacion import es_1_2, fusion_revela_equivalencia, pendientes_del_escritor, validar_lote
 from s9k_contrato.web import ids_referidos
 
-from . import equivalencias, modelo as M, resolucion
+from . import equivalencias, fundidas, modelo as M, resolucion
 from .contexto import (
     Contexto,
     NoAplicable,
@@ -442,6 +442,7 @@ class PlanificadorLote:
     def _precargar_eventos(self) -> None:
         b, ids = self.b, {ev.event_id for ev in self.lote.events}
         b.precargar(M.EVENTO, ids)
+        b.buscar(M.CORRECCION, "vale_para", ids)              # lo que se cerró siendo uno con otro (`fundidas`)
         suyos = {r["id"] for r in b.buscar(M.EVENTO, "entidad_id", {self.cx.resolver(i) for i in ids})}
         b.precargar(M.AFIRMACION, {p["afirmacion_id"] for p in b.buscar(M.PARTICIPACION, "evento_id", {*ids, *suyos})})
 
@@ -1122,7 +1123,9 @@ class PlanificadorLote:
                                **proyeccion_evento(self.cx, ingesta), ingesta=volcar(ingesta), detalle_de=detalle_de, evidencias=ids,
                                lote_id=self.lote.batch_id, revision=self.cx.revision + 1)
         self.nacidas.add((M.EVENTO, ident))
-        return self.b.nodo(M.EVENTO, ident)                   # type: ignore[return-value]
+        r = self.b.nodo(M.EVENTO, ident)
+        fundidas.avisar(self.cx, [r])                         # type: ignore[list-item]
+        return r                                              # type: ignore[return-value]
 
     def _sostener_evento(self, r: dict, suyo: str, ids: list[str], clasificacion: dict) -> bool:
         """Otra fuente que lo dice: un apoyo más. ¿Lo es, o ya estaba?"""

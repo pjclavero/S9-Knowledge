@@ -29,6 +29,7 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
+from .fundidas import cierres, sigue_aparte
 from .niveles import (
     DE_UN_APOYO,
     Apoyo,
@@ -122,10 +123,10 @@ def la_abre(concesion: Registro, r: Registro) -> bool:
 
 def abierta_por(b: Borrador, concesion: Registro, r: Registro) -> bool:
     """La suya o, de un lugar o una fecha, la de su acontecimiento: abre con él lo que no sea más cerrado que lo que se reveló, salvo que
-    alguien haya decidido sobre ese lugar o esa fecha en concreto."""
+    alguien haya decidido sobre ese lugar o esa fecha en concreto, o sobre los mismos de otro con el que era uno."""
     if concesion["elemento_clave"] == r["elemento_clave"]:
         return la_abre(concesion, r)
-    base = su_acontecimiento(b, r) if libre(r) else None
+    base = su_acontecimiento(b, r) if libre(r) and not cierres(b, r) else None
     return base is not None and concesion["elemento_clave"] == base["elemento_clave"] and la_abre(
         concesion, {**base, DE_UN_APOYO: r.get(DE_UN_APOYO, r["nivel"])})
 
@@ -179,7 +180,7 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
         # Dice los dos lugares, o las dos fechas: hay que ver los dos, con el nivel que tengan hoy.
         if a["clase"] == "contradiccion" and not all(_ve_evento(b, b.nodo(M.EVENTO, i), ctx) for i in a["registros"]):      # type: ignore[arg-type]
             continue
-        if a["clase"] == CIERRE_COPIADO and not _veria(b, b.nodo(M.EQUIVALENCIA, a["registro_id"]), ctx):       # type: ignore[arg-type]
+        if a["clase"] == CIERRE_COPIADO and not _ve_lo_copiado(b, a, ctx):
             continue
         ambito = ambito_ref(b, a["ambito_id"])
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
@@ -283,6 +284,19 @@ def _veria(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
     """¿La vería, si no la hubieran retirado?"""
     return r["estado"] != ANULADA and all(_alcanza(b, M.ENTIDAD, i, ctx) for i in r["entidades"]) and (concedida(b, r, ctx) or sostenida_para(
         b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx)))
+
+
+def _ve_lo_copiado(b: Borrador, a: Registro, ctx: ContextoLector) -> bool:
+    """La pieza que quedó cerrada o retirada por lo que se decidió sobre otra. La vería, aunque se retirara; y sigue siendo así."""
+    etiqueta = ETIQUETA_DE[TipoElemento(a["elemento_clave"].split("|")[0])]
+    r = b.nodo(etiqueta, a["registro_id"])
+    if etiqueta == M.EQUIVALENCIA:
+        return _veria(b, r, ctx)                                                                      # type: ignore[arg-type]
+    if etiqueta == M.EVENTO:
+        return _ve_evento(b, r, ctx) and any(                                                         # type: ignore[arg-type]
+            c.orden == a["correccion_id"] and sigue_aparte(b, r, c) for c in cierres(b, r))           # type: ignore[arg-type]
+    return r["estado"] in ("vigente", "retractada") and decidir_visibilidad(estado_de(b, r), ctx).visible and any(      # type: ignore[index,arg-type]
+        _alcanza(b, M.NOMBRE, n["id"], ctx) for n in b.buscar(M.NOMBRE, "titular_id", [r["id"]]))      # type: ignore[index]
 
 
 def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, revelado: bool = False) -> bool:
