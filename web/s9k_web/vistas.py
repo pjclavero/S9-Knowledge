@@ -132,18 +132,21 @@ class DesaparecidoView(Modelo):
     document_id: ObjId
 
 
-class CitaConNombreView(Modelo):
-    """Una cita abierta en la que se lee un nombre que se quiere ocultar. La misma frase en varias versiones sale una vez."""
+class PiezaConNombreView(Modelo):
+    """Una cita, una afirmación o una descripción abierta en la que se lee un nombre que se quiere ocultar. La misma cita en varias
+    versiones del documento sale una vez."""
 
-    cita: PiezaView
+    clave: str = Field(description="Con la que se elige su nivel al dar la orden.")
+    pieza: PiezaView
     ambito_id: ObjId
-    documento_es: str
+    contexto_es: str = Field(description="El documento de la cita, o de qué es la descripción.")
     decidible: bool = Field(description="False: la ve, pero no clasifica en su ámbito. Se queda abierta.")
 
 
-class NombreEnCitasView(Modelo):
+class NombreLegibleView(Modelo):
     elemento: ElementoRef
-    citas: list[CitaConNombreView] = Field(description="Las que siguen, o seguirían, más abiertas que el nombre.")
+    piezas: list[PiezaConNombreView] = Field(description="Las que siguen, o seguirían, más abiertas que el nombre.")
+    titulos: list[str] = Field(description="Documentos más abiertos que el nombre cuyo título o ruta lo contiene. Solo es un aviso.")
     aviso_es: str
 
 

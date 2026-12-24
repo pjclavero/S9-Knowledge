@@ -14,7 +14,7 @@ from s9k_contrato.ejecucion import JobState, Stage
 from s9k_integracion.errores import ErrorIntegracion
 from s9k_integracion.escritor import modelo as M
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
-from s9k_web.errores import AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanCitas, OrdenNoAplicable
+from s9k_web.errores import AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanPiezas, OrdenNoAplicable
 
 
 @pytest.fixture
@@ -156,53 +156,69 @@ def test_un_fragmento_a_medias_dice_que_falta_y_repetir_no_duplica(w, monkeypatc
     assert [set(c.target_ids) for c in hechas] == [set(trozo), set(hechos)]
 
 
-# ------------------------------------------------------------- un nombre y sus citas
-VIO = "Eva vio a la dama gris en la ermita"
+# ------------------------------------------------------------- un nombre y aquello en lo que se lee
+VIO, TEME, RETRATO = "Eva vio a la dama gris en la ermita", "Nube — teme — a la Dama Gris", "Huye de la Dama Gris"
 
 
 @pytest.fixture
 def con_dama(w):
+    """La nombran dos citas públicas, otra de P1, el valor de una afirmación, una descripción y el título de un documento."""
     dama(w.mundo)
     l = Lote("vista", ambito=P1, nivel="partida", doc="vista")
     l.afirma(l.referir(EVA), "vio", "una sombra", l.frase(VIO), clave="vista")
     w.mundo.lote(l)
+    l = Lote("nube", doc="la dama gris")
+    a = l.frase("Nube la teme")
+    l.afirma(l.entidad("Nube", a, description_es=RETRATO, description_evidence_ids=[a]), "teme", "a la Dama Gris", a, clave="nube")
+    w.mundo.lote(l)
     w.nombre = elemento("nombre", DAMA, "la Dama Gris")
-    w.citas = {c.cita.texto_es.strip("«»"): c for c in w.ordenes.citas_de_nombre(w["general"], V, R, w.nombre, "secreto").citas}
+    w.hay = {x.pieza.texto_es.strip("«»"): x for x in w.ordenes.donde_se_lee(w["general"], V, R, w.nombre, "secreto").piezas}
+    w.cerrar = lambda piezas=None: w.ordenes.clasificar(w["general"], V, R, w.nombre, "secreto", "m", piezas=piezas)
     return w
 
 
-def test_ocultar_un_nombre_obliga_a_decidir_las_citas_en_las_que_se_lee(con_dama):
-    w, o = con_dama, con_dama.ordenes
-    assert set(w.citas) == {BUSCA, FUE, VIO} and w.citas[VIO].ambito_id == P1_ and all(c.decidible for c in w.citas.values())
-    assert error(o.citas_de_nombre, w["directora"], V, R, w.nombre, "secreto")[0] is SinPermiso
-    ident = {k: c.cita.elemento.id for k, c in w.citas.items()}
-    cerrar = lambda **k: o.clasificar(w["general"], V, R, w.nombre, "secreto", "m", **k)  # noqa: E731
+def test_ocultar_un_nombre_obliga_a_decidir_todo_aquello_en_lo_que_se_lee(con_dama):
+    w, cerrar = con_dama, con_dama.cerrar
+    assert set(w.hay) == {BUSCA, FUE, VIO, TEME, RETRATO} and w.hay[VIO].ambito_id == P1_ and all(x.decidible for x in w.hay.values())
+    assert error(w.ordenes.donde_se_lee, w["directora"], V, R, w.nombre, "secreto")[0] is SinPermiso
+    todas = {x.clave: "secreto" for x in w.hay.values()}
     visto = lambda: w.abrir("jugador", ambito_id=P1_).exportar().decode()  # noqa: E731
     antes = visto()
-    assert error(cerrar)[0] is FaltanCitas and error(lambda: cerrar(citas={ident[BUSCA]: "secreto"}))[0] is FaltanCitas
-    assert error(lambda: cerrar(citas={i: "secreto" for i in [*ident.values(), derive_id("evd", V, "no existe")]}))[0] is NoEncontrado
-    assert visto() == antes
-    r = cerrar(citas={ident[BUSCA]: "secreto", ident[VIO]: "secreto", ident[FUE]: "general"})
-    assert [c.cita.elemento.id for c in r.citas] == [ident[FUE]] and textos.NOMBRE_EN_CITAS in r.aviso_es
-    assert BUSCA not in visto() and VIO not in visto() and FUE in visto()
-    r = cerrar(citas={ident[FUE]: "secreto"})
-    assert not r.citas and textos.NOMBRE_EN_CITAS not in r.aviso_es and "dama gris" not in visto().casefold()
+    assert all(x in antes for x in (BUSCA, FUE, VIO, "a la Dama Gris", RETRATO))
+    for x in w.hay.values():                                                     # con una sola que falte, no se hace nada
+        assert error(cerrar, {k: v for k, v in todas.items() if k != x.clave})[0] is FaltanPiezas
+    assert error(cerrar, {**todas, derive_id("evd", V, "no existe"): "secreto"})[0] is NoEncontrado and visto() == antes
+    r = cerrar({**todas, w.hay[FUE].clave: "general"})
+    assert [x.clave for x in r.piezas] == [w.hay[FUE].clave] and textos.NOMBRE_SE_LEE in r.aviso_es
+    assert r.titulos and textos.NOMBRE_EN_TITULOS in r.aviso_es and textos.NOMBRE_LIMITES in r.aviso_es
+    assert FUE in visto() and not any(x in visto() for x in (BUSCA, VIO, "a la Dama Gris", RETRATO))
+    r = cerrar({w.hay[FUE].clave: "secreto"})
+    assert not r.piezas and textos.NOMBRE_SE_LEE not in r.aviso_es and "la Dama Gris" not in visto()
+
+
+def test_el_aviso_es_el_mismo_alcance_o_no_otros_ambitos(con_dama):
+    """No dice si hay algo donde no llega: quien no pertenece a P1 recibe lo mismo que si allí no hubiera nada."""
+    w = con_dama
+    w.accesos.fijar_pertenencia(w.raiz, V, w["general"], P1_, False)
+    r = w.ordenes.donde_se_lee(w["general"], V, R, w.nombre, "secreto")
+    assert w.hay[VIO].clave not in {x.clave for x in r.piezas} and len(r.piezas) == 4
+    assert r.aviso_es == f"{textos.NOMBRE_SE_LEE} {textos.NOMBRE_EN_TITULOS} {textos.NOMBRE_LIMITES}" and VIO not in r.model_dump_json()
 
 
 def test_ocultar_un_nombre_a_medias_se_puede_repetir(con_dama, monkeypatch):
     w = con_dama
-    citas = {c.cita.elemento.id: "secreto" for c in w.citas.values()}
-    cerrar = lambda: w.ordenes.clasificar(w["general"], V, R, w.nombre, "secreto", "m", citas=citas)  # noqa: E731
-    hechas = fallar(w, monkeypatch, 2)
-    assert en_parte(cerrar) == (set(citas), {DAMA}, [])
-    assert not cerrar().citas and [set(c.target_ids) for c in hechas] == [set(citas), {DAMA}]
+    todas, retrato = {x.clave: "secreto" for x in w.hay.values()}, w.hay[RETRATO]
+    hechas = fallar(w, monkeypatch, 2)                                            # citas y afirmaciones; descripciones; nombre
+    aplicadas, pendientes, dudosas = en_parte(lambda: w.cerrar(todas))
+    assert aplicadas == set(todas) - {retrato.clave} and retrato.clave in pendientes and len(pendientes) == 2 and not dudosas
+    assert not w.cerrar(todas).piezas
+    assert [set(c.target_ids) for c in hechas] == [aplicadas, {retrato.pieza.elemento.id}, {DAMA}]
 
 
 def test_una_confirmacion_perdida_no_se_da_por_fallo(con_dama, monkeypatch):
     w = con_dama
     hechas = fallar(w, monkeypatch, 1, despues=True)
-    citas = {c.cita.elemento.id: "secreto" for c in w.citas.values()}
-    assert not w.ordenes.clasificar(w["general"], V, R, w.nombre, "secreto", "m", citas=citas).citas and len(hechas) == 2
+    assert not w.cerrar({x.clave: "secreto" for x in w.hay.values()}).piezas and len(hechas) == 3
 
 
 def test_un_nombre_se_reconoce_por_palabras_enteras():

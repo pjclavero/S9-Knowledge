@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from pydantic import ValidationError
 
@@ -36,21 +36,21 @@ from s9k_contrato.web import Permiso
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.errores import ErrorIntegracion
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
-from s9k_integracion.escritor.contexto import NoAplicable
+from s9k_integracion.escritor.contexto import NoAplicable, clave_elemento
 from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
 
 from .acceso import Seleccion
 from .autenticacion import Autenticacion
 from .base import Base
 from .directorio import AdministracionAccesos
-from .errores import (AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanCitas, NoEncontrado, OrdenNoAplicable, PeticionInvalida,
+from .errores import (AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanPiezas, NoEncontrado, OrdenNoAplicable, PeticionInvalida,
                       SinPermiso)
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
-from .textos import ASIGNAR_DIRECCION, NOMBRE_ALCANCE, NOMBRE_EN_CITAS
-from .vistas import (AmbitoCreadoView, AmbitoView, CitaConNombreView, DesaparecidoView, FragmentoView, NombreEnCitasView, ParadaView, PiezaView,
+from .textos import ASIGNAR_DIRECCION, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE
+from .vistas import (AmbitoCreadoView, AmbitoView, DesaparecidoView, FragmentoView, NombreLegibleView, ParadaView, PiezaConNombreView, PiezaView,
                      TrabajoView)
 
 _CON_AMBITO = frozenset({T.nombre, T.alias, T.descripcion, T.evento})
@@ -210,88 +210,113 @@ class ServicioOrdenes:
             raise PeticionInvalida                           # clasificar es elegir un nivel
         return n
 
-    def _clasificar(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, citas: Mapping[str, str] | None, motivo: str) \
-            -> NombreEnCitasView | None:
+    def _clasificar(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, piezas: Mapping[str, str] | None, motivo: str) \
+            -> NombreLegibleView | None:
         payload: dict[str, Any] = {"nivel": n.value}
         if e.tipo in _CON_AMBITO:
             payload |= {"elementos": [e.model_dump(mode="json")], "ambito_id": cx.ambito_id}
         if e.tipo in _NOMBRES:
-            return self._clasificar_nombre(cx, e, n, citas or {}, payload, motivo)
-        if citas:
+            return self._clasificar_nombre(cx, e, n, piezas or {}, payload, motivo)
+        if piezas:
             raise PeticionInvalida
         self._corregir(cx, CorrectionOp.cambiar_visibilidad, [e.id], payload, motivo)
         return None
 
-    # ............................................................. un nombre y las citas en las que se lee
-    def _citas_con(self, cx: _Contexto, e: ElementoRef) -> dict[str, tuple[CitaConNombreView, list[dict[str, Any]]]]:
-        """Las que ve quien ordena desde el ámbito del nombre y desde los que cuelgan de él. Cada frase, una vez, con todas sus copias
-        en otras versiones del documento: se deciden juntas."""
-        nombre, grupos, vistas = cx.p.texto(e), {}, set()
+    # ............................................................. un nombre y todo aquello en lo que se lee
+    def _alcances(self, cx: _Contexto) -> Iterator[tuple[Any, Proyeccion]]:
+        """El ámbito de la orden y los que cuelgan de él, si quien ordena los alcanza."""
         for a in sorted({cx.ambito_id, *(r["id"] for r in cx.b.todos(M.AMBITO) if cx.ambito_id in (r.get("cadena") or []))}):
             try:
-                lector, p = self._lectura.alcance(cx.b, cx.persona_id, a)
+                yield self._lectura.alcance(cx.b, cx.persona_id, a)
             except NoEncontrado:
                 continue
-            for r in p.citas_que_nombran(nombre):
-                if r["id"] in vistas:
+
+    def _con_nombre(self, cx: _Contexto, nombre: str) -> dict[str, tuple[PiezaConNombreView, list[dict[str, Any]]]]:
+        """Por clave, cada pieza que ve en la que se lee, con sus registros. Una cita, con sus copias en otras versiones del documento:
+        se deciden juntas."""
+        grupos: dict[tuple, list] = {}
+        vistas = set()
+        for lector, p in self._alcances(cx):
+            for x in p.donde_se_lee(nombre):
+                r, e = x.registro, x.elemento
+                if (e.tipo, r["id"]) in vistas:
                     continue
-                vistas.add(r["id"])
-                suyo, ref = r["ambito_id"], ElementoRef(tipo=T.evidencia, id=r["id"])
+                vistas.add((e.tipo, r["id"]))
+                suyo = r["ambito_id"]
                 cadena = (cx.b.nodo(M.AMBITO, suyo) or {}).get("cadena") or []
-                puede = p.ve_elemento(ref, suyo) and any(Permiso.clasificar in lector.ctx.permisos_por_ambito.get(x, ()) for x in [*cadena, suyo])
-                grupos.setdefault((suyo, r["document_id"], r["cita"], puede), []).append((p, ref, r))
+                puede = x.entera and any(Permiso.clasificar in lector.ctx.permisos_por_ambito.get(i, ()) for i in [*cadena, suyo])
+                que = (r["document_id"], r["cita"]) if e.tipo == T.evidencia else clave_elemento(e)
+                grupos.setdefault((e.tipo, suyo, que, puede), []).append(x)
         res = {}
-        for (suyo, doc, _, puede), copias in grupos.items():
-            p, ref, r = copias[0]
-            abierto = max((NivelVisibilidad(x["nivel"]) for _, _, x in copias), key=self._reserva)
-            res[ref.id] = (CitaConNombreView(
-                cita=PiezaView(elemento=ref, texto_es=p.texto(ref), nivel=abierto,
-                               por_decidir=any(x.get("hereda_de") or x.get("cautela_de") for _, _, x in copias)),
-                ambito_id=suyo, documento_es=p.titulo_de(doc), decidible=puede), [x for _, _, x in copias])
+        for (tipo, suyo, _, puede), xs in grupos.items():
+            e, rs = xs[0].elemento, [x.registro for x in xs]
+            clave = f"{clave_elemento(e)}|{suyo}" if tipo in _CON_AMBITO else e.id
+            res[clave] = (PiezaConNombreView(
+                clave=clave, ambito_id=suyo, contexto_es=xs[0].contexto_es, decidible=puede,
+                pieza=PiezaView(elemento=e, texto_es=" / ".join(dict.fromkeys(x.texto_es for x in xs)),
+                                nivel=max((NivelVisibilidad(r["nivel"]) for r in rs), key=self._reserva),
+                                por_decidir=any(r.get("hereda_de") or r.get("cautela_de") for r in rs))), rs)
         return res
 
     @staticmethod
     def _abierta(nivel: NivelVisibilidad, nombre: NivelVisibilidad) -> bool:
         return nivel != NivelVisibilidad.pendiente_clasificacion and comparar_restriccion(nivel, nombre) not in ("igual", "mayor")
 
-    @staticmethod
-    def _nombre_en(e: ElementoRef, citas: list[CitaConNombreView]) -> NombreEnCitasView:
-        return NombreEnCitasView(elemento=e, citas=sorted(citas, key=lambda c: (c.documento_es, c.cita.texto_es, c.cita.elemento.id)),
-                                 aviso_es=f"{NOMBRE_EN_CITAS} {NOMBRE_ALCANCE}" if citas else NOMBRE_ALCANCE)
+    def _legible(self, cx: _Contexto, e: ElementoRef, nombre: str, n: NivelVisibilidad, piezas: Iterable[PiezaConNombreView]) -> NombreLegibleView:
+        quedan = sorted((x for x in piezas if self._abierta(x.pieza.nivel, n)), key=lambda x: (x.pieza.elemento.tipo.value, x.contexto_es,
+                                                                                              x.pieza.texto_es, x.clave))
+        titulos = {d["id"]: titulo for _, p in self._alcances(cx) for titulo, d in p.documentos_que_nombran(nombre)
+                   if self._abierta(NivelVisibilidad(d["nivel"]), n)}
+        avisos = [*([NOMBRE_SE_LEE] if quedan else []), *([NOMBRE_EN_TITULOS] if titulos else []), NOMBRE_LIMITES]
+        return NombreLegibleView(elemento=e, piezas=quedan, titulos=sorted(titulos.values()), aviso_es=" ".join(avisos))
 
-    def citas_de_nombre(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> NombreEnCitasView:
-        """Lo que hay que decidir con el nombre o alias para pasarlo a `nivel`: las citas abiertas en las que se seguiría leyendo."""
+    def donde_se_lee(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> NombreLegibleView:
+        """Lo que hay que decidir con el nombre o alias para pasarlo a `nivel`: las citas, afirmaciones y descripciones abiertas en las
+        que se seguiría leyendo."""
         n = self._nivel(nivel)
         if elemento.tipo not in _NOMBRES:
             raise PeticionInvalida
         cx = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar)
         if not cx.p.ve_elemento(elemento, ambito_id):
             raise NoEncontrado
-        return self._nombre_en(elemento, [v for v, _ in self._citas_con(cx, elemento).values() if self._abierta(v.cita.nivel, n)])
+        nombre = cx.p.texto(elemento)
+        return self._legible(cx, elemento, nombre, n, [v for v, _ in self._con_nombre(cx, nombre).values()])
 
-    def _clasificar_nombre(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, citas: Mapping[str, str], payload: dict[str, Any],
-                           motivo: str) -> NombreEnCitasView:
-        """Primero las citas y al final el nombre: si falla a medias, se sigue viendo el nombre y se puede repetir."""
-        if not isinstance(citas, Mapping):
+    def _clasificar_nombre(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, piezas: Mapping[str, str], payload: dict[str, Any],
+                           motivo: str) -> NombreLegibleView:
+        """Primero las piezas y al final el nombre: si falla a medias, se sigue viendo el nombre y se puede repetir."""
+        if not isinstance(piezas, Mapping):
             raise PeticionInvalida
-        elegidos, hay = {i: self._nivel(x) for i, x in citas.items()}, self._citas_con(cx, e)
+        nombre = cx.p.texto(e)
+        elegidos, hay = {i: self._nivel(x) for i, x in piezas.items()}, self._con_nombre(cx, nombre)
         if set(elegidos) - set(hay):
             raise NoEncontrado
         if any(not hay[i][0].decidible for i in elegidos):
             raise PeticionInvalida
-        if any(v.decidible and self._abierta(v.cita.nivel, n) and i not in elegidos for i, (v, _) in hay.items()):
-            raise FaltanCitas
-        cambian = [i for i, x in elegidos.items() if hay[i][0].cita.por_decidir or any(r["nivel"] != x for r in hay[i][1])]
-        pasos = [(suyas := [i for i in cambian if elegidos[i] == x], [r["id"] for i in suyas for r in hay[i][1]], {"nivel": x.value})
-                 for x in sorted({elegidos[i] for i in cambian}, key=self._reserva)]
-        self._aplicar(cx, [*elegidos, e.id], [*pasos, ([e.id], [e.id], payload)], motivo)
-        quedan = [v.model_copy(update={"cita": v.cita.model_copy(update={"nivel": elegidos.get(i, v.cita.nivel)})}) for i, (v, _) in hay.items()]
-        return self._nombre_en(e, [v for v in quedan if self._abierta(v.cita.nivel, n)])
+        if any(v.decidible and self._abierta(v.pieza.nivel, n) and i not in elegidos for i, (v, _) in hay.items()):
+            raise FaltanPiezas
+        cambian = [i for i, x in elegidos.items() if hay[i][0].pieza.por_decidir or any(r["nivel"] != x for r in hay[i][1])]
+        pasos = []
+        for x in sorted({elegidos[i] for i in cambian}, key=self._reserva):
+            suyas = [i for i in cambian if elegidos[i] == x]
+            sueltas = [i for i in suyas if hay[i][0].pieza.elemento.tipo not in _CON_AMBITO]
+            if sueltas:
+                pasos.append((sueltas, [r["id"] for i in sueltas for r in hay[i][1]], {"nivel": x.value}))
+            for a in sorted({hay[i][0].ambito_id for i in suyas if i not in sueltas}):       # el escritor pide su ámbito
+                de_a = [i for i in suyas if i not in sueltas and hay[i][0].ambito_id == a]
+                refs = [hay[i][0].pieza.elemento for i in de_a]
+                pasos.append((de_a, list(dict.fromkeys(r.id for r in refs)),
+                              {"nivel": x.value, "ambito_id": a, "elementos": [r.model_dump(mode="json") for r in refs]}))
+        suyo = clave_elemento(e)
+        self._aplicar(cx, [*elegidos, suyo], [*pasos, ([suyo], [e.id], payload)], motivo)
+        return self._legible(cx, e, nombre, n, [
+            v.model_copy(update={"pieza": v.pieza.model_copy(update={"nivel": elegidos.get(i, v.pieza.nivel)})}) for i, (v, _) in hay.items()])
 
     def clasificar(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str, motivo: str, *,
-                   citas: Mapping[str, str] | None = None) -> NombreEnCitasView | None:
+                   piezas: Mapping[str, str] | None = None) -> NombreLegibleView | None:
         """Clasifica lo que está en cuarentena o cambia el nivel de lo ya clasificado. `ambito_id`: el del elemento.
-        Un nombre o alias se decide con las `citas` (id -> nivel) que enseña `citas_de_nombre`; devuelve las que quedan abiertas."""
+        Un nombre o alias se decide con las `piezas` (clave -> nivel) que enseña `donde_se_lee`; devuelve
+        las que quedan abiertas."""
         n, motivo = self._nivel(nivel), _motivo(motivo)
         if elemento.tipo not in _CLASIFICABLES:
             raise PeticionInvalida
@@ -299,7 +324,7 @@ class ServicioOrdenes:
                          tipo=elemento.tipo.value) as cx:
             if not cx.p.ve_elemento(elemento, ambito_id):
                 raise NoEncontrado
-            return self._clasificar(cx, elemento, n, citas, motivo)
+            return self._clasificar(cx, elemento, n, piezas, motivo)
 
     def fragmentos(self, persona_id: str, vault_id: str, ambito_id: str, document_id: str) -> list[FragmentoView]:
         """Cada fragmento con sus citas y afirmaciones, para decidirlas a la vez. Uno que no ve: lista vacía."""
@@ -335,9 +360,9 @@ class ServicioOrdenes:
             self._aplicar(cx, list(piezas), pasos, motivo)
 
     def resolver_aviso(self, persona_id: str, vault_id: str, ambito_id: str, aviso_id: str, nivel: str | None, motivo: str, *,
-                       citas: Mapping[str, str] | None = None) -> NombreEnCitasView | None:
+                       piezas: Mapping[str, str] | None = None) -> NombreLegibleView | None:
         """De nivel: elige el del elemento avisado (el publicado, el de la fuente nueva u otro). De contradicción: sin
-        nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. `citas`: como en `clasificar`."""
+        nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. `piezas`: como en `clasificar`."""
         n, motivo = self._nivel(nivel) if nivel is not None else None, _motivo(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id,
                          nivel=n.value if n else None) as cx:
@@ -353,7 +378,7 @@ class ServicioOrdenes:
                 return None
             if a.elemento.tipo == T.fragmento:
                 raise FaltaDecidir
-            return self._clasificar(cx, a.elemento, n, citas, motivo)
+            return self._clasificar(cx, a.elemento, n, piezas, motivo)
 
     # ------------------------------------------------------------- revelaciones
     def revelar(self, persona_id: str, vault_id: str, ambito_id: str, elementos: Sequence[ElementoRef],

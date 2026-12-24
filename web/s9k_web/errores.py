@@ -77,9 +77,9 @@ class FaltaDecidir(OrdenNoAplicable):
                   "fragmento no abre lo demás.")
 
 
-class FaltanCitas(FaltaDecidir):
-    mensaje_es = ("El nombre se lee en citas que seguirían abiertas: decide el nivel de cada una en la misma orden. Puedes dejar "
-                  "alguna abierta, pero en ella se seguirá leyendo.")
+class FaltanPiezas(FaltaDecidir):
+    mensaje_es = ("El nombre se lee en citas, afirmaciones o descripciones que seguirían abiertas: decide el nivel de cada una en la misma "
+                  "orden. Puedes dejar alguna abierta, pero en ella se seguirá leyendo.")
 
 
 class AplicadaEnParte(OrdenNoAplicable):

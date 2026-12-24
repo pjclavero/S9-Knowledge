@@ -94,6 +94,34 @@ from .vistas import (
 _PUBLICADO = ("vigente", "reemplazada")
 
 
+@dataclass(frozen=True)
+class Lectura:
+    """Algo que este lector ve y en lo que se lee un nombre."""
+
+    elemento: ElementoRef
+    texto_es: str
+    contexto_es: str
+    registro: Registro
+    entera: bool                                      # ve todos sus registros: puede ordenar sobre ella
+
+
+def _nombra_en(contenido: str, nombre: str) -> bool:
+    """¿Se lee en lo que la afirmación dice con texto propio? Los nombres de sus entidades salen de cada una, no de aquí."""
+    def textos_de(v: Any) -> Iterable[str]:
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k not in ("code", "kind", "precision"):
+                    yield from textos_de(x)
+        elif isinstance(v, list):
+            for x in v:
+                yield from textos_de(x)
+        elif isinstance(v, str) and prefijo_de(v) is None:
+            yield v
+    c = json.loads(contenido)
+    suyos = [c.get(k) for k in ("predicate", "object_value", "valid_time", "vigencia", "qualifiers")] + [(c.get("attribution") or {}).get("verb_es")]
+    return any(textos.nombra(x, nombre) for x in textos_de(suyos))
+
+
 _ENTIDAD = re.compile(r'"(ent:[^"]+)"')
 
 
@@ -240,10 +268,13 @@ class Proyeccion:
                 if r["evidencias"] or not self._b.nodo(M.NOMBRE, r["id"]).get("evidencias") or self._por_concesion(M.NOMBRE, r)]
         return self._de_entidad[entidad_id]
 
+    def _legible(self, r: Registro) -> bool:
+        return self._ve(M.DESCRIPCION, r["id"]) and (
+            self._por_concesion(M.DESCRIPCION, r) or all(self._ve(M.EVIDENCIA, i) for i in r["evidencias"]))
+
     def _descripcion(self, entidad_id: str) -> str | None:
         """La más concreta de las visibles. Es un texto sintetizado: exige ver TODO lo que resume (§5.8.7)."""
-        rs = [r for r in self._b.buscar(M.DESCRIPCION, "titular_id", [entidad_id]) if self._ve(M.DESCRIPCION, r["id"]) and (
-            self._por_concesion(M.DESCRIPCION, r) or all(self._ve(M.EVIDENCIA, i) for i in r["evidencias"]))]
+        rs = [r for r in self._b.buscar(M.DESCRIPCION, "titular_id", [entidad_id]) if self._legible(r)]
 
         def concreta(r: Registro) -> tuple:
             n = NivelVisibilidad(r["nivel"])
@@ -674,14 +705,35 @@ class Proyeccion:
                              documento_es=self._titulo(self._b.nodo(M.DOCUMENTO, f["document_id"])), citas=list(citas.values()),
                              afirmaciones=afirmaciones)
 
-    def citas_que_nombran(self, nombre: str) -> list[Registro]:
-        """Citas que ve en las que se lee `nombre`, de la versión más reciente a la más antigua."""
-        rs = [e for e in self._b.todos(M.EVIDENCIA) if textos.nombra(e["cita"], nombre) and self._citable(e["id"])]
-        return sorted(rs, key=lambda e: (e["document_id"], -(self._b.nodo(M.FRAGMENTO, e["chunk_id"]).get("revision_documento") or 0), e["inicio"], e["id"]))
+    def donde_se_lee(self, nombre: str) -> list[Lectura]:
+        """Citas, afirmaciones y descripciones que ve y en las que se lee `nombre`; las citas, de la versión más reciente a la más
+        antigua. De una afirmación cuenta lo que dice cada fuente que ve: otro lector puede leer la de cualquiera de ellas."""
+        def version(e: Registro) -> int:
+            return -(self._b.nodo(M.FRAGMENTO, e["chunk_id"]).get("revision_documento") or 0)
 
-    def titulo_de(self, documento_id: str) -> str:
-        """De un documento del que ya se ve una cita."""
-        return self._titulo(self._b.nodo(M.DOCUMENTO, documento_id))
+        citas = [e for e in self._b.todos(M.EVIDENCIA) if textos.nombra(e["cita"], nombre) and self._citable(e["id"])]
+        res = [Lectura(ref_de(e), textos.cita(e["cita"]), self._titulo(self._b.nodo(M.DOCUMENTO, e["document_id"])), e, True)
+               for e in sorted(citas, key=lambda e: (e["document_id"], version(e), e["inicio"], e["id"]))]
+        for r in self._b.todos(M.AFIRMACION):
+            apoyos = self._apoyos(r)
+            if not any(_nombra_en(x["contenido"], nombre) for x in [r, *apoyos]):
+                continue
+            a = self._cruda(r["id"])
+            if a is None or self.canonica(r["id"]) != r["id"]:
+                continue
+            leidos = [a.contenido.model_dump_json(), *(x["contenido"] for x in apoyos if x["evidencia_id"] in a.citas)]
+            if any(_nombra_en(x, nombre) for x in leidos):
+                res.append(Lectura(ref_de(r), self._afirmacion(r, a).frase, "Afirmación", r, self._ve(M.AFIRMACION, r["id"])))
+        for r in self._b.todos(M.DESCRIPCION):
+            if textos.nombra(r["texto"], nombre) and r["titular_id"] in self.entidades and self._legible(r):
+                res.append(Lectura(ref_de(r), r["texto"], f"Descripción de {self.entidades[r['titular_id']].label}", r,
+                                   self.ve_elemento(ref_de(r), r["ambito_id"])))
+        return res
+
+    def documentos_que_nombran(self, nombre: str) -> list[tuple[str, Registro]]:
+        """Documentos que ve con `nombre` en el título o en la ruta."""
+        return [(self._titulo(d), d) for d in self._b.todos(M.DOCUMENTO)
+                if (textos.nombra(self._titulo(d), nombre) or textos.nombra(d.get("ruta") or "", nombre)) and self._ve(M.DOCUMENTO, d["id"])]
 
     def _dicho(self, evidencia_id: str) -> tuple[str, str]:
         e = self._b.nodo(M.EVIDENCIA, evidencia_id)
