@@ -248,8 +248,9 @@ def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
             if queda is not None and aparte is None and libre(q) and libre(queda):
                 asentar(cx, M.EQUIVALENCIA, queda["id"])                     # con los apoyos de las dos: ninguna cierra lo que sostiene la otra
             elif queda is not None and aparte is None and not retirada:
-                cx.restringir(M.EQUIVALENCIA, queda["id"], [N(q["nivel"])], aunque_humano=True)
-                cx.restringir_por_fusion(M.EQUIVALENCIA, queda["id"], absorbida)
+                # Sin apuntarle la fusión: es la otra la que habla de la absorbida, y ya cuenta mientras siga unida (`Contexto.unidas`).
+                suyo = N(q["nivel"])
+                cx.restringir(M.EQUIVALENCIA, queda["id"], [suyo, *cx.que_cierran(suyo, [b.nodo(M.ENTIDAD, absorbida)])], aunque_humano=True)
             if queda is not q:
                 continue
         b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par, clave_par=clave)

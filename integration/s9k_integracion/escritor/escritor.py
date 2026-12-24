@@ -121,9 +121,10 @@ class EscritorCanonico:
             suyo = dict(decisiones_sustituidas=alcance.sustituidas(cx), equivalencias=efecto.equivalencias,
                         identidad_revelada=efecto.identidad_revelada, sin_clasificar=alcance.quedan_sin_clasificar(cx),
                         copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan)
-            return ReciboCorreccion(**r.model_dump(), **suyo) if any(suyo.values()) else r
+            return ReciboCorreccion(**r.model_dump(), **suyo)
         r = self._orden(correction.vault_id, correction.correction_id, planificar, correccion=correction)
-        return ReciboCorreccion(**{**r.model_dump(), "sin_lectores": True}) if quien is None else r
+        # Siempre con los mismos campos, también rechazada o repetida: que faltara uno ya diría algo.
+        return ReciboCorreccion(**{**r.model_dump(), "sin_lectores": quien is None})
 
     def alcance_de(self, correction: Correction, *, lectores: Sequence[ContextoLector] | None = None) -> alcance.Alcance:
         """Qué haría hoy esa corrección, sin escribir nada: por elemento, cómo está y cómo quedaría (`ElementoAfectado`); y, si no
