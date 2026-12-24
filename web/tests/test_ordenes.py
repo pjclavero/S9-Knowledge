@@ -96,6 +96,8 @@ def test_lo_que_no_ve_quien_tiene_permiso_es_como_si_no_existiera(w):
     assert error(o.revelar, d, V, P1_, [af("ana-sombra")], A_ANA, None, "m") == no
     assert error(o.revelar, d, V, P1_, [af("eva-puerto")], Destinatario(tipo="personaje", id=SOMBRA), None, "m") == no
     assert error(o.revelar, d, V, P1_, [af("eva-puerto")], A_ANA, sesion_id(V, P2_, 1), "m") == no
+    persona = Destinatario(tipo="usuario", id=usuario_de(V, w["jugador"]))       # desde la web se revela a personajes, no a personas
+    assert error(o.revelar, d, V, P1_, [af("eva-puerto")], persona, None, "m") == no
 
 
 def test_clasificar_y_reclasificar(w):

@@ -176,7 +176,7 @@ MUTACIONES = [
     ("O3", "clasificar algo que no ve", O, "            if not cx.p.ve_elemento(elemento, ambito_id):\n                raise NoEncontrado", ""),
     ("O4", "clasificar desde otro ámbito", P, 'r["ambito_id"] == ambito_id and self._ve(ETIQUETA_DE', "self._ve(ETIQUETA_DE"),
     ("O5", "revelar algo que no ve", O, "            if any(p.texto(e) is None for e in elementos):\n                raise NoEncontrado", ""),
-    ("O6", "destinatario que no ve", O, "            if not conocido():\n                raise NoEncontrado", ""),
+    ("O6", "destinatario que no se admite, contado de otra manera", O, "            if not conocido():\n                raise NoEncontrado", ""),
     ("O7", "sesión que no ve", O, "            if session_id is not None and sesion is None:\n                raise NoEncontrado", ""),
     ("O8", "orden sin anotar antes", O, "            cx.solicitar = solicitar\n", ""),
     ("O9", "el rechazo repite el texto del escritor", O, "            e = _rechazo(sorted({str(x.code) for x in r.rejected}))\n", "            e = _rechazo(sorted({str(x.code) for x in r.rejected}))\n            e.args = tuple(x.message_es for x in r.rejected)\n"),
