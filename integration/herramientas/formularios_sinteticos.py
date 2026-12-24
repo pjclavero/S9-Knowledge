@@ -58,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -161,7 +161,7 @@ def pdf_de_paginas(paginas: list[dict]) -> bytes:
 DISPOSICIONES = ("pegado", "separado", "doble_columna")
 #: Disposiciones de AJUSTE fuera de la rejilla disposición × degradación (casos sueltos, con su contraste en la
 #: comprobación: `dos_pares` frente a los pares en la misma fila de la plantilla B).
-DISPOSICIONES_SUELTAS = ("dos_pares",)
+DISPOSICIONES_SUELTAS = ("dos_pares", "negativo")
 CASILLA_PT = 10.0
 
 
@@ -482,10 +482,87 @@ def dibujar_recuadros_separados(rng: random.Random, y0: float = 80.0) -> tuple[L
     return lz, _verdad_negativa([], obligatorios)
 
 
-NEGATIVOS = (("prosa", dibujar_prosa_dos_columnas), ("digitos", dibujar_digitos_en_recuadros),
-             ("vinetas", dibujar_vinetas), ("iconos", dibujar_iconos), ("fecha", dibujar_fecha_en_recuadros),
+def dibujar_matricula_en_recuadros(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
+    """COMPROBACIÓN: letras y cifras, una por recuadro grande casi pegado (matrícula, documento de identidad): no
+    son casillas y no deben perderse."""
+    lz = Lienzo()
+    letras = "BCDFGHJKLMNPRSTVWXYZ"
+    obligatorios = []
+    for k, (etiqueta, n_cifras, n_letras) in enumerate((("Matrícula del vehículo", 4, 3), ("Documento", 8, 1))):
+        y = y0 + 50 * k
+        valor = "".join(str(rng.randint(0, 9)) for _ in range(n_cifras)) + "".join(rng.choice(letras)
+                                                                                   for _ in range(n_letras))
+        lz.texto(60, y, etiqueta, 11)
+        x = 230.0
+        for ch in valor:
+            lz.recuadro(x, y - 15, 18, 20, 1.2)
+            lz.texto(x + 5, y, ch, 13)
+            x += 21
+        obligatorios.append(valor)
+    return lz, _verdad_negativa([], obligatorios)
+
+
+def dibujar_leyenda_con_letras(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
+    """COMPROBACIÓN: una leyenda con una letra dentro de cada recuadro y su significado detrás («[A] Aprobado»):
+    el recuadro con letra no es una casilla marcada."""
+    lz = Lienzo()
+    claves = rng.sample([("A", "Aprobado"), ("P", "Pendiente"), ("R", "Rechazado"), ("E", "En estudio"),
+                         ("N", "No procede")], 4)
+    lz.texto(60, y0, "Leyenda de estados:", 12)
+    obligatorios = []
+    for i, (letra, significado) in enumerate(claves):
+        y = y0 + 28 + 22 * i
+        lz.recuadro(80, y - 11, 13, 13, 0.9)
+        lz.texto(83, y, letra, 10)
+        lz.texto(100, y, significado, 11)
+        obligatorios.append(significado)
+    return lz, _verdad_negativa([], obligatorios)
+
+
+def dibujar_hora_en_recuadros(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
+    """COMPROBACIÓN: horas HH:MM con una cifra por recuadro, en grupos de dos separados por «:»."""
+    lz = Lienzo()
+    obligatorios = []
+    for k, etiqueta in enumerate(("Hora de entrada", "Hora de salida", "Descanso")):
+        y = y0 + 42 * k
+        hh, mm = f"{rng.randint(6, 22):02d}", rng.choice(["00", "15", "30", "45"])
+        lz.texto(60, y, etiqueta, 11)
+        x = 190.0
+        for g, grupo in enumerate((hh, mm)):
+            for d in grupo:
+                lz.recuadro(x, y - 13, 16, 17, 0.9)
+                lz.texto(x + 4.5, y, d, 12)
+                x += 19
+            if g == 0:
+                lz.texto(x + 1, y, ":", 13)
+                x += 10
+        obligatorios += [hh, mm]
+    return lz, _verdad_negativa([], obligatorios)
+
+
+def dibujar_indice_numerado(rng: random.Random, y0: float = 90.0) -> tuple[Lienzo, dict]:
+    """COMPROBACIÓN: índice con el número de cada apartado dentro de un recuadro y su título detrás: recuadro con
+    etiqueta y tinta dentro que no es una casilla marcada."""
+    lz = Lienzo()
+    titulos = rng.sample(["Presentación", "Antecedentes", "Objetivos", "Presupuesto", "Calendario", "Anexos"], 5)
+    lz.texto(60, y0, "Contenido del informe", 13)
+    for i, t in enumerate(titulos):
+        y = y0 + 30 + 22 * i
+        lz.recuadro(62, y - 11, 13, 13, 0.9)
+        lz.texto(65.5, y, str(i + 1), 10)
+        lz.texto(84, y, t, 11)
+    return lz, _verdad_negativa([], titulos)
+
+
+#: COMPROBACIÓN: negativos con forma propia, que no se miran para ajustar.
+NEGATIVOS = (("prosa", dibujar_prosa_dos_columnas), ("vinetas", dibujar_vinetas),
              ("ficha_prosa", dibujar_ficha_junto_a_prosa), ("titulo", dibujar_titulo_que_cruza),
-             ("recuadro_suelto", dibujar_recuadro_suelto), ("recuadros_separados", dibujar_recuadros_separados))
+             ("matricula", dibujar_matricula_en_recuadros), ("leyenda_letras", dibujar_leyenda_con_letras),
+             ("hora", dibujar_hora_en_recuadros), ("indice_numerado", dibujar_indice_numerado))
+#: AJUSTE: negativos cuyos resultados ya se han visto (ya no sirven de contraste): se ajusta con ellos.
+NEGATIVOS_AJUSTE = (("digitos", dibujar_digitos_en_recuadros), ("iconos", dibujar_iconos),
+                    ("fecha", dibujar_fecha_en_recuadros), ("recuadro_suelto", dibujar_recuadro_suelto),
+                    ("recuadros_separados", dibujar_recuadros_separados))
 
 
 # ------------------------------------------------------------------ degradaciones (numpy, sin Pillow)
@@ -655,6 +732,12 @@ def casos(semilla: int = 7) -> list[Caso]:
         lz, verdad = dibujar_dos_pares(random.Random(semilla * 1000 + 960 + j))
         out.append(Caso(f"dos_pares-{nombre}", DISPOSICIONES_SUELTAS[0], _degradacion(nombre), False,
                         pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
+    # Negativos ya vistos: pasan a ajuste (con otras semillas); la comprobación tiene los suyos, de otra forma.
+    for j, (nombre, dibujo) in enumerate(NEGATIVOS_AJUSTE):
+        for d, deg in enumerate(("limpio", "combinada")):
+            lz, verdad = dibujo(random.Random(semilla * 1000 + 400 + 10 * j + d))
+            out.append(Caso(f"neg_{nombre}-{deg}", DISPOSICIONES_SUELTAS[1], _degradacion(deg), False,
+                            pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
     # Imagen suelta (PNG y JPEG): casillas buscadas sin bibliotecas nuevas.
     for j, (formato, nombre) in enumerate((("png", "limpio"), ("png", "giro"), ("jpg", "ruido"), ("jpg", "limpio"))):
         rng = random.Random(semilla * 1000 + 970 + j)
@@ -930,7 +1013,9 @@ def puntuar_documento(caso: Caso, doc) -> dict:
            "pagina": {"calidad_ocr": calidad, "dpi": fila.get("dpi"), "confianza_media": fila.get("confianza_media"),
                       "sin_texto": 1 in (getattr(doc, "paginas_sin_texto", None) or []),
                       "releida": any(z.get("elegida") == "relectura" for z in rel.get("zonas", [])),
-                      "relectura_omitida": rel.get("omitida")}}
+                      "relectura_omitida": rel.get("omitida"),
+                      "recuadros_sin_leer": fila.get("recuadros_sin_leer"),
+                      "segundos_recuadros": fila.get("segundos_recuadros")}}
     # Relectura: intentada (y qué se eligió) aunque no ganara, para no confundir «no relee» con «relee y se queda».
     res["pagina"]["relectura_intentada"] = bool(rel.get("dpi_relectura"))
     res["pagina"]["zonas_elegidas"] = [z.get("elegida") for z in rel.get("zonas", [])]
@@ -1016,11 +1101,20 @@ def resumen(resultados: list[dict]) -> dict:
 
 
 def _estado_erroneo(k: dict) -> str:
-    return f"{k.get('estado_erroneo', 0)} ({k.get('marcada_leida_vacia', 0)} / {k.get('vacia_leida_marcada', 0)})"
+    """Errores de estado sobre las casillas EMPAREJADAS (las que se leyeron y tienen verdad), por sentido."""
+    e = k.get("estado_erroneo", 0)
+    return (f"{e} de {e + k.get('acierto', 0)} emparejadas "
+            f"({k.get('marcada_leida_vacia', 0)} / {k.get('vacia_leida_marcada', 0)})")
+
+
+def _omision(k: dict) -> str:
+    """Omitidas sobre el total de casillas de la verdad."""
+    return f"{k.get('omision', 0)} de {k.get('n', 0)}"
 
 
 def _invencion(k: dict) -> str:
-    return f"{k.get('invencion_marcada', 0)} / {k.get('invencion_vacia', 0)}"
+    """Inventadas, con las [X] aparte (la grave) de las [ ]."""
+    return f"{k.get('invencion', 0)} ([X] {k.get('invencion_marcada', 0)} / [ ] {k.get('invencion_vacia', 0)})"
 
 
 def _relectura(p: dict) -> str:
@@ -1058,7 +1152,7 @@ def markdown(informe: dict) -> str:
         return "\n".join(L) + "\n"
     L += ["## Por página (con relectura; Δ = ganancia de la relectura)", "",
          "| Caso (conjunto) | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
-         "Estado ✗ (X→vacía / vacía→X) | Omisión | Invención [X] / [ ] | Filas tabla | Señalada | Relectura | Δ campos | "
+         "Estado ✗ de emparejadas (X→vacía / vacía→X) | Omitidas de total | Inventadas ([X] / [ ]) | Filas tabla | Señalada | Relectura | Δ campos | "
          "Δ casillas |",
          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|"]
     for r in informe["casos"]:
@@ -1068,7 +1162,7 @@ def markdown(informe: dict) -> str:
         c, k, t, p, g = (r["con_relectura"]["campos"]["cuenta"], r["con_relectura"]["casillas"]["cuenta"],
                          r["con_relectura"]["tabla"], r["con_relectura"]["pagina"], r["ganancia_relectura"])
         L.append(f"| {r['caso']} ({r.get('conjunto')}) | {c['acierto']}/{c['n']} | {c['aproximado']} | {c['valor_erroneo']} | {c['sin_valor']} | "
-                 f"{c['omision']} | {c['invencion']} | {k['acierto']}/{k['n']} | {_estado_erroneo(k)} | {k['omision']} | "
+                 f"{c['omision']} | {c['invencion']} | {k['acierto']}/{k['n']} | {_estado_erroneo(k)} | {_omision(k)} | "
                  f"{_invencion(k)} | {t['filas_en_orden']}/{t['filas']} | {'sí' if p['senalada'] else 'no'} | "
                  f"{_relectura(p)} | {g['campos_acierto']:+d} | {g['casillas_acierto']:+d} |")
     L += ["", "## Señales y tablas por página", "",
@@ -1087,7 +1181,7 @@ def markdown(informe: dict) -> str:
     L += ["", "## Totales por conjunto y por degradación (con relectura)", "",
           "Los umbrales se miran SOLO con `conjunto:ajuste`; `conjunto:comprobacion` dice si generalizan.", "",
           "| Grupo | Páginas | Errores | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
-          "Estado ✗ (X→vacía / vacía→X) | Omisión | Invención [X] / [ ] | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas | "
+          "Estado ✗ de emparejadas (X→vacía / vacía→X) | Omitidas de total | Inventadas ([X] / [ ]) | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas | "
           "Tablas: por celdas / dudosas |",
           "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for nombre, t in informe["totales"].items():
@@ -1095,7 +1189,7 @@ def markdown(informe: dict) -> str:
         L.append(f"| {nombre} | {t['paginas']} | {t.get('errores', 0)} | {c.get('acierto', 0)}/{c.get('n', 0)} | "
                  f"{c.get('aproximado', 0)} | {c.get('valor_erroneo', 0)} | {c.get('sin_valor', 0)} | "
                  f"{c.get('omision', 0)} | {c.get('invencion', 0)} | {k.get('acierto', 0)}/{k.get('n', 0)} | "
-                 f"{_estado_erroneo(k)} | {k.get('omision', 0)} | {_invencion(k)} | "
+                 f"{_estado_erroneo(k)} | {_omision(k)} | {_invencion(k)} | "
                  f"{t['tabla'].get('filas_en_orden', 0)}/{t['tabla'].get('filas', 0)} | {t['paginas_senaladas']} | "
                  f"{t['paginas_texto_dudoso']} | {t['paginas_releidas']} | {g.get('campos_acierto', 0):+d} | "
                  f"{g.get('casillas_acierto', 0):+d} | {_rejillas(t.get('rejillas'))} |")
@@ -1344,8 +1438,16 @@ def comparacion_sin_formularios(resultados: list[dict]) -> dict | None:
         return None
     sin = [{**r, "con_relectura": r["sin_formularios"]} for r in pares]
     con = [{**r, "con_relectura": r["sin_relectura"]} for r in pares]
+    # Coste de buscar recuadros sin leer con formularios apagados (dibujo en gris aparte), frente a la lectura entera.
+    busqueda = sum((r["sin_formularios"].get("pagina") or {}).get("segundos_recuadros") or 0.0 for r in pares)
+    lectura = sum((r.get("segundos") or {}).get("sin_formularios") or 0.0 for r in pares)
     return {"casos": len(pares), "sin_formularios": resumen(sin).get("todas"),
-            "con_formularios": resumen(con).get("todas")}
+            "con_formularios": resumen(con).get("todas"),
+            "recuadros_sin_leer": {
+                "paginas_con_aviso": sum(1 for r in pares
+                                         if (r["sin_formularios"].get("pagina") or {}).get("recuadros_sin_leer")),
+                "segundos_busqueda": round(busqueda, 2), "segundos_lectura": round(lectura, 2),
+                "fraccion_del_tiempo": round(busqueda / lectura, 3) if lectura else None}}
 
 
 def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[str] | None,

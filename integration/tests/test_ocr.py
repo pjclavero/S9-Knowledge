@@ -230,6 +230,9 @@ def test_formularios_apagados_por_defecto_leen_como_siempre(tmp_path, monkeypatc
     r = motor(c).leer_pagina_pdf(tmp_path / "d.pdf", 1, (PAGINA_ENTERA,), 612, 792)
     assert "-png" in pedidos[0] and [x.texto for x in r.lineas] == ["Nombre:", "Lucía", "Localidad:", "Robledo"]
     assert (r.casillas, r.uniones_etiqueta_valor) == (0, 0)
+    # Aparte, un dibujo en gris a RECUADROS_DPI solo para avisar de recuadros con contenido sin leer (mismo texto).
+    gris = [x for x in pedidos if x[0] == "pdftoppm" and "-png" not in x]
+    assert len(gris) == 1 and str(ocr.RECUADROS_DPI) in gris[0] and r.recuadros_sin_leer == 0
     pedidos.clear()
     r = motor(ocr.ConfigOcr(formularios=True)).leer_pagina_pdf(tmp_path / "d.pdf", 1, (PAGINA_ENTERA,), 612, 792)
     assert "-png" not in pedidos[0] and [x.texto for x in r.lineas] == ["Nombre: Lucía", "Localidad: Robledo"]
@@ -400,6 +403,13 @@ def test_reanudacion_devuelve_la_pagina_guardada_y_solo_la_definitiva(tmp_path):
     assert p is not None and p.reanudada and (p.pagina, p.dpi) == (3, 150)
     assert r.cargar(4) is None and Reanudacion(None, "h" * 64, "spa|150").cargar(3) is None
     assert Reanudacion(tmp_path, "h" * 64, "eng|150").cargar(3) is None        # otra configuración, otra lectura
+    # Guardada con el formato anterior (sin mirar los recuadros sin leer): se vuelve a leer, no se da por mirada.
+    import json
+    f = r.dir / "p3.json"
+    d = json.loads(f.read_text("utf-8"))
+    del d["recuadros_sin_leer"]
+    f.write_text(json.dumps(d), "utf-8")
+    assert r.cargar(3) is None
 
 
 def test_regiones_por_encima_del_tope_se_cuentan_como_no_leidas():

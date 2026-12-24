@@ -137,13 +137,15 @@ def test_dos_recuadros_con_digitos_no_son_casillas_y_la_palabra_que_toca_la_deja
     _aspa(img, 600, 100)
     _recuadro(img, 600 + LADO + 8, 100)
     cs = casillas_dibujadas(img, DPI)
-    assert [c.marcada for c in cs] == [True, True, True, False]
+    # Los dígitos (manchas) no tienen forma de marca: su estado no sale de la tinta (ver la prueba de la forma).
+    assert len(cs) == 4 and [c.marcada for c in cs][2:] == [True, False] and cs[0].marcada is not True
     assert len({c.pareja for c in cs}) == 2 and all(c.pareja for c in cs)
     tsv = _tsv([(1, 112, 108, 16, 26, 80, "0"), (1, 162, 108, 16, 26, 80, "7"), (1, 603, 103, 36, 36, 50, "X")],
                ancho=1400, alto=400)
     cc = conciliar_casillas(tsv, cs)
     assert [round(c.caja.x * 1400) for c in cc] == [600, 650] and [c.marcada for c in cc] == [True, False]
     assert cc.descartadas == {"peine": 2} and casillas_contadas(cc)["casillas_dudosas"] == 2
+    assert len(cc.quitadas) == 2                   # y quedan vistas, para avisar si su contenido no se leyó
     lineas, *_ = lineas_de_tsv(tsv, casillas=cc)
     assert "0" in lineas[0].texto and "7" in lineas[0].texto and lineas[0].texto.count("[X]") == 1
     # «0» y «1» leídos como «O» y «|» no son marcas de pareja: peine, no «[X] [X]». Y una pareja con las dos
@@ -247,6 +249,115 @@ def test_un_recuadro_da_una_casilla_con_su_etiqueta_por_posicion():
     assert (k["acierto"], k["invencion_marcada"], k["estado_erroneo"], k["omision"]) == (3, 1, 0, 0)
 
 
+def test_sin_etiqueta_o_en_lectura_dudosa_no_se_afirma_y_solo_cuenta_la_palabra_que_entra():
+    """Un recuadro sin etiqueta propia (suelto, icono, contorno fantasma) no se escribe; en una lectura dudosa no se
+    afirma ningún estado. La palabra que toca solo el borde (la etiqueta pegada) no deja dudosa la casilla; la que
+    entra en el interior sí, salvo la etiqueta pegada a un recuadro sin tinta (vacío: [ ]). Mejor omitir que
+    inventar: con tinta y una palabra dentro, dudosa."""
+    from s9k_integracion.ocr import CasillaDibujada, casillas_en_lineas
+
+    def caja(x, y):
+        return Caja(x / 1400, y / 500, LADO / 1400, LADO / 500)
+
+    def cas(x, y, marcada):
+        return CasillaDibujada(caja(x, y), marcada, 0.45 if marcada else 0.0, 0,
+                               "tinta_marcada" if marcada else "sin_tinta")
+    suelta, con_etiqueta = cas(300, 100, True), cas(300, 300, False)
+    for conf, esperado, texto in ((95, [(None, "sin_etiqueta"), (False, "sin_tinta")], ["[ ] Correo"]),
+                                  (50, [(None, "sin_etiqueta"), (None, "pagina_dudosa")], ["Correo"])):
+        cc, (lineas, *_) = casillas_en_lineas(_tsv([(2, 360, 305, 100, 32, conf, "Correo")]), [suelta, con_etiqueta])
+        assert [(c.marcada, c.regla) for c in cc] == esperado, conf
+        assert [x.texto for x in lineas] == texto, conf
+    # Palabra que toca: solo el borde / etiqueta pegada a un vacío / pegada a uno con tinta / un dígito dentro.
+    cs = [cas(300, 200, False), cas(500, 200, True), cas(700, 200, False), cas(900, 200, False)]
+    tsv = _tsv([(1, 334, 205, 110, 32, 95, "Soltero"), (1, 502, 205, 118, 32, 95, "XViudo"),
+                (1, 702, 205, 118, 32, 95, "OCasado"), (1, 905, 205, 30, 32, 95, "7")])
+    cc = conciliar_casillas(tsv, cs)
+    assert [(c.marcada, c.regla) for c in cc] == [(False, "sin_tinta"), (None, "palabra_toca"), (False, "sin_tinta"),
+                                                  (None, "palabra_toca")]
+    assert cc[0].toca == "Soltero" and cc[2].toca == "OCasado"
+
+
+def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_casilla():
+    """[X] solo con una marca: aspa, visto o relleno, o una marca leída dentro; la tinta de un dígito o una letra no
+    basta (dudosa). Un marco que encierra dos o más recuadros menores no es una casilla: mandan los de dentro."""
+    from s9k_integracion.ocr import _forma_de_marca
+
+    aspa = np.zeros((26, 26), bool)
+    for k in range(26):
+        aspa[k, max(0, k - 1):k + 2] = True
+        aspa[k, max(0, 24 - k):27 - k] = True
+    uno = np.zeros((26, 26), bool)
+    uno[2:24, 12:15] = True
+    yy, xx = np.mgrid[0:26, 0:26]
+    cero = np.abs(np.hypot((yy - 13) / 10, (xx - 13) / 6) - 1) < 0.15
+    visto = np.zeros((26, 26), bool)
+    for k in range(7):
+        visto[15 + k, 3 + k:6 + k] = True
+    for k in range(20):
+        x = int(9 + k * 15 / 19)
+        visto[21 - k, x:x + 3] = True
+    assert [_forma_de_marca(m) for m in (aspa, visto, np.ones((26, 26), bool), uno, cero)] == [
+        "aspa", "visto", "relleno", None, None]
+    # Un asterisco (aspa con una cruz encima, un icono): cubre las diagonales, pero mucha tinta fuera de ellas.
+    asterisco = np.zeros((40, 40), bool)
+    for k in range(40):
+        asterisco[k, max(0, k - 1):k + 2] = True
+        asterisco[k, max(0, 38 - k):41 - k] = True
+    asterisco[18:22, :] = True
+    asterisco[:, 18:22] = True
+    assert _forma_de_marca(asterisco) is None
+    # En la imagen: un «1» con tinta de sobra queda dudoso; con una X leída dentro, marcado por lo leído.
+    img = np.full((400, 600), 255, np.uint8)
+    _recuadro(img, 100, 100)
+    img[110:133, 119:123] = 0
+    cs = casillas_dibujadas(img, DPI)
+    assert [(c.marcada, c.regla) for c in cs] == [(None, "tinta_sin_forma")]
+    assert [(c.marcada, c.regla) for c in conciliar_casillas(_tsv([], ancho=600, alto=400), cs)] == [
+        (None, "tinta_sin_forma")]
+    leida = _tsv([(1, 110, 108, 22, 26, 60, "X")], ancho=600, alto=400)
+    assert [(c.marcada, c.regla) for c in conciliar_casillas(leida, cs)] == [(True, "marca_leida")]
+    # Un marco de 8 mm con dos casillas dentro (una marcada): las dos casillas, no el marco.
+    img = np.full((300, 400), 255, np.uint8)
+    _recuadro(img, 100, 100, lado=94)
+    _recuadro(img, 104, 130, lado=34)
+    _aspa(img, 104, 130, lado=34)
+    _recuadro(img, 156, 130, lado=34)
+    cs = casillas_dibujadas(img, DPI)
+    assert [(c.marcada, round(c.caja.x * 400)) for c in cs] == [(True, 104), (False, 156)]
+    # Lo mismo sobre la lista (cajas ya halladas): el marco se quita.
+    from s9k_integracion.ocr import CasillaDibujada
+    marco = CasillaDibujada(Caja(100 / 400, 100 / 300, 94 / 400, 94 / 300), True, 0.2, 0, "tinta_marcada")
+    assert [round(c.caja.x * 400) for c in conciliar_casillas(_tsv([], ancho=400, alto=300), [marco, *cs])] == \
+        [104, 156]
+
+
+def test_recuadros_con_contenido_sin_leer_se_cuentan_y_se_avisa():
+    """Dígitos en recuadros (un peine) que Tesseract no leyó: se cuentan y la página avisa; no se inventa nada. Lo
+    leído dentro los da por leídos; una casilla escrita no cuenta (su contenido es su [X]) salvo sin formularios
+    (`todas`), donde ninguna se escribe."""
+    from s9k_integracion.documentos import _marcar_dudosas
+    from s9k_integracion.ocr import recuadros_sin_leer
+
+    img = np.full((400, 1400), 255, np.uint8)
+    xs = [100 + k * (LADO + 10) for k in range(4)]
+    for x in xs:                                   # un dígito (una mancha) en cada recuadro del peine
+        _recuadro(img, x, 100)
+        img[112:130, x + 14:x + 28] = 0
+    _recuadro(img, 600, 250)                       # casilla vacía
+    _recuadro(img, 900, 250)                       # casilla marcada
+    _aspa(img, 900, 250)
+    cs = casillas_dibujadas(img, DPI)
+    assert [c.marcada for c in cs] == [False, True] and len(cs.quitadas) == 4
+    vacio = _tsv([], ancho=1400, alto=400)
+    assert recuadros_sin_leer(vacio, cs) == 4 and recuadros_sin_leer(vacio, cs, todas=True) == 5
+    leidos = _tsv([(1, x + 12, 110, 20, 24, 80, "1") for x in xs[:2]], ancho=1400, alto=400)
+    assert recuadros_sin_leer(leidos, cs) == 2
+    _, _, avisos = _marcar_dudosas([], {1: {"recuadros_sin_leer": 2}, 2: {"recuadros_sin_leer": 0}})
+    (aviso,) = [a for a in avisos if a["code"] == "recuadros_sin_leer"]
+    assert aviso["pagina"] == 1 and "2 recuadros" in aviso["message_es"]
+
+
 def _l(texto, x, y, w=0.15, h=0.02, conf=0.9):
     return LineaOcr(texto, conf, Caja(x, y, w, h), len(texto.split()), (1, 1, 1))
 
@@ -337,7 +448,7 @@ def test_generador_verdad_y_puntuacion():
     todos = fs.casos(7)
     ajuste = [c for c in todos if c.conjunto == "ajuste"]
     comprobacion = [c for c in todos if c.conjunto == "comprobacion"]
-    assert len(ajuste) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 2 + 4
+    assert len(ajuste) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 2 + 4 + 2 * len(fs.NEGATIVOS_AJUSTE)
     assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + 2 * len(fs.NEGATIVOS) == len(todos) - len(ajuste)
     # Comprobación independiente: otra plantilla (otra tabla) y negativos sin casillas ni campos que acertar.
     # Solo disposiciones declaradas: la rejilla y las sueltas de ajuste (cada una con su contraste en comprobación).
@@ -354,15 +465,20 @@ def test_generador_verdad_y_puntuacion():
         == {("Fecha", "Actividad", "Horas", "Precio")}
     negativos = [c for c in comprobacion if c.disposicion == "negativo"]
     assert {c.nombre.split("-")[0] for c in negativos} == {f"neg_{n}" for n, _ in fs.NEGATIVOS}
-    assert all(not c.verdad["casillas"] and not c.verdad["campos"] and c.verdad["obligatorios"] for c in negativos)
+    # Los negativos ya vistos están en ajuste, no en comprobación (ya no sirven de contraste).
+    vistos = [c for c in ajuste if c.disposicion == "negativo"]
+    assert {c.nombre.split("-")[0] for c in vistos} == {f"neg_{n}" for n, _ in fs.NEGATIVOS_AJUSTE}
+    assert not {n for n, _ in fs.NEGATIVOS} & {n for n, _ in fs.NEGATIVOS_AJUSTE}
+    assert all(not c.verdad["casillas"] and not c.verdad["campos"] and c.verdad["obligatorios"]
+               for c in negativos + vistos)
     assert {c.formato for c in todos} == {"pdf", "png", "jpg"}
     # Un negativo se puntúa por lo inventado (unión falsa) y lo perdido.
     ficha = next(c for c in negativos if c.nombre == "neg_ficha_prosa-limpio")
     assert len(ficha.verdad["prohibidos"]) == 2
     assert all(x.split(": ", 1)[1] in ficha.verdad["obligatorios"] for x in ficha.verdad["prohibidos"])
-    separados = next(c for c in negativos if c.nombre == "neg_recuadros_separados-limpio")
+    separados = next(c for c in vistos if c.nombre == "neg_recuadros_separados-limpio")
     assert not any(x.isdigit() for x in separados.verdad["obligatorios"])
-    fecha = next(c for c in negativos if c.nombre == "neg_fecha-limpio")
+    fecha = next(c for c in vistos if c.nombre == "neg_fecha-limpio")
     assert sorted(len(x) for x in fecha.verdad["obligatorios"]) == [2, 2, 2, 2, 4, 4]
     prosa = next(c for c in negativos if c.nombre == "neg_prosa-limpio")
     izq, der = prosa.verdad["obligatorios"]
@@ -678,7 +794,8 @@ def test_la_medicion_dice_que_casilla_se_invento_en_que_sentido_fallo_y_si_se_in
     assert (k["invencion"], k["invencion_marcada"], k["invencion_vacia"]) == (3, 2, 1)
     assert [x["estados"] for x in r["lineas"]] == ["[X] [X] [X] [ ]", "[X]"]
     assert [x["resultado"] for x in r["detalle"]].count("invencion") == 3
-    assert fs._estado_erroneo(k) == "1 (0 / 1)" and fs._invencion(k) == "2 / 1"
+    assert fs._estado_erroneo(k) == "1 de 2 emparejadas (0 / 1)" and fs._invencion(k) == "3 ([X] 2 / [ ] 1)"
+    assert fs._omision(k) == "0 de 2"
     # La regla que decidió cada casilla dibujada, con su caja proyectada sobre la página.
     cs = casillas_dibujadas(_formulario(), DPI)
     cc = conciliar_casillas(_tsv([(1, 432, 205, 200, 32, 90, "Casado")]), cs)

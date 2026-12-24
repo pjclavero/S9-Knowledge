@@ -234,7 +234,10 @@ MOTIVO_DUDOSA = {"glifo_contradice": "un glifo leído en el recuadro que contrad
                  "contornos_contradicen": "contornos del mismo recuadro con estados distintos",
                  "palabra_toca": "una palabra que toca el recuadro",
                  "lectura_ambigua": "una lectura que puede ser un dígito",
-                 "tinta_intermedia": "tinta a medias"}
+                 "tinta_intermedia": "tinta a medias",
+                 "sin_etiqueta": "no tener etiqueta propia (recuadro suelto, icono o contorno fantasma)",
+                 "tinta_sin_forma": "tinta sin forma de marca (un dígito, una letra o un dibujo)",
+                 "pagina_dudosa": "estar en una lectura dudosa (no se afirma un estado sobre ella)"}
 
 
 def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tuple[list[TramoPagina], list[int], list[dict]]:
@@ -289,6 +292,11 @@ def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tupl
                        "message_es": f"página {n}: confianza baja (media {f['calidad_ocr'].get('confianza_media')}) "
                                      f"y {por_que}; se conserva para revisión humana"})
     for n, f in sorted(informe.items()):
+        if f.get("recuadros_sin_leer"):
+            avisos.append({"code": "recuadros_sin_leer", "pagina": n,
+                           "message_es": f"página {n}: {f['recuadros_sin_leer']} recuadros con contenido (dígitos, "
+                                         "letras o marcas) que el OCR no leyó; ese contenido falta del texto: "
+                                         "revisar a mano"})
         motivo = f.get("casillas_no_buscadas")
         if motivo and motivo != "resolucion_supuesta":
             avisos.append({"code": "casillas_no_buscadas", "pagina": n,
@@ -600,6 +608,9 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 fila["casillas_descartadas"] = dict(r.casillas_descartadas)
             if getattr(r, "casillas_detalle", None):
                 fila["casillas_detalle"] = list(r.casillas_detalle)
+            if getattr(r, "recuadros_sin_leer", None) is not None:
+                fila["recuadros_sin_leer"] = r.recuadros_sin_leer
+                fila["segundos_recuadros"] = getattr(r, "segundos_recuadros", 0.0)
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:
@@ -806,6 +817,8 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
             informe[r.pagina]["casillas_descartadas"] = dict(r.casillas_descartadas)
         if getattr(r, "casillas_detalle", None):
             informe[r.pagina]["casillas_detalle"] = list(r.casillas_detalle)
+        if getattr(r, "recuadros_sin_leer", None) is not None:
+            informe[r.pagina]["recuadros_sin_leer"] = r.recuadros_sin_leer
         if r.diagnostico is None:
             informe[r.pagina]["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
         if campos_ocr:
