@@ -456,7 +456,7 @@ class ServicioOrdenes(DesdeUnaVista):
         """El elemento con el nivel de los registros que ve. Si ya no ve ninguno, para esa persona no existe."""
         if not cx.p.ve_elemento(e, cx.ambito_id):
             raise NoEncontrado
-        rs = sorted((r["id"], r["nivel"], bool(r.get("hereda_de") or r.get("cautela_de")))
+        rs = sorted((r["id"], cx.p.nivel_visto(ETIQUETA_DE[e.tipo], r), bool(r.get("hereda_de") or r.get("cautela_de")))
                     for r in registros_del_elemento(cx.b, e) if r["ambito_id"] == cx.ambito_id and cx.p.ve_registro(ETIQUETA_DE[e.tipo], r["id"]))
         return {clave_elemento(e): (json.dumps([cx.p.texto(e), rs]), frozenset(i for i, _, _ in rs))}
 
@@ -960,7 +960,7 @@ class ServicioOrdenes(DesdeUnaVista):
             if cx.p.canonica(claim_id) != claim_id or not all(self._conoce(cx.p, i) for i in _ids_en(suyos)):
                 raise NoEncontrado
             try:
-                Claim.model_validate({**json.loads(cx.b.nodo(M.AFIRMACION, claim_id)["contenido"]), **suyos})
+                Claim.model_validate({**(cx.p.contenido(claim_id) or {}), **suyos})
             except ValidationError:
                 raise PeticionInvalida from None
             return [claim_id], {"cambios": suyos}, []
