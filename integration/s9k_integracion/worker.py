@@ -423,6 +423,21 @@ class Worker:
                 out.append({"code": codigo, "severidad": "aviso", "pagina": pagina, "message_es": mensaje[:500]})
         return out
 
+    @staticmethod
+    def fragmentos_dudosos(doc: Any, chunks: list[Any]) -> list[dict]:
+        """Un aviso por fragmento con texto OCR dudoso (tramos `dudoso` de una página de confianza baja), con su
+        `chunk_id`: quien consume ese fragmento sabe que su texto requiere revisión humana."""
+        dudosos = [(t.inicio, t.fin, t.pagina) for t in getattr(doc, "tramos", None) or () if getattr(t, "dudoso", False)]
+        out = []
+        for c in chunks if dudosos else ():
+            paginas = sorted({p for a, b, p in dudosos if a < c.char_end and b > c.char_start and p is not None})
+            if paginas:
+                out.append({"code": "fragmento_texto_dudoso", "severidad": "aviso", "pagina": paginas[0],
+                            "chunk_id": c.chunk_id,
+                            "message_es": f"fragmento con texto OCR dudoso (página {', '.join(map(str, paginas))}): "
+                                          "se conserva, requiere revisión humana"})
+        return out
+
     def _avisos_una_vez(self, t: dict, avisos: list[dict]) -> list[dict]:
         """Sin repetir un aviso (código y página) que ya conste en este trabajo o en los anteriores de su cadena de
         continuaciones: reanudar o reintentar vuelve a leer el documento, pero el aviso se da una vez."""
@@ -430,12 +445,14 @@ class Worker:
         job, n = t["job_id"], 0
         while job and n < 1000:
             tr = self.cola.trabajo(job)
-            vistos |= {(x.get("code"), x.get("pagina")) for x in json.loads(tr.get("incidencias_json") or "[]")}
+            vistos |= {(x.get("code"), x.get("pagina"), x.get("chunk_id"))
+                       for x in json.loads(tr.get("incidencias_json") or "[]")}
             job, n = tr.get("continuacion_de"), n + 1
         out = []
         for a in avisos:
-            if (a["code"], a.get("pagina")) not in vistos:
-                vistos.add((a["code"], a.get("pagina")))
+            clave = (a["code"], a.get("pagina"), a.get("chunk_id"))
+            if clave not in vistos:
+                vistos.add(clave)
                 out.append(a)
         return out
 
@@ -522,7 +539,7 @@ class Worker:
                    "message_es": f"página {n}: {f['regiones_sin_leer']} regiones de imagen sin leer (tope por página)"}
                   for n, f in sorted((getattr(doc, "informe_paginas", {}) or {}).items())
                   if f.get("regiones_sin_leer")]
-        avisos = self._avisos_una_vez(t, avisos + self.avisos_de_lectura(doc))
+        avisos = self._avisos_una_vez(t, avisos + self.avisos_de_lectura(doc) + self.fragmentos_dudosos(doc, chunks))
         self.cola.anotar(job, t["bloqueado_por"], document_id=document_id, chunking_version=version,
                          fragmentos_total=len(chunks), paginas_sin_leer=len(no_leidas), etapa=Stage.extrayendo.value)
         if not chunks:

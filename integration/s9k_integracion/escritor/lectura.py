@@ -74,12 +74,23 @@ def efectivas(b: Borrador, registros: Iterable[Registro]) -> list[Concesion]:
     b.precargar(M.REVOCACION, revocaciones)
     rv = [RevocacionConcesion.model_validate_json(r["contenido"])
           for r in (b.nodo(M.REVOCACION, i) for i in revocaciones) if r is not None]
-    return concesiones_efectivas(concesiones, rv, revelaciones=[revelacion_de(r) for r in todas.values()])
+    # Dos series aparte (`revelaciones._identidad`) pueden decir lo mismo con otros registros: sus generaciones no se mezclan.
+    serie_de = {i: r["base_id"] if r.get("aparte") else None for i, r in todas.items()}
+    series: dict[str | None, list[Revelacion]] = {}
+    for r in todas.values():                                 # lo que revoca a una va con ella
+        series.setdefault(serie_de.get(r.get("revoca_a") or r["id"]), []).append(revelacion_de(r))
+    suyas: dict[str | None, list[Concesion]] = {}
+    for c in concesiones:
+        suyas.setdefault(serie_de.get(c.revelacion_id), []).append(c)
+    revocadas = {x.concesion_id: x for x in rv}
+    vivas = {c.concesion_id for serie, cs in suyas.items() for c in concesiones_efectivas(
+        cs, [revocadas[c.concesion_id] for c in cs if c.concesion_id in revocadas], revelaciones=series.get(serie, []))}
+    return [c for c in concesiones if c.concesion_id in vivas]
 
 
 def revelacion_de(r: Registro) -> Revelacion:
-    """El estado vigente/corregida/revocada es del registro; el resto del contenido no cambia nunca."""
-    return Revelacion.model_validate_json(r["contenido"]).model_copy(update={"estado": r["estado"]})
+    """El estado vigente/corregida/revocada es del registro, y también el id (`revelaciones._identidad`); el resto no cambia nunca."""
+    return Revelacion.model_validate_json(r["contenido"]).model_copy(update={"estado": r["estado"], "revelacion_id": r["id"]})
 
 
 def la_abre(concesion: Registro, r: Registro) -> bool:

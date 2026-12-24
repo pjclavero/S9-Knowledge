@@ -176,6 +176,126 @@ def test_pdf_escaneado_y_texto_conserva_pagina_bbox_y_no_mezcla():
     assert span.page == 2 and span.region_id == r0.region_id
 
 
+def test_una_imagen_con_metadatos_largos_no_se_salta_el_tope_de_pixeles():
+    """El tamaño de un JPEG va tras sus metadatos: si pasan de lo que se lee primero, se mira el fichero entero; y
+    sin tamaño conocido la imagen no llega al OCR."""
+    import struct
+
+    from s9k_integracion.documentos import dimensiones_imagen
+    from s9k_integracion.errores import FuenteIlegible
+
+    def seg(marca, cuerpo):
+        return b"\xff" + bytes([marca]) + struct.pack(">H", len(cuerpo) + 2) + cuerpo
+    sof = bytes([8]) + struct.pack(">HH", 20_000, 20_000) + bytes([1, 1, 0x11, 0])
+    jpeg = b"\xff\xd8" + seg(0xE1, bytes(40_000)) + seg(0xE2, bytes(40_000)) + seg(0xC0, sof) + b"\xff\xd9"
+    assert dimensiones_imagen(jpeg[:1 << 16]) is None and dimensiones_imagen(jpeg) == (20_000, 20_000)
+    for datos, codigo in ((jpeg, "imagen_demasiado_grande"),
+                          (b"\xff\xd8" + seg(0xE1, bytes(100)), "imagen_sin_dimensiones")):
+        with pytest.raises(FuenteIlegible) as e:
+            leer_imagen(datos, nombre="foto.jpg", ocr=MotorDoble({}))
+        assert e.value.codigo == codigo
+
+
+def test_formularios_apagados_por_defecto_leen_como_siempre(tmp_path, monkeypatch):
+    """Sin activar los formularios: el PNG y la clave de reanudación de siempre, ni casillas ni uniones (mismo texto,
+    misma versión, mismos ids). Activados por configuración: PGM, y «Etiqueta:» se une con su valor."""
+    import contextlib
+
+    from s9k_integracion import ocr
+    cab = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+    filas = ["1\t1\t0\t0\t0\t0\t0\t0\t1000\t1000\t-1\t",
+             "5\t1\t1\t1\t1\t1\t100\t100\t80\t20\t90\tNombre:", "5\t1\t1\t1\t2\t1\t500\t100\t120\t20\t90\tLucía",
+             "5\t1\t1\t1\t3\t1\t100\t140\t100\t20\t90\tLocalidad:",
+             "5\t1\t1\t1\t4\t1\t500\t140\t120\t20\t90\tRobledo"]
+    tsv = cab + "\n".join(filas)
+    pedidos = []
+
+    def ejecutar(argv, **k):
+        pedidos.append(list(argv))
+        if argv[0] == "pdftoppm":
+            Path(argv[-1] + (".png" if "-png" in argv else ".pgm")).write_bytes(b"P5\n4 4\n255\n" + bytes([255] * 16))
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        return subprocess.CompletedProcess(argv, 0, tsv.encode(), b"")
+    monkeypatch.setattr(ocr, "_ejecutar", ejecutar)
+    monkeypatch.setattr(ocr, "carga_pesada", lambda *a, **k: contextlib.nullcontext())
+
+    def motor(config):
+        m = object.__new__(ocr.MotorOcr)
+        m.config, m.tesseract, m.pdftoppm, m.pdftotext, m.version = config, "tesseract", "pdftoppm", None, "x"
+        return m
+    c = ocr.ConfigOcr()
+    assert c.formularios is False
+    assert c.clave("v") == "|".join(["v", "+".join(c.idiomas), str(c.psm), str(c.dpi), str(c.lado_maximo_px),
+                                     str(c.confianza_minima_region), str(c.confianza_minima_linea)])
+    r = motor(c).leer_pagina_pdf(tmp_path / "d.pdf", 1, (PAGINA_ENTERA,), 612, 792)
+    assert "-png" in pedidos[0] and [x.texto for x in r.lineas] == ["Nombre:", "Lucía", "Localidad:", "Robledo"]
+    assert (r.casillas, r.uniones_etiqueta_valor) == (0, 0)
+    pedidos.clear()
+    r = motor(ocr.ConfigOcr(formularios=True)).leer_pagina_pdf(tmp_path / "d.pdf", 1, (PAGINA_ENTERA,), 612, 792)
+    assert "-png" not in pedidos[0] and [x.texto for x in r.lineas] == ["Nombre: Lucía", "Localidad: Robledo"]
+    assert ocr.ConfigOcr(formularios=True).clave("v") != c.clave("v")
+
+
+def test_tamano_de_webp_pnm_y_jpeg_con_relleno():
+    """Formatos admitidos que no se pueden rechazar por no saber su tamaño."""
+    import struct
+
+    from s9k_integracion.documentos import MIME_IMAGEN, dimensiones_imagen
+
+    def riff(trozo, datos):
+        return b"RIFF" + struct.pack("<I", 4 + 8 + len(datos)) + b"WEBP" + trozo + struct.pack("<I", len(datos)) + datos
+    assert dimensiones_imagen(riff(b"VP8 ", b"\x00\x00\x00\x9d\x01\x2a" + struct.pack("<HH", 640, 480))) == (640, 480)
+    assert dimensiones_imagen(riff(b"VP8L", b"\x2f" + struct.pack("<I", 639 | (479 << 14)))) == (640, 480)
+    assert dimensiones_imagen(riff(b"VP8X", bytes(4) + (639).to_bytes(3, "little") + (479).to_bytes(3, "little"))) \
+        == (640, 480)
+    assert dimensiones_imagen(b"P5\n# hecho a mano\n640 480\n255\n" + bytes(10)) == (640, 480)
+    assert dimensiones_imagen(b"P1 3 2 1 0 1 0 1 0") == (3, 2)
+    sof = bytes([8]) + struct.pack(">HH", 480, 640) + bytes([1, 1, 0x11, 0])
+    app0 = b"JFIF\x00" + bytes(9)
+    jpeg = (b"\xff\xd8\xff\xe0" + struct.pack(">H", len(app0) + 2) + app0 + b"\xff\xff\xff"      # relleno
+            + b"\xff\xc0" + struct.pack(">H", len(sof) + 2) + sof + b"\xff\xd9")
+    assert dimensiones_imagen(jpeg) == (640, 480)
+    assert {".webp", ".pnm"} <= set(MIME_IMAGEN)
+
+
+def test_pagina_de_confianza_baja_se_conserva_marcada_y_no_se_mezcla():
+    """Texto OCR dudoso: no se descarta ni se da por bueno en silencio. Aviso con la página, tramos `dudoso` y
+    fragmento propio, cuya confianza media es la de ese texto."""
+    escaneo = {"texto": None, "imagen": (0, 0, 612, 792)}
+    motor = MotorDoble({1: [_l("Acta de la reunion de vecinos", Caja(0.1, 0.2, 0.6, 0.03))],
+                        2: [_l("Se acuerda pintar la fachada", Caja(0.1, 0.2, 0.6, 0.03), conf=0.3)]})
+    doc = leer_pdf(_pdf([escaneo, escaneo]), nombre="b.pdf", ocr=motor, relectura=None)
+    assert doc.paginas_confianza_baja == [2] and "Se acuerda pintar la fachada" in doc.texto
+    (aviso,) = doc.avisos_paginas
+    assert aviso["code"] == "pagina_confianza_baja" and aviso["pagina"] == 2 and "0.3" in aviso["message_es"]
+    assert {t.pagina for t in doc.tramos if t.dudoso} == {2} and doc.informe_paginas[2]["texto_dudoso"]
+    chunks = _chunks(doc)
+    assert [c.source_ref.pages for c in chunks] == [[1], [2]]
+    assert chunks[0].ocr.mean_confidence == pytest.approx(0.9) and chunks[1].ocr.mean_confidence == pytest.approx(0.3)
+    assert all(c.chunking_version.endswith("+calidad-v1") for c in chunks)
+
+
+def test_el_texto_cambiado_por_formularios_cambia_la_version_y_lo_demas_conserva_sus_ids():
+    """Casillas escritas o etiqueta y valor unidos cambian el texto: cambia la versión y con ella el id del
+    fragmento. Sin formularios, la versión y los ids de siempre."""
+    lineas = {1: [_l("Acta de la reunion de vecinos", Caja(0.1, 0.2, 0.6, 0.03))]}
+
+    class ConCasillas(MotorDoble):
+        def leer_pagina_pdf(self, *a, **k):
+            r = super().leer_pagina_pdf(*a, **k)
+            r.casillas = 1
+            return r
+    datos = _pdf([{"texto": None, "imagen": (0, 0, 612, 792)}])
+    sin = leer_pdf(datos, nombre="v.pdf", ocr=MotorDoble(lineas), relectura=None)
+    con = leer_pdf(datos, nombre="v.pdf", ocr=ConCasillas(lineas), relectura=None)
+    (a,), (b,) = _chunks(sin), _chunks(con)
+    assert sin.versiones_texto == [] and con.versiones_texto[0] == "formularios-v1"
+    assert [v[:7] for v in con.versiones_texto[1:]] == ["huella-"]
+    assert "formularios" not in a.chunking_version and b.chunking_version.startswith(
+        a.chunking_version + "+formularios-v1+huella-")
+    assert a.chunk_id != b.chunk_id
+
+
 def test_pdf_mixto_solo_lee_la_lamina_y_no_duplica():
     datos = _pdf([{"texto": NATIVO, "imagen": (72, 100, 300, 250)}])
     nativa = Caja(0.11, 0.08, 0.8, 0.03)

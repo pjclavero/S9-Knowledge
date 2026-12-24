@@ -62,14 +62,21 @@ def tramos_de_fragmento(texto: str, max_caracteres: int, cortes: frozenset[int] 
 
 
 def cortes_de_modalidad(doc: DocumentoLeido) -> frozenset[int]:
-    """Inicios de tramo donde cambia la modalidad (nativo <-> OCR)."""
+    """Inicios de tramo donde cambia la modalidad (nativo <-> OCR) o la calidad del OCR (texto de una página de
+    confianza baja <-> texto fiable): un fragmento con texto dudoso no lleva texto fiable, y su `ocr.mean_confidence`
+    es la de ese texto."""
     out = set()
     previo = None
     for t in doc.tramos:
-        if previo is not None and t.ocr != previo:
+        clave = (t.ocr, getattr(t, "dudoso", False))
+        if previo is not None and clave != previo:
             out.add(t.inicio)
-        previo = t.ocr
+        previo = clave
     return frozenset(out)
+
+
+#: Sufijo de la versión de fragmentación de un documento con páginas de confianza baja (sus cortes cambian).
+SUFIJO_CALIDAD = "+calidad-v1"
 
 
 def _offset_map(doc: DocumentoLeido, ini: int, fin: int,
@@ -168,6 +175,10 @@ def fragmentar(doc: DocumentoLeido, *, vault_id: str, vault_path: str, source_ha
     version = CHUNKING_VERSION_OCR if any(t.ocr for t in doc.tramos) else CHUNKING_VERSION
     if doc.extractor:   # procedencia: el texto lo ordenó el extractor por cajas (ronda 4)
         version = f"{version}+{doc.extractor}"
+    for v in getattr(doc, "versiones_texto", None) or ():   # el texto cambió (formularios): otra versión, otro id
+        version += f"+{v}"
+    if any(getattr(t, "dudoso", False) for t in doc.tramos):
+        version += SUFIJO_CALIDAD
     momento = created_at or datetime.now(timezone.utc)
     out: list[SourceChunk] = []
     for seq, (ini, fin) in enumerate(grupos):

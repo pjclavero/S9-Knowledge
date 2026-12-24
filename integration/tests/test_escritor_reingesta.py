@@ -294,7 +294,7 @@ def test_deshacer_tras_cambiar_la_formula_de_la_clave(mundo, monkeypatch):
     deshacer = [OPERACIONES[n](mundo, n) for n in ("fusionar", "editar", "separar")]
     corregidas = vistas(mundo)
     original = identidad.claves_de
-    monkeypatch.setattr(identidad, "claves_de", lambda c, a: tuple(f"otra-{k}" for k in original(c, a)))
+    monkeypatch.setattr(identidad, "claves_de", lambda c, a, nota=None: tuple(f"otra-{k}" for k in original(c, a, nota)))
     _migrar(mundo, "")
     assert vistas(mundo) == corregidas and all(r["clave_logica"].startswith("otra-") for r in nodos(mundo, M.AFIRMACION)
                                                if r.get("clave_logica"))

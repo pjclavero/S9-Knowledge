@@ -98,6 +98,7 @@ PENDIENTE_DE_MEDIR = (
 def calidad_ocr(lineas: Sequence[Any], dpi: int | None, descartadas: int = 0) -> dict[str, Any]:
     """Clasifica una página OCR por sus confianzas. `lineas`: objetos con `confianza` (0-1) y `palabras`."""
     palabras = sum(x.palabras for x in lineas)
+    lineas = [x for x in lineas if x.palabras]       # una línea solo de casillas dibujadas no es lectura OCR
     total = len(lineas) + descartadas
     if not palabras:
         return {"decision": "revision_humana", "motivo": "sin_palabras_legibles", "confianza_media": None,
@@ -157,7 +158,9 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
         texto, estados = normalizar_casillas(x.texto)
         if estados:
             x = dataclasses.replace(x, texto=texto)
-        base = {"pagina": pagina, "caja": dataclasses.asdict(x.caja), "confianza": round(x.confianza, 4),
+        # Una línea solo de casillas dibujadas no tiene lectura de Tesseract (0 palabras): sin confianza.
+        conf = round(x.confianza, 4) if getattr(x, "palabras", 1) else None
+        base = {"pagina": pagina, "caja": dataclasses.asdict(x.caja), "confianza": conf,
                 "procedencia": getattr(x, "lectura", None) or "ocr"}
         if estados:
             etiqueta = " ".join(texto.replace(MARCADA, " ").replace(SIN_MARCAR, " ").split())
