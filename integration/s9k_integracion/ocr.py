@@ -661,15 +661,26 @@ def casillas_en_lineas(tsv: str, casillas: Sequence[CasillaDibujada], *, region:
 
 
 def recuadros_sin_leer(tsv: str, casillas: Sequence[CasillaDibujada], *, todas: bool = False,
-                       pagina_tsv: int | None = None) -> int:
+                       pagina_tsv: int | None = None, ademas: Sequence[Caja] = ()) -> int:
     """Recuadros con contenido (tinta dentro, sin estar rellenos) en los que Tesseract no leyó nada: los dígitos de
     un código en recuadros, una fecha… que se pierden del texto. Se miran los quitados (peines) y los dudosos; con
     `todas` (sin formularios: ninguna casilla se escribe) también los demás. Una casilla escrita no cuenta (su
-    contenido es su [X]). Solo cuenta: no se inventa lo que no se leyó, se avisa."""
+    contenido es su [X]). Solo cuenta: no se inventa lo que no se leyó, se avisa. `ademas`: cajas leídas aparte
+    (`MotorOcr._leer_recuadros`), que cuentan como leídas."""
     cand = list(getattr(casillas, "quitadas", None) or []) + [c for c in casillas if todas or c.marcada is None]
     con_tinta = [c for c in cand if CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN]
     if not con_tinta:
         return 0
+    leidas = _cajas_leidas(tsv, pagina_tsv)
+    if leidas is None:
+        return len(con_tinta)
+    leidas += list(ademas)
+    return sum(1 for c in con_tinta if not any(_solape(_interior(c.caja), p) > 0 for p in leidas))
+
+
+def _cajas_leidas(tsv: str, pagina_tsv: int | None = None) -> list[Caja] | None:
+    """Cajas (normalizadas sobre la imagen) de las palabras con letras o cifras que leyó Tesseract; None si el TSV
+    no dice el tamaño de la imagen."""
     filas = list(csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE))
     ancho = alto = None
     for f in filas:
@@ -680,7 +691,7 @@ def recuadros_sin_leer(tsv: str, casillas: Sequence[CasillaDibujada], *, todas: 
                 pass
             break
     if not ancho or not alto:
-        return len(con_tinta)
+        return None
     leidas: list[Caja] = []
     for f in filas:
         if f.get("level") != "5" or (pagina_tsv is not None and f.get("page_num") != str(pagina_tsv)):
@@ -693,7 +704,109 @@ def recuadros_sin_leer(tsv: str, casillas: Sequence[CasillaDibujada], *, todas: 
             continue
         if conf >= 0 and any(ch.isalnum() for ch in texto):
             leidas.append(Caja(x / ancho, y / alto, w / ancho, h / alto))
-    return sum(1 for c in con_tinta if not any(_solape(_interior(c.caja), p) > 0 for p in leidas))
+    return leidas
+
+
+#: Recuadros con contenido que Tesseract no leyó en la página (los dígitos de una fecha, un código postal): cada
+#: recuadro sin su borde, en una tira, se lee aparte. Solo entra en el texto si es seguro: tantos caracteres como
+#: recuadros con tinta, ninguno ambiguo (`LECTURAS_AMBIGUAS`, «I», «l»; un recuadro solo, solo una cifra) y cada
+#: palabra con al menos esta confianza. Si no, queda el aviso de recuadros sin leer.
+RECUADROS_CONFIANZA_MIN = 0.85
+#: Lo que se quita a cada lado del recuadro (fracción del lado) para dejar fuera su borde.
+RECUADROS_MARGEN = 0.15
+_AMBIGUOS_EN_RECUADRO = frozenset("".join(LECTURAS_AMBIGUAS)) | frozenset("Il")
+
+
+def filas_de_recuadros(cajas: Sequence[CasillaDibujada]) -> list[list[CasillaDibujada]]:
+    """Recuadros en tiras, de izquierda a derecha: misma fila (centros a menos de medio lado), lados parecidos
+    (±30 %) y hueco menor que `PEINE_HUECO_MAX` lados. Un recuadro aislado es su propia tira; los grupos de una
+    fecha (separados por «/», un lado) son tiras distintas."""
+    filas: list[list[CasillaDibujada]] = []
+    for c in sorted(cajas, key=lambda c: c.caja.x):
+        k = c.caja
+        for f in filas:
+            u = f[-1].caja
+            if (u.w > 0 and abs((u.y + u.h / 2) - (k.y + k.h / 2)) < u.h / 2 and 0.7 <= k.w / u.w <= 1.3
+                    and -u.w / 2 <= k.x - (u.x + u.w) <= PEINE_HUECO_MAX * u.w):
+                f.append(c)
+                break
+        else:
+            filas.append([c])
+    return sorted(filas, key=lambda f: (f[0].caja.y, f[0].caja.x))
+
+
+def tira_de_recuadros(img, fila: Sequence[CasillaDibujada]):
+    """El interior de cada recuadro con tinta de la tira, sin su borde (`RECUADROS_MARGEN`), uno tras otro sobre
+    blanco con medio alto de separación: `(imagen, recuadros puestos)`, o `(None, 0)` si no hay ninguno."""
+    import numpy as np
+
+    alto_i, ancho_i = img.shape[:2]
+    trozos = []
+    for c in fila:
+        if not CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN:
+            continue
+        x0, y0 = round(c.caja.x * ancho_i), round(c.caja.y * alto_i)
+        x1, y1 = round((c.caja.x + c.caja.w) * ancho_i), round((c.caja.y + c.caja.h) * alto_i)
+        m = max(2, round(RECUADROS_MARGEN * min(x1 - x0, y1 - y0)))
+        t = img[max(0, y0 + m):max(0, y1 - m), max(0, x0 + m):max(0, x1 - m)]
+        if t.size:
+            trozos.append(t)
+    if not trozos:
+        return None, 0
+    alto = max(t.shape[0] for t in trozos)
+    sep = max(4, alto // 2)
+    tira = np.full((alto + 2 * sep, sum(t.shape[1] for t in trozos) + sep * (len(trozos) + 1)), 255, np.uint8)
+    x = sep
+    for t in trozos:
+        tira[sep:sep + t.shape[0], x:x + t.shape[1]] = t
+        x += t.shape[1] + sep
+    return tira, len(trozos)
+
+
+def aceptar_lectura_recuadros(tsv: str, n: int) -> tuple[str, float, int] | None:
+    """Lo leído en una tira de `n` recuadros, si es seguro: `(texto, confianza mínima, palabras)`; si no, None (y
+    se queda el aviso). Seguro = `n` caracteres, letras o cifras, ninguno ambiguo, una cifra si es un recuadro
+    solo, y cada palabra con al menos `RECUADROS_CONFIANZA_MIN`."""
+    palabras: list[tuple[str, float]] = []
+    for f in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
+        if f.get("level") != "5":
+            continue
+        texto = (f.get("text") or "").strip()
+        try:
+            conf = float(f["conf"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if texto and conf >= 0:
+            palabras.append((texto, conf / 100.0))
+    texto = "".join(t for t, _ in palabras)
+    if not palabras or len(texto) != n or not texto.isalnum() or set(texto) & _AMBIGUOS_EN_RECUADRO:
+        return None
+    if n == 1 and not texto.isdigit():
+        return None
+    conf = min(c for _, c in palabras)
+    if conf < RECUADROS_CONFIANZA_MIN:
+        return None
+    return texto, round(conf, 4), len(palabras)
+
+
+def _escribir_pgm(ruta: Path, img) -> None:
+    alto, ancho = img.shape[:2]
+    ruta.write_bytes(b"P5\n%d %d\n255\n" % (ancho, alto) + img.astype("uint8").tobytes())
+
+
+def con_recuadros_leidos(lineas: Sequence[LineaOcr], nuevas: Sequence[LineaOcr]) -> list[LineaOcr]:
+    """Las líneas leídas de recuadros en su sitio: tras la línea de su fila más a la derecha que empieza a su
+    izquierda (su etiqueta), en su párrafo; sin ella, antes de la primera línea que empieza más abajo."""
+    out = list(lineas)
+    for n in nuevas:
+        cy = n.caja.y + n.caja.h / 2
+        fila = [i for i, x in enumerate(out) if x.caja.y <= cy <= x.caja.y + x.caja.h and x.caja.x < n.caja.x]
+        if fila:
+            i = max(fila, key=lambda i: out[i].caja.x)
+            out.insert(i + 1, replace(n, parrafo=out[i].parrafo))
+        else:
+            out.insert(next((i for i, x in enumerate(out) if x.caja.y > n.caja.y), len(out)), n)
+    return out
 
 
 def casillas_contadas(casillas: Sequence[CasillaDibujada], region: Caja = PAGINA_ENTERA) -> dict:
@@ -981,6 +1094,10 @@ class PaginaOcr:
     recuadros_sin_leer: int | None = None
     #: Segundos de esa búsqueda sin formularios (dibujo en gris aparte): su coste, medido.
     segundos_recuadros: float = 0.0
+    #: Recuadros con contenido leídos aparte y escritos en el texto (`MotorOcr._leer_recuadros`); None = no se miró.
+    recuadros_leidos: int | None = None
+    #: Segundos de esa lectura aparte (tiras de recuadros y, sin formularios, su dibujo en gris): su coste, medido.
+    segundos_lectura_recuadros: float = 0.0
 
     @property
     def palabras(self) -> int:
@@ -1340,44 +1457,50 @@ class MotorOcr:
         # Casillas dibujadas: la imagen (PNG o JPEG) se envuelve en un PDF sin decodificarla y pdftoppm la
         # dibuja en gris; con las casillas se vuelve a agrupar la lectura (misma imagen, mismas coordenadas).
         casillas: list[CasillaDibujada] = []
-        no_buscadas = None
+        no_buscadas = gris = dpi_gris = None
         if self.config.formularios:
             if paginas_tsv != [1]:
                 no_buscadas = "imagen_multipagina"
             else:
-                casillas, no_buscadas = self._casillas_de_imagen(imagen)
+                casillas, no_buscadas, gris, dpi_gris = self._casillas_de_imagen(imagen)
         sin_leer = 0
+        nuevas: list[LineaOcr] = []
+        leidos: list[Caja] = []
+        s_lec = 0.0
         if casillas or getattr(casillas, "descartadas", None) or getattr(casillas, "quitadas", None):
             for n in paginas_tsv:                    # una sola página (las multipágina no buscan casillas)
                 fuente = tsv2 if psm_usado[n] != self.config.psm else tsv
                 suelo_n = suelo if psm_usado[n] == self.config.psm else max(suelo, self.config.confianza_minima_region)
                 casillas, leidas[n] = casillas_en_lineas(fuente, casillas, pagina_tsv=n, confianza_minima=suelo_n)
-                sin_leer = recuadros_sin_leer(fuente, casillas, pagina_tsv=n)
+                nuevas, leidos, s_lec = self._leer_recuadros(gris, dpi_gris, fuente, casillas, pagina_tsv=n)
+                sin_leer = recuadros_sin_leer(fuente, casillas, pagina_tsv=n, ademas=leidos)
         segundos = (time.monotonic() - t0) / len(paginas_tsv)
         out = []
         for n in paginas_tsv:
             lineas, desc, w, h = leidas[n]
             unidas = 0
             if self.config.formularios:
-                lineas, unidas = unir_etiqueta_valor(lineas)
+                lineas, unidas = unir_etiqueta_valor(con_recuadros_leidos(lineas, nuevas))
             p = PaginaOcr(n, lineas, None if lineas else OCR_SIN_TEXTO, round(segundos, 3), w, h, None, desc)
             p.psm = psm_usado[n]
             if self.config.formularios:
                 p.recuadros_sin_leer = sin_leer
+                p.recuadros_leidos, p.segundos_lectura_recuadros = len(leidos), round(s_lec, 3)
                 contadores_de_zonas(p, [{**casillas_contadas(casillas), "uniones_etiqueta_valor": unidas,
                                          **({"casillas_no_buscadas": no_buscadas} if no_buscadas else {})}])
             out.append(p)
         return out
 
-    def _casillas_de_imagen(self, imagen: Path) -> tuple[list[CasillaDibujada], str | None]:
+    def _casillas_de_imagen(self, imagen: Path) -> tuple[list[CasillaDibujada], str | None, object, int | None]:
         """Casillas de una imagen suelta. PNG y JPEG se envuelven en un PDF (sin decodificarlos) y pdftoppm, ya
-        declarado, los dibuja en gris a su tamaño; otro formato, o sin pdftoppm, se dice por qué no se buscaron."""
+        declarado, los dibuja en gris a su tamaño; otro formato, o sin pdftoppm, se dice por qué no se buscaron.
+        Devuelve también la imagen en gris y su resolución (para leer aparte los recuadros sin leer)."""
         if not self.pdftoppm:
-            return [], "sin_pdftoppm"
+            return [], "sin_pdftoppm", None, None
         try:
             pdf, dpi, dpi_supuesto = envolver_imagen(Path(imagen).read_bytes())
         except ValueError as exc:
-            return [], str(exc)
+            return [], str(exc), None, None
         with tempfile.TemporaryDirectory(prefix="s9k-cas-") as carpeta:
             ruta = Path(carpeta) / "i.pdf"
             ruta.write_bytes(pdf)
@@ -1387,20 +1510,26 @@ class MotorOcr:
                 with carga_pesada("ocr", "dibujado de una imagen para buscar casillas", vigente=True):
                     _ejecutar(argv, plazo_s=self.config.plazo_pagina_s)
             except (subprocess.SubprocessError, OSError):
-                return [], "imagen_no_rasterizable"
+                return [], "imagen_no_rasterizable", None, None
             img = leer_pgm(raiz.with_suffix(".pgm")) if raiz.with_suffix(".pgm").is_file() else None
         if img is None:
-            return [], "imagen_no_rasterizable"
+            return [], "imagen_no_rasterizable", None, None
         cs = casillas_dibujadas(img, dpi)
         if cs.motivo:
-            return [], cs.motivo
-        return cs, ("resolucion_supuesta" if dpi_supuesto else None)
+            return [], cs.motivo, None, None
+        return cs, ("resolucion_supuesta" if dpi_supuesto else None), img, dpi
 
     def _recuadros_de_region(self, pdf: Path, pagina: int, reg: Caja, ancho_pt: float, alto_pt: float,
                              plazo: float) -> ResultadoCasillas:
         """Sin formularios: la región dibujada en gris a `RECUADROS_DPI` solo para ver si tiene recuadros con
         contenido (`recuadros_sin_leer`). No cambia lo que lee Tesseract (el PNG de siempre)."""
-        dpi = RECUADROS_DPI
+        img = self._gris(pdf, pagina, reg, ancho_pt, alto_pt, RECUADROS_DPI, plazo)
+        if img is None:
+            return ResultadoCasillas.sin_buscar("no_rasterizable")
+        return casillas_dibujadas(img, RECUADROS_DPI)
+
+    def _gris(self, pdf: Path, pagina: int, reg: Caja, ancho_pt: float, alto_pt: float, dpi: int, plazo: float):
+        """La región de la página dibujada en gris (PGM) a `dpi`, o None si no se pudo."""
         ancho_px, alto_px = max(1, round(ancho_pt / 72.0 * dpi)), max(1, round(alto_pt / 72.0 * dpi))
         with tempfile.TemporaryDirectory(prefix="s9k-rec-") as carpeta:
             raiz = Path(carpeta) / "r"
@@ -1413,12 +1542,51 @@ class MotorOcr:
                 with carga_pesada("ocr", "dibujado en gris para buscar recuadros", vigente=True):
                     _ejecutar(argv + [str(pdf), str(raiz)], plazo_s=plazo)
             except (subprocess.SubprocessError, OSError):
-                return ResultadoCasillas.sin_buscar("no_rasterizable")
+                return None
             pgm = raiz.with_suffix(".pgm")
-            img = leer_pgm(pgm) if pgm.is_file() else None
-        if img is None:
-            return ResultadoCasillas.sin_buscar("no_rasterizable")
-        return casillas_dibujadas(img, dpi)
+            return leer_pgm(pgm) if pgm.is_file() else None
+
+    def _leer_recuadros(self, img, dpi: int | None, tsv: str, casillas: Sequence[CasillaDibujada], *,
+                        todas: bool = False, region: Caja = PAGINA_ENTERA, pagina_tsv: int | None = None,
+                        plazo_s: float | None = None) -> tuple[list[LineaOcr], list[Caja], float]:
+        """Lee aparte los recuadros con contenido que Tesseract no leyó en la página (los de `recuadros_sin_leer`),
+        tira a tira (`filas_de_recuadros`): el interior de cada uno sin su borde (`tira_de_recuadros`), con
+        Tesseract (una línea; un carácter si es un recuadro solo). Una tira con algún recuadro ya leído no se lee
+        (su texto ya está). Lo leído solo entra si es seguro (`aceptar_lectura_recuadros`); si no, nada, y el aviso
+        se queda. Devuelve las líneas nuevas (caja sobre la página, `lectura="recuadros"`), las cajas de los
+        recuadros leídos y los segundos."""
+        t0 = time.monotonic()
+        nuevas: list[LineaOcr] = []
+        cajas: list[Caja] = []
+        cand = [*(getattr(casillas, "quitadas", None) or []), *(c for c in casillas if c.marcada is None or todas)]
+        leidas = _cajas_leidas(tsv, pagina_tsv) if cand and img is not None else None
+        if leidas is None:
+            return nuevas, cajas, time.monotonic() - t0
+        with tempfile.TemporaryDirectory(prefix="s9k-tira-") as carpeta:
+            for k, fila in enumerate(filas_de_recuadros(cand)):
+                con_tinta = [c for c in fila if CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN]
+                if not con_tinta or any(_solape(_interior(c.caja), p) > 0 for c in con_tinta for p in leidas):
+                    continue
+                tira, n = tira_de_recuadros(img, fila)
+                if tira is None:
+                    continue
+                ruta = Path(carpeta) / f"t{k}.pgm"
+                _escribir_pgm(ruta, tira)
+                try:
+                    leido = aceptar_lectura_recuadros(self._tsv(ruta, dpi, 7 if n > 1 else 10, plazo_s=plazo_s), n)
+                except (subprocess.SubprocessError, OSError):
+                    continue
+                if leido is None:
+                    continue
+                texto, conf, palabras = leido
+                x0, y0 = min(c.caja.x for c in con_tinta), min(c.caja.y for c in con_tinta)
+                x1 = max(c.caja.x + c.caja.w for c in con_tinta)
+                y1 = max(c.caja.y + c.caja.h for c in con_tinta)
+                caja = Caja(region.x + x0 * region.w, region.y + y0 * region.h, (x1 - x0) * region.w,
+                            (y1 - y0) * region.h)
+                nuevas.append(LineaOcr(texto, conf, caja, palabras, (pagina_tsv or 1, -2, k), "recuadros"))
+                cajas += [c.caja for c in con_tinta]
+        return nuevas, cajas, time.monotonic() - t0
 
     def dpi_para(self, ancho_pt: float, alto_pt: float) -> int:
         lado_pulgadas = max(ancho_pt, alto_pt) / 72.0
@@ -1442,6 +1610,7 @@ class MotorOcr:
         resultado = PaginaOcr(pagina, dpi=dpi, ancho_px=ancho_px, alto_px=alto_px, psm=self.config.psm)
         zonas: list[dict] = []
         sin_leer, no_mirados, s_rec = 0, False, 0.0
+        n_leidos, s_lec = 0, 0.0
         with tempfile.TemporaryDirectory(prefix="s9k-ocr-") as carpeta:
             for i, reg in enumerate(regiones):
                 raiz = Path(carpeta) / f"r{i}"
@@ -1468,8 +1637,10 @@ class MotorOcr:
                 if not png.is_file():
                     return _con(resultado, OCR_PAGINA_NO_RASTERIZABLE, t0)
                 zona: dict = {}
+                img = None
                 try:
-                    casillas = casillas_dibujadas(leer_pgm(png), dpi) if self.config.formularios else []
+                    img = leer_pgm(png) if self.config.formularios else None
+                    casillas = casillas_dibujadas(img, dpi) if self.config.formularios else []
                     if getattr(casillas, "motivo", None):          # plazo, trabajo o ruido: se dice, ninguna
                         zona["casillas_no_buscadas"] = casillas.motivo
                         casillas = []
@@ -1488,12 +1659,28 @@ class MotorOcr:
                     png.unlink(missing_ok=True)
                 casillas, (lineas, desc, _, _) = casillas_en_lineas(tsv, casillas, region=reg, dpi=dpi,
                                                                     confianza_minima=confianza_minima)
+                # Los recuadros con contenido sin leer se leen aparte; lo seguro entra en el texto, lo demás se avisa.
+                # Sin formularios, la región en gris a la resolución de lectura solo si hay alguno.
+                nuevas: list[LineaOcr] = []
+                leidos: list[Caja] = []
                 if self.config.formularios:
-                    sin_leer += recuadros_sin_leer(tsv, casillas)
+                    nuevas, leidos, s = self._leer_recuadros(img, dpi, tsv, casillas, region=reg, plazo_s=plazo)
+                    s_lec += s
+                    sin_leer += recuadros_sin_leer(tsv, casillas, ademas=leidos)
                 elif getattr(recuadros, "motivo", None):
                     no_mirados = True
                 else:
-                    sin_leer += recuadros_sin_leer(tsv, recuadros, todas=True)
+                    n_sin = recuadros_sin_leer(tsv, recuadros, todas=True)
+                    if n_sin:
+                        t_lec = time.monotonic()
+                        gris = self._gris(pdf, pagina, reg, ancho_pt, alto_pt, dpi, plazo)
+                        nuevas, leidos, _ = self._leer_recuadros(gris, dpi, tsv, recuadros, todas=True, region=reg,
+                                                                 plazo_s=plazo)
+                        s_lec += time.monotonic() - t_lec
+                        n_sin = recuadros_sin_leer(tsv, recuadros, todas=True, ademas=leidos)
+                    sin_leer += n_sin
+                n_leidos += len(leidos)
+                lineas = con_recuadros_leidos(lineas, nuevas)
                 if self.config.formularios:
                     lineas, unidas = unir_etiqueta_valor(lineas)
                     zona.update(casillas_contadas(casillas, reg), uniones_etiqueta_valor=unidas)
@@ -1505,6 +1692,8 @@ class MotorOcr:
             contadores_de_zonas(resultado, zonas)
         resultado.recuadros_sin_leer = None if no_mirados else sin_leer
         resultado.segundos_recuadros = round(s_rec, 3)
+        resultado.recuadros_leidos = None if no_mirados else n_leidos
+        resultado.segundos_lectura_recuadros = round(s_lec, 3)
         resultado.diagnostico = None if resultado.lineas else OCR_SIN_TEXTO
         resultado.segundos = round(time.monotonic() - t0, 3)
         return resultado
@@ -1585,7 +1774,7 @@ def directorio_privado(d: Path) -> Path:
 def _formato_sin_recuadros(d: dict) -> bool:
     """Página guardada con el formato anterior, sin mirar los recuadros sin leer: se vuelve a leer (darla por mirada
     callaría lo que haya en sus recuadros)."""
-    return "recuadros_sin_leer" not in d
+    return "recuadros_sin_leer" not in d or "recuadros_leidos" not in d
 
 
 class Reanudacion:

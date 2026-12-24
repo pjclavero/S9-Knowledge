@@ -365,6 +365,83 @@ def test_recuadros_con_contenido_sin_leer_se_cuentan_y_se_avisa():
     assert aviso["pagina"] == 1 and "2 recuadros" in aviso["message_es"]
 
 
+def test_recuadros_con_contenido_sin_leer_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path, monkeypatch):
+    """Los dígitos de un código en recuadros que Tesseract no lee en la página se leen aparte: el interior de cada
+    recuadro con tinta sin su borde, en una tira por grupo de recuadros seguidos. Solo entra lo seguro (tantos
+    caracteres como recuadros con tinta, ninguno ambiguo, con confianza): tras su etiqueta, y deja de avisarse. Si
+    no, nada entra y el aviso se queda; una tira con algo ya leído no se vuelve a leer. Con y sin formularios."""
+    import contextlib
+    import subprocess
+    from dataclasses import replace
+
+    from s9k_integracion import ocr
+    from s9k_integracion.ocr import aceptar_lectura_recuadros, filas_de_recuadros, tira_de_recuadros
+    from s9k_integracion.paginas_pdf import PAGINA_ENTERA
+
+    img = np.full((200, 600), 255, np.uint8)
+    xs = [100 + k * (LADO + 10) for k in range(4)]
+    for k, x in enumerate(xs):                     # «2 8 _ 0»: un peine con un recuadro vacío
+        _recuadro(img, x, 60)
+        if k != 2:
+            img[72:90, x + 14:x + 28] = 0
+    cs = casillas_dibujadas(img, DPI)
+    assert len(cs.quitadas) == 4
+    # La tira: los tres con tinta, sin borde (solo la tinta de los dígitos), el vacío fuera.
+    tira, n = tira_de_recuadros(img, cs.quitadas)
+    assert n == 3 and int((tira < 128).sum()) == 3 * 18 * 14
+    # Tiras: recuadros seguidos; uno a un lado de distancia (otro grupo de una fecha) es otra.
+    otro = replace(cs.quitadas[0], caja=replace(cs.quitadas[0].caja, x=(xs[3] + 2 * LADO) / 600))
+    assert [len(f) for f in filas_de_recuadros([otro, *reversed(cs.quitadas)])] == [4, 1]
+
+    def tsv_tira(*palabras):
+        return _tsv([(1, 10 + 40 * i, 10, 30, 30, conf, t) for i, (t, conf) in enumerate(palabras)])
+    assert aceptar_lectura_recuadros(tsv_tira(("280", 93)), 3) == ("280", 0.93, 1)
+    assert aceptar_lectura_recuadros(tsv_tira(("28", 93), ("0", 90)), 3) == ("280", 0.9, 2)
+    assert aceptar_lectura_recuadros(tsv_tira(("7", 95)), 1) == ("7", 0.95, 1)
+    for malo, k in ((("28", 93), 3), (("2O0", 93), 3), (("280", 70), 3), (("2-0", 95), 3), (("A", 95), 1)):
+        assert aceptar_lectura_recuadros(tsv_tira(malo), k) is None, malo
+
+    # En la lectura de la página: etiqueta a la izquierda y otra línea debajo; Tesseract no lee nada en los recuadros.
+    etiqueta = [(1, 5, 68, 45, 25, 95, "Código"), (1, 52, 68, 40, 25, 95, "postal"), (2, 5, 150, 40, 25, 95, "Firma")]
+    pedidos = []
+    leido = {"pagina": _tsv(etiqueta, ancho=600, alto=200), "tira": tsv_tira(("280", 95))}
+
+    def ejecutar(argv, **k):
+        pedidos.append(list(argv))
+        if argv[0] == "pdftoppm":
+            ocr._escribir_pgm(Path(argv[-1] + (".png" if "-png" in argv else ".pgm")), img)
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        tira = argv[argv.index("--psm") + 1] in ("7", "10")
+        return subprocess.CompletedProcess(argv, 0, leido["tira" if tira else "pagina"].encode(), b"")
+    monkeypatch.setattr(ocr, "_ejecutar", ejecutar)
+    monkeypatch.setattr(ocr, "carga_pesada", lambda *a, **k: contextlib.nullcontext())
+    # Sin formularios, los recuadros se buscan en un dibujo aparte (a `RECUADROS_DPI`, probado en otra prueba).
+    monkeypatch.setattr(ocr.MotorOcr, "_recuadros_de_region", lambda self, *a: casillas_dibujadas(img, DPI))
+
+    def leer(formularios):
+        m = object.__new__(ocr.MotorOcr)
+        m.config, m.tesseract, m.pdftoppm, m.pdftotext, m.version = (ocr.ConfigOcr(formularios=formularios),
+                                                                     "tesseract", "pdftoppm", None, "x")
+        pedidos.clear()
+        return m.leer_pagina_pdf(tmp_path / "d.pdf", 1, (PAGINA_ENTERA,), 144, 48)
+    for formularios in (True, False):
+        leido["tira"] = tsv_tira(("280", 95))
+        r = leer(formularios)
+        assert [(x.texto, x.lectura) for x in r.lineas] == [("Código postal", None), ("280", "recuadros"),
+                                                             ("Firma", None)], formularios
+        assert (r.recuadros_sin_leer, r.recuadros_leidos) == (0, 3), formularios
+        # Lectura dudosa: no entra nada y se avisa.
+        leido["tira"] = tsv_tira(("280", 60))
+        r = leer(formularios)
+        assert [x.texto for x in r.lineas] == ["Código postal", "Firma"], formularios
+        assert (r.recuadros_sin_leer, r.recuadros_leidos) == (3, 0), formularios
+    # Lo que Tesseract ya leyó en un recuadro: esa tira no se lee aparte (su texto ya está).
+    leido["pagina"] = _tsv([*etiqueta, (1, xs[0] + 12, 70, 20, 24, 80, "2")], ancho=600, alto=200)
+    r = leer(True)
+    assert not [a for a in pedidos if "--psm" in a and a[a.index("--psm") + 1] in ("7", "10")]
+    assert r.recuadros_leidos == 0
+
+
 def _l(texto, x, y, w=0.15, h=0.02, conf=0.9):
     return LineaOcr(texto, conf, Caja(x, y, w, h), len(texto.split()), (1, 1, 1))
 

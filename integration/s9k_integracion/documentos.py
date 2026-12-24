@@ -611,6 +611,9 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
             if getattr(r, "recuadros_sin_leer", None) is not None:
                 fila["recuadros_sin_leer"] = r.recuadros_sin_leer
                 fila["segundos_recuadros"] = getattr(r, "segundos_recuadros", 0.0)
+            if getattr(r, "recuadros_leidos", None) is not None:
+                fila["recuadros_leidos"] = r.recuadros_leidos
+                fila["segundos_lectura_recuadros"] = getattr(r, "segundos_lectura_recuadros", 0.0)
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:
@@ -819,6 +822,8 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
             informe[r.pagina]["casillas_detalle"] = list(r.casillas_detalle)
         if getattr(r, "recuadros_sin_leer", None) is not None:
             informe[r.pagina]["recuadros_sin_leer"] = r.recuadros_sin_leer
+        if getattr(r, "recuadros_leidos", None) is not None:
+            informe[r.pagina]["recuadros_leidos"] = r.recuadros_leidos
         if r.diagnostico is None:
             informe[r.pagina]["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
         if campos_ocr:

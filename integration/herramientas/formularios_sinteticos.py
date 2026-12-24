@@ -1015,7 +1015,9 @@ def puntuar_documento(caso: Caso, doc) -> dict:
                       "releida": any(z.get("elegida") == "relectura" for z in rel.get("zonas", [])),
                       "relectura_omitida": rel.get("omitida"),
                       "recuadros_sin_leer": fila.get("recuadros_sin_leer"),
-                      "segundos_recuadros": fila.get("segundos_recuadros")}}
+                      "segundos_recuadros": fila.get("segundos_recuadros"),
+                      "recuadros_leidos": fila.get("recuadros_leidos"),
+                      "segundos_lectura_recuadros": fila.get("segundos_lectura_recuadros")}}
     # Relectura: intentada (y qué se eligió) aunque no ganara, para no confundir «no relee» con «relee y se queda».
     res["pagina"]["relectura_intentada"] = bool(rel.get("dpi_relectura"))
     res["pagina"]["zonas_elegidas"] = [z.get("elegida") for z in rel.get("zonas", [])]
@@ -1447,7 +1449,20 @@ def comparacion_sin_formularios(resultados: list[dict]) -> dict | None:
                 "paginas_con_aviso": sum(1 for r in pares
                                          if (r["sin_formularios"].get("pagina") or {}).get("recuadros_sin_leer")),
                 "segundos_busqueda": round(busqueda, 2), "segundos_lectura": round(lectura, 2),
-                "fraccion_del_tiempo": round(busqueda / lectura, 3) if lectura else None}}
+                "fraccion_del_tiempo": round(busqueda / lectura, 3) if lectura else None},
+            # Recuadros con contenido leídos aparte y escritos en el texto, y su coste, en cada lectura.
+            "recuadros_leidos": {modo: _recuadros_leidos(pares, clave, seg)
+                                 for modo, clave, seg in (("sin_formularios", "sin_formularios", "sin_formularios"),
+                                                          ("con_formularios", "sin_relectura", "sin_relectura"))}}
+
+
+def _recuadros_leidos(pares: list[dict], clave: str, seg: str) -> dict:
+    pags = [(r[clave].get("pagina") or {}) for r in pares]
+    lectura = sum((r.get("segundos") or {}).get(seg) or 0.0 for r in pares)
+    coste = sum(p.get("segundos_lectura_recuadros") or 0.0 for p in pags)
+    return {"recuadros": sum(p.get("recuadros_leidos") or 0 for p in pags),
+            "paginas": sum(1 for p in pags if p.get("recuadros_leidos")),
+            "segundos": round(coste, 2), "fraccion_del_tiempo": round(coste / lectura, 3) if lectura else None}
 
 
 def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[str] | None,
