@@ -373,7 +373,7 @@ def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = ()
     return min(registros, key=orden, default=None)
 
 
-def _como_la_que_la_absorbio(b: Borrador, r: Registro) -> list[Registro]:
+def como_el_que_lo_absorbio(b: Borrador, r: Registro) -> list[Registro]:
     """De una afirmación unida, ella con cada nivel que alguien le puso a aquella de la que hoy es parte: dicen lo mismo, y lo que cierra a una
     cierra a la otra. Si se quedó aparte, no: quien lo decidió no sabía que estaba."""
     res, q = [], r
@@ -391,7 +391,7 @@ def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool],
     decidiera no enseña lo que dice de ella una fuente más cerrada que lo que abrió. `citas` y `caidos`, como en `apoyos_de`."""
     if not se_apoya(b, r):                                   # no consta qué restringe a cada cita: cada una, por sí sola
         return [Apoyo((i,), N.pendiente_clasificacion, (), False) for i in r.get("evidencias") or [] if ve_cita(i)]
-    if (not libre(r) and not alcanza(r)) or not all(map(alcanza, _como_la_que_la_absorbio(b, r))):
+    if (not libre(r) and not alcanza(r)) or not all(map(alcanza, como_el_que_lo_absorbio(b, r))):
         return []
 
     def llega(a: Apoyo) -> bool:
