@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Deshacer una corrección · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<p><a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a></p>
+<h1>Deshacer una corrección</h1>
+{% if suya %}<p>{{ suya.op|es }} de {{ suya.author }}, {{ suya.created_at|instante }}.{% if suya.motivo %} Motivo: {{ suya.motivo }}{% endif %}</p>{% endif %}
+{{ m.errores_de(errores) }}
+{% if antes %}
+<h2>Primero hay que deshacer</h2>
+<ol>{% for i in antes %}<li><a href="{{ boveda.enlace("/correcciones/" ~ i ~ "/deshacer") }}">La orden posterior {{ loop.index }}</a></li>{% endfor %}</ol>
+{% elif v %}
+<section>
+<h2>Lo que cambiaría</h2>
+{{ m.lo_que_cambia(boveda, v) }}
+<form method="post" action="{{ boveda.enlace("/correcciones/" ~ correction_id ~ "/deshacer") }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="huella" value="{{ v.huella }}">
+  {{ m.motivo("motivo", motivo) }}
+  <button>Deshacer la corrección</button>
+</form>
+</section>
+{% endif %}
+{% endblock %}

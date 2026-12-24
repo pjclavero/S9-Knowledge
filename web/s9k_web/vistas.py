@@ -1,0 +1,562 @@
+"""Vistas de lectura que el contrato aún no define (`web.py` 1.2.0). Las demás se usan tal cual.
+
+Se proponen para el próximo MINOR: `AmbitoView`, `SesionView`, `RevelacionView` y
+`PropuestaRevelacionView` ya figuran en PROPUESTA §5.7 sin modelo."""
+from __future__ import annotations
+
+from datetime import date
+from typing import Generic, Literal, TypeVar
+
+from pydantic import Field
+
+from s9k_contrato.comun import ElementoRef, Etiqueta, Modelo, NivelAmbito, NivelVisibilidad, ObjId, TemporalValue
+from s9k_contrato.conocimiento import Modality
+from s9k_contrato.ejecucion import JobProgress
+from s9k_contrato.publicacion import EstadoRevelacion, MotivoNoAplicada, PublishedState
+from s9k_contrato.web import AtribucionView, EvidenceView, GraphEdge, GraphView
+
+T = TypeVar("T")
+
+
+class Pagina(Modelo, Generic[T]):
+    elementos: list[T]
+    total: int = Field(ge=0, description="De lo visible para este lector; nunca se dice que haya más.")
+    desde: int = Field(ge=0)
+    limite: int = Field(ge=1)
+
+
+class AmbitoView(Modelo):
+    ambito_id: ObjId
+    nivel: NivelAmbito
+    nombre: str
+    padre_id: ObjId | None = None
+
+
+class PerspectivaView(Modelo):
+    """Una opción de «ver como». `id` va en `Seleccion.ver_como`."""
+
+    id: str
+    clase: Literal["personaje", "grupo", "persona"]
+    nombre: str
+
+
+class CodigoView(Modelo):
+    """Para entregárselo a la persona. Solo sale aquí: se guarda su huella."""
+
+    persona_id: str
+    codigo: str = Field(repr=False)
+    caduca: float
+
+
+class AvisoCuentaView(Modelo):
+    instante: float
+    accion: str
+    texto_es: str
+    vault_id: str | None = Field(default=None, description="Si es de una bóveda que dirige, cuál.")
+    por: str | None = Field(default=None, description="Quien lo hizo, si no consta la propia persona.")
+
+
+class AccesoExcepcionalView(Modelo):
+    excepcional_id: str
+    ambito_id: str
+    persona_id: str
+    persona: str
+    desde: float
+    caduca: float
+    motivo: str | None = Field(default=None, description="Solo para quien lo abrió y para quien dirige el ámbito.")
+
+
+class AccesoAmbitoView(Modelo):
+    ambito: AmbitoView
+    permisos: list[str]
+    pertenece: bool
+    tope: int | None = None
+
+
+class AccesoBovedaView(Modelo):
+    """Una bóveda a la que accede una persona y lo que tiene en cada ámbito que administra quien pregunta, también donde no tiene nada."""
+
+    vault_id: str
+    ambitos: list[AccesoAmbitoView]
+
+
+class AmbitoCreadoView(AmbitoView):
+    siguiente: str = Field(default="asignar_direccion", description="`fijar_pertenencia` y `fijar_permisos`, de `AdministracionAccesos`.")
+    siguiente_es: str
+
+
+class ElementoVisible(Modelo):
+    elemento: ElementoRef
+    texto_es: str
+
+
+class ElementoPublicadoView(ElementoVisible):
+    """Un elemento en uno de los ámbitos en los que consta. En nombres y descripciones, `texto_es` es el suyo."""
+
+    ambito_id: ObjId
+    nivel: NivelVisibilidad | None = Field(default=None, description="Solo para quien clasifica o dirige en ese ámbito.")
+
+
+class SesionView(Modelo):
+    session_id: ObjId
+    ambito_id: ObjId
+    orden: int | None = Field(default=None, ge=0, description="Solo para quien dirige ese ámbito: los que faltan delatarían sesiones ocultas. "
+                              "La lista ya va en orden.")
+    titulo: str
+    fecha_juego: date | None = Field(default=None, description="Fecha real de la partida, no tiempo del mundo.")
+    participantes: list[str] | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
+    participantes_ids: list[ObjId] | None = Field(default=None, description="Los mismos, en el mismo orden: al cambiarla hay que darlos todos.")
+    compartida: bool | None = Field(default=None, description="Solo para quien dirige ese ámbito.")
+    version: str | None = Field(default=None, description="Solo para quien dirige: huella de lo que aquí ve. Se devuelve al cambiarla.")
+
+
+class MiembroView(Modelo):
+    personaje_id: ObjId
+    nombre: str
+    desde_sesion_orden: int = Field(ge=0)
+    hasta_sesion_orden: int | None = None
+    version: str = Field(description="Huella de esta membresía. Se devuelve al cambiarla.")
+
+
+class RevelacionView(Modelo):
+    revelacion_id: ObjId
+    ambito_id: ObjId
+    sesion_titulo: str | None = Field(default=None, description="Si ve esa sesión.")
+    texto_es: str
+    elementos: list[ElementoVisible]
+    # Solo para quien dirige ese ámbito:
+    sesion_orden: int | None = None
+    destinatario_es: str | None = None
+    estado: EstadoRevelacion | None = None
+    nota_es: str | None = None
+    sin_palabras: list[ElementoVisible] = Field(default_factory=list, description="No consta con qué palabras se contaron: hay que volver a revelarlos.")
+
+
+class LlegaView(Modelo):
+    personaje_id: ObjId
+    nombre: str
+    personas: list[str] = Field(default_factory=list, description="Nombres de quienes lo juegan.")
+
+
+class RevelarView(Modelo):
+    """Qué se revelaría y a quién, antes de confirmarlo. Solo lo que ve quien lo ordena."""
+
+    huella: str = Field(description="Se devuelve con la orden.")
+    elementos: list[ElementoVisible]
+    destinatario_es: str
+    sesion: SesionView | None = None
+    llega: list[LlegaView] = Field(default_factory=list, description="Vacío si ya está revelado.")
+    ya_revelado: bool = Field(default=False, description="Confirmarlo no hace nada.")
+    aviso_es: str
+
+
+class RegistrarView(Modelo):
+    """Qué abre registrar o cambiar una sesión o la pertenencia a un grupo. Solo lo que ve quien lo ordena."""
+
+    huella: str = Field(description="Se devuelve con la orden.")
+    abre: list[RevelacionView] = Field(default_factory=list, description="Lo que la regla automática revelaría, y a quién.")
+    aparecen: list[ElementoVisible] = Field(default_factory=list, description="Lo que cita esa sesión: hasta que se registra no lo ve nadie.")
+    aviso_es: str
+
+
+class PropuestaRevelacionView(Modelo):
+    """Solo para quien dirige ese ámbito."""
+
+    propuesta_id: ObjId
+    ambito_id: ObjId
+    sesion_orden: int | None = None
+    sesion_titulo: str | None = Field(default=None, description="Si ve esa sesión.")
+    destinatario_es: str
+    elementos: list[ElementoVisible]
+    motivo_no_aplicada: MotivoNoAplicada | None = None
+    motivo_es: str | None = None
+
+
+class GrupoView(Modelo):
+    """Solo para quien dirige ese ámbito."""
+
+    grupo_id: ObjId
+    ambito_id: ObjId
+    nombre: str
+    miembros: list[MiembroView] = Field(default_factory=list)
+
+
+class DocumentoView(Modelo):
+    document_id: ObjId
+    ambito_id: ObjId
+    titulo: str
+    ruta: str
+    fragmentos: int = Field(ge=0, description="Los que ve este lector; no se dice si hay más.")
+
+
+class CitaView(Modelo):
+    cita: EvidenceView
+    documento: DocumentoView
+
+
+class DocumentoLeidoView(Modelo):
+    """Lo que este lector puede leer de un documento: las citas de lo que ve, en orden. No dice si hay más texto."""
+
+    documento: DocumentoView
+    citas: list[EvidenceView]
+
+
+class PiezaView(Modelo):
+    elemento: ElementoRef
+    texto_es: str
+    nivel: NivelVisibilidad
+    por_decidir: bool = Field(description="Consta en un aviso pendiente que le sale a quien lee.")
+    dice_ocultado: bool = Field(default=False, description="Dice algo de lo que alguien ocultó: solo se abre nombrándolo.")
+    otras_fuentes: bool = Field(default=False, description="La dicen también otras citas que ve: su nivel vale para todas.")
+
+
+class FragmentoView(Modelo):
+    """Un fragmento con todo lo que se decide con él. Solo para quien clasifica en su ámbito."""
+
+    fragmento: PiezaView
+    document_id: ObjId
+    ambito_id: ObjId
+    documento_es: str
+    citas: list[PiezaView]
+    afirmaciones: list[PiezaView]
+
+
+class TrabajoView(Modelo):
+    """Solo para quien puede ver todo lo que el documento pueda contener (`trabajos`)."""
+
+    ruta: str
+    document_id: ObjId | None = None
+    progreso: JobProgress
+    requiere_decision: bool = Field(description="Parado: no sigue hasta que alguien lo reanude.")
+
+
+class ProgresoDocumentoView(Modelo):
+    """De la revisión vigente. Lo que aún no se sabe (sin fragmentar) es `None`, nunca cero."""
+
+    document_id: ObjId
+    ruta: str
+    vigente: bool = Field(description="False: ha desaparecido del origen o se dio de baja. No se procesa.")
+    revision: int
+    job_id: ObjId | None = None
+    estado: str = Field(description="El del último trabajo, o «sin_trabajo».")
+    etapa: str | None = None
+    requiere_decision: bool = False
+    ultima_incidencia: str | None = Field(default=None, description="Su código.")
+    fragmentos_total: int | None = None
+    fragmentos_confirmados: int = 0
+    fragmentos_fallidos: int | None = None
+    fragmentos_pendientes: int | None = None
+
+
+class ProgresoBovedaView(Modelo):
+    """Solo cuenta los documentos vigentes que este lector puede ver en la cola; no dice que haya más."""
+
+    en_pausa: bool = Field(description="Por la pausa de la bóveda o por la de toda la cola.")
+    documentos: int
+    por_estado: dict[str, int]
+    requieren_decision: int
+    documentos_sin_fragmentar: int
+    fragmentos_total: int = Field(description="De los ya fragmentados.")
+    fragmentos_confirmados: int
+    fragmentos_fallidos: int
+    fragmentos_pendientes: int
+    por_documento: list[ProgresoDocumentoView]
+
+
+class ProcesarView(Modelo):
+    resultado: Literal["encolado", "ya_en_cola", "ya_procesado"]
+    job_id: ObjId
+    en_pausa: bool = Field(description="Con la cola en pausa, espera a que se quite.")
+
+
+class PausaView(Modelo):
+    vault_id: str | None = Field(description="None: de toda la cola.")
+    desde: float
+    autor: str | None = Field(default=None, description="El de la pausa de toda la cola, y su motivo, solo para quien administra el sistema.")
+    motivo: str | None = None
+
+
+class IncidenciaView(Modelo):
+    job_id: ObjId
+    document_id: ObjId | None = None
+    ruta: str
+    estado: str = Field(description="El del trabajo.")
+    requiere_decision: bool
+    codigo: str
+    severidad: str
+    mensaje_es: str | None = None
+    instante: float
+
+
+class DesaparecidoView(Modelo):
+    ruta: str
+    document_id: ObjId
+
+
+class RegresoView(Modelo):
+    """Un documento dado de baja que ha vuelto a su bóveda. Hasta que alguien decida, ni se ve ni se procesa."""
+
+    ruta: str
+    document_id: ObjId
+    ambito_id: ObjId = Field(description="Donde se decide: el suyo o, si nunca se publicó, la raíz.")
+    huella: str = Field(description="Se devuelve al decidir: si ha vuelto a cambiar, no se aplica.")
+    mismo_contenido: bool
+    aviso_es: str
+
+
+class PiezaCerradaView(Modelo):
+    elemento: ElementoRef
+    texto_es: str
+    ambito_id: ObjId
+    nivel_actual: NivelVisibilidad
+    nivel_nuevo: NivelVisibilidad
+
+
+class CitaCerradaView(Modelo):
+    """Una cita que no se vería, porque está más cerrada ella, su fragmento o su documento, y sin la que no se ve lo que se abre. Solo si la ve
+    quien ordena; si no ve el fragmento o el documento que la cierra, no sale."""
+
+    evidence_id: ObjId
+    document_id: ObjId
+    ambito_id: ObjId
+    texto_es: str
+    decidible: bool = Field(description="Puede cambiar su nivel desde aquí.")
+
+
+class PiezaSinCitaView(Modelo):
+    """Algo que se abre y aun así no se verá: ninguna de sus citas se ve con ese nivel, y sin citas solo se le enseña a quien se le reveló."""
+
+    elemento: ElementoRef
+    texto_es: str
+    citas: list[CitaCerradaView] = Field(description="Vacía: no ve cuáles. No se le dice que las hay.")
+
+
+class AlcanceView(Modelo):
+    """Lo que una clasificación cambia además del elemento. Solo lo que ve quien ordena."""
+
+    huella: str | None = Field(default=None, description="Al hacer más reservado un documento: se devuelve con la orden.")
+    cerradas: list[PiezaCerradaView] = Field(default_factory=list)
+    sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Con una decisión anterior de una persona que esta cambia.")
+    revelaciones: list[RevelacionView] = Field(default_factory=list, description="Vigentes sobre lo que se cierra: siguen valiendo.")
+    siguen: list[ElementoRef] = Field(default_factory=list, description="Al decidir de una vez: lo que hay que abrir uno a uno.")
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Se abre, y no se verá.")
+    aviso_es: str | None = None
+
+
+class CierreDescripcionView(Modelo):
+    """La descripción que cambiaría la orden y las otras que se cerrarían con ella: se llaman igual en el contrato. Solo las que ve quien ordena."""
+
+    huella: str = Field(description="Se devuelve con la orden: si ya no fuera esa, o no fueran esas, no se hace.")
+    texto_es: str
+    otras: list[ElementoVisible]
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
+
+
+class PiezaConNombreView(Modelo):
+    """Una cita, una afirmación o una descripción abierta en la que se lee un nombre que se quiere ocultar. La misma cita en varias
+    versiones del documento sale una vez."""
+
+    clave: str = Field(description="Con la que se elige su nivel al dar la orden.")
+    pieza: PiezaView
+    ambito_id: ObjId
+    contexto_es: str = Field(description="El documento de la cita, o de qué es la descripción.")
+    decidible: bool = Field(description="False: la ve, pero no clasifica en su ámbito. Se queda abierta.")
+
+
+class NombreLegibleView(Modelo):
+    elemento: ElementoRef
+    piezas: list[PiezaConNombreView] = Field(description="Las que siguen, o seguirían, más abiertas que el nombre.")
+    titulos: list[str] = Field(description="Documentos más abiertos que el nombre cuyo título o ruta lo contiene. Solo es un aviso.")
+    aviso_es: str
+    sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Como en `AlcanceView`.")
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
+
+
+class ParadaView(Modelo):
+    n: int = Field(description="Se devuelven los de todas al levantarlas: si hay otra, no se levanta ninguna.")
+    motivo: str
+    job_id: ObjId | None = None
+    desde: float
+
+
+class ParadasView(Modelo):
+    """La cola entera está detenida: todas las paradas en pie, de la más antigua a la más reciente. Solo para quien administra el sistema."""
+
+    paradas: list[ParadaView]
+    aviso_es: str
+
+
+class ParticipanteView(Modelo):
+    entity_id: ObjId | None = Field(default=None, description="None si no ve ningún nombre suyo.")
+    label: str
+    rol: Etiqueta
+    claim_id: ObjId
+
+
+class EventoView(Modelo):
+    """Si no ve ningún nombre del evento, `label` es la cita y `event_id` uno propio de esta vista."""
+
+    event_id: ObjId
+    ambito_id: ObjId
+    label: str
+    tiempo: TemporalValue | None = None
+    lugar_id: ObjId | None = None
+    lugar: str | None = None
+    participantes: list[ParticipanteView] = Field(default_factory=list)
+    evidences: list[EvidenceView] = Field(default_factory=list)
+
+
+class EquivalenciaView(Modelo):
+    """Dos fichas separadas que este lector sabe que son la misma identidad."""
+
+    equivalencia_id: ObjId
+    entidades: list[ObjId] = Field(min_length=2, max_length=2)
+    nombres: list[str] = Field(min_length=2, max_length=2)
+    evidences: list[EvidenceView] = Field(default_factory=list, description="De las fuentes por las que la ve. Si la puso una persona, puede no "
+                                          "haber ninguna.")
+
+
+class ParejaView(Modelo):
+    """Dos entidades de las que se diría que son la misma, sin fundirlas."""
+
+    entidades: list[ObjId] = Field(min_length=2, max_length=2)
+    nombres: list[str] = Field(min_length=2, max_length=2)
+
+
+class ContradiccionView(Modelo):
+    contradiccion_id: ObjId
+    clase: str
+    nota_es: str | None = None
+    claim_ids: list[ObjId]
+
+
+class AvisoView(Modelo):
+    """Una fuente posterior tiene otro nivel que lo publicado. Solo para quien clasifica y ve los dos niveles."""
+
+    aviso_id: str
+    ambito_id: ObjId
+    elemento: ElementoRef
+    texto_es: str
+    nivel_publicado: NivelVisibilidad
+    nivel_fuente: NivelVisibilidad
+    document_id: ObjId | None = Field(default=None, description="Si el aviso es de un documento, un fragmento o una cita, el suyo.")
+    clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
+                                   "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`. "
+                                   "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel. "
+                                   "cierre_copiado: algo sigue cerrado o retirado por lo que se decidió de otra cosa cuando eran una; igual.")
+    afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo» y «cierre_copiado», de qué habla, publicado o no. "
+                                             "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
+    copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad o hecho.")
+    retirada: bool = Field(default=False, description="En «cierre_copiado»: no quedó cerrado, sino retirado.")
+    correccion_id: ObjId | None = Field(default=None, description="En «cierre_copiado», la orden que lo cerró o lo retiró, si consta y podría "
+                                                                  "deshacerla quien mira. Hay un aviso por orden.")
+    elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
+    uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
+    campo: str | None = None
+    propuesto_es: str | None = Field(default=None, description="El dato de la fuente nueva, en una contradicción.")
+    evidences: list[EvidenceView] = Field(default_factory=list)
+    documentos: dict[str, ObjId] = Field(default_factory=dict, description="De cada cita de `evidences`, el documento.")
+    ocultacion_es: str | None = Field(default=None, description="Lo que hay que saber para decidirlo: p. ej., que está restringido por algo que se ocultó.")
+
+
+class EsperaDocumentoView(Modelo):
+    """Lo que en un documento espera decisión por algo que alguien ocultó. Solo para quien puede decidirlo y lo ve todo."""
+
+    document_id: ObjId
+    ambito_id: ObjId
+    documento_es: str
+    aviso_id: str = Field(description="Con el que `resolver_aviso` decide `texto_nuevo` de una vez.")
+    texto_nuevo: list[ElementoRef] = Field(default_factory=list, description="Fragmentos.")
+    dice_ocultado: list[ElementoRef] = Field(default_factory=list, description="Fragmentos, y citas de otros fragmentos. Se abren uno a uno.")
+    aviso_es: str
+
+
+class SinNadieView(Modelo):
+    """Avisos de un ámbito que hoy nadie puede decidir. Solo cuántos: administrar no abre contenido."""
+
+    ambito_id: ObjId
+    avisos: int
+    denegados: int = Field(description="De ellos, los que ningún permiso ni revelación abre.")
+    aviso_es: str
+
+
+class CorreccionView(Modelo):
+    """Una corrección que afectó a un elemento. Solo para quien ve todo lo que tocó y podría haberla dado."""
+
+    correction_id: ObjId
+    op: str
+    op_es: str
+    permiso: str = Field(description="El que hace falta para deshacerla, y que tiene quien la recibe: «dirigir» o «clasificar».")
+    author: str
+    created_at: str
+    motivo_es: str | None = Field(default=None, description="Texto libre: solo para quien dirige.")
+    undone: bool
+    deshacible: bool = Field(description="Se puede pedir. `que_deshace` dice qué cambiaría, o que no es posible.")
+
+
+class NotaSueltaView(Modelo):
+    """Una nota personal de quien lee sobre una entidad que se ha retirado: ya no sale en ninguna ficha."""
+
+    claim_id: ObjId
+    ambito_id: ObjId
+    texto_es: str
+    aviso_es: str
+
+
+class CambioView(Modelo):
+    elemento: ElementoRef
+    texto_es: str
+    ambito_id: ObjId
+    nivel_actual: NivelVisibilidad | None = None
+    nivel_nuevo: NivelVisibilidad | None = None
+
+
+class DeshacerView(Modelo):
+    """Lo que cambia al deshacer una corrección. Quien lo recibe ve todo lo afectado."""
+
+    huella: str = Field(description="Se devuelve en `deshacer`.")
+    abre: list[CambioView] = Field(default_factory=list, description="Quedaría más a la vista, o a la vista de otras personas.")
+    cierra: list[CambioView] = Field(default_factory=list)
+    vuelven: list[CambioView] = Field(default_factory=list, description="No estaba publicado y volvería a estarlo.")
+    desaparecen: list[CambioView] = Field(default_factory=list)
+    cambian: list[CambioView] = Field(default_factory=list, description="Con el mismo nivel, otro contenido u otras citas.")
+    esperan: list[CambioView] = Field(default_factory=list, description="Quedaría por decidir.")
+    sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Lo que alguien había decidido antes y esto cambia.")
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
+    aviso_es: str | None = None
+
+
+class CambiosView(DeshacerView):
+    """Lo que cambia al editar, retirar o fusionar. La `huella` vale para esa misma orden."""
+
+    arrastra: list[ElementoVisible] = Field(default_factory=list, description="Al retirar una entidad: lo que deja de mostrarse con ella.")
+    no_se_funden: list[ParejaView] = Field(default_factory=list, description="Al fusionar: las que NO se fundirían, porque revelaría que son la "
+                                           "misma. Quedaría dicho que lo son; para fundirlas se confirma aparte (`revela_identidad`).")
+    identidad_revelada: bool = Field(default=False, description="Al fusionar: se ha confirmado que se revela, y se revelaría.")
+    sin_clasificar: list[ElementoVisible] = Field(default_factory=list, description="Dejaría de verse hasta que alguien lo clasifique.")
+
+
+class AristaView(GraphEdge):
+    """La arista dice si lo que muestra es un hecho o un rumor, una creencia, una hipótesis…"""
+
+    texto_es: str
+    modality: Modality
+    attribution: AtribucionView | None = None
+    state: PublishedState
+
+
+class GrafoView(GraphView):
+    edges: list[AristaView]                           # type: ignore[assignment]
+
+
+class ResultadoBusqueda(Modelo):
+    elemento: ElementoRef
+    titulo_es: str
+    detalle_es: str
+    puntuacion: float
+
+
+class Sugerencia(Modelo):
+    entity_id: ObjId
+    texto: str
+    etiqueta: str = Field(description="Nombre con el que este lector ve la entidad.")

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Cuentas{% endblock %}
+{% block contenido %}
+<h1>Cuentas</h1>
+<div class="tabla"><table>
+  <caption>{{ cuentas|length }} en total</caption>
+  <thead><tr><th scope="col">Nombre</th><th scope="col">Estado</th><th scope="col">Administra el sistema</th></tr></thead>
+  <tbody>
+  {% for c in cuentas %}
+  <tr><th scope="row"><a href="/administracion/cuentas/{{ c.persona_id }}">{{ c.nombre }}</a></th>
+    <td data-titulo="Estado">{{ "Activa" if c.activa else "Desactivada" }}</td><td data-titulo="Administra el sistema">{{ "Sí" if c.administra_sistema else "No" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<section class="estrecho">
+<h2>Crear una cuenta</h2>
+<p>Nace sin acceso a ninguna bóveda y sin contraseña. Al crearla verás un código de un solo uso para entregárselo a la persona.</p>
+{{ m.errores_de(errores) }}
+<form method="post" action="/administracion/cuentas">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="nombre">Nombre</label>
+  <input id="nombre" name="nombre" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" required value="{{ escrito }}">
+  {{ m.motivo("motivo", motivo) }}
+  <button>Crear la cuenta</button>
+</form>
+</section>
+{% endblock %}

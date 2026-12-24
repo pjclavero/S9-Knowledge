@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Hecho · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Hecho</h1>
+<p class="aviso" role="status">{{ que }}</p>
+{% if r %}
+{% if r.aviso_es %}<p>{{ r.aviso_es }}</p>{% endif %}
+{{ m.sin_cita(boveda, r.sin_cita, True) }}
+{% if r.piezas is defined %}
+  {% if r.piezas %}
+  <h2>El nombre se sigue leyendo en</h2>
+  <ul>{% for x in r.piezas %}<li>{{ x.pieza.elemento.tipo|es }} ({{ x.contexto_es }}): {{ x.pieza.texto_es }}</li>{% endfor %}</ul>
+  {% endif %}
+  {{ m.titulos(r.titulos) }}
+  {{ m.sustituidas(r.sustituidas) }}
+{% else %}
+  {% if r.siguen %}<h2>Sigue oculto</h2><p>{{ r.siguen|length }} {{ "pasaje" if r.siguen|length == 1 else "pasajes" }} por mirar uno a uno.</p>{% endif %}
+  {{ m.cierre(boveda, r) }}
+{% endif %}
+{% endif %}
+<p class="acciones"><a href="{{ boveda.enlace(volver) }}">Continuar</a> <a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a></p>
+{% endblock %}

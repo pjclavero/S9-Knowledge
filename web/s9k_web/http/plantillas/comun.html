@@ -1,0 +1,380 @@
+{# Piezas comunes. Todo texto pasa por el escape automático. #}
+{% macro nivel(n) %}
+<span class="marca-nivel{% if reservado(n) %} reservado{% endif %}">{{ "Reservado" if reservado(n) else "Visibilidad" }}: {{ n|es }}</span>
+{%- endmacro %}
+
+{% macro errores_de(errores) %}
+{% if errores %}
+<div class="error" role="alert">
+  <ul>{% for e in errores %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro clave_nueva(id, etiqueta="Contraseña nueva") %}
+<label for="{{ id }}">{{ etiqueta }}</label>
+<input id="{{ id }}" name="nueva" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required aria-describedby="{{ id }}-ayuda">
+<p id="{{ id }}-ayuda" class="ayuda">Al menos 12 caracteres.</p>
+<label for="{{ id }}-otra">Repítela</label>
+<input id="{{ id }}-otra" name="repetida" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required>
+{% endmacro %}
+
+{% macro motivo(id, valor="") %}
+<label for="{{ id }}">Motivo</label>
+<input id="{{ id }}" name="motivo" maxlength="500" required value="{{ valor }}" aria-describedby="{{ id }}-ayuda">
+<p id="{{ id }}-ayuda" class="ayuda">Queda en el registro.</p>
+{% endmacro %}
+
+{# Lo que se ve de una lista por páginas. `enlace(n)` da la página que empieza en n. #}
+{% macro paginas(total, desde, limite, anterior, siguiente) %}
+{% if desde > 0 or total > desde + limite %}
+<nav class="paginas" aria-label="Páginas">
+  {% if desde > 0 %}<a rel="prev" href="{{ anterior }}">Anteriores</a>{% endif %}
+  {% if desde < total %}<span>Del {{ desde + 1 }} al {{ [desde + limite, total]|min }} de {{ total }}</span>{% endif %}
+  {% if total > desde + limite %}<a rel="next" href="{{ siguiente }}">Siguientes</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+
+{% macro avisos_de_cuenta(avisos) %}
+{% if avisos %}
+<details class="orden">
+  <summary>Avisos sobre tu cuenta ({{ avisos|length }}): {{ avisos[0].texto_es }}</summary>
+  <ul>{% for a in avisos %}<li>{{ a.instante|instante }}: {{ a.texto_es }}{% if a.vault_id %} Es <a href="/bovedas/{{ a.vault_id }}" class="ruta">{{ a.vault_id }}</a>.{% endif %}{% if a.por %} Lo hizo {{ a.por }}.{% endif %}</li>{% endfor %}</ul>
+</details>
+{% endif %}
+{% endmacro %}
+
+{# `boveda`: para enlazar cada cita con su documento. #}
+{% macro citas(evidencias, boveda=None) %}
+{% for e in evidencias %}
+<figure class="cita">
+  <blockquote>{{ e.quote }}</blockquote>
+  <figcaption><cite>{{ e.document_title }}</cite>{% if e.page is not none %}, página {{ e.page }}{% endif %} <span class="ruta">{{ e.vault_path }}</span>{% if boveda %} <a href="{{ boveda.enlace("/cita/" ~ e.evidence_id) }}">Abrir en su documento</a>{% endif %}</figcaption>
+</figure>
+{% endfor %}
+{% endmacro %}
+
+{# Quién aparece en una afirmación: con enlace a su ficha, salvo que sea la que se está viendo o que no tenga. #}
+{% macro extremo(boveda, id, nombre, propia) %}
+{% if id and id != propia and nombre != SIN_NOMBRE %}<a href="{{ boveda.enlace("/entidades/" ~ id) }}">{{ nombre }}</a>{% else %}<span class="nombre">{{ nombre }}</span>{% endif %}
+{% endmacro %}
+
+{% macro dicho(boveda, c, propia=None) %}
+{% if anonima(c) and c.evidences %}«{{ c.evidences[0].quote }}»{% else %}
+{{ extremo(boveda, c.subject_id, c.subject_label, propia) }} <span class="predicado">{% if niega(c) %}<strong>no</strong> {% endif %}{{ c.predicate.label_es }}</span> {{ extremo(boveda, c.object_entity_id, c.object_label or "", propia) }}{% endif %}
+{% endmacro %}
+
+{# Lo que matiza la afirmación va SIEMPRE a la vista: un rumor nunca parece un hecho. #}
+{% macro marcas(boveda, c) %}
+{% set ms = matices(c, boveda.nombrar(c.attribution.speaker_entity_id) if c.attribution else None) %}
+{% for m in ms %}<span class="marca-matiz">{{ m }}</span> {% endfor %}
+{% if c.state != "vigente" %}<span class="marca-estado">{{ c.state|es }}</span> {% endif %}
+{% if c.corrected %}<span class="marca-estado">Corregida por una persona</span> {% endif %}
+{% if c.fuente_revelacion_es %}<span class="marca-estado">{{ c.fuente_revelacion_es }}</span> {% endif %}
+{% if c.nivel_visibilidad %}{{ nivel(c.nivel_visibilidad) }} {% endif %}
+{% endmacro %}
+
+{% macro calificadores(boveda, c) %}
+{% for q in c.qualifiers %}<li>{{ q.label_es }}: {{ (q.value.text_es or q.value.original_text) if q.value else (boveda.nombrar(q.entity_id) or SIN_NOMBRE) }}</li>{% endfor %}
+{% endmacro %}
+
+{# `otra`: en qué se diferencia de las que dicen lo mismo, si las hay en la lista (`gemelas`). #}
+{% macro afirmacion(boveda, c, propia=None, otra=None) %}
+<li class="afirmacion">
+  <p>{{ dicho(boveda, c, propia) }} {{ marcas(boveda, c) }}</p>
+  {% if otra %}<p class="ayuda">{{ otra }}</p>{% endif %}
+  {% if c.valid_time or c.vigencia or c.qualifiers %}
+  <ul class="datos">
+    {% if c.valid_time %}<li>Cuándo: {{ c.valid_time|tiempo(boveda) }}</li>{% endif %}
+    {% if c.vigencia %}<li>Vigencia: {{ c.vigencia|tiempo(boveda) }}</li>{% endif %}
+    {{ calificadores(boveda, c) }}
+  </ul>
+  {% endif %}
+  <details>
+    <summary>{% if c.evidences|length == 1 %}1 cita{% elif c.evidences %}{{ c.evidences|length }} citas{% else %}Sin cita a la vista{% endif %}</summary>
+    {{ citas(c.evidences, boveda) }}
+    <p><a href="{{ boveda.enlace("/afirmaciones/" ~ c.claim_id) }}">Ver la afirmación</a></p>
+  </details>
+</li>
+{% endmacro %}
+
+{% macro datos_de_evento(boveda, v) %}
+<dl>
+  {% if v.tiempo %}<dt>Cuándo</dt><dd>{{ v.tiempo|tiempo(boveda) }}</dd>{% endif %}
+  {% if v.lugar %}<dt>Dónde</dt><dd>{{ extremo(boveda, v.lugar_id, v.lugar, None) }}</dd>{% endif %}
+  {% if v.participantes %}
+  <dt>Quién participa</dt>
+  <dd><ul>{% for p in v.participantes %}<li>{{ extremo(boveda, p.entity_id, p.label, None) }}, {{ p.rol.label_es }}</li>{% endfor %}</ul></dd>
+  {% endif %}
+</dl>
+{{ citas(v.evidences, boveda) }}
+{% endmacro %}
+
+{# Las correcciones de un elemento. Solo salen las que quien mira podría haber dado. #}
+{% macro historial(boveda, correcciones) %}
+{% if correcciones %}
+<section>
+<h2>Correcciones</h2>
+<ul class="lisa">
+  {% for x in correcciones %}
+  <li><strong>{{ x.op_es }}</strong>, {{ x.author }}, {{ x.created_at|fecha }}{% if x.motivo_es %}. Motivo: {{ x.motivo_es }}{% endif +%}
+  {% if x.undone %}<span class="marca-estado">Deshecha</span>{% elif x.deshacible and not boveda.solo_lectura %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer</a>{% endif %}</li>
+  {% endfor %}
+</ul>
+</section>
+{% endif %}
+{% endmacro %}
+
+{# --------------------------------------------------------- órdenes #}
+{% macro niveles(id, nombre, elegido="", vacio="Elige un nivel") %}
+<select id="{{ id }}" name="{{ nombre }}"{% if vacio == "Elige un nivel" %} required{% endif %}>
+  <option value="">{{ vacio }}</option>
+  {% for n in NIVELES %}<option value="{{ n.value }}"{% if n.value == elegido %} selected{% endif %}>{{ n|es }}</option>{% endfor %}
+</select>
+{% endmacro %}
+
+{# Primer paso: solo pregunta qué cambiaría. #}
+{% macro que_cambiaria(boveda, ruta, propios, elegido) %}
+<form method="get" action="{{ boveda.ruta ~ ruta }}" class="en-linea">
+  {% for k, v in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  {% for k, v in propios.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  <label for="nivel">Quién podrá verlo</label>
+  {{ niveles("nivel", "nivel", elegido) }}
+  <button>Ver qué cambiaría</button>
+</form>
+{% endmacro %}
+
+{% macro sustituidas(xs) %}
+{% if xs %}
+<h3>Cambia lo que alguien había decidido antes</h3>
+<ul>{% for x in xs %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{# Lo que se abre y aun así no se verá. Que no salga ninguna cita no dice cuál es ni que no la haya. #}
+{% macro sin_cita(boveda, xs, hecho=False) %}
+{% if xs %}
+<h3>{{ "Queda abierto, pero no se ve" if hecho else "Quedaría abierto, pero no se vería" }} <span class="cuenta">({{ xs|length }})</span></h3>
+<p>Sin ninguna cita a la vista, algo solo lo ve quien ya lo tenga revelado.</p>
+<ul>{% for x in xs %}
+  <li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi>
+  {% if x.citas %}<p>Para que se vea tiene que verse {{ "esta cita" if x.citas|length == 1 else "alguna de estas citas" }}: ábrela y, si están más cerrados que ella, abre también su fragmento y su documento. O revélalo a quien deba saberlo.</p>
+  <ul>{% for c in x.citas %}<li><bdi>{{ c.texto_es }}</bdi> <a href="{% if c.decidible %}{{ boveda.enlace("/clasificar/evidencia/" ~ c.evidence_id, documento=c.document_id, ambito=c.ambito_id) }}{% else %}{{ boveda.enlace("/cita/" ~ c.evidence_id) }}{% endif %}">{{ "Cambiar quién puede verla" if c.decidible else "Ver la cita" }}</a>{% if c.decidible %} · <a href="{{ boveda.enlace("/documentos/" ~ c.document_id ~ "/fragmentos", ambito=c.ambito_id) }}">Su documento y sus fragmentos</a>{% endif %}</li>{% endfor %}</ul>
+  {% else %}<p>No se verá hasta abrir su fuente o revelarlo.</p>{% endif %}</li>
+{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{% macro cierre(boveda, a) %}
+{% if a.cerradas %}
+<h3>También se cierra <span class="cuenta">({{ a.cerradas|length }})</span></h3>
+<div class="tabla"><table>
+  <thead><tr><th scope="col">Qué</th><th scope="col">Texto</th><th scope="col">Ahora</th><th scope="col">Después</th></tr></thead>
+  <tbody>{% for x in a.cerradas %}<tr><td data-titulo="Qué">{{ x.elemento.tipo|es }}</td><td data-titulo="Texto">{{ x.texto_es }}</td><td data-titulo="Ahora">{{ nivel(x.nivel_actual) }}</td><td data-titulo="Después">{{ nivel(x.nivel_nuevo) }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+{{ sustituidas(a.sustituidas) }}
+{% if a.revelaciones %}
+<h3>Ya se había revelado, y sigue concedido</h3>
+<ul>{% for r in a.revelaciones %}<li>{{ r.texto_es }}{% if r.destinatario_es %} ({{ r.destinatario_es }}){% endif %}</li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{% macro titulos(xs) %}
+{% if xs %}
+<h3>También se lee en estos títulos o rutas</h3>
+<ul>{% for t in xs %}<li><bdi>{{ t }}</bdi></li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{# Segundo paso: lo que cambia y, con el motivo, la orden. #}
+{% macro confirmar(boveda, accion, csrf, p, motivo_escrito, boton="Confirmar el cambio") %}
+<section aria-labelledby="cambia">
+<h2 id="cambia">Si lo dejas en «{{ p.nivel|es }}»</h2>
+{% if ayuda_nivel.get(p.nivel) %}<p class="error">{{ ayuda_nivel[p.nivel] }}</p>{% endif %}
+{% if p.cierre %}
+  {% if p.cierre.aviso_es %}<p>{{ p.cierre.aviso_es }}</p>{% endif %}
+  {% if p.cierre.huella and not p.cierre.cerradas %}<p>No se cierra nada más de lo que ves.</p>{% endif %}
+  {% if not p.cierre.huella %}<p>El documento no queda más reservado que ahora. Lo que contiene conserva su propio nivel.</p>{% endif %}
+  {{ cierre(boveda, p.cierre) }}
+{% elif p.lectura %}
+  {{ titulos(p.lectura.titulos) }}
+  {% if p.ajenas %}
+  <h3>Se seguirá leyendo aquí, y no puedes cambiarlo</h3>
+  <ul>{% for x in p.ajenas %}<li>{{ x.pieza.elemento.tipo|es }} ({{ x.contexto_es }}): {{ x.pieza.texto_es }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p class="ayuda">{{ p.lectura.aviso_es }}</p>
+{% elif p.descripcion %}
+  <p>Cambia la descripción «<bdi>{{ p.descripcion.texto_es }}</bdi>».</p>
+  {% if p.descripcion.otras %}
+  <h3>También {{ "cambia esta otra descripción" if p.descripcion.otras|length == 1 else "cambian estas otras descripciones" }}</h3>
+  <ul>{% for x in p.descripcion.otras %}<li>{{ x.texto_es }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p>Sus citas y el documento del que sale conservan su nivel.</p>
+{% else %}
+  <p>Cambia solo este elemento. Sus citas y el documento del que sale conservan su nivel.</p>
+{% endif %}
+{% set no_se_ve = p.avisa or p.abre or p.descripcion %}
+{% if no_se_ve %}{{ sin_cita(boveda, no_se_ve.sin_cita) }}{% endif %}
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if p.avisa %}<input type="hidden" name="sin_cita" value="{{ p.avisa.huella }}">{% endif +%}
+  <input type="hidden" name="nivel" value="{{ p.nivel.value }}">
+  <input type="hidden" name="vista" value="{{ p.vista }}">
+  {% if p.decidibles %}
+  <fieldset>
+    <legend>El nombre se lee también en {{ p.decidibles|length }} {{ "sitio" if p.decidibles|length == 1 else "sitios" }}: decide cada uno</legend>
+    <label for="todas">Para todos</label>
+    {{ niveles("todas", "todas", p.elegido.get("todas") or p.nivel.value) }}
+    <ul class="lisa">
+      {% for x in p.decidibles %}
+      <li class="pieza">
+        <p>{{ x.pieza.elemento.tipo|es }} ({{ x.contexto_es }}), ahora «{{ x.pieza.nivel|es }}»{% if x.pieza.por_decidir %} <span class="marca-matiz">Por decidir</span>{% endif %}<br>{{ x.pieza.texto_es }}</p>
+        {% if p.una_a_una %}
+        <label for="pieza-{{ loop.index0 }}">Nivel de esta</label>
+        {{ niveles("pieza-" ~ loop.index0, "pieza-" ~ loop.index0, p.elegido.get("pieza-" ~ loop.index0, ""), "El elegido para todos") }}
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% if not p.una_a_una %}<p class="ayuda">Son demasiados para elegir uno a uno: todos toman el mismo nivel.</p>{% endif %}
+  </fieldset>
+  {% endif %}
+  {{ motivo("motivo", motivo_escrito) }}
+  <button>{{ boton }}</button>
+</form>
+</section>
+{% endmacro %}
+
+{# --------------------------------------------------------- lo que cambia una corrección, o deshacerla #}
+{% macro grupo(titulo, cs) %}
+{% if cs %}
+<h3>{{ titulo }} <span class="cuenta">({{ cs|length }})</span></h3>
+<ul>{% for c in cs %}<li>{{ c.elemento.tipo|es }}: {{ c.texto_es }}{% if c.nivel_actual and c.nivel_nuevo and c.nivel_actual != c.nivel_nuevo %} <span class="cuenta">de «{{ c.nivel_actual|es }}» a «{{ c.nivel_nuevo|es }}»</span>{% endif %}</li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{# `hecho`: ya se ha confirmado; si no, es lo que pasaría. #}
+{% macro lo_que_cambia(boveda, v, hecho=False) %}
+{% if v.aviso_es %}<p>{{ v.aviso_es }}</p>{% endif %}
+{{ grupo("Queda más a la vista" if hecho else "Quedaría más a la vista", v.abre) }}
+{{ grupo("Queda más reservado" if hecho else "Quedaría más reservado", v.cierra) }}
+{{ grupo("Vuelve a estar publicado" if hecho else "Volvería a estar publicado", v.vuelven) }}
+{{ grupo("Deja de estar publicado" if hecho else "Dejaría de estar publicado", v.desaparecen) }}
+{{ grupo("Cambia su contenido o sus citas" if hecho else "Cambiaría su contenido o sus citas", v.cambian) }}
+{{ grupo("Queda por decidir" if hecho else "Quedaría por decidir", v.esperan) }}
+{{ sin_cita(boveda, v.sin_cita, hecho) }}
+{{ sustituidas(v.sustituidas) }}
+{% if v.arrastra is defined and v.arrastra %}
+<h3>Deja de verse con ella <span class="cuenta">({{ v.arrastra|length }})</span></h3>
+<ul>{% for x in v.arrastra %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
+{% endif %}
+{% if v.no_se_funden is defined and v.no_se_funden %}
+<h3>{{ "No se han unido" if hecho else "No se unirían" }}</h3>
+<ul>{% for x in v.no_se_funden %}<li><bdi>{{ x.nombres[0] }}</bdi> y <bdi>{{ x.nombres[1] }}</bdi></li>{% endfor %}</ul>
+<p>{{ "Siguen" if hecho else "Seguirían" }} siendo dos, con un enlace entre ellas que no ve todo el mundo.</p>
+{% endif %}
+{% if v.identidad_revelada is defined and v.identidad_revelada %}
+<h3>{{ "Se revela" if hecho else "Se revelaría" }}</h3>
+<p>Que son la misma, también a quien hoy solo conoce a una.</p>
+{% endif %}
+{% if v.sin_clasificar is defined and v.sin_clasificar %}
+<h3>{{ "Deja" if hecho else "Dejaría" }} de verse hasta que alguien lo clasifique o deshaga el cambio <span class="cuenta">({{ v.sin_clasificar|length }})</span></h3>
+<ul>{% for x in v.sin_clasificar %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
+{% endif %}
+{% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan or (v.no_se_funden is defined and v.no_se_funden)) %}<p>{{ "No ha cambiado nada de lo publicado." if hecho else "Nada de lo publicado cambiaría." }}</p>{% endif %}
+{% endmacro %}
+
+{# A quién llega una revelación, antes de confirmarla. #}
+{% macro a_quien_llega(v) %}
+<p><strong><bdi>{{ v.destinatario_es }}</bdi></strong>{% if v.sesion %}, en la sesión «<bdi>{{ v.sesion.titulo }}</bdi>»{% endif %}.</p>
+{% if v.ya_revelado %}<p>Ya está revelado: no hay nada que confirmar.</p>
+{% else %}
+<ul>{% for x in v.llega %}<li><bdi>{{ x.nombre }}</bdi>{{ ": lo juega " ~ x.personas[0] if x.personas|length == 1 else ": lo juegan " ~ x.personas|join(", ") if x.personas else ", sin nadie que lo juegue" }}</li>{% endfor %}</ul>
+<p class="ayuda">{{ v.aviso_es }} Se puede anular después.</p>
+{% endif %}
+{% endmacro %}
+
+{# Segundo paso de registrar una sesión o a alguien en un grupo: qué abre y a quién, y la confirmación. `campos`: lo escrito, tal cual. #}
+{% macro confirmar_registro(accion, csrf, v, campos, participantes, motivo_escrito, boton) %}
+<section aria-labelledby="registra">
+<h2 id="registra">Compruébalo antes de confirmar</h2>
+{{ caller() }}
+{% if v.abre %}
+<h3>Se revelaría ya <span class="cuenta">({{ v.abre|length }})</span></h3>
+<ul>{% for r in v.abre %}<li>{% if r.destinatario_es %}A <bdi>{{ r.destinatario_es }}</bdi>: {% endif %}{% for x in r.elementos %}<bdi>{{ x.texto_es }}</bdi>{% if not loop.last %}; {% endif %}{% endfor %}</li>{% endfor %}</ul>
+{% endif %}
+{% if v.aparecen %}
+<h3>Empezaría a verse <span class="cuenta">({{ v.aparecen|length }})</span></h3>
+<ul>{% for x in v.aparecen %}<li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi></li>{% endfor %}</ul>
+{% endif %}
+{% if not (v.abre or v.aparecen) %}<p>No abre nada de lo que ves.</p>{% endif %}
+<p>{{ v.aviso_es }}</p>
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="huella" value="{{ v.huella }}">
+  <input type="hidden" name="motivo" value="{{ motivo_escrito }}">
+  {% for k, x in campos %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor %}
+  {% for x in participantes %}<input type="hidden" name="participante" value="{{ x }}">{% endfor +%}
+  <button>{{ boton }}</button>
+</form>
+</section>
+{% endmacro %}
+
+{# Enlaces a las órdenes de quien dirige. `donde`: el ámbito de lo que se corrige; `None`, si no se corrige desde su página. #}
+{% macro dirigir(boveda, tipo, id, donde) %}
+{% if donde and boveda.dirige(donde) %}<p><a href="{{ boveda.enlace("/corregir/" ~ tipo ~ "/" ~ id, ambito=donde) }}">Corregir o retirar</a></p>{% endif +%}
+{% if boveda.dirige() and boveda.en_partida() %}<p><a href="{{ boveda.enlace("/revelar/" ~ tipo ~ "/" ~ id) }}">Revelar a alguien</a></p>{% endif %}
+{% endmacro %}
+
+{# Lo que pasa, o pasó, al llevar un documento a otro ámbito. Solo lo que no es cero. #}
+{% macro informe_de_paso(boveda, i) %}
+{% if i.vacia %}<p>De este documento no hay nada publicado que pasar.</p>{% else %}
+<dl>
+{% for n, t in ((i.retiradas, "Deja este ámbito"), (i.compartidas, "Se queda también aquí, porque lo dicen otras fuentes"),
+  (i.concesiones_revocadas, "Revelaciones que se anulan: no se trasladan"), (i.propuestas_descartadas, "Revelaciones propuestas que se descartan"),
+  (i.entidades_desdobladas, "Entidades que allí serán otras, porque desde allí no se ven las de aquí"), (i.eventos_sin_lugar_ni_fecha, "Acontecimientos de aquí que se quedan sin lugar o sin fecha"),
+  (i.entidades_sin_nombre|length, "Entidades de aquí que se quedan sin nombre"), (i.afectadas|length, "Cosas que se dicen de ellas y se leerán sin ese nombre"),
+  (i.decisiones_trasladadas, "Decisiones de personas que se conservan"), (i.decisiones_en_aviso|length, "Decisiones que allí habrá que mirar: quedan en los avisos"),
+  (i.aperturas_sin_trasladar|length, "Cosas que alguien había abierto y que allí llegan con el nivel de sus fuentes"),
+  (i.correcciones_sin_trasladar|length, "Correcciones que allí hay que decidir de nuevo"), (i.retenidos|length, "Cosas que no se pueden publicar allí")) if n %}
+  <dt>{{ t }}</dt><dd>{{ n }}</dd>
+{% endfor %}
+</dl>
+{% endif %}
+{% endmacro %}
+
+{# --------------------------------------------------------- administración #}
+{# Una orden de un solo paso: se despliega, pide el motivo y se manda. `botones`: (valor de «que», texto). #}
+{% macro orden(accion, csrf, titulo, botones, id, ocultos={}, abierta=False, motivo_escrito="") %}
+<details class="orden"{% if abierta %} open{% endif %}>
+  <summary>{{ titulo }}</summary>
+  <form method="post" action="{{ accion }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for k, v in ocultos.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+    {% if caller is defined %}{{ caller() }}{% endif +%}
+    {{ motivo(id, motivo_escrito) }}
+    {% for k, t in botones %}<button name="que" value="{{ k }}"{% if not loop.first %} class="discreto"{% endif %}>{{ t }}</button> {% endfor %}
+  </form>
+</details>
+{% endmacro %}
+
+{% macro elegir_periodo(dias) %}
+<label for="dias">Desde cuándo</label>
+<select id="dias" name="dias">{% for k, t in PERIODOS.items() %}<option value="{{ k }}"{% if k == dias %} selected{% endif %}>{{ t }}</option>{% endfor %}</select>
+{% endmacro %}
+
+{% macro casillas(capacidades, marcadas) %}
+<fieldset>
+  <legend>Para qué sirve</legend>
+  {% for c, t in capacidades.items() %}<p class="casilla"><input id="sirve-{{ c.value }}" type="checkbox" name="capabilities" value="{{ c.value }}"{% if c.value in marcadas %} checked{% endif %}> <label for="sirve-{{ c.value }}">{{ t }}</label></p>{% endfor %}
+</fieldset>
+{% endmacro %}
+
+{% macro ajustes_de(campos, valores, externo) %}
+{% for k, (t, entero, de_externo) in campos.items() if externo or not de_externo %}
+<label for="{{ k }}">{{ t }}</label>
+<input id="{{ k }}" name="{{ k }}" inputmode="{{ "numeric" if entero else "decimal" }}" maxlength="20" value="{{ valores.get(k, "") }}">
+{% endfor %}
+{% endmacro %}

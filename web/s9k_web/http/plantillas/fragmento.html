@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Decidir un fragmento · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+{% set ruta = "/documentos/" ~ v.document_id ~ "/fragmentos" %}
+<p><a href="{{ boveda.enlace(ruta) }}">Fragmentos de <bdi>{{ v.documento_es }}</bdi></a></p>
+<h1>Decidir un fragmento</h1>
+<p>Elige quién puede ver cada parte. Abrir solo el fragmento no abre sus citas ni sus afirmaciones.</p>
+{{ m.errores_de(errores) }}
+{% if avisa %}{{ m.sin_cita(boveda, avisa.sin_cita) }}{% endif %}
+<form method="post" action="{{ boveda.enlace(ruta ~ "/" ~ v.fragmento.elemento.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="vista" value="{{ vista }}">
+  {% if avisa %}<input type="hidden" name="sin_cita" value="{{ avisa.huella }}">{% endif +%}
+  {% if not una_a_una %}
+  <p class="ayuda">Son {{ piezas|length }} partes, demasiadas para elegir una a una: todas toman el mismo nivel.</p>
+  <label for="todas">Para todas</label>
+  {{ m.niveles("todas", "todas", todas) }}
+  {% endif %}
+  <ul class="lisa">
+    {% for x in piezas %}
+    <li class="pieza">
+      <p><strong>{{ x.elemento.tipo|es }}</strong>, ahora «{{ x.nivel|es }}»{% if x.por_decidir %} <span class="marca-matiz">Por decidir</span>{% endif %}{% if x.dice_ocultado %} <span class="marca-matiz">Dice algo de lo que alguien ocultó</span>{% endif %}{% if x.otras_fuentes %} <span class="marca-estado">La dicen también otras citas: su nivel vale para todas</span>{% endif %}<br>{{ x.texto_es }}</p>
+      {% if una_a_una %}
+      <label for="pieza-{{ loop.index0 }}">Quién puede verlo</label>
+      {{ m.niveles("pieza-" ~ loop.index0, "pieza-" ~ loop.index0, elegido[loop.index0] or x.nivel.value) }}
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {{ m.motivo("motivo", motivo) }}
+  <button>Confirmar los niveles elegidos</button>
+</form>
+{% endblock %}

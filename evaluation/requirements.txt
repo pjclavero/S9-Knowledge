@@ -1,0 +1,5 @@
+# Dependencias fijadas del comparador del Equipo B (evaluation/). Las mismas
+# versiones que contracts/requirements.txt; el comparador no añade ninguna otra.
+pydantic==2.13.4
+jsonschema==4.26.0
+pytest==9.0.3

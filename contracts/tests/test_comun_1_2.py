@@ -350,7 +350,7 @@ def test_codigos_nuevos_con_mensaje():
 
 
 def test_version():
-    assert CONTRACT_VERSION == "1.2.0" and VERSION_CLAVE_LOGICA == 2
+    assert CONTRACT_VERSION == "1.2.1" and VERSION_CLAVE_LOGICA == 2
 
 
 def test_lote_1_1_0_se_carga_y_valida_en_1_2_0():

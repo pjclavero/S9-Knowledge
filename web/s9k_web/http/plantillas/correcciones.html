@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Correcciones · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Correcciones</h1>
+<p>Lo que han cambiado las personas, de lo último a lo primero.</p>
+{% if pagina.elementos %}
+{% set con_motivo = pagina.elementos|selectattr("motivo")|list %}
+<div class="tabla"><table>
+  <thead><tr><th scope="col">Qué</th><th scope="col">Quién</th><th scope="col">Cuándo</th>{% if con_motivo %}<th scope="col">Motivo</th>{% endif %}<th scope="col">Deshacer</th></tr></thead>
+  <tbody>
+  {% for x in pagina.elementos %}
+  <tr>
+    <th scope="row">{{ x.op|es }}</th><td data-titulo="Quién">{{ x.author }}</td><td data-titulo="Cuándo">{{ x.created_at|instante }}</td>{% if con_motivo %}<td data-titulo="Motivo">{{ x.motivo }}</td>{% endif +%}
+    <td data-titulo="Deshacer">{% if x.undone %}Deshecha{% elif x.correction_id in deshacibles %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Ver qué cambiaría</a>{% else %}No se deshace desde aquí{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{{ m.paginas(pagina.total, pagina.desde, pagina.limite, boveda.enlace("/correcciones", desde=[pagina.desde - pagina.limite, 0]|max), boveda.enlace("/correcciones", desde=pagina.desde + pagina.limite)) }}
+{% else %}
+<p>No hay correcciones que puedas ver en este ámbito.</p>
+{% endif %}
+<p>Para corregir o retirar un dato, ábrelo y elige «Corregir o retirar».</p>
+{% endblock %}

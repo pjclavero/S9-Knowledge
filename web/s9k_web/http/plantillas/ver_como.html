@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block titulo %}Ver como · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<h1>Ver como</h1>
+<p>Enseña {{ boveda.nombre_ambito(boveda.activo) or "este ámbito" }} como lo vería otro. Mientras tanto no se puede cambiar nada, y consta en el registro que has mirado.</p>
+{% if hay|selectattr(1)|list %}
+<form method="get" action="{{ boveda.ruta }}">
+  <input type="hidden" name="ambito" value="{{ boveda.activo }}">
+  <label for="como">Quién</label>
+  <select id="como" name="como" required aria-describedby="como-ayuda">
+    <option value="">Elige a quién</option>
+    {% for titulo, vs in hay if vs %}
+    <optgroup label="{{ titulo }}">{% for v in vs %}<option value="{{ v.id }}">{{ v.nombre }}</option>{% endfor %}</optgroup>
+    {% endfor %}
+  </select>
+  <p id="como-ayuda" class="ayuda">De un grupo se enseña lo que saben todos sus miembros.</p>
+  {% if sesiones %}
+  <label for="sesion">Como si fuera la sesión</label>
+  <select id="sesion" name="sesion">
+    <option value="">La última que alcanza</option>
+    {% for s in sesiones %}<option value="{{ s.orden }}">{{ s.orden }}: {{ s.titulo }}</option>{% endfor %}
+  </select>
+  {% endif %}
+  <button>Mirar así</button>
+</form>
+{% else %}
+<p>Todavía no hay nadie más en este ámbito.</p>
+{% endif %}
+</div>
+{% endblock %}

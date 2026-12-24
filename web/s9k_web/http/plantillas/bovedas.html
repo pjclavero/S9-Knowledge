@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Bóvedas{% endblock %}
+{% block contenido %}
+{{ m.avisos_de_cuenta(avisos_cuenta) }}
+<h1>Bóvedas</h1>
+{% if vistas %}
+<ul class="tarjetas">
+  {% for v in vistas %}
+  <li>
+    <h2><a href="/bovedas/{{ v.vault_id }}">{{ v.name }}</a></h2>
+    <p>Lo que ves en su ámbito general: {{ v.entities }} {{ "entidad" if v.entities == 1 else "entidades" }}, {{ v.claims }} {{ "afirmación" if v.claims == 1 else "afirmaciones" }} y {{ v.documents }} {{ "documento" if v.documents == 1 else "documentos" }}.</p>
+  </li>
+  {% endfor %}
+</ul>
+{% elif nombre %}
+<p>Tu cuenta no tiene ninguna bóveda a la vista. Pide acceso a quien administra o, si acaba de crearse, espera a que se publique su primer documento.</p>
+{% else %}
+<p>No hay ninguna bóveda pública. <a href="/entrar">Entra</a> para ver las tuyas.</p>
+{% endif %}
+{% if ocupadas %}
+<p class="aviso" role="status">{{ "Una bóveda se está actualizando" if ocupadas == 1 else "Algunas bóvedas se están actualizando" }}. Vuelve a cargar la página en unos segundos.</p>
+{% endif %}
+{% endblock %}

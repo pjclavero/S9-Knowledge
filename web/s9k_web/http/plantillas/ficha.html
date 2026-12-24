@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ f.preferred_label }} · {{ boveda.nombre }}{% endblock %}
+{% macro grupo(titulo, cs) %}
+{% if cs %}
+<section>
+  <h2>{{ titulo }} <span class="cuenta">({{ cs|length }})</span></h2>
+  {% set repetidas = gemelas(cs) %}
+  <ul class="afirmaciones">
+    {% for c in cs[:limite] %}{{ m.afirmacion(boveda, c, f.entity_id, repetidas.get(c.claim_id)) }}{% endfor %}
+  </ul>
+  {% if cs|length > limite %}<p>Se enseñan {{ limite }} de {{ cs|length }}. <a href="{{ boveda.enlace("/entidades/" ~ f.entity_id ~ "/afirmaciones") }}">Ver todas sus afirmaciones</a></p>{% endif %}
+</section>
+{% endif %}
+{% endmacro %}
+{% block contenido %}
+<h1><bdi>{{ f.preferred_label }}</bdi></h1>
+<p class="tipo">{{ f.entity_type.label_es }}{% if boveda.nombre_ambito(f.ambito_id) %} · {{ boveda.nombre_ambito(f.ambito_id) }}{% endif %}</p>
+<p class="acciones"><a href="{{ boveda.enlace("/entidades/" ~ f.entity_id ~ "/grafo") }}">Ver en el grafo</a> <a href="{{ boveda.enlace("/entidades/" ~ f.entity_id ~ "/cronologia") }}">Ver su cronología</a></p>
+{% if f.description_es %}<p>{{ f.description_es }}</p>{% endif %}
+{% if f.aliases %}
+<h2>Otros nombres</h2>
+<ul>{% for a in f.aliases %}<li><bdi>{{ a.text }}</bdi> ({{ a.kind|es }})</li>{% endfor %}</ul>
+{% endif %}
+{% if iguales %}
+<h2>Es la misma identidad que</h2>
+<ul>
+  {% for q in iguales %}{% for i in q.entidades %}{% if i != f.entity_id %}
+  <li>{{ m.extremo(boveda, i, q.nombres[loop.index0], None) }}{% if q.evidences %}
+    <details>
+      <summary>{{ q.evidences|length|cuantos("cita", "citas") }}</summary>
+      {{ m.citas(q.evidences, boveda) }}
+    </details>{% endif %}</li>
+  {% endif %}{% endfor %}{% endfor %}
+</ul>
+{% endif %}
+{% if evento %}
+<section><h2>El acontecimiento</h2>{{ m.datos_de_evento(boveda, evento) }}</section>
+{% endif %}
+{{ grupo("Atributos", f.attributes) }}
+{{ grupo("Relaciones", f.outgoing) }}
+{{ grupo("Lo que otros dicen o hacen respecto a " ~ f.preferred_label, f.incoming) }}
+{% if eventos %}
+<section>
+<h2>Acontecimientos <span class="cuenta">({{ eventos|length }})</span></h2>
+<ul>{% for v in eventos %}<li><a href="{{ boveda.enlace("/eventos/" ~ v.event_id) }}">{{ v.label }}</a>{% if v.tiempo %}, {{ v.tiempo|tiempo(boveda) }}{% endif %}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% if not (f.attributes or f.outgoing or f.incoming or eventos or evento) %}<p>No hay afirmaciones suyas a tu vista.</p>{% endif %}
+{% if boveda.puede_clasificar(f.ambito_id) or nombres %}
+<section>
+<h2>Quién puede verla</h2>
+<ul>
+  {% if boveda.puede_clasificar(f.ambito_id) %}
+  <li><a href="{{ boveda.enlace("/clasificar/entidad/" ~ f.entity_id, ambito=f.ambito_id) }}">Cambiar la visibilidad de la entidad</a></li>
+  {% endif %}
+  {% for v in nombres %}
+  <li><a href="{{ boveda.enlace("/clasificar/" ~ v.elemento.tipo.value ~ "/" ~ f.entity_id, ambito=v.ambito_id, sub=v.elemento.subclave) }}">{% if v.elemento.tipo == "descripcion" %}Cambiar la de la descripción «<bdi>{{ v.texto_es }}</bdi>»{% else %}Cambiar la del nombre <bdi>{{ v.texto_es }}</bdi>{% endif %}</a> {{ m.nivel(v.nivel) if v.nivel else "" }}{% if boveda.nombre_ambito(v.ambito_id) %} <span class="cuenta">{{ boveda.nombre_ambito(v.ambito_id) }}</span>{% endif %}</li>
+  {% endfor %}
+  {% if boveda.puede_clasificar(f.ambito_id) %}{% for q in iguales %}
+  <li><a href="{{ boveda.enlace("/clasificar/equivalencia_identidad/" ~ q.equivalencia_id, ambito=f.ambito_id) }}">Cambiar quién sabe que <bdi>{{ q.nombres[0] }}</bdi> y <bdi>{{ q.nombres[1] }}</bdi> son la misma identidad</a></li>
+  {% endfor %}{% endif %}
+</ul>
+</section>
+{% endif %}
+{{ m.dirigir(boveda, "entidad", f.entity_id, f.ambito_id) }}
+{% if boveda.dirige() and boveda.en_partida() and not f.is_event %}<p><a href="{{ boveda.enlace("/personajes/" ~ f.entity_id) }}">Quién lo juega y qué sesiones alcanza</a></p>{% endif %}
+{% if boveda.dirige(f.ambito_id) %}{% for q in iguales %}
+<p><a href="{{ boveda.enlace("/corregir/equivalencia_identidad/" ~ q.equivalencia_id, ambito=f.ambito_id) }}">Qué cambiaría si no se dijera que <bdi>{{ q.nombres[0] }}</bdi> y <bdi>{{ q.nombres[1] }}</bdi> son la misma identidad</a></p>
+{% endfor %}{% endif %}
+{{ m.historial(boveda, historial) }}
+{% endblock %}
