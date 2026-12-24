@@ -111,6 +111,8 @@ def test_ni_peines_ni_vinetas_son_casillas_y_un_digito_dentro_la_deja_dudosa():
     _recuadro(img, 600, 250)                       # la única casilla (vacía)
     cs = casillas_dibujadas(img, DPI)
     assert [c.marcada for c in cs] == [False] and abs(cs[0].caja.x * 1400 - 600) < 6
+    # Lo quitado no se pierde en silencio: cuenta como dudosa, con su motivo.
+    assert cs.descartadas.get("peine") == 4 and cs.descartadas.get("rellena", 0) >= 1
     # Un dígito leído dentro de una casilla «marcada»: queda dudosa (no se escribe) y el dígito se queda.
     cs = casillas_dibujadas(_formulario(), DPI)
     tsv = _tsv([(1, 102, 202, 38, 38, 60, "D"), (1, 160, 205, 120, 32, 92, "Soltero"),
@@ -119,6 +121,37 @@ def test_ni_peines_ni_vinetas_son_casillas_y_un_digito_dentro_la_deja_dudosa():
     assert [c.marcada for c in cc] == [False, None]
     lineas, *_ = lineas_de_tsv(tsv, casillas=cc)
     assert [x.texto for x in lineas] == ["[ ] D Soltero 7 Casado"]
+
+
+def test_dos_recuadros_con_digitos_no_son_casillas_y_la_palabra_que_toca_la_deja_dudosa():
+    """Día y mes de una fecha, un dígito por recuadro (pareja pegada con tinta que Tesseract no lee como casilla):
+    peine, no se escribe [X] y se avisa. Una pareja «Sí/No» con el aspa leída como glifo se queda. Una palabra que
+    cubre parte del recuadro (sin llegar a la mitad de la palabra) la deja dudosa."""
+    from s9k_integracion.ocr import casillas_contadas
+
+    img = np.full((400, 1400), 255, np.uint8)
+    for k in range(2):                             # «0 7» en dos recuadros pegados
+        _recuadro(img, 100 + k * (LADO + 8), 100)
+        img[112:130, 112 + k * (LADO + 8):128 + k * (LADO + 8)] = 0
+    _recuadro(img, 600, 100)                       # «Sí [X] No [ ]» pegadas
+    _aspa(img, 600, 100)
+    _recuadro(img, 600 + LADO + 8, 100)
+    cs = casillas_dibujadas(img, DPI)
+    assert [c.marcada for c in cs] == [True, True, True, False]
+    assert len({c.pareja for c in cs}) == 2 and all(c.pareja for c in cs)
+    tsv = _tsv([(1, 112, 108, 16, 26, 80, "0"), (1, 162, 108, 16, 26, 80, "7"), (1, 603, 103, 36, 36, 50, "X")],
+               ancho=1400, alto=400)
+    cc = conciliar_casillas(tsv, cs)
+    assert [round(c.caja.x * 1400) for c in cc] == [600, 650] and [c.marcada for c in cc] == [True, False]
+    assert cc.descartadas == {"peine": 2} and casillas_contadas(cc)["casillas_dudosas"] == 2
+    lineas, *_ = lineas_de_tsv(tsv, casillas=cc)
+    assert "0" in lineas[0].texto and "7" in lineas[0].texto and lineas[0].texto.count("[X]") == 1
+    # Sin nada leído dentro, la tinta basta para no tomar la pareja (también la «Sí/No»: se pierde con aviso).
+    assert conciliar_casillas(_tsv([], ancho=1400, alto=400), cs).descartadas == {"peine": 4}
+    # Una palabra larga que empieza dentro del recuadro marcado: cubre el 20 % del recuadro, no la mitad de ella.
+    cs = casillas_dibujadas(_formulario(), DPI)
+    tsv = _tsv([(1, 432, 205, 200, 32, 90, "Casado")])
+    assert [c.marcada for c in conciliar_casillas(tsv, cs)] == [False, None]
 
 
 def _l(texto, x, y, w=0.15, h=0.02, conf=0.9):
@@ -148,6 +181,14 @@ def test_la_busqueda_de_casillas_tiene_plazo_tope_y_reduce_sin_perder_posiciones
     r = casillas_dibujadas(_formulario(), DPI)
     assert list(r) == [] and r.motivo == "demasiado_ruido"
     monkeypatch.undo()
+    # Tope de trabajo (determinista): ninguna. Tope de casillas: las vistas, y se dice que quedan más.
+    monkeypatch.setattr(ocr, "CASILLAS_TRABAJO_MAX", 1)
+    assert casillas_dibujadas(_formulario(), DPI).motivo == "demasiado_trabajo"
+    monkeypatch.undo()
+    monkeypatch.setattr(ocr, "CASILLAS_MAX_POR_IMAGEN", 1)
+    r = casillas_dibujadas(_formulario(), DPI)
+    assert len(r) == 1 and r.descartadas == {"tope": 1}
+    monkeypatch.undo()
     # A más resolución se reduce antes de buscar y las cajas siguen en su sitio de la imagen original.
     doble = _formulario().repeat(2, axis=0).repeat(2, axis=1)
     cs = casillas_dibujadas(doble, 2 * DPI)
@@ -172,6 +213,17 @@ def test_no_se_une_a_traves_de_un_medianil_ni_con_otra_etiqueta_ni_sin_formulari
     out, n = unir_etiqueta_valor([_l("Nombre:", 0.1, 0.1, 0.1), _l("Teléfono: 600 111 222", 0.45, 0.1, 0.3),
                                   _l("Localidad:", 0.1, 0.13, 0.12), _l("Robledo", 0.45, 0.13)])
     assert n == 1 and [x.texto for x in out] == ["Nombre:", "Teléfono: 600 111 222", "Localidad: Robledo"]
+    # Ficha a la izquierda (todas etiquetas) junto a prosa ajena: «Equipo:» vacío no se une con el renglón vecino.
+    ficha = [_l(t, 0.08, 0.10 + 0.025 * k, 0.2) for k, t in enumerate(
+        ["Equipo:", "Turno: tarde", "Responsable: Marta", "Observaciones:"])]
+    prosa = [_l(t, 0.55, 0.10 + 0.025 * k, 0.38) for k, t in enumerate(
+        ["En la otra orilla esperaban", "las mujeres junto al muelle", "con faroles ya encendidos",
+         "y nadie decía nada", "mientras subía la marea", "hasta las escaleras"])]
+    out, n = unir_etiqueta_valor(ficha + prosa)
+    assert n == 0
+    # Un título a todo el ancho (otra banda: más arriba y separado) no cruza el medianil ni lo hace formulario.
+    titulo = [_l("Lo que contaron aquella noche los vecinos de la villa:", 0.08, 0.04, 0.85, h=0.026)]
+    assert unir_etiqueta_valor(titulo + izq + der[2:3])[1] == 0
     # Una sola «Etiqueta:» sin formulario alrededor: ante la duda, no se une.
     assert unir_etiqueta_valor([_l("Precio:", 0.1, 0.5, 0.1), _l("12 euros", 0.5, 0.5)])[1] == 0
 

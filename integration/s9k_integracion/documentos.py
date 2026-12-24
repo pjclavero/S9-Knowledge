@@ -194,14 +194,37 @@ class DocumentoLeido:
 VERSION_TEXTO_FORMULARIOS = "formularios-v1"
 
 
-def _versiones_texto(informe: dict[int, dict]) -> list[str]:
+def _depende_del_reloj(f: dict) -> bool:
+    """La página se leyó con algo cortado por el reloj (búsqueda de casillas o relectura): otra pasada, con otra
+    carga de la máquina, puede dar otro texto."""
+    r = f.get("relectura") or {}
+    return (f.get("casillas_no_buscadas") == "plazo_agotado" or r.get("omitida") == "tope_de_tiempo_total"
+            or r.get("diagnostico_relectura") == "OCR_TIEMPO_AGOTADO")
+
+
+def _versiones_texto(informe: dict[int, dict], texto: str) -> list[str]:
+    """`formularios-v1` si los formularios cambiaron el texto. Y la huella del texto (`huella-…`) cuando intervienen
+    formularios o algo dependió del reloj: el mismo id no puede llevar dos textos. Un documento sin formularios que
+    no relee, o que termina su relectura, conserva sus ids."""
+    import hashlib
+
     cambio = any(f.get("casillas") or f.get("uniones_etiqueta_valor") for f in informe.values())
-    return [VERSION_TEXTO_FORMULARIOS] if cambio else []
+    reloj = any(_depende_del_reloj(f) for f in informe.values())
+    out = [VERSION_TEXTO_FORMULARIOS] if cambio else []
+    if cambio or reloj:
+        out.append("huella-" + hashlib.sha256(texto.encode("utf-8")).hexdigest()[:16])
+    return out
 
 
 #: Sufijo del extractor cuando alguna tabla se escribió por celdas (cambia el texto: otra versión de fragmentos
 #: solo para esos documentos).
 EXTRACTOR_TABLAS = "+tablas-v1"
+
+
+#: Por qué se vio un recuadro y no se escribió como casilla (aviso visible).
+MOTIVO_DESCARTE = {"rellena": "estar relleno entero (viñeta o icono)",
+                   "peine": "ser recuadros de dígitos o letras pegados",
+                   "tope": "superar el tope de casillas por imagen (quedan más sin mirar)"}
 
 
 def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tuple[list[TramoPagina], list[int], list[dict]]:
@@ -225,9 +248,11 @@ def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tupl
             avisos.append({"code": "casillas_no_buscadas", "pagina": n,
                            "message_es": f"página {n}: no se pudieron buscar casillas dibujadas ({motivo})"})
         if f.get("casillas_dudosas"):
+            motivos = "".join(f", {v} por {MOTIVO_DESCARTE.get(k, k)}"
+                              for k, v in sorted((f.get("casillas_descartadas") or {}).items()))
             avisos.append({"code": "casillas_dudosas", "pagina": n,
                            "message_es": f"página {n}: {f['casillas_dudosas']} casillas dibujadas sin decidir si están "
-                                         "marcadas (no se escriben); revisar a mano"})
+                                         f"marcadas (no se escriben{motivos}); revisar a mano"})
     marcar = set(dudosas)
     tramos = [replace(t, dudoso=True) if t.ocr and t.pagina in marcar else t for t in tramos]
     return tramos, dudosas, avisos
@@ -520,6 +545,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                          "uniones_etiqueta_valor": getattr(r, "uniones_etiqueta_valor", 0)})
             if getattr(r, "casillas_no_buscadas", None):
                 fila["casillas_no_buscadas"] = r.casillas_no_buscadas
+            if getattr(r, "casillas_descartadas", None):
+                fila["casillas_descartadas"] = dict(r.casillas_descartadas)
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:
@@ -590,7 +617,7 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                           informe_paginas=informe, paginas_ocr_fallidas=fallidas,
                           cabeceras_pies={k: v for k, v in retirado.items() if v},
                           extractor=extractor, paginas_confianza_baja=dudosas, avisos_paginas=avisos,
-                          versiones_texto=_versiones_texto(informe))
+                          versiones_texto=_versiones_texto(informe, ens.texto))
 
 
 MIME_IMAGEN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".tif": "image/tiff",
@@ -722,6 +749,8 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
                              "uniones_etiqueta_valor": getattr(r, "uniones_etiqueta_valor", 0)}
         if getattr(r, "casillas_no_buscadas", None):
             informe[r.pagina]["casillas_no_buscadas"] = r.casillas_no_buscadas
+        if getattr(r, "casillas_descartadas", None):
+            informe[r.pagina]["casillas_descartadas"] = dict(r.casillas_descartadas)
         if r.diagnostico is None:
             informe[r.pagina]["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
         if campos_ocr:
@@ -742,7 +771,7 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
                           ocr=motor.descripcion, informe_paginas=informe, paginas_ocr_fallidas=fallidas,
                           extractor=EXTRACTOR_ORDEN + (EXTRACTOR_TABLAS if por_celdas else ""),
                           paginas_confianza_baja=dudosas, avisos_paginas=avisos,
-                          versiones_texto=_versiones_texto(informe))
+                          versiones_texto=_versiones_texto(informe, ens.texto))
 
 
 def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO, relectura: Any = AUTO) -> DocumentoLeido:

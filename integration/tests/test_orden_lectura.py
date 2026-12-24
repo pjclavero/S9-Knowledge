@@ -160,6 +160,15 @@ def test_tabla_con_rejilla_dudosa_va_por_filas_sin_separadores():
     assert "|" not in _texto(o) and all(s is None for s in o.separadores)
 
 
+def test_fila_partida_en_dos_renglones_no_es_una_fila_nueva():
+    """«Tuerca larga … templado» partida en dos renglones con dos celdas: el segundo renglón, mucho más pegado que
+    el paso de la tabla, no es otra fila («larga |  | templado»): rejilla dudosa, texto por filas."""
+    o = _tabla([L("larga", 0.1, 0.16, 0.2295), L("templado", 0.8, 0.87, 0.2295)])
+    assert o.tablas == 1 and o.tablas_por_celdas == 0
+    assert "|" not in _texto(o) and "larga" in _texto(o) and "templado" in _texto(o)
+    assert _tabla().tablas_por_celdas == 1          # la tabla con su celda vacía, al paso normal, sigue fiable
+
+
 def test_indice_a_tres_columnas_no_es_una_tabla():
     """Un índice: entradas cortas, renglones alineados entre columnas, pero listas largas."""
     cols = [[L(f"{p}entrada {i}, {i + 3}", x, x + 0.12 + 0.01 * (i % 5), 0.1 + i * 0.011, 0.01) for i in range(60)]

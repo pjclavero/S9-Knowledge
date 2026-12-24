@@ -289,8 +289,10 @@ def test_el_texto_cambiado_por_formularios_cambia_la_version_y_lo_demas_conserva
     sin = leer_pdf(datos, nombre="v.pdf", ocr=MotorDoble(lineas), relectura=None)
     con = leer_pdf(datos, nombre="v.pdf", ocr=ConCasillas(lineas), relectura=None)
     (a,), (b,) = _chunks(sin), _chunks(con)
-    assert sin.versiones_texto == [] and con.versiones_texto == ["formularios-v1"]
-    assert "formularios" not in a.chunking_version and b.chunking_version == a.chunking_version + "+formularios-v1"
+    assert sin.versiones_texto == [] and con.versiones_texto[0] == "formularios-v1"
+    assert [v[:7] for v in con.versiones_texto[1:]] == ["huella-"]
+    assert "formularios" not in a.chunking_version and b.chunking_version.startswith(
+        a.chunking_version + "+formularios-v1+huella-")
     assert a.chunk_id != b.chunk_id
 
 

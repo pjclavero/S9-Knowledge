@@ -429,7 +429,8 @@ def _por_filas(lineas: Sequence[Elemento]) -> list[Elemento]:
 def rejilla(lineas: Sequence[Elemento], bordes: Sequence[tuple[float, float]]) -> list[list[tuple[int, Elemento]]] | None:
     """Celdas de una tabla: por fila, (columna, línea). None si la rejilla es dudosa y no se puede decir qué valor
     va con qué cabecera: menos de dos filas o columnas, una línea que invade otra columna, dos líneas en la misma
-    celda (texto partido en renglones), una fila con una sola celda o una cabecera (primera fila) incompleta. Las
+    celda (texto partido en renglones), una fila con una sola celda, una cabecera (primera fila) incompleta
+    o una fila con huecos mucho más pegada a la anterior que el paso normal (fila partida en dos renglones). Las
     celdas vacías se quedan vacías: no se inventa nada."""
     if len(bordes) < 2:
         return None
@@ -450,7 +451,18 @@ def rejilla(lineas: Sequence[Elemento], bordes: Sequence[tuple[float, float]]) -
         out.append(sorted(celdas.items()))
     if len(out[0]) != len(bordes):
         return None
+    alturas = [median(e.yc for _, e in f) for f in out]
+    pasos = [d1 - d0 for d0, d1 in zip(alturas, alturas[1:])]
+    completas = [d for d, f in zip(pasos, out[1:]) if len(f) == len(bordes)]
+    if completas:
+        normal = median(completas)
+        if any(len(f) < len(bordes) and d < FILA_PEGADA * normal for d, f in zip(pasos, out[1:])):
+            return None
     return out
+
+
+#: Una fila con huecos a menos de esta fracción del paso normal de la tabla es la continuación de la anterior.
+FILA_PEGADA = 0.6
 
 
 #: Separador de celdas de una fila de tabla en el texto (una celda vacía deja dos separadores seguidos).
