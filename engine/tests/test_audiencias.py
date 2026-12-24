@@ -17,8 +17,8 @@ from collections import Counter
 
 import pytest
 
-from s9k_contrato.comun import AmbitoRef, Etiqueta, comparar_restriccion
-from s9k_contrato.conocimiento import Evidence, IdentityOp
+from s9k_contrato.comun import AmbitoRef, Etiqueta, NivelVisibilidad, comparar_restriccion
+from s9k_contrato.conocimiento import Alias, AliasKind, Evidence, IdentityOp
 from s9k_contrato.ids import ambito_raiz, derive_id, sha256_de
 from s9k_contrato.motor import EntityCandidate
 
@@ -80,22 +80,29 @@ def publicada(nombre, cita, nivel="general", alias=()):
                            nivel_visibilidad=nivel, ambito_id=ambito_raiz(VAULT))
 
 
+#: Como B (`escritor/candidatas.py`): máximo de evidencias de una candidata (límite declarado: las demás no llegan).
+MAX_EVIDENCIAS = 20
+
+
 class Busqueda:
     """Candidatas publicadas por nombre o alias, con el alcance aplicado como B (`busqueda.en_alcance`): nivel de la
     candidata menor o igual que el del alcance; sin alcance o sin clasificar, solo `general`. Como B
     (`find_contextual_detallado`), busca el nombre del perfil y sus alias. Registra cada consulta."""
 
-    def __init__(self, candidatas=(), niveles_ev=None):
+    def __init__(self, candidatas=(), niveles_ev=None, privacidad=None):
         self.candidatas = list(candidatas)
         self.niveles_ev = niveles_ev or {}
+        self.privacidad = privacidad or {}          # cita -> clase de privacidad (sin dato, `publico`)
         self.consultas = []
 
     def find(self, vault_id, names, limit=10, *, alcance=None):
         return []
 
     def get(self, vault_id, entity_ids, *, alcance=None):
-        """Como B: lo fuera del alcance no se devuelve, y de lo demás solo las citas y alias que el alcance ve."""
-        return [x for x in (self._filtrar(c, alcance) for c in self.candidatas if c.entity_id in entity_ids) if x]
+        """Como B: lo fuera del alcance no se devuelve, y de lo demás solo las citas y alias que el alcance ve; la
+        privacidad, siempre como `publico` (la consulta contextual, con la del perfil)."""
+        return [x for x in (self._filtrar(c, alcance, "publico") for c in self.candidatas if c.entity_id in entity_ids)
+                if x]
 
     def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
         nivel = None if alcance is None else alcance.nivel_lote
@@ -104,14 +111,22 @@ class Busqueda:
         buscadas = {_sin_articulo(n) for n in [profile.name, *profile.aliases]}
         out = []
         for c in self.candidatas:
-            c = self._filtrar(c, alcance)
+            c = self._filtrar(c, alcance, str(getattr(profile.privacy, "value", profile.privacy) or "publico"))
             if c is not None and ({_sin_articulo(c.preferred_label)} | {_sin_articulo(a.text) for a in c.aliases}) \
                     & buscadas:
                 out.append(c)
         return out[:limit]
 
-    def _filtrar(self, c, alcance):
+    def _filtrar(self, c, alcance, privacidad="publico"):
         nivel = None if alcance is None else alcance.nivel_lote
+        rango = {"publico": 0, "privado": 1, "reservado": 2}
+        # Como B (`busqueda._filtrar`): de lo que admite la privacidad pedida, las citas, y los alias con todas sus
+        # citas admitidas.
+        c = c.model_copy(update={
+            "evidences": [e for e in c.evidences
+                          if rango[self.privacidad.get(e.evidence_id, "publico")] <= rango[privacidad]],
+            "aliases": [a for a in c.aliases
+                        if all(rango[self.privacidad.get(x, "publico")] <= rango[privacidad] for x in a.evidence_ids)]})
 
         def cabe(c):
             """Exactamente `busqueda.en_alcance` de B (equipo-b/integracion, `s9k_integracion/busqueda.py`)."""
@@ -132,12 +147,22 @@ class Busqueda:
             return n != "pendiente_clasificacion" and comparar_restriccion(n, nivel) in ("menor", "igual")
         if not cabe(c):
             return None
-        # Como B (`_filtrar`): solo las citas y los alias cuya prueba ve el alcance.
+        # Como B (`escritor/candidatas.py`): un alias, si tiene alguna cita visible; el nombre preferido, si alguna
+        # cita que no es solo de alias es visible (si no, el primer alias visible pasa a nombre; sin ningún nombre
+        # visible no se ofrece); primero las citas que prueban nombre y alias y, como mucho, `MAX_EVIDENCIAS`.
         evs = [e for e in c.evidences if ve_cita(e.evidence_id)]
-        alias = [a for a in c.aliases if a.evidence_ids and all(ve_cita(x) for x in a.evidence_ids)]
+        alias = [a for a in c.aliases if any(ve_cita(x) for x in a.evidence_ids)]
+        de_alias = {x for a in c.aliases for x in a.evidence_ids}
+        nombre = c.preferred_label
+        if not any(e.evidence_id not in de_alias for e in evs):
+            if not alias:
+                return None
+            nombre, alias = alias[0].text, alias[1:]
         if not evs:
             return None
-        return c.model_copy(update={"evidences": evs, "aliases": alias})
+        prueba = {x for a in alias for x in a.evidence_ids}
+        evs = sorted(evs, key=lambda e: e.evidence_id not in prueba)[:MAX_EVIDENCIAS]
+        return c.model_copy(update={"evidences": evs, "aliases": alias, "preferred_label": nombre})
 
 
 def _sin_articulo(texto: str) -> str:
@@ -180,9 +205,9 @@ def juez_sin_presupuesto(verdad):
     return Ver(identidad=base.identidad)
 
 
-def correr(chunks, docs, ver, candidatas=(), motor=None, niveles_ev=None):
+def correr(chunks, docs, ver, candidatas=(), motor=None, niveles_ev=None, privacidad=None):
     motor = motor or MotorIntegrado(analizador=AnalizadorFalso(docs))
-    b = Busqueda(candidatas, niveles_ev)
+    b = Busqueda(candidatas, niveles_ev, privacidad)
     ctx = dataclasses.replace(contexto(GeneradorFalso(E, []), ver, b), ambito=P1)
     lote = motor.process(list(chunks), ctx)
     sin_violaciones(lote, *chunks)
@@ -258,7 +283,10 @@ def escenario(semilla: int):
             filas[k] = (t, forma, nivel, lugar)
     # Dos lotes en las semillas impares: el primero, los de índice par (niveles mezclados, fijo para cada orden).
     primer = tuple(range(0, n, 2)) if semilla % 2 == 1 else None
-    return (*_construir(filas), primer, False)
+    # Revisión de b0524464 (1): en las impares, los fragmentos de personaje son de UN diario con varios fragmentos (en
+    # los dos lotes: el segundo encuentra citas suyas ya publicadas); en las demás, cada uno su documento.
+    diarios = {i: "diario-de-la-semilla" for i, f in enumerate(filas) if f[2] == "personaje"} if semilla % 2 else None
+    return (*_construir(filas, diarios), primer, False)
 
 
 #: Escenarios dirigidos (fijos): (filas, primer lote o None, sin presupuesto). Su resultado está escrito a mano en
@@ -302,12 +330,21 @@ def dirigido(clave: str):
     return (*_construir(filas), primer, agotado)
 
 
-def _construir(filas):
+def _construir(filas, diarios=None):
+    """`diarios[i]`: clave del documento del fragmento i (varios fragmentos seguidos del mismo documento)."""
     chunks, docs, verdad = [], {}, {}
-    for t, forma, nivel, lugar in filas:
+    pos: dict = {}
+    for i, (t, forma, nivel, lugar) in enumerate(filas):
         nombre, apodo = PERSONAS[t]
         texto, ner, verbos = frase(forma, nombre, apodo, lugar)
-        ch = fuente(texto, nivel)
+        if diarios and i in diarios:
+            d = diarios[i]
+            ini, k = pos.get(d, (0, 0))
+            pos[d] = (ini + len(texto) + 1, k + 1)
+            ch = fuente(texto, nivel, document_id=derive_id("doc", VAULT, d), sequence=k, char_start=ini,
+                        char_end=ini + len(texto))
+        else:
+            ch = fuente(texto, nivel)
         chunks.append(ch)
         docs[ch.chunk_id] = documento_stanza(texto, entidades=ner, verbos=verbos)
         verdad[texto] = t
@@ -404,13 +441,23 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
         while padre[x] != x:
             x = padre[x]
         return x
+    # Revisión de b0524464 (5): el escritor guarda UNA equivalencia por par (`escritor/lote.py`, `_equivalencias`: las
+    # publicables del mismo par se consolidan en un nodo, con la unión de sus citas). Se agrupan por par como él: el par
+    # vale para este lector solo si las ve todas, y los pares con más de una se cuentan aparte.
+    por_par: dict = {}
     for lo in lotes:
         for op in lo.identity_operations:
-            if op.op == IdentityOp.equivalencia and op.decision.auto_accepted and eq_visible(op, chunk_ev, visibles):
-                padre[raiz(op.entity_ids[0])] = raiz(op.entity_ids[1])
-    # Equivalencias restringidas a un documento de personaje o grupo cuya prueba este lector ve: el contrato no deja al
-    # motor decir de qué documento son (`RestriccionPropuesta` no tiene destinatario), así que solo las ve quien dirige
-    # o quien tenga una concesión. Para el lector de ese documento se cuentan aparte, con su motivo (límite declarado).
+            if op.op == IdentityOp.equivalencia and op.decision.auto_accepted:
+                por_par.setdefault(frozenset(op.entity_ids), []).append(op)
+    cuenta["equivalencias_del_mismo_par"] += sum(1 for ops in por_par.values() if len(ops) > 1)
+    # Documentos de personaje o grupo de las evidencias de cada entidad (los del enlace en que se apoya su equivalencia).
+    ev_de = {e.entity_id: [*e.evidence_ids, *(x for a in e.aliases for x in a.evidence_ids)]
+             for lo in lotes for e in lo.entities}
+    doc_de = {c: d for c, (n, d) in nivel_de.items() if n in _CON_DOC}
+
+    def docs_de(op) -> set:
+        return {doc_de[chunk_ev[x]] for y in op.entity_ids for x in ev_de.get(y, []) if chunk_ev.get(x) in doc_de}
+    ve_docs = {doc_de[c] for c in visibles if c in doc_de}
     padre_doc: dict = {}
 
     def raiz_doc(x):
@@ -418,14 +465,18 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
         while padre_doc[x] != x:
             x = padre_doc[x]
         return x
-    for lo in lotes:
-        for op in lo.identity_operations:
-            r_ = op.restriccion_propuesta
-            if op.op == IdentityOp.equivalencia and op.decision.auto_accepted and (
-                    eq_visible(op, chunk_ev, visibles) or (
-                        r_ is not None and r_.nivel.value in _CON_DOC
-                        and all(chunk_ev.get(x) in visibles for x in op.evidence_ids))):
-                padre_doc[raiz_doc(op.entity_ids[0])] = raiz_doc(op.entity_ids[1])
+    for par_, ops in por_par.items():
+        a, b = sorted(par_)
+        if all(eq_visible(o, chunk_ev, visibles) for o in ops):
+            padre[raiz(a)] = raiz(b)
+            padre_doc[raiz_doc(a)] = raiz_doc(b)
+        # Restringida a un documento de personaje o grupo (`RestriccionPropuesta` no tiene destinatario: solo la ven
+        # quien dirige y quien tenga una concesión). Para el lector de ESE documento (ve una cita de la entidad en él)
+        # se cuenta aparte, con su motivo (revisión, 3: si no ve el documento del enlace, es fallo).
+        elif all(o.restriccion_propuesta is not None
+                 and o.restriccion_propuesta.nivel.value in _CON_DOC
+                 and all(chunk_ev.get(x) in visibles for x in o.evidence_ids) and docs_de(o) & ve_docs for o in ops):
+            padre_doc[raiz_doc(a)] = raiz_doc(b)
 
     def chunks_de(eid):
         return {m.chunk_id for m in menciones_o if m.entity_id == eid}
@@ -550,13 +601,14 @@ def test_propiedad_no_pasa_separandolo_todo(capsys):
     linea = (f"Propiedad por lectores: {total['igual']} iguales, {total['mas_separado']} más separadas con "
              f"equivalencia, {total['pendiente']} pendientes (fragmentos), {total['por_lector_menor']} publicadas por "
              f"un lector que ve menos, {total['restringida_a_documento_sin_concesion']} con equivalencia restringida a "
-             f"un documento que solo ve quien dirige (límite del contrato: la restricción no tiene destinatario)")
+             f"un documento que solo ve quien dirige (límite del contrato: la restricción no tiene destinatario), "
+             f"{total['equivalencias_del_mismo_par']} pares con más de una equivalencia (el escritor guarda una)")
     with capsys.disabled():
         print("\n" + linea)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(linea + "\n")
-    casos = sum(total.values())
+    casos = sum(v for k, v in total.items() if k != "equivalencias_del_mismo_par")
     # Mínimos de las tres clases: ni pasa separándolo todo ni deja sin ejercer la separación o lo pendiente.
     assert casos and total["igual"] >= 0.6 * casos, linea
     assert total["mas_separado"] >= 4, linea
@@ -682,11 +734,26 @@ def test_lo_de_otro_lector_no_deja_rastro_fuera_de_su_vista():
     de_eq = {x for o in con.identity_operations if o.restriccion_propuesta for x in o.evidence_ids}
     assert {e.evidence_id for e in con.evidences} - {e.evidence_id for e in sin.evidences} <= de_eq
     assert con.metrics.discarded_by_reason == sin.metrics.discarded_by_reason
-    secreta = chunks[1].text
+    # Revisión de b0524464 (2): TODAS las peticiones, no solo la del enlace secreto. Cada elemento lo ven los lectores
+    # que ven todos los fragmentos de sus citas; en una misma petición, todos los elementos los ven los mismos.
+    vistas = lectores(chunks)
+    assert any(chunks[1].text in (r.prompt or "") for r in ver_con.peticiones)
+    n = 0
     for r in ver_con.peticiones:
-        if secreta in (r.prompt or ""):
-            els = json.loads(r.prompt)["elementos"]
-            assert els and all("citas_candidata" in e for e in els), r.prompt
+        if "verificador de identidad" not in (r.system or ""):
+            continue
+        carga = json.loads(r.prompt)
+        quien = set()
+        for e in carga["elementos"]:
+            textos = [carga.get("citas", {}).get(y, y) for y in (*e.get("citas", []), *e.get("citas_candidata", []))]
+            # Cada cita, en el fragmento que la contiene (una cita que está en varios no dice de cuál es: no cuenta).
+            de_cita = [[c.chunk_id for c in chunks if t in c.text or c.text in t] for t in textos]
+            frag = {cs[0] for cs in de_cita if len(cs) == 1}
+            assert frag, e
+            quien.add(frozenset(k for k, V in enumerate(vistas) if frag <= V))
+        n += 1
+        assert len(quien) <= 1, r.prompt
+    assert n
 
 
 def test_lo_que_se_deduce_de_lo_heredado_no_se_pregunta():
@@ -755,6 +822,153 @@ def test_diario_ajeno_no_llega_a_otro_diario():
     m2 = next(m for m in lote2.mentions if "Aldo" in m.text)
     assert m2.entity_id != e1 and e1 not in m2.candidate_entity_ids, m2
     assert not any(o.op == IdentityOp.vincular_mencion and e1 in o.entity_ids for o in lote2.identity_operations)
+
+
+# ---------------------------------------------------------------- revisión independiente de b0524464
+def _cita(cita, doc):
+    return Evidence(evidence_id=derive_id("evd", VAULT, cita), document_id=doc, source_hash="sha256:" + "2" * 64,
+                    chunk_id=derive_id("chk", VAULT, "rev", cita), quote=cita, char_start=0, char_end=len(cita),
+                    anchor_verified=True)
+
+
+def _publicada_con(nombre, citas, alias):
+    """Una publicada general con citas de varios niveles. `citas`: [(cita, documento, nivel)]; `alias`: (texto, [citas])
+    con las citas en que se dice. Devuelve la candidata y el nivel de cada cita (como `publicadas_de`)."""
+    evs = [_cita(t, d) for t, d, _ in citas]
+    ids = {t: derive_id("evd", VAULT, t) for t, _, _ in citas}
+    c = EntityCandidate(entity_id=derive_id("ent", VAULT, "rev", nombre), preferred_label=nombre,
+                        entity_type=Etiqueta(code="persona", label_es="persona"),
+                        aliases=[Alias(text=alias[0], kind=AliasKind.apodo, evidence_ids=[ids[t] for t in alias[1]])],
+                        evidences=evs, retrieved_by=["nombre_exacto"], similarity=0.99, nivel_visibilidad="general",
+                        ambito_id=ambito_raiz(VAULT))
+    return c, {ids[t]: n for t, _, n in citas}
+
+
+DIARIO_1, DIARIO_2 = derive_id("doc", VAULT, "diario-uno"), derive_id("doc", VAULT, "diario-dos")
+B_GEN, B_D1, B_D2 = "Brann llegó al puerto.", "Brann entró en la sala.", "Brann, a quien llaman el Cuervo, calló."
+
+
+def _cuervo_en_diario_1(dudosa):
+    """Brann publicada general; el diario 1 ya lo nombró («Brann entró»); el diario 2 dice que lo llaman el Cuervo.
+    Llega otro fragmento del diario 1: «el Cuervo» (sin decir quién es)."""
+    brann, niveles = _publicada_con("Brann", [(B_GEN, derive_id("doc", VAULT, "cronica"), "general"),
+                                              (B_D1, DIARIO_1, "personaje"), (B_D2, DIARIO_2, "personaje")],
+                                    ("Cuervo", [B_D2]))
+    texto, ner, verbos = frase("apodo", None, "Cuervo", "Sala Baja")
+    ch = fuente(texto, "personaje", document_id=DIARIO_1, sequence=1, char_start=40, char_end=40 + len(texto))
+    verdad = {texto: "B", B_GEN: "B", B_D1: "B", B_D2: "B"}
+    ver = juez(verdad, dudosa=dudosa)
+    # La cita general es privada (revisión, 4): la consulta de la pieza la admite (su privacidad es la del fragmento).
+    lote = correr([ch], {ch.chunk_id: documento_stanza(texto, entidades=ner, verbos=verbos)}, ver, [brann],
+                  niveles_ev=niveles, privacidad={derive_id("evd", VAULT, B_GEN): "privado"})[0]
+    return lote, brann, ver
+
+
+@pytest.mark.parametrize("dudosa", [lambda citas: False, lambda citas: True], ids=["misma", "insuficiente"])
+def test_el_enlace_de_un_diario_no_lleva_lo_de_otro_diario(dudosa):
+    """Revisión de b0524464 (1): el diario 1 no sabe que Brann es el Cuervo (lo dice el diario 2). Su mención queda
+    aparte, sin Brann ni como candidata; solo quien dirige ve la equivalencia (con «misma»). Ninguna pregunta lleva la
+    cita del diario 2 junto a la del diario 1 sin la mención (la versión del enlace del diario 1 no tiene «Cuervo»)."""
+    lote, brann, ver = _cuervo_en_diario_1(dudosa)
+    m = next(m for m in lote.mentions if "Cuervo" in m.text)
+    assert m.entity_id != brann.entity_id and brann.entity_id not in m.candidate_entity_ids, m
+    assert not any(o.op == IdentityOp.vincular_mencion and brann.entity_id in o.entity_ids
+                   for o in lote.identity_operations)
+    eqs = [o for o in lote.identity_operations if o.op == IdentityOp.equivalencia and brann.entity_id in o.entity_ids]
+    if dudosa(set()):
+        assert not eqs
+    else:
+        assert len(eqs) == 1 and eqs[0].restriccion_propuesta is not None, eqs
+        assert eqs[0].restriccion_propuesta.nivel.value in ("personaje", "director"), eqs
+    preguntas = [r.prompt for r in ver.peticiones if B_D2 in (r.prompt or "")]
+    assert preguntas and all(B_D1 not in p for p in preguntas), preguntas
+    # Lo que ve `partida` (la cita general, privada) va en la pregunta del enlace: se pidió por la misma vía que la
+    # consulta de la pieza, no tomada por restringida (revisión, 4).
+    assert all(B_GEN in p for p in preguntas), preguntas
+
+
+def test_comparador_cuenta_aparte_solo_al_lector_del_documento():
+    """Revisión de b0524464 (3), escrito a mano: Aldo en un diario (primer lote) y en una fuente general (segundo). La
+    equivalencia queda restringida a personaje; de todos los lectores, solo el del diario (ve su documento y no la
+    restricción) la cuenta aparte; ningún fallo."""
+    filas = [("T1", "nombre", "personaje", "Nava Larga"), ("T1", "nombre", "general", "Pozo Hondo")]
+    chunks, docs, verdad = _construir(filas)
+    lotes = global_(chunks, docs, verdad, (0,), [0, 1])
+    assert any(o.op == IdentityOp.equivalencia and o.restriccion_propuesta is not None
+               and o.restriccion_propuesta.nivel.value == "personaje" for lo in lotes for o in lo.identity_operations)
+    nivel_de = {c.chunk_id: (nivel_ch(c), c.document_id) for c in chunks}
+    cuenta, fallos, por_lector = Counter(), [], []
+    for L in lectores(chunks, restricciones(lotes)):
+        if not any(c.chunk_id in L for c in chunks):
+            continue
+        antes = cuenta["restringida_a_documento_sin_concesion"]
+        ref = correr([como_un_nivel(c) for c in chunks if c.chunk_id in L], docs, juez(verdad))[0]
+        comparar(lotes, ref, set(L), [], nivel_de, cuenta, fallos, "a mano")
+        if cuenta["restringida_a_documento_sin_concesion"] > antes:
+            por_lector.append(frozenset(c for c in L if c in nivel_de))
+    assert not fallos, fallos
+    assert set(por_lector) == {frozenset({chunks[0].chunk_id, chunks[1].chunk_id})}, por_lector
+    assert cuenta["equivalencias_del_mismo_par"] == 0
+    # El contrario: si la entidad del diario no tuviera ninguna cita en un documento que ese lector ve (aquí, sus citas
+    # cambiadas por la de la fuente general), la separación es un fallo, no una restringida a su documento.
+    L = next(L for L in lectores(chunks, restricciones(lotes)) if set(por_lector[0]) <= L and not
+             any(eq_visible(o, {e.evidence_id: e.chunk_id for lo in lotes for e in lo.evidences}, L)
+                 for lo in lotes for o in lo.identity_operations if o.op == IdentityOp.equivalencia))
+    e0 = next(m.entity_id for m in lotes[0].mentions if m.chunk_id == chunks[0].chunk_id and de_persona(m))
+    ev1 = next(e.evidence_id for e in lotes[1].evidences if e.chunk_id == chunks[1].chunk_id)
+    mal = [lotes[0].model_copy(update={"entities": [e.model_copy(update={"evidence_ids": [ev1]}) if e.entity_id == e0
+                                                    else e for e in lotes[0].entities]}), lotes[1]]
+    fallos = []
+    ref = correr([como_un_nivel(c) for c in chunks if c.chunk_id in L], docs, juez(verdad))[0]
+    comparar(mal, ref, set(L), [], nivel_de, Counter(), fallos, "contrario")
+    assert [f[1] for f in fallos] == ["más separado sin equivalencia aceptada y visible"], fallos
+
+
+def test_comparador_agrupa_las_equivalencias_por_par_como_el_escritor():
+    """Revisión de b0524464 (5): el escritor guarda una equivalencia por par. Si del mismo par hay dos con citas o
+    restricción distintas, el par vale para un lector solo si las ve las dos, y se cuenta aparte. Aquí, la de
+    `test_comparador_cuenta_aparte_solo_al_lector_del_documento` duplicada con restricción secreta."""
+    filas = [("T1", "nombre", "personaje", "Nava Larga"), ("T1", "nombre", "general", "Pozo Hondo")]
+    chunks, docs, verdad = _construir(filas)
+    lotes = global_(chunks, docs, verdad, (0,), [0, 1])
+    chunk_ev = {e.evidence_id: e.chunk_id for lo in lotes for e in lo.evidences}
+    k, eq = next((k, o) for k, lo in enumerate(lotes) for o in lo.identity_operations
+                 if o.op == IdentityOp.equivalencia)
+    todos = {c.chunk_id for c in chunks}
+    L = next(L for L in lectores(chunks, restricciones(lotes)) if todos <= L and eq_visible(eq, chunk_ev, L))
+    nivel_de = {c.chunk_id: (nivel_ch(c), c.document_id) for c in chunks}
+    ref = correr([como_un_nivel(c) for c in chunks], docs, juez(verdad))[0]
+    cuenta, fallos = Counter(), []
+    comparar(lotes, ref, set(L), [], nivel_de, cuenta, fallos, "una")
+    assert not fallos and cuenta["equivalencias_del_mismo_par"] == 0, fallos
+    otra = eq.model_copy(update={"restriccion_propuesta": eq.restriccion_propuesta.model_copy(
+        update={"nivel": NivelVisibilidad.secreto})})
+    dos = [lo.model_copy(update={"identity_operations": [*lo.identity_operations, otra]}) if j == k else lo
+           for j, lo in enumerate(lotes)]
+    cuenta, fallos = Counter(), []
+    comparar(dos, ref, set(L), [], nivel_de, cuenta, fallos, "dos")
+    assert cuenta["equivalencias_del_mismo_par"] == 1
+    assert [f[1] for f in fallos] == ["más separado sin equivalencia aceptada y visible"], fallos
+
+
+def test_alias_en_referencia_y_en_un_diario_cada_enlace_con_lo_suyo():
+    """Revisión de b0524464 (1): el alias «Cuervo» se dice en una referencia y en un diario. Cada enlace se pregunta
+    con la versión de su nivel: ninguna petición junta la cita de la referencia con la del diario (lectores distintos)."""
+    b_ref = "Brann, llamado el Cuervo en las crónicas viejas."
+    brann, niveles = _publicada_con("Brann", [(B_GEN, derive_id("doc", VAULT, "cronica"), "general"),
+                                              (b_ref, derive_id("doc", VAULT, "referencia"), "referencia"),
+                                              (B_D2, DIARIO_2, "personaje")], ("Cuervo", [b_ref, B_D2]))
+    texto, ner, verbos = frase("apodo", None, "Cuervo", "Torre Negra")
+    ch = fuente(texto, "general")
+    ver = juez({texto: "B", B_GEN: "B", b_ref: "B", B_D2: "B"})
+    lote = correr([ch], {ch.chunk_id: documento_stanza(texto, entidades=ner, verbos=verbos)}, ver, [brann],
+                  niveles_ev=niveles)[0]
+    con_ref = [r.prompt for r in ver.peticiones if b_ref in (r.prompt or "")]
+    con_diario = [r.prompt for r in ver.peticiones if B_D2 in (r.prompt or "")]
+    assert con_ref and con_diario, [r.prompt for r in ver.peticiones]
+    assert not any(B_D2 in p for p in con_ref), con_ref
+    m = next(m for m in lote.mentions if "Cuervo" in m.text)
+    assert brann.entity_id not in m.candidate_entity_ids          # el lector general no lo ve
 
 
 # ---------------------------------------------------------------- un caso por hallazgo

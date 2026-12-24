@@ -356,12 +356,47 @@
  ],
  "LNK4_enlace_de_diario_sin_documento": [
   "engine/s9k_engine/engine.py",
-  "                marcas |= {f\"personaje|{d}\" for d in docs} or {\"director\"}",
-  "                marcas |= {\"director\"}"
+  "                docs = sorted({e.document_id for e in pers.evidences if e.evidence_id not in vis_p})",
+  "                docs = []"
  ],
  "UNO2_lector_unico_con_varias_publicadas": [
   "engine/s9k_engine/engine.py",
   "        if sum(x.startswith(PUB) for x in aud) > 1:\n            return False",
   "        if False:\n            return False"
+ ],
+ "LNK5_enlace_de_diario_con_citas_de_otro_diario": [
+  "engine/s9k_engine/engine.py",
+  "                    evs = [e for e in pers.evidences if e.evidence_id in vis_p or e.document_id == d]",
+  "                    evs = list(pers.evidences)"
+ ],
+ "LNK6_enlace_con_la_version_de_otro_nivel": [
+  "engine/s9k_engine/engine.py",
+  "                enlaces.append((str(n), cache[n][eid]))",
+  "                enlaces.append((str(n), cache[min(ns, key=str)][eid]))"
+ ],
+ "LNK7_enlace_sin_que_coincida_el_nombre": [
+  "engine/s9k_engine/engine.py",
+  "            enlaces = [(z, v) for z, v in enlaces if coincide(v)]",
+  "            enlaces = [(z, v) for z, v in enlaces if v.evidences]"
+ ],
+ "PRIV_lo_de_partida_con_otra_privacidad": [
+  "engine/s9k_engine/engine.py",
+  "                    de_partida[eid] = {e.evidence_id for c in buscar(NivelVisibilidad.partida, p2)",
+  "                    de_partida[eid] = {e.evidence_id for c in lk.get(self.vault, [eid], alcance=AlcanceConsulta.de_ambito(amb, NivelVisibilidad.partida))"
+ ],
+ "VER1_peticion_con_preguntas_de_vistas_distintas": [
+  "engine/s9k_engine/engine.py",
+  "                quien = frozenset(k for k, V in enumerate(vistas) if atomos_de(e.id_local) <= V)",
+  "                quien = frozenset()"
+ ],
+ "CMP_restringida_sin_ver_el_documento": [
+  "engine/tests/test_audiencias.py",
+  "                 and all(chunk_ev.get(x) in visibles for x in o.evidence_ids) and docs_de(o) & ve_docs for o in ops):",
+  "                 and all(chunk_ev.get(x) in visibles for x in o.evidence_ids) for o in ops):"
+ ],
+ "PAR_par_valido_con_una_de_sus_equivalencias": [
+  "engine/tests/test_audiencias.py",
+  "        if all(eq_visible(o, chunk_ev, visibles) for o in ops):",
+  "        if any(eq_visible(o, chunk_ev, visibles) for o in ops):"
  ]
 }

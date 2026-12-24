@@ -44,7 +44,7 @@ from . import claims as cl
 from .anchoring import AsignadorApariciones, EstadoAnclaje, a_documento, apariciones, cita_verificada, pagina_de, ubicacion_visual
 from .identity import (LNK, PUB, _Union, Arista, Audiencia, EnlaceAlias, Grupo, Veredicto, audiencia, combinar_vistas,
                        comunes_de, construir_grupos, decidir, es_nominal, nombres_compatibles, normalizar,
-                       partir_por_audiencia, ve_vista,
+                       partir_por_audiencia, sin_tratamiento, ve_vista,
                        tipos_compatibles, variante_grafica)
 from .lectores import madres, nivel_de, vistas_de_lectores
 from .langextract_adapter import (VERSION_INSTRUCCIONES, VERSIONES_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
@@ -1631,6 +1631,7 @@ class _Ejecucion:
         # alcances queda como enlace (`LNK`) que solo ve quien ve ese nivel: los permisos se aplican antes de recuperar
         # y a la pieza nunca le llega lo que su propia audiencia no ve.
         self.enlace_pub: dict[tuple, set[str]] = {}
+        self.version_lnk: dict[str, EntityCandidate] = {}      # cada enlace, con lo que ve su lector
         aud_lnk: dict[str, Audiencia] = {}
         if busqueda_ok and self.ctx.ambito is not None:
             for g in nominales:
@@ -1639,26 +1640,35 @@ class _Ejecucion:
                 if otras is None:
                     busqueda_ok = False
                     break
-                for c, niveles, aud_c in otras:
+                for c, enlaces, aud_c in otras:
                     candidatos[g.clave].append(c)
                     aud_pub.setdefault(c.entity_id, aud_c)
                     amb_pub.setdefault(c.entity_id, c.ambito_id)
-                    for n in sorted(niveles):
+                    for n, version in enlaces:
                         z = f"{LNK}{g.clave}|{c.entity_id}|{n}"
                         aud_lnk[z] = audiencia(*n.split("|", 1)) if "|" in n else audiencia(n, "")
                         self.enlace_pub.setdefault((g.clave, c.entity_id), set()).add(z)
+                        self.version_lnk[z] = version
 
         # Pares a verificar: publicados con evidencia, y del lote con nombre o alias común.
         elementos, mapa_pub, mapa_lote = [], {}, {}
+        self.mapa_lnk: dict[str, tuple] = {}
         for g in nominales:
             for c in candidatos[g.clave]:
-                if not c.evidences:
-                    continue   # sin evidencia verificable no se confirma por esta vía
-                i = f"p{len(elementos)}"
-                mapa_pub[i] = (g.clave, c.entity_id)
-                elementos.append(Elemento(i, f"«{g.nombre}» (este documento) y «{c.preferred_label}» "
-                                             f"({c.entity_type.label_es}, ya publicada)",
-                                          self.citas_grupo(g), [e.quote for e in c.evidences[:3]]))
+                zs = self.enlace_pub.get((g.clave, c.entity_id))
+                # Revisión (1): lo que trae la consulta de otro lector se pregunta POR ENLACE, con la versión que ve
+                # su lector; el veredicto se guarda por enlace.
+                for z, v in ([(None, c)] if zs is None else [(z, self.version_lnk[z]) for z in sorted(zs)]):
+                    if not v.evidences:
+                        continue   # sin evidencia verificable no se confirma por esta vía
+                    i = f"p{len(elementos)}"
+                    if z is None:
+                        mapa_pub[i] = (g.clave, c.entity_id)
+                    else:
+                        self.mapa_lnk[i] = (g.clave, c.entity_id, z)
+                    elementos.append(Elemento(i, f"«{g.nombre}» (este documento) y «{v.preferred_label}» "
+                                                 f"({v.entity_type.label_es}, ya publicada)",
+                                              self.citas_grupo(g), [e.quote for e in v.evidences[:3]]))
         # Pares del lote con nombre común o variante gráfica. Ronda 4: los grupos con el
         # MISMO nombre se verifican juntos (un elemento con una cita de cada grupo, hasta
         # `MAX_GRUPO_IDENTIDAD`, y «misma» solo si TODAS designan a la misma entidad) en
@@ -1749,6 +1759,8 @@ class _Ejecucion:
         def chunks_de(i):
             if i in mapa_pub:
                 return por_grupo[mapa_pub[i][0]]
+            if i in self.mapa_lnk:
+                return por_grupo[self.mapa_lnk[i][0]]
             if i in mapa_conj:
                 return set().union(*(por_grupo[g] for g in mapa_conj[i]))
             a, b = mapa_lote[i]
@@ -1772,6 +1784,7 @@ class _Ejecucion:
         if len(elementos) > n0:
             ver.update(self.verificar(elementos[n0:], priv_id, identidad=True, chunks_de=chunks_de))
         vpub = self.veredictos_publicadas(ver, mapa_pub, candidatos, por_clave)
+        vpub.update(self.veredictos_enlaces(ver, por_clave))           # un solo lector: los ve todos
         for i, v in ver.items():
             if i in mapa_lote:
                 a, b = mapa_lote[i]
@@ -1864,6 +1877,29 @@ class _Ejecucion:
                     self.descartes["identidad_semantica_sin_nombre_comun"] += 1
         return vpub
 
+    def veredictos_enlaces(self, ver: dict, por_clave: dict, V=None) -> dict:
+        """Veredicto de cada (pieza, publicada) que llega por enlaces, con los enlaces que ve V (todos si None): uno
+        «distinta» manda; si no, uno «misma» (cada enlace se preguntó con lo que ve su lector, que V ve entero); si no,
+        insuficiente. Una «misma» solo semántica sin nombre compatible no une (sin contarlo: sin rastro)."""
+        por_par: dict[tuple, list] = {}
+        for i, (gk, eid, z) in self.mapa_lnk.items():
+            if V is None or z in V:
+                por_par.setdefault((gk, eid), []).append((ver.get(i), z))
+        out = {}
+        for k, vs in por_par.items():
+            vals = {v for v, _ in vs}
+            if Veredicto.distinta in vals:
+                out[k] = Veredicto.distinta
+            elif Veredicto.misma in vals:
+                z = next(z for v, z in sorted(vs, key=lambda t: t[1]) if v == Veredicto.misma)
+                c = self.version_lnk[z]
+                out[k] = Veredicto.misma if not (c.retrieved_by and not set(c.retrieved_by) - {"semantica"}
+                                                 and not nombres_compatibles(c, por_clave[k[0]])) \
+                    else Veredicto.insuficiente
+            else:
+                out[k] = Veredicto.insuficiente
+        return out
+
     def tramo_cita(self, c) -> tuple[int, int]:
         """Una cita de arista es una mención (se cita su frase) o un tramo literal (la cita de un alias)."""
         m = self.menciones.get(c)
@@ -1923,21 +1959,42 @@ class _Ejecucion:
         def chunks_de(i):
             if i in mapa_pub:
                 return por_grupo[mapa_pub[i][0]]
+            if i in self.mapa_lnk:
+                return por_grupo[self.mapa_lnk[i][0]]
             if i in mapa_conj:
                 return set().union(*(por_grupo[g] for g in mapa_conj[i]))
             a, b = mapa_lote[i]
             return por_grupo[a] | por_grupo[b]
 
+        def atomos_de(i) -> set:
+            if i in mapa_pub:
+                return {mapa_pub[i][0], PUB + mapa_pub[i][1]}
+            if i in self.mapa_lnk:
+                gk, eid, z = self.mapa_lnk[i]
+                return {gk, PUB + eid, z}
+            if i in mapa_conj:
+                return set(mapa_conj[i])
+            return set(mapa_lote[i])
+
         def verificar(lista: list, extra: bool) -> None:
+            """Revisión de b0524464 (2): una llamada por grupo de elementos que ven exactamente los mismos lectores;
+            nunca una petición con preguntas de vistas distintas."""
             nonlocal n_extra
             if not lista:
                 return
-            antes = self.uso_ver.model_copy()
-            ver.update(self.verificar(lista, priv_id, identidad=True, chunks_de=chunks_de))
-            if extra:
-                n_extra += len(lista)
-                for k in uso_extra:
-                    uso_extra[k] += getattr(self.uso_ver, k) - getattr(antes, k)
+            grupos_l: dict[frozenset, list] = {}
+            for e in lista:
+                quien = frozenset(k for k, V in enumerate(vistas) if atomos_de(e.id_local) <= V)
+                grupos_l.setdefault(quien, []).append(e)
+            for parte in grupos_l.values():                 # en el orden de aparición
+                antes = self.uso_ver.model_copy()
+                ver.update(self.verificar(parte, priv_id, identidad=True, chunks_de=chunks_de))
+                # Lo que trae la consulta de otro lector cuenta como pregunta por audiencia (E4).
+                de_otro = sum(1 for e in parte if e.id_local in self.mapa_lnk)
+                if extra or de_otro:
+                    n_extra += len(parte) if extra else de_otro
+                    for k in uso_extra:
+                        uso_extra[k] += getattr(self.uso_ver, k) - getattr(antes, k)
 
         def pedir_par(a: str, b: str, destino: list, unico: bool = True) -> None:
             clave = frozenset((a, b))
@@ -2005,13 +2062,7 @@ class _Ejecucion:
                             conjuntas.append(Elemento(
                                 j, f"Las {len(t)} citas nombran «{por_clave[t[0]].nombre}»: ¿designan todas a la "
                                    f"misma entidad?", [self.citas_grupo(por_clave[x], 1)[0] for x in t]))
-            if primera:
-                # Lo que solo encontró la consulta de otro lector va en su propia llamada al verificador: nunca en una
-                # petición con preguntas de una vista que no lo ve (punto del organizador sobre 4432e864).
-                de_otros = [e for e in elementos if mapa_pub.get(e.id_local) in self.enlace_pub]
-                verificar(de_otros, extra=True)
-            base = [*(e for e in elementos if mapa_pub.get(e.id_local) not in self.enlace_pub), *conjuntas] \
-                if primera else conjuntas
+            base = [*elementos, *conjuntas] if primera else conjuntas
             for V in capa:                                         # variantes y homónimos que tocan algo nuevo
                 for a, b in pendientes_par:
                     if a.clave in V and b.clave in V and not any(a.clave in M and b.clave in M for M in mad[V]):
@@ -2064,6 +2115,11 @@ class _Ejecucion:
             """Enlaces `LNK` de la pareja que V ve; None si la encontró la consulta propia de la pieza."""
             zs = self.enlace_pub.get((gk, eid))
             return None if zs is None else {z for z in zs if z in V}
+
+        def version(V, g, c):
+            """La candidata que V usa: la propia, o la versión de un enlace que V ve."""
+            zs = enlaces(V, g, c.entity_id)
+            return c if zs is None else self.version_lnk[min(zs)]
         for V in vistas:
             gs_v = [g for g in nominales if g.clave in V]
             claves_v = {g.clave for g in gs_v}
@@ -2075,10 +2131,11 @@ class _Ejecucion:
                     vl_v[(e.a, e.b)] = vl_v[(e.b, e.a)] = Veredicto.misma
                     ar[frozenset((e.a, e.b))] = e
                     pares_v.append((e.a, e.b))
-            cands_v = {g: [c for c in candidatos[g] if PUB + c.entity_id in V and enlaces(V, g, c.entity_id) != set()]
-                       for g in claves_v}
-            vpub_v = {k: v for k, v in vpub.items() if k[0] in claves_v and PUB + k[1] in V
-                      and enlaces(V, *k) != set()}
+            cands_v = {g: [version(V, g, c) for c in candidatos[g]
+                           if PUB + c.entity_id in V and enlaces(V, g, c.entity_id) != set()] for g in claves_v}
+            vpub_v = {k: v for k, v in vpub.items() if k[0] in claves_v and PUB + k[1] in V}
+            vpub_v.update({k: v for k, v in self.veredictos_enlaces(ver, por_clave, V).items()
+                           if k[0] in claves_v and PUB + k[1] in V})
             decisiones[V] = decidir(gs_v, tipos, cands_v, vpub_v, vl_v, pares_v)
             ar = list(ar.values())
             for (gk, eid), v in sorted(vpub_v.items()):
@@ -2225,33 +2282,37 @@ class _Ejecucion:
     NIVELES_INTERMEDIOS = (NivelVisibilidad.director, NivelVisibilidad.partida)
 
     def candidatas_de_otros_lectores(self, g: Grupo, perfil: EntityProfile, nivel_q, vistos: set, tipo
-                                     ) -> list[tuple[EntityCandidate, frozenset, Audiencia]] | None:
+                                     ) -> list[tuple[EntityCandidate, list, Audiencia]] | None:
         """Candidatas de la pieza que solo devuelve la consulta de otro lector (un alcance que la de la pieza no
-        cubre), con los niveles mínimos en que aparecen. Cota por pieza: una consulta por cada nivel máximo que su
-        alcance no cubre (como mucho cuatro) y, solo si aparece algo nuevo, una por nivel intermedio. Lo que ya devolvió
-        la consulta propia no se repite. None si la búsqueda falla (con su incidencia).
+        cubre). Cota por pieza: una consulta por cada nivel máximo que su alcance no cubre (como mucho cuatro) y, solo
+        si aparece algo nuevo, una por nivel intermedio y, para lo que solo aparece con `personaje`, una más con
+        `partida` por la misma vía (`find_contextual`, misma privacidad). Lo que ya devolvió la consulta propia no se
+        repite. None si la búsqueda falla (con su incidencia).
 
-        Lo que solo aparece con `personaje` se enlaza POR DOCUMENTO: los documentos de sus evidencias que no ve
-        `partida` (una consulta `get` con ese alcance); cada uno es un enlace `personaje` de ese documento, que ven
-        quien dirige y el lector de ese documento. Sin documento atribuible, un enlace `director` (solo quien dirige).
-        Devuelve (candidata, niveles de sus enlaces, audiencia de la publicada)."""
+        Revisión independiente de b0524464 (1): cada ENLACE lleva su propia versión de la candidata, con las citas,
+        nombres y alias que ve su lector: la del nivel (lo que devuelve B con ese alcance) o, para un documento de
+        personaje o grupo, lo visible con `partida` más lo de ESE documento. El enlace solo existe si con esa versión
+        el nombre de la pieza sigue coincidiendo. Sin documento atribuible, un enlace `director` con lo de quien dirige.
+        Devuelve (candidata representativa, [(enlace, versión)], audiencia de la publicada)."""
         lk, amb = self.ctx.lookup, self.ctx.ambito
         cache: dict = {}
+        P = NivelVisibilidad.personaje
 
         def sobre(n) -> bool:
             return comparar_restriccion(n, nivel_q) not in ("menor", "igual")
 
+        def buscar(n, perfil_):
+            alcance = AlcanceConsulta.de_ambito(amb, n)
+            if hasattr(lk, "find_contextual"):
+                return lk.find_contextual(self.vault, perfil_, self.m.config.limite_candidatos, alcance=alcance)
+            return lk.find(self.vault, [perfil_.name, *perfil_.aliases], self.m.config.limite_candidatos,
+                           alcance=alcance)
+
         def consulta(n) -> dict:
             if n in cache:
                 return cache[n]
-            alcance = AlcanceConsulta.de_ambito(amb, n)
-            if hasattr(lk, "find_contextual"):
-                cands = lk.find_contextual(self.vault, perfil, self.m.config.limite_candidatos, alcance=alcance)
-            else:
-                cands = lk.find(self.vault, [g.nombre, *perfil.aliases], self.m.config.limite_candidatos,
-                                alcance=alcance)
             out = {}
-            for c in cands:
+            for c in buscar(n, perfil):
                 if c.entity_id in vistos or vault_de(c.entity_id) != self.vault or c.entity_id in out:
                     continue
                 # Las mismas comprobaciones que la consulta propia, con el nivel de este lector (sin incidencia: B ya
@@ -2264,6 +2325,17 @@ class _Ejecucion:
                     "evidences": [e for e in c.evidences if vault_de(e.evidence_id) == self.vault]})
             cache[n] = out
             return out
+
+        def coincide(v: EntityCandidate) -> bool:
+            """Con lo que ve el lector del enlace, ¿sigue coincidiendo el nombre (o, si solo es semántica, queda
+            alguna cita)?"""
+            if not v.evidences:
+                return False
+            if v.retrieved_by and not set(v.retrieved_by) - {"semantica"}:
+                return True
+            ajenos = {normalizar(x) for t in (v.preferred_label, *(a.text for a in v.aliases))
+                      for x in (t, sin_tratamiento(t))}
+            return bool(ajenos & g.nombres())
         try:
             niveles: dict[str, set] = {}
             for n in self.NIVELES_MAXIMOS:
@@ -2284,28 +2356,46 @@ class _Ejecucion:
                         niveles[eid] = (ns - debajo) | {n}
                     else:
                         ausentes.add(eid)
+            # Lo que ve `partida` de lo que solo aparece con `personaje`, por la misma vía y con la misma privacidad
+            # que la consulta propia (revisión, 4): una cita privada no se toma por restringida.
+            de_partida: dict[str, set] = {}
+            for eid, ns in niveles.items():
+                if P in ns:
+                    pers = cache[P][eid]
+                    # Con los nombres de la pieza y los que ve `personaje`: B solo ofrece una entidad con algún nombre
+                    # visible en el alcance (lo que `partida` ve de ella sale con alguno de ellos).
+                    p2 = perfil.model_copy(update={"aliases": list(dict.fromkeys(
+                        [*perfil.aliases, pers.preferred_label, *(a.text for a in pers.aliases)]))[:20]})
+                    de_partida[eid] = {e.evidence_id for c in buscar(NivelVisibilidad.partida, p2)
+                                       if c.entity_id == eid for e in c.evidences}
         except Exception as e:
             self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
             return None
         out = []
         for eid in sorted(niveles):
             ns = niveles[eid]
-            c = cache[min(ns, key=str)][eid]
+            enlaces: list[tuple[str, EntityCandidate]] = []
+            for n in sorted((x for x in ns if x != P), key=str):
+                enlaces.append((str(n), cache[n][eid]))
+            docs: list[str] = []
+            if P in ns:
+                pers = cache[P][eid]
+                vis_p = de_partida.get(eid, set())
+                docs = sorted({e.document_id for e in pers.evidences if e.evidence_id not in vis_p})
+                for d in docs:
+                    evs = [e for e in pers.evidences if e.evidence_id in vis_p or e.document_id == d]
+                    ids_v = {e.evidence_id for e in evs}
+                    enlaces.append((f"personaje|{d}", pers.model_copy(update={
+                        "evidences": evs, "aliases": [a for a in pers.aliases if set(a.evidence_ids) & ids_v]})))
+                if not docs:
+                    enlaces.append(("director", pers))
+            enlaces = [(z, v) for z, v in enlaces if coincide(v)]
+            if not enlaces:
+                continue
+            c = enlaces[0][1]
             if self.semantica_incompatible(g, tipo, c, contar=False):
                 continue
-            marcas = {str(n) for n in ns if n != NivelVisibilidad.personaje}
-            docs: list[str] = []
-            if NivelVisibilidad.personaje in ns:
-                pers = cache[NivelVisibilidad.personaje][eid]
-                try:
-                    vistas_p = {e.evidence_id for x in lk.get(self.vault, [eid], alcance=AlcanceConsulta.de_ambito(
-                        amb, NivelVisibilidad.partida)) for e in x.evidences}
-                except Exception as e:
-                    self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__,
-                                    retryable=True)
-                    return None
-                docs = sorted({e.document_id for e in pers.evidences if e.evidence_id not in vistas_p})
-                marcas |= {f"personaje|{d}" for d in docs} or {"director"}
+            docs = [z.split("|", 1)[1] for z, _ in enlaces if z.startswith("personaje|")]   # los que quedan
             n_pub = str(getattr(c.nivel_visibilidad, "value", c.nivel_visibilidad) or "")
             if n_pub in ("personaje", "grupo", "usuario"):
                 # Una publicada de documento restringido la ve el lector de ese documento; de varios o de ninguno
@@ -2313,7 +2403,7 @@ class _Ejecucion:
                 aud_c = audiencia(n_pub, docs[0]) if len(docs) == 1 else audiencia(NivelVisibilidad.director, "")
             else:
                 aud_c = audiencia(c.nivel_visibilidad, "")
-            out.append((c, frozenset(marcas), aud_c))
+            out.append((c, enlaces, aud_c))
         # Sin rastro en el lote: ni descartes ni avisos de lo que solo ve otro lector.
         keep = {c.entity_id for c in self.acotar_semanticas([c for c, _, _ in out], contar=False)}
         return [x for x in out if x[0].entity_id in keep]
