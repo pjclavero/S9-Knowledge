@@ -147,7 +147,8 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
                autor=c.author, deshace=c.undo_of, estado="vigente", revision=cx.revision + 1, registrado_en=c.created_at.isoformat(),
-               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, **_calculados(cx.b, plan),
+               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, apoyos_sin_ver=_apoyos_sin_ver(cx, c, plan),
+               **_calculados(cx.b, plan),
                identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
                decisiones_sustituidas=sorted(cx.sustituidas) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
@@ -159,6 +160,16 @@ def _nombradas(cx: Contexto, c: Correction) -> list[str]:
     ids = [*c.target_ids, c.payload.get("superviviente"), *(c.payload.get("afirmaciones") or [])]
     suyas = {(e, i) for i in ids if i and (e := POR_PREFIJO.get(prefijo_de(i) or "")) and cx.b.nodo(e, i) is not None}
     return sorted(f"{e} {i}" for e, i in suyas | cx.nombradas)
+
+
+def _apoyos_sin_ver(cx: Contexto, c: Correction, plan: Plan) -> list[str] | None:
+    """Los `APOYO` que cambia una edición y que no ve quien la da, para que después no se le esconda su propia orden. Es contabilidad con lo
+    que no ve: ni el recibo, ni el alcance, ni un rechazo la llevan. None: ninguno, o no consta qué ve."""
+    if c.op != CorrectionOp.editar or cx.lectores is None:
+        return None
+    quien = quien_ordena(cx)
+    leidos = {a for i in c.target_ids if (r := quien.registro(M.AFIRMACION, i)) is not None for a in quien.apoyos_que_ve(r) or ()}
+    return sorted(i for i, _ in plan.cambiar.get(M.APOYO, ()) if i not in leidos and not quien.ve(M.APOYO, i)) or None
 
 
 def _calculados(b: Borrador, plan: Plan) -> dict[str, list[str]]:
@@ -371,6 +382,12 @@ def _separar(cx: Contexto, c: Correction) -> None:
     _bloquear(cx, origen, nueva, "vigente", _nivel_bloqueo(c))
 
 
+def _clasificar(cx: Contexto, etiqueta: str, ident: str, nivel: N, por: str) -> None:
+    """Nombrándola. Si con eso la abre, abre lo que ve quien lo decide: no lo que dice de ella una fuente más cerrada."""
+    abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, cx.b.nodo(etiqueta, ident))              # type: ignore[arg-type]
+    cx.clasificar_humano(etiqueta, ident, nivel, por, abierto=abierto)
+
+
 def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
     nivel = N(c.payload["nivel"])
     if nivel == N.pendiente_clasificacion:
@@ -402,12 +419,12 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
             if not rs:
                 raise _no("el elemento no está publicado en ese ámbito", ref.id)
             for r in rs:
-                cx.clasificar_humano(etiqueta, r["id"], nivel, c.author)
+                _clasificar(cx, etiqueta, r["id"], nivel, c.author)
                 cx.nombradas.add((etiqueta, r["id"]))
         return
     for i in c.target_ids:
         etiqueta, previo = _vigente(cx, i)
-        cx.clasificar_humano(etiqueta, i, nivel, c.author)
+        _clasificar(cx, etiqueta, i, nivel, c.author)
         if etiqueta == M.FRAGMENTO:                          # una cita es parte de él: no puede quedar más a la vista
             for e in cx.b.buscar(M.EVIDENCIA, "document_id", [cx.b.nodo(M.FRAGMENTO, i)["document_id"]]):
                 if e["chunk_id"] == i:
@@ -460,7 +477,7 @@ def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str
         suyos = [r for r in usos(n["titular_id"], n) if r["ambito_id"] == n["ambito_id"]]
         ids = {i for r in suyos for i in r.get("evidencias") or []} | {
             a["evidencia_id"] for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"] for r in suyos])}
-        return [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])]
+        return sin_notas(b, n, [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])])
     for etiqueta, r, suyas in apoyado_en(cx, documento_id, {e["id"] for e in citas}):
         if etiqueta in M.CON_APOYOS and libre(r):            # la sostienen sus apoyos, con el nivel que tienen ahora sus citas
             asentar(cx, etiqueta, r["id"], tambien_cerrar=True)
@@ -562,8 +579,8 @@ _DERIVADAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores",
 #: Lo que solo tiene sentido junto: si otra orden cambió después una parte, todo se queda como está.
 _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo", "predicado_es", "polaridad", "modalidad", "referidos",
                       "corregida", "entidad_id", "lugar_id", "tiempo", "entidades"}) | _DERIVADAS,
-           frozenset({"nivel", "niveles_origen", "nivel_humano", "nivel_propio", "en_bloque", "fundida_con", "ya_visible", "hereda_de",
-                      "cautela_de", "decidido_de", "decidido_cautela"}))
+           frozenset({"nivel", "niveles_origen", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque", "fundida_con", "ya_visible",
+                      "hereda_de", "cautela_de", "decidido_de", "decidido_cautela"}))
 #: Ha pasado a ser parte de otra: no se le devuelve nada.
 _EN_OTRA = ("unida", "fusionada", ANULADA)
 

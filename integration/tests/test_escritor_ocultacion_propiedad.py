@@ -302,7 +302,7 @@ class Historia:
         if not vivas:
             return
         o = vivas[-1] if la_ultima or self.azar.random() < .6 else self.azar.choice(vivas)
-        antes, tapados = self.a_la_vista(), self.tapados()
+        antes, tapados, estaban = self.a_la_vista(), self.tapados(), self.como_esta()
         expresas = {x["id"] for x in vivas if not x["cierra"] and x["n"] > o["n"] and x["clase"] in ("cita", "afirmacion")} | {
             i for n, _, i in self.sueltas if n > o["n"]}
         abiertas = self.abiertas(expresas)
@@ -317,11 +317,24 @@ class Historia:
         if not any(x["clase"] == "documento" for x in self.ordenes):
             ahora = self.a_la_vista()
             mal = {i for i in antes - ahora - esperan if not {x for t in self.dicho[i] for x in t} & jamas}
-            self.exige(not mal, f"deshacer cierra sin avisar lo que nadie ocultó: {mal}")
+            quedan = self.como_esta() if mal else {}
+            self.exige(not mal, f"deshacer cierra sin avisar lo que nadie ocultó: {mal}" + "".join(
+                f"\n    {i}\n      antes: {estaban[i]}\n      ahora: {quedan[i]}" for i in sorted(mal)))
         # Desde ella solo se han publicado versiones: lo que se veía antes vuelve a verse, o alguien sabe que no.
         if o["cierra"] and all(x[0].startswith("versión") or x[-2:-1] == ("rechazado",) for x in self.historia[o["hito"]:-1]):
             faltan = {i for i in self.de_ahora() - self.a_la_vista() - esperan if palabras(self.dicho[i]) in o["antes"]}
             self.exige(not faltan, f"se deshizo lo que las ocultó y siguen cerradas sin aviso: {faltan}")
+
+    def como_esta(self):
+        """De cada cita de la última versión, lo que decide si se ve: ella, su fragmento, las iguales de antes y los hechos que la citan."""
+        def de(r):
+            return {k: r[k] for k in ("id", "nivel", "niveles_origen", "nivel_humano", "nivel_propio", "en_bloque", "ya_visible", "hereda_de",
+                                      "cautela_de", "decidido_de", "decidido_cautela", "estado", "unida_a") if r.get(k)}
+        citas, hechos = nodos(self.esc, M.EVIDENCIA), {r["id"]: r for r in nodos(self.esc, M.AFIRMACION)}
+        fragmentos, apoyos = {r["id"]: r for r in nodos(self.esc, M.FRAGMENTO)}, nodos(self.esc, M.APOYO)
+        return {e["id"]: [de(x) for x in (e, fragmentos[e["chunk_id"]], *(o for o in citas if o["cita"] == e["cita"] and o is not e),
+                                          *(hechos[a["afirmacion_id"]] for a in apoyos if a["evidencia_id"] == e["id"]))]
+                for e in citas if self.version_de.get(e["id"]) == self.rev}
 
     def abiertas(self, ids):
         return {r["id"] for e in (M.EVIDENCIA, M.AFIRMACION) for r in nodos(self.esc, e) if r["id"] in ids and r["nivel"] == ABIERTO}

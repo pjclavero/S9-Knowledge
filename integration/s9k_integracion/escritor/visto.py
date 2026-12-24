@@ -71,7 +71,7 @@ def comprobar_corregido(cx: Contexto, c: Correction) -> None:
 
     def ids(etiqueta: str) -> list[str]:
         return [i for e, i in piezas if e == etiqueta]
-    citas = {x for (e, _), r in piezas.items() if e == M.EQUIVALENCIA for x in r.get("evidencias") or []}
+    citas = {x for (e, _), r in piezas.items() if e == M.EQUIVALENCIA for x in quien.sus_citas(r)}
     piezas |= {(M.EVIDENCIA, x): r for x in sorted(citas) if (r := b.nodo(M.EVIDENCIA, x)) is not None}
     llegados = [x for e, campo, de in ((M.APOYO, "afirmacion_id", M.AFIRMACION), (M.PARTICIPACION, "evento_id", M.EVENTO))
                 for x in b.buscar(e, campo, ids(de)) if quien.ve(e, x["id"])]
@@ -273,9 +273,9 @@ def _tocado(cx: Contexto, ajenas: set[int], quien: QuienOrdena) -> tuple[set[str
             # A quien no lo ve todo no se le cuenta lo que en una pieza suya solo cambió por otra.
             suyas = calculadas[r["revision"]] = {*(r.get("niveles_calculados_antes") or [])} & {*(r.get("niveles_calculados_despues") or [])}
             if _edita(cx, r):                                # las palabras de una de sus fuentes, si la ve
-                hechos = {a["afirmacion_id"] for e, i, _ in cambios["cambios"] if e == M.APOYO and (a := cx.b.nodo(e, i)) is not None}
-                for h in map(lambda i: cx.b.nodo(M.AFIRMACION, i), sorted(hechos)):
-                    vistos = quien.apoyos_que_ve(h)
+                hechos = {a["afirmacion_id"] for e, i, _ in cambios["cambios"] if e == M.APOYO and (a := quien.registro(e, i)) is not None}
+                for i in sorted(hechos):                     # como está publicado: con el nivel que le ponga esta orden vería otros
+                    vistos = quien.apoyos_que_ve(h := quien.registro(M.AFIRMACION, i))
                     ids |= {h["id"]} if vistos is None or vistos & {i for _, i, _ in cambios["cambios"]} else set()
             ids |= {i for e, i, props in cambios["cambios"] if not quien.consta or quien.se_nota(e, i, props, f"{e} {i}" in suyas)}
     for r in cx.b.listar(M.MIGRACION):
@@ -296,9 +296,11 @@ def _documentos(cx: Contexto, etiqueta: str, r: Registro, quien: QuienOrdena) ->
     if etiqueta == M.DOCUMENTO:
         return {r["id"]}
     if etiqueta == M.AFIRMACION:
-        return {a["document_id"] for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]) if quien.ve(M.EVIDENCIA, a["evidencia_id"])}
+        def ve(a: Registro) -> bool:                         # uno que nace con esta misma orden no está publicado
+            return quien.ve(*((M.APOYO, a["id"]) if quien.registro(M.APOYO, a["id"]) is not None else (M.EVIDENCIA, a["evidencia_id"])))
+        return {a["document_id"] for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]) if ve(a)}
     return {r["document_id"]} if r.get("document_id") else {
-        e["document_id"] for i in r.get("evidencias") or [] if quien.ve(M.EVIDENCIA, i) and (e := cx.b.nodo(M.EVIDENCIA, i)) is not None}
+        e["document_id"] for i in quien.sus_citas(r) if (e := cx.b.nodo(M.EVIDENCIA, i)) is not None}
 
 
 def _abre(antes: N, nivel: N) -> bool:
@@ -318,7 +320,7 @@ def _de_que_trata(cx: Contexto, c: Correction, apoyado_en: Callable[..., list[tu
             textos = {n["texto"] for n in b.buscar(M.NOMBRE, "elemento_clave", [clave_elemento(ref)])
                       if n["ambito_id"] == c.payload["ambito_id"]}
             for t in sorted(textos):
-                yield from _donde_se_lee(cx, t, c.payload["ambito_id"], nivel)
+                yield from _donde_se_lee(cx, t, c.payload["ambito_id"], nivel, _quien(cx, c))
     for i in c.target_ids if not c.payload.get("elementos") else ():
         etiqueta = {"doc": M.DOCUMENTO, "chk": M.FRAGMENTO}.get(prefijo_de(i) or "")
         if etiqueta is None or not _abre(N((plan.antes.get(etiqueta, {}).get(i) or {}).get("nivel") or nivel), nivel):
@@ -330,7 +332,7 @@ def _de_que_trata(cx: Contexto, c: Correction, apoyado_en: Callable[..., list[tu
         yield from ((e, r, None) for e, r, _ in apoyado_en(cx, doc, {x["id"] for x in citas}))
 
 
-def _donde_se_lee(cx: Contexto, nombre: str, ambito: str, nivel: N) -> Iterator[Pieza]:
+def _donde_se_lee(cx: Contexto, nombre: str, ambito: str, nivel: N, quien: QuienOrdena) -> Iterator[Pieza]:
     """En el ámbito del nombre y en los que cuelgan de él; lo que ya es igual de reservado o más no lo delata."""
     b = cx.b
 
@@ -343,7 +345,9 @@ def _donde_se_lee(cx: Contexto, nombre: str, ambito: str, nivel: N) -> Iterator[
         if _dice(r["contenido"], nombre) and abierta(r):
             yield M.AFIRMACION, r, None
     for a in b.listar(M.APOYO):                              # la misma afirmación, con las palabras de otra fuente
-        if _dice(a["contenido"], nombre) and abierta(r := b.nodo(M.AFIRMACION, a["afirmacion_id"])):       # type: ignore[arg-type]
+        if not _dice(a["contenido"], nombre) or not quien.ve(M.APOYO, a["id"]):
+            continue
+        if abierta(r := b.nodo(M.AFIRMACION, a["afirmacion_id"])):                                     # type: ignore[arg-type]
             yield M.AFIRMACION, r, b.nodo(M.EVIDENCIA, a["evidencia_id"])                         # type: ignore[misc]
 
 

@@ -16,14 +16,20 @@ Una afirmación tiene además las palabras de cada fuente (`APOYO.contenido`; di
 un apoyo que ve (`lectura.texto_para`); las de la pieza son las del menos cerrado. Si alguien la editó, lo que cambió va en cada apoyo: las
 palabras que puso, solo en los que veía (`editado`), que se enseñan antes que los demás (`correcciones._editar_afirmacion`).
 
-Revelar una pieza abre lo que tiene su nivel, no lo que además diga de ella una fuente más cerrada (`los_de_su_nivel`).
+Abrir una pieza a propósito, decidiendo su nivel o revelándola, abre lo que sostenía entonces su nivel, y nada más cerrado que eso: ni lo que
+ya decía de ella una fuente más reservada, ni lo que queda si la otra se retira. Por eso se guarda el nivel que le daban sus fuentes en ese
+momento: en la pieza (`nivel_abierto`) y en la concesión (`niveles`).
+
+Qué apoyos ve cada lector, y con ellos qué citas, qué palabras y qué documentos, lo dice SOLO `apoyos_vistos`: lo usan las lecturas, la
+regla, quien da órdenes, el alcance y los avisos. De lo que aún no lleva `aportes` (eventos, nombres, papeles, contradicciones) cuenta cada
+cita por sí sola; en cuanto los lleve, vale para ello lo mismo sin tocar nada más.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
-from typing import Callable, Iterable, Iterator, Mapping, Sequence
+from typing import Callable, Container, Iterable, Iterator, Mapping, Sequence
 
 from s9k_contrato.comun import NivelVisibilidad as N, combinar_restrictivo, comparar_restriccion
 from s9k_contrato.publicacion import OrigenClasificacion
@@ -37,8 +43,9 @@ from .resolucion import ANULADA, RETIRADA
 #: De menos a más cerrado, también entre los que el contrato no compara: para elegir siempre el mismo.
 _ORDEN = (N.general, N.campana, N.partida, N.referencia, N.grupo, N.personaje, N.director, N.secreto, N.futuro, N.usuario,
           N.pendiente_clasificacion, N.denegado)
-#: En la copia de un registro con que se pregunta si alguien lo alcanza: por su nivel, sin contar lo que se le reveló.
-SIN_REVELAR = "sin_revelar"
+#: En la copia de un registro con que se pregunta si alguien alcanza uno de sus apoyos: el nivel de ese apoyo, para que una concesión solo
+#: lo abra si no es más cerrado que lo que abrió (`abre`). Vacío: ninguna lo abre.
+DE_UN_APOYO = "nivel_del_apoyo"
 _EPOCA = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -120,17 +127,18 @@ def se_apoya(b: Borrador, r: Registro) -> bool:
     return bool(sus_apoyos(b, r) if es_afirmacion(r) else r.get("aportes"))
 
 
-def _niveles_de(cx: Contexto, dicha: str, encima: list[N], otras: list[Registro], citas: Mapping[str, N] | None) -> list[N] | None:
+def _niveles_de(cx: Contexto, dicha: str, encima: list[N], otras: list[Registro], citas: Mapping[str, N] | None,
+                caidos: bool) -> list[N] | None:
     """Todo lo que cierra ese apoyo. None: le falta alguna cita."""
     ids, propio, entidades = partes(dicha)
     es = [cx.b.nodo(M.EVIDENCIA, i) for i in ids]
-    if any(e is None or e["estado"] in (RETIRADA, ANULADA) for e in es):
+    if any(e is None or (e["estado"] in (RETIRADA, ANULADA) and not caidos) for e in es):
         return None
     ns = [*((citas or {}).get(e["id"]) or _nivel_cita(e) for e in es if e), *([propio] if propio else [])] or [N.pendiente_clasificacion]
     return ns + cx.que_cierran(combinar_restrictivo(*ns), [*cx.absorbidas(entidades), *otras]) + encima
 
 
-def _de_afirmacion(cx: Contexto, r: Registro, citas: Mapping[str, N] | None) -> list[Apoyo]:
+def _de_afirmacion(cx: Contexto, r: Registro, citas: Mapping[str, N] | None, caidos: bool) -> list[Apoyo]:
     """Los suyos y los de las que se le unieron. Lo que alguien decidió sobre una de esas, o lo que la restringía a ella, la cierra a ella
     entera, como siempre; lo que solo restringe a una fuente se queda en su apoyo."""
     b, grupos, res = cx.b, {}, []
@@ -171,15 +179,16 @@ def _de_afirmacion(cx: Contexto, r: Registro, citas: Mapping[str, N] | None) -> 
             otras += [e for e in cx.fundidas(q, desde) if e["id"] not in sabidas]
             desde = q.get("union_revision") or desde
         for dicha, registro in dichas:
-            if (ns := _niveles_de(cx, dicha, de_su_camino, otras, citas)) is not None:
+            if (ns := _niveles_de(cx, dicha, de_su_camino, otras, citas, caidos)) is not None:
                 res.append(Apoyo(tuple(partes(dicha)[0]), combinar_restrictivo(*ns), tuple(sorted({n.value for n in ns})), aparte(camino), registro))
     return res
 
 
-def apoyos_de(cx: Contexto, r: Registro, citas: Mapping[str, N] | None = None) -> list[Apoyo]:
-    """Los que siguen en pie: con todas sus citas. `citas`: el nivel de algunas, si no es el de hoy."""
+def apoyos_de(cx: Contexto, r: Registro, citas: Mapping[str, N] | None = None, *, caidos: bool = False) -> list[Apoyo]:
+    """Los que siguen en pie: con todas sus citas. `citas`: el nivel de algunas, si no es el de hoy. `caidos`: también los que han perdido
+    alguna. Para saber cuáles ve alguien, `apoyos_vistos`."""
     if es_afirmacion(r):
-        return _de_afirmacion(cx, r, citas)
+        return _de_afirmacion(cx, r, citas, caidos)
     b, res = cx.b, []
     encima = [*([N(r["nivel_propio"])] if r.get("nivel_propio") else []), *(cx.unidas(M.EQUIVALENCIA, r) if r.get("entidades") else [])]
     for q, camino in con_las_suyas(b, r):
@@ -189,7 +198,7 @@ def apoyos_de(cx: Contexto, r: Registro, citas: Mapping[str, N] | None = None) -
         sabidas = {e["id"] for e in cx.absorbidas(i for *_, entidades in dichas for i in entidades)}
         otras = [e for e in cx.fundidas(q) if e["id"] not in sabidas]      # de las que habla porque alguien lo decidió, no su fuente
         for a in q.get("aportes") or []:
-            if (ns := _niveles_de(cx, a, suyos, otras, citas)) is not None:
+            if (ns := _niveles_de(cx, a, suyos, otras, citas, caidos)) is not None:
                 res.append(Apoyo(tuple(partes(a)[0]), combinar_restrictivo(*ns), tuple(sorted({n.value for n in ns})), aparte))
     return res
 
@@ -199,18 +208,38 @@ def apoyos_en_texto(cx: Contexto, etiqueta: str, r: Registro) -> list[str]:
     return [f"{etiqueta} {r['id']} {a.nivel.value} {','.join(a.origenes)}" for a in apoyos_de(cx, r)]
 
 
-def el_menos_cerrado(cx: Contexto, r: Registro, citas: Mapping[str, N] | None = None) -> Apoyo | None:
-    return min((a for a in apoyos_de(cx, r, citas) if not a.aparte), key=_de_menos_a_mas, default=None)
+def el_menos_cerrado(cx: Contexto, r: Registro, citas: Mapping[str, N] | None = None, de: Iterable[Apoyo] | None = None) -> Apoyo | None:
+    """De los suyos o, con `de`, de esos."""
+    return min((a for a in (apoyos_de(cx, r, citas) if de is None else de) if not a.aparte), key=_de_menos_a_mas, default=None)
 
 
 def _de_menos_a_mas(a: Apoyo) -> tuple:
     return _ORDEN.index(a.nivel), a.origenes
 
 
-def los_de_su_nivel(apoyos: Sequence[Apoyo]) -> list[Apoyo]:
-    """Los que tienen el nivel de la pieza: el del menos cerrado."""
-    propio = min((a for a in apoyos if not a.aparte), key=_de_menos_a_mas, default=None)
-    return [a for a in apoyos if propio is not None and not a.aparte and a.nivel == propio.nivel]
+# ----------------------------------------------------------------- lo que se abre a propósito
+def abre(hasta: str | None, nivel: str | None) -> bool:
+    """¿Abre lo de ese nivel quien abrió la pieza cuando sus fuentes le daban el de `hasta`? Si no consta, no."""
+    return bool(hasta and nivel) and comparar_restriccion(N(nivel), N(hasta)) in ("menor", "igual")
+
+
+def _sin_lo_decidido(r: Registro) -> Registro:
+    """Si alguien decidió su nivel, ella sin esa decisión: los niveles de sus apoyos son los que les dan sus fuentes."""
+    return r if libre(r) else {**r, "nivel_propio": None}
+
+
+def nivel_de_sus_fuentes(b: Borrador, r: Registro, vistas: Container[tuple[str | None, tuple[str, ...]]] | None = None) -> N | None:
+    """El que le dan, decida lo que decida alguien: el del menos cerrado de sus apoyos. `vistas`: solo cuentan esos (registro y citas), los
+    que ve quien da la orden. None: no ve ninguno, o no queda ninguno en pie, y no se abre nada."""
+    if not se_apoya(b, r):
+        return N(r["nivel"])
+    suyos = [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r)) if not a.aparte]
+    menos = min((a for a in suyos if vistas is None or (a.registro, a.citas) in vistas), key=_de_menos_a_mas, default=None)
+    return menos.nivel if menos is not None else None
+
+
+def los_que_abre(b: Borrador, r: Registro, hasta: str | None) -> list[Apoyo]:
+    return [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r)) if not a.aparte and abre(hasta, a.nivel.value)]
 
 
 def con_su_id(contenido: str, ident: str) -> str:
@@ -287,17 +316,37 @@ def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = ()
     return min(registros, key=orden, default=None)
 
 
+def _como_la_que_la_absorbio(b: Borrador, r: Registro) -> list[Registro]:
+    """De una afirmación unida, ella con cada nivel que alguien le puso a aquella de la que hoy es parte: dicen lo mismo, y lo que cierra a una
+    cierra a la otra. Si se quedó aparte, no: quien lo decidió no sabía que estaba."""
+    res, q = [], r
+    while q["estado"] == "unida" and not q.get("union_aparte"):
+        q = b.nodo(M.AFIRMACION, q["unida_a"])                                                        # type: ignore[assignment]
+        res += [{**r, "nivel": q["nivel_propio"], "niveles_origen": [q["nivel_propio"]]}] if q.get("nivel_propio") else []
+        res += [{**r, "nivel": q["nivel"], "niveles_origen": q.get("niveles_origen")}] if not libre(q) else []
+    return res
+
+
 def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool],
-                  citas: Mapping[str, N] | None = None) -> list[Apoyo]:
-    """Los que ve quien mira, con todas sus citas. `alcanza`: si ve una pieza de ese nivel. Si el nivel lo decidió alguien, hace falta
-    además verla con ese. Que se la revelaran solo abre los que tienen su nivel. `citas`, como en `apoyos_de`."""
-    decidida = not libre(r)
-    if decidida and not alcanza(r):
+                  citas: Mapping[str, N] | None = None, *, caidos: bool = False) -> list[Apoyo]:
+    """ÚNICO punto que dice por qué apoyos conoce una pieza quien mira: los que alcanza él, con todas sus citas, y los que alguien abrió a
+    propósito con ella. `alcanza`: si ve una pieza de ese nivel. Si el nivel lo decidió alguien hace falta verla con ese, pero que lo
+    decidiera no enseña lo que dice de ella una fuente más cerrada que lo que abrió. `citas` y `caidos`, como en `apoyos_de`."""
+    if not se_apoya(b, r):                                   # no consta qué restringe a cada cita: cada una, por sí sola
+        return [Apoyo((i,), N.pendiente_clasificacion, (), False) for i in r.get("evidencias") or [] if ve_cita(i)]
+    if (not libre(r) and not alcanza(r)) or not all(map(alcanza, _como_la_que_la_absorbio(b, r))):
         return []
-    todos = apoyos_de(de_lectura(b), r, citas)
-    de_su_nivel = set(los_de_su_nivel(todos))
-    return [a for a in todos if all(map(ve_cita, a.citas)) and (decidida or alcanza({
-        **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), SIN_REVELAR: a not in de_su_nivel}))]
+
+    def llega(a: Apoyo) -> bool:
+        return (expreso(r) and not a.aparte and abre(r.get("nivel_abierto"), a.nivel.value)) or alcanza({
+            **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), DE_UN_APOYO: "" if a.aparte else a.nivel.value})
+    return [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r), citas, caidos=caidos) if all(map(ve_cita, a.citas)) and llega(a)]
+
+
+def los_que_lee(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> list[Apoyo]:
+    """Aquellos con cuyas palabras se le dice. Si no ve ninguno con sus citas (se la revelaron), los que alcanza aunque no las vea o se hayan
+    retirado: las que se guardan en la pieza pueden ser ya las de una fuente más cerrada."""
+    return apoyos_vistos(b, r, alcanza, ve_cita) or apoyos_vistos(b, r, alcanza, lambda i: True, caidos=True)
 
 
 def como_la_ve(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> Registro | None:
@@ -314,8 +363,10 @@ def con_el_nivel_de(r: Registro, vistos: Iterable[Apoyo]) -> Registro | None:
 
 
 def sostenida_para(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> bool:
-    """¿Ve alguno?"""
+    """¿Ve alguno? O, sin ver sus citas, ¿la abrió alguien a propósito, y sigue ahí lo que abrió? Un hecho sin cita solo se enseña si se lo
+    revelaron: es regla del contrato (`mostrar_afirmacion`)."""
     if not se_apoya(b, r):
         citas = r.get("evidencias") or []
         return alcanza(r) and (not citas or any(map(ve_cita, citas)))
-    return bool(apoyos_vistos(b, r, alcanza, ve_cita))
+    return bool(apoyos_vistos(b, r, alcanza, ve_cita)) or (
+        not es_afirmacion(r) and expreso(r) and alcanza(r) and bool(los_que_abre(b, r, r.get("nivel_abierto"))))

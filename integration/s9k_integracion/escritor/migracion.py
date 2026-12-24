@@ -35,8 +35,8 @@ from .revelaciones import guardar_concesion
 
 NO_VERIFICADA = "MIGRACION_NO_VERIFICADA"
 #: Se heredan de la original en una separación.
-_HEREDADO = ("estado", "motivo_estado", "corregida", "nivel_humano", "nivel_propio", "instrucciones_version", "decidida_por", "auto_aceptada",
-             "lote_id")
+_HEREDADO = ("estado", "motivo_estado", "corregida", "nivel_humano", "nivel_propio", "nivel_abierto", "instrucciones_version",
+             "decidida_por", "auto_aceptada", "lote_id")
 
 
 @dataclass
@@ -123,9 +123,11 @@ def _regrupar(cx: Contexto, r: Registro, inf: InformeMigracion) -> list[tuple[st
             origen = nueva if a["afirmacion_origen_id"] == r["id"] else a["afirmacion_origen_id"]
             cx.b.cambiar(M.APOYO, a["id"], afirmacion_id=nueva, afirmacion_origen_id=origen)
         for c in efectivas(cx.b, cx.b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]])):
+            abria = (cx.b.nodo(M.CONCESION, c.concesion_id) or {}).get("niveles") or []
             guardar_concesion(cx, Concesion.model_validate({
                 **c.model_dump(), "elemento": ref, "registrada_en": cx.ahora,
-                "concesion_id": concesion_id(c.revelacion_id, ref, c.beneficiario)}))
+                "concesion_id": concesion_id(c.revelacion_id, ref, c.beneficiario)}),
+                niveles=[f"{nueva} {x.split()[1]}" for x in abria if x.split()[0] == r["id"]])
             inf.concesiones_replicadas += 1
         partes.append((nueva, props))
         inf.separadas += 1
