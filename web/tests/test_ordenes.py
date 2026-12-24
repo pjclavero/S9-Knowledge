@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from escritor_fabrica import decision, grupo, membresia
 
-from mundo import (ANA, BRUNO, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
+from mundo import (ANA, BRUNO, CAMPANA, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
 from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, dos_nombres, identidad_copiada, ocultar_pasaje
 from puesto import C_, CASI, CLAVE, Puesto
@@ -1742,6 +1742,80 @@ def test_mover_una_nota_personal_no_descubre_lo_que_se_decidio_de_lo_que_decia(w
     anulada = w.mundo.almacen.nodos[(M.ENTIDAD, V, rita)]
     assert (anulada["estado"], anulada["nivel"]) == ("anulada", "partida") and not anulada["evidencias"]    # si no, no se prueba nada
     assert not ve() and b"Rita" not in w.abrir("directora", ambito_id=P1_).exportar()
+
+
+def test_a_quien_ordena_sobre_una_entidad_que_nacio_en_una_nota_le_consta_y_puede_deshacerlo(w):
+    """La nombra también un documento que ve toda la partida. La que separa de ella copia de qué nivel salió y no lleva ninguna cita."""
+    nota, censo = Lote("diario de Eva", ambito=P1, nivel="usuario", sesion=1, doc="diario de Eva"), Lote("censo", ambito=P1, nivel="partida", doc="censo")
+    rita = nota.entidad("Rita", nota.frase("Rita me debe dinero"))
+    w.mundo.lote(nota)
+    pone(w, rita, "partida", "ya la conoce la mesa")
+    censo.entidad("Rita", censo.frase("Rita vive en el molino"))
+    w.mundo.lote(censo)
+    pone(w, rita, "director", "Rita, para la dirección")
+    datos = {"tipo": {"code": "persona", "label_es": "persona"}, "nombre": "Rita la Moza", "afirmaciones": [], "nombres": []}
+    moza = derive_id("ent", V, "separada", corregir(w.mundo, "separar", [rita], datos, "son dos"))
+    assert w.mundo.almacen.nodos[(M.ENTIDAD, V, moza)]["niveles_origen"] == ["usuario"]                      # si no, no se prueba nada
+    suya = corregir(w.mundo, "cambiar_visibilidad", [moza], {"nivel": "partida"}, "la Moza, para la mesa")
+    w.lectura.publicado(V)
+    motivos = motivos_que_ve(w.abrir("directora", ambito_id=P1_))
+    assert {"Rita, para la dirección", "la Moza, para la mesa"} <= motivos
+    assert w.ordenes.que_deshace(w["directora"], V, P1_, suya)
+
+
+def test_mover_una_nota_no_descubre_lo_que_se_decidio_antes_de_que_lo_dijera_otra_fuente(w, monkeypatch):
+    """Queda publicada por una cita que llegó después de la orden: la de entonces era la de la nota."""
+    nota, censo = Lote("diario de Eva", ambito=P1, nivel="usuario", sesion=1, doc="diario de Eva"), Lote("censo", ambito=P1, nivel="partida", doc="censo")
+    rita = nota.entidad("Rita", nota.frase("Rita me debe dinero"))
+    w.mundo.lote(nota)
+    for n in range(2):
+        pone(w, rita, "partida", f"Rita ya no es cosa mía, {n}")
+    monkeypatch.setattr(w.mundo.esc, "_reloj", lambda: T + timedelta(minutes=1))
+    c = censo.frase("Rita vive en el molino")
+    censo.entidad("Rita", c)
+    w.mundo.lote(censo)
+    pone(w, rita, "partida", "Rita, como estaba")
+    pasa_a(w, nota.doc, P2_)
+    queda = w.mundo.almacen.nodos[(M.ENTIDAD, V, rita)]
+    assert (queda["estado"], queda["evidencias"]) == ("vigente", [c])                                       # si no, no se prueba nada
+    motivos = motivos_que_ve(w.abrir("directora", ambito_id=P1_))
+    assert "Rita, como estaba" in motivos and not any("cosa mía" in (m or "") for m in motivos)
+
+
+def test_lo_que_se_decidio_de_un_evento_en_la_campana_no_llega_a_la_partida_con_el(w):
+    """La campaña sigue nombrando el torneo, así que el evento nace en la partida con el mismo id."""
+    anales, bando = (Lote(d, ambito=CAMPANA, nivel="campana", doc=d) for d in ("anales", "bando"))
+    torneo = anales.entidad("el torneo", anales.frase("Se anuncia el torneo"), is_event=True)
+    w.mundo.lote(anales)
+    e = bando.frase("El torneo se celebra en el puerto")
+    bando.eventos.append({"event_id": bando.entidad("el torneo", e, is_event=True), "evidence_ids": [e], "decision": decision()})
+    w.mundo.lote(bando)
+    motivo, suyo = "el torneo es una trampa", elemento("evento", torneo)
+    corregir(w.mundo, "cambiar_visibilidad", [torneo], {"nivel": "campana", "ambito_id": C_, "elementos": [suyo.model_dump(mode="json")]}, motivo)
+    w.lectura.publicado(V)
+    assert motivo in motivos_que_ve(w.abrir("general", ambito_id=C_))
+    pasa_a(w, bando.doc, P1_)
+    q = w.abrir("directora", ambito_id=P1_)
+    assert w.mundo.almacen.nodos[(M.EVENTO, V, torneo)]["ambito_id"] == P1_ and q._p.ve_registro(M.EVENTO, torneo)      # si no, no se prueba nada
+    assert motivo not in motivos_que_ve(q) and not q.historial(suyo) and motivo not in q.exportar().decode()
+    assert motivo in motivos_que_ve(w.abrir("general", ambito_id=P1_))
+
+
+def test_lo_que_se_decidio_de_alguien_en_la_campana_no_llega_a_la_partida_que_vuelve_a_nombrarlo(w, monkeypatch):
+    """Se fue con su documento a la otra partida, y después lo nombra uno de esta: nace en ella con el mismo id."""
+    anales = Lote("anales", ambito=CAMPANA, nivel="campana", doc="anales")
+    rita = anales.entidad("Rita", anales.frase("Rita gobierna el molino"))
+    w.mundo.lote(anales)
+    pone(w, rita, "campana", "Rita es la traidora")
+    pasa_a(w, anales.doc, P2_)
+    monkeypatch.setattr(w.mundo.esc, "_reloj", lambda: T + timedelta(minutes=1))
+    censo = Lote("censo", ambito=P1, nivel="partida", doc="censo")
+    censo.entidad("Rita", censo.frase("Rita vive en el molino"))
+    w.mundo.lote(censo)
+    w.lectura.publicado(V)
+    q = w.abrir("directora", ambito_id=P1_)
+    assert w.mundo.almacen.nodos[(M.ENTIDAD, V, rita)]["ambito_id"] == P1_ and q.etiqueta(rita) == "Rita"      # si no, no se prueba nada
+    assert "Rita es la traidora" not in motivos_que_ve(q) and "Rita es la traidora" in motivos_que_ve(w.abrir("general", ambito_id=P1_))
 
 
 def test_ver_como_quien_dirige_dos_partidas_no_dice_lo_que_se_decidio_en_la_que_no_dirige_quien_mira(w):

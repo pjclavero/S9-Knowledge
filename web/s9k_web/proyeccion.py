@@ -86,7 +86,7 @@ from s9k_integracion.escritor.niveles import (
     Apoyo, apoyos_de, apoyos_vistos, con_el_nivel_de, con_su_id, de_lectura, la_que_se_ensena, palabras, partes, se_apoya, sostenida_para)
 from s9k_integracion.escritor.ocultacion import libre
 from s9k_integracion.escritor.quien import DE_CONTROL, DE_OTRAS
-from s9k_integracion.escritor.resolucion import RETIRADA
+from s9k_integracion.escritor.resolucion import ANULADA, RETIRADA
 
 from . import textos
 from .instantanea import ETIQUETAS, Instantanea, Registro
@@ -1278,13 +1278,27 @@ class Proyeccion:
         return res
 
     def _donde_estaba(self, x: Clave, orden: Registro) -> str | None:
-        """El ámbito en el que estaba esa pieza al darse la orden, si no es el de hoy. Solo se mueven el documento, sus fragmentos y sus
-        citas, que conservan su id; lo demás se publica de nuevo con otro."""
+        """El ámbito en el que estaba esa pieza al darse la orden, si no es el de hoy. El documento, sus fragmentos y sus citas se mueven y
+        conservan su id. Lo demás se publica de nuevo con otro, salvo un evento o una entidad que se anularon al irse su documento y han
+        vuelto a nacer con el suyo donde los dice otra fuente, o la misma."""
         etiqueta, ident = x
-        if etiqueta not in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA) or (hoy := self._b.nodo(etiqueta, ident)) is None:
+        if etiqueta not in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA, M.EVENTO, M.ENTIDAD) or not self._traslados \
+                or (hoy := self._b.nodo(etiqueta, ident)) is None:
             return None
-        suyos = self._traslados.get(ident if etiqueta == M.DOCUMENTO else hoy["document_id"], ())
-        de = next((origen for revision, origen in suyos if revision > orden["revision"]), None)
+        if etiqueta == M.ENTIDAD:
+            if hoy["registrado_en"] <= orden["aplicada_en"]:
+                return None
+            return next(iter(sorted({n["ambito_id"] for n in self._b.buscar(M.NOMBRE, "titular_id", [ident])
+                                     if n["estado"] == ANULADA and n["registrado_en"] <= orden["aplicada_en"]} - {hoy["ambito_id"]})), None)
+        if etiqueta == M.EVENTO:
+            if (nacio := hoy.get("revision") or 0) <= orden["revision"]:
+                return None
+            doc = next((d for d, suyos in self._traslados.items() if any(revision == nacio for revision, _ in suyos)), None)
+        else:
+            doc = ident if etiqueta == M.DOCUMENTO else hoy["document_id"]
+        de = next((origen for revision, origen in self._traslados.get(doc, ()) if revision > orden["revision"]), None)
+        if doc is None:                                      # lo trajo otro documento: no consta dónde estaba, así que no se dice
+            de = ambito_raiz(self._b.vault_id)
         return de if de != hoy["ambito_id"] else None
 
     def _dirige_en(self, ambito_id: str) -> bool:
@@ -1498,11 +1512,12 @@ class Proyeccion:
                 for a in apoyos_de(de_lectura(self._con_retiradas), r, {i: NivelVisibilidad(e["nivel"]) for i, e in citas.items()}))
         if not llega({**r, "nivel": nivel}):
             return False
-        if etiqueta in _CON_CITAS and not r.get("evidencias"):       # se las llevó su documento a otro ámbito: queda de qué nivel eran
+        if etiqueta not in _CON_CITAS or r.get("separada_de"):       # la que alguien separó no nace de ninguna cita
+            return True
+        dicen = [i for i in r.get("evidencias") or () if (e := como_estaba(i)) is not None and e["registrado_en"] <= cuando]
+        if not dicen:                                        # se las llevó su documento a otro ámbito: queda de qué nivel eran
             return _USUARIO not in (r.get("niveles_origen") or ())
-        dicen = [i for i in r.get("evidencias") or () if (e := como_estaba(i)) is not None and e["registrado_en"] <= cuando] \
-            if etiqueta in (M.ENTIDAD, M.NOMBRE, M.EVENTO) else []
-        return not dicen or not all(map(ajena, dicen))
+        return not all(map(ajena, dicen))
 
     @staticmethod
     def _sin_nombrar(r: Registro) -> bool:
