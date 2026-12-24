@@ -29,6 +29,7 @@ N = NivelVisibilidad
 ESCRITOR = "escritor"
 AVISO_NO_APLICABLE = "AVISO_NO_APLICABLE"
 POR_DECIDIR = "por_decidir"                                  # clase de aviso: textos que podrían ser lo que se ocultó
+_LISTA = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}         # dónde los apunta
 
 
 class NoAplicable(Exception):
@@ -215,19 +216,19 @@ class Contexto:
         elif ya["estado"] == "pendiente":
             self.b.cambiar(M.AVISO, aviso, evidencias=sorted({*ya["evidencias"], *evidencias}))
 
-    def por_decidir(self, fragmento_id: str) -> None:
-        """Un fragmento nuevo queda restringido porque podría ser lo que alguien ocultó. UN aviso por documento, con todos los
-        que esperan (`elementos`): se resuelven de una vez (`cambiar_visibilidad` con «por_decidir») o uno a uno."""
-        f = self.b.nodo(M.FRAGMENTO, fragmento_id)
-        d = self.b.nodo(M.DOCUMENTO, f["document_id"])
+    def por_decidir(self, ident: str, etiqueta: str = M.FRAGMENTO) -> None:
+        """Una pieza queda restringida porque podría ser lo que alguien ocultó. UN aviso por documento, con todos los fragmentos
+        que esperan (`elementos`) y, aparte, las citas que esperan sin su fragmento (`evidencias`): se resuelven de una vez
+        (`cambiar_visibilidad` con «por_decidir») o una a una."""
+        doc = self.b.nodo(etiqueta, ident)["document_id"]
+        d, esperan = self.b.nodo(M.DOCUMENTO, doc), {e: set(self.en_espera_de(doc, e)) for e in _LISTA}
+        esperan[etiqueta].add(ident)
+        niveles = [NivelVisibilidad(self.b.nodo(e, i)["nivel"]) for e, ids in esperan.items() for i in ids]
+        datos = dict(nivel_publicado=d["nivel"], estado="pendiente", nivel_fuente=combinar_restrictivo(*niveles).value,
+                     **{_LISTA[e]: sorted(ids) for e, ids in esperan.items()})
         ident = self._aviso_por_decidir(d)
-        ya = self.b.nodo(M.AVISO, ident)
-        previos = ya["elementos"] if ya is not None and ya["estado"] == "pendiente" else []
-        niveles = [NivelVisibilidad(self.b.nodo(M.FRAGMENTO, i)["nivel"]) for i in {*previos, fragmento_id}]
-        datos = dict(elementos=sorted({*previos, fragmento_id}), nivel_publicado=d["nivel"], estado="pendiente",
-                     nivel_fuente=combinar_restrictivo(*niveles).value)
-        if ya is None:
-            self.b.crear(M.AVISO, ident, elemento_clave=d["elemento_clave"], ambito_id=d["ambito_id"], clase=POR_DECIDIR, evidencias=[],
+        if self.b.nodo(M.AVISO, ident) is None:
+            self.b.crear(M.AVISO, ident, elemento_clave=d["elemento_clave"], ambito_id=d["ambito_id"], clase=POR_DECIDIR,
                          ambito_fuente=d["ambito_id"], registrado_en=self.instante, **datos)
         else:
             self.b.cambiar(M.AVISO, ident, **datos)
@@ -236,17 +237,17 @@ class Contexto:
     def _aviso_por_decidir(d: Registro) -> str:
         return M.huella("aviso", POR_DECIDIR, d["elemento_clave"], d["ambito_id"])
 
-    def en_espera_de(self, documento_id: str) -> list[str]:
-        """Los fragmentos del documento que esperan a que alguien decida."""
+    def en_espera_de(self, documento_id: str, etiqueta: str = M.FRAGMENTO) -> list[str]:
+        """Los fragmentos (o las citas) del documento que esperan a que alguien decida."""
         a = self.b.nodo(M.AVISO, self._aviso_por_decidir(self.b.nodo(M.DOCUMENTO, documento_id)))
-        return list(a["elementos"]) if a is not None and a["estado"] == "pendiente" else []
+        return list(a.get(_LISTA[etiqueta]) or []) if a is not None and a["estado"] == "pendiente" else []
 
-    def _decidido(self, f: Registro) -> None:
-        quedan = self.en_espera_de(f["document_id"])
-        if f["id"] in quedan:
-            quedan.remove(f["id"])
-            self.b.cambiar(M.AVISO, self._aviso_por_decidir(self.b.nodo(M.DOCUMENTO, f["document_id"])), elementos=quedan,
-                           **({} if quedan else {"estado": "resuelto"}))
+    def ya_no_espera(self, etiqueta: str, r: Registro) -> None:
+        esperan = {e: self.en_espera_de(r["document_id"], e) for e in _LISTA}
+        if r["id"] in esperan[etiqueta]:
+            esperan[etiqueta].remove(r["id"])
+            self.b.cambiar(M.AVISO, self._aviso_por_decidir(self.b.nodo(M.DOCUMENTO, r["document_id"])),
+                           **{_LISTA[etiqueta]: esperan[etiqueta]}, **({} if any(esperan.values()) else {"estado": "resuelto"}))
 
     def avisar_contradiccion(self, publicado: Registro, campo: str, valor: str, nivel_fuente: NivelVisibilidad,
                              evidencias: Iterable[str]) -> None:
@@ -283,18 +284,20 @@ class Contexto:
                 i = r["fusionada_en"]
         return res
 
-    def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str) -> None:
+    def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, *, en_bloque: bool = False) -> None:
+        """`en_bloque`: con una orden que no nombraba esta pieza."""
         r = self.b.nodo(etiqueta, ident)
         # Si lo heredaba del texto de otra versión (`ocultacion`), ya está decidido sobre este.
         decidido = {d: sorted({*(r.get(d) or []), *r[h]}) for h, d in (("hereda_de", "decidido_de"), ("cautela_de", "decidido_cautela"))
                     if r.get(h)}
-        r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None)
+        r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None,
+                           en_bloque=en_bloque or None)
         self._registrar(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
             if a["ambito_id"] == r["ambito_id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":
                 self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
-        if etiqueta == M.FRAGMENTO:
-            self._decidido(r)
+        if etiqueta in _LISTA:
+            self.ya_no_espera(etiqueta, r)
 
     def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
         """Deshacer un cambio de nivel también queda en el historial de clasificación. El aviso de una fuente que

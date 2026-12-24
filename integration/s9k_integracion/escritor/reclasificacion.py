@@ -524,7 +524,7 @@ class _Decisiones:
         self.elementos = [(e, h) for e in (M.NOMBRE, M.DESCRIPCION, M.EVENTO, M.EQUIVALENCIA) for r in b.listar(e)
                           if set(r.get("evidencias") or []) & citas and (h := _decidido(dict(r), [r]))]
         documento = apoyos[0]["document_id"] if apoyos else None
-        self.esperan = set(cx.en_espera_de(documento)) if documento else set()
+        self.esperan = [(e, i) for e in (M.FRAGMENTO, M.EVIDENCIA) for i in cx.en_espera_de(documento, e)] if documento else []
         self.fuente = [(e, r["id"], N(r["nivel"])) for e, rs in (
             (M.EVIDENCIA, [b.nodo(M.EVIDENCIA, i) for i in sorted(citas)]),
             (M.FRAGMENTO, b.buscar(M.FRAGMENTO, "document_id", [documento]) if documento else [])) for r in rs if r["nivel_humano"]]
@@ -535,9 +535,9 @@ class _Decisiones:
         self.documento_id, self.inf, self.aplicadas = documento_id, inf, set()
         for etiqueta, i, nivel in self.fuente:
             self._ocultar(etiqueta, i, [nivel])
-            if etiqueta == M.FRAGMENTO and i in self.esperan:     # sigue esperando a que alguien lo decida
-                self.cx.por_decidir(i)
             inf.decisiones_trasladadas += 1
+        for etiqueta, i in self.esperan:                     # siguen esperando a que alguien lo decida
+            self.cx.por_decidir(i, etiqueta)
         hoy = {(a["lote_id"], a["afirmacion_lote_id"]): a["afirmacion_id"]
                for a in b.buscar(M.APOYO, "document_id", [documento_id]) if a["revision"] == self.cx.revision + 1}
         juntas: dict[str, _Humano] = {}                      # dos afirmaciones del lote pueden ser aquí la misma

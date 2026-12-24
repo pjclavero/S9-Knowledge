@@ -805,7 +805,7 @@ class PlanificadorLote:
             self.n.afirmaciones_iguales += 1
         else:
             oculto = self._herencia_afirmacion(c, nivel)
-            nivel, origenes = combinar_restrictivo(nivel, *oculto.niveles), [*origenes, *oculto.niveles]
+            nivel = combinar_restrictivo(nivel, *oculto.niveles)       # lo heredado no es lo que dice la fuente
             # El id canónico es el del primer lote que la publicó; si ese id ya es de otra afirmación
             # (p. ej. la misma cita procesada en otra partida), uno determinista derivado de la clave.
             clave = props_afirmacion(canon, self.ambito_id)["clave_logica"]
