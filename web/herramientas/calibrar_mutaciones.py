@@ -277,6 +277,8 @@ MUTACIONES = [
     ("O141", "sesión registrada sin decir qué ve quien la registra", O, "registrar_sesion(s, vista=vista, lectores=lectores)", "registrar_sesion(s, vista=vista)"),
     ("O142", "no poder revocar, contado como no poder revelar", O, "except RevelacionNoAdmitida as e:", "except SoloVistaPrevia as e:"),
     ("O143", "orden que falta en la lista por lo que solo apunta el escritor", P, "(x not in cuentan or x in sin_verlas", "(x in sin_verlas"),
+    ("O145", "confirmar el nivel de un alias que no ve, contado en la ficha", P, "{x} if nombra or not props", "{x} if not props"),
+    ("O146", "confirmarlo otra vez, sin que cambie nada, contado en la ficha", P, '<= sum(e in _ELEMENTOS for e, *_ in cambios["cambios"]):', ">= 0:"),
     ("O144", "repetir una revelación de la segunda generación", O, "*self._la_vigente(cx, elementos, d, session_id, lectores))", "0, None)"),
     ("O107", "lo que revelaría la regla, sin enseñarlo", O, "            abre = [r for r in p.revelaciones if r.revelacion_id not in habia]", "            abre = []"),
     ("O108", "lo que sale al registrar la sesión, sin enseñarlo", O, "            aparecen = [v for v in p.visibles(citan) if", "            aparecen = [v for v in () if"),

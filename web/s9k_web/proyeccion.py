@@ -1112,6 +1112,7 @@ class Proyeccion:
             cambios = json.loads(r["cambios"])
             tocados = {(_POR_PREFIJO.get(prefijo_de(i) or ""), i) for i in r["objetivos"]}
             tocados |= {(e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]] if e not in _INTERNAS}
+            tocados |= self._por_no_constar(r, cambios)
             visibles[r["id"]] = r["id"] in suyas or all(e is not None and self._tocado_visible(e, i) for e, i in tocados)
         return [AuditEntry(correction_id=r["id"], op=r["op"], author=r["autor"], reason_es=r["motivo_es"],
                            created_at=r["registrado_en"], undone=r["estado"] == "deshecha")
@@ -1284,6 +1285,8 @@ class Proyeccion:
             niveles: dict[Clave, set[str]] = {(_POR_PREFIJO.get(prefijo_de(i) or "", ""), i): set() for i in r["objetivos"]}
             objetivos, propios = set(niveles), set()
             cuentan = {*objetivos}                           # lo demás solo cambia en la contabilidad del escritor, que no avisa de ello
+            # De un nombre, una descripción o un evento, el objetivo es su entidad: lo que consta que cambió es lo que nombraba la orden.
+            nombra = op == CorrectionOp.cambiar_visibilidad and any(e == M.ENTIDAD for e, _ in objetivos)
             for e, i, props in [*((e, i, {}) for e, i in cambios["altas"]), *cambios["cambios"]]:
                 if e in _INTERNAS or e == M.REVELACION:      # de una revelación hablan sus concesiones
                     continue
@@ -1292,14 +1295,26 @@ class Proyeccion:
                     continue
                 propios |= {(e, i)} if e in _ELEMENTOS else set()
                 for x in self._habla_de(e, i):
-                    cuentan |= {x} if not props or {*props} - DE_CONTROL - DE_OTRAS else set()
+                    cuentan |= {x} if nombra or not props or {*props} - DE_CONTROL - DE_OTRAS else set()
                     niveles.setdefault(x, set()).update(n for n in props.get("nivel") or () if n)
+            suyas = self._por_no_constar(r, cambios)
+            cuentan |= suyas
+            niveles = {**{x: set() for x in suyas}, **niveles}
             sobran = {x for x, ns in niveles.items() if (x not in cuentan or x in sin_verlas.get(r["id"], ())) and not self._alcanza(x, None, ns, {})}
             niveles = {x: ns for x, ns in niveles.items() if x not in sobran}
             propios = (propios - sobran) or objetivos
             if all(self._alcanza(x, permiso if x in propios else None, ns, {}) for x, ns in niveles.items()):
                 res[r["id"]] = _Correccion(r, frozenset(niveles), permiso, all(self._dirige(self._b.nodo(*x)["ambito_id"]) for x in propios))
         return res
+
+    def _por_no_constar(self, r: Registro, cambios: Mapping[str, Any]) -> set[Clave]:
+        """Si la orden nombraba algo de una entidad que ya estaba así, no consta qué: puede ser cualquiera de sus nombres, sus descripciones o
+        su evento. De lo que consta, ninguna."""
+        suyas = [i for i in r["objetivos"] if prefijo_de(i) == "ent"] if r["op"] == CorrectionOp.cambiar_visibilidad.value else []
+        if sum(e == M.CLASIFICACION for e, _ in cambios["altas"]) <= sum(e in _ELEMENTOS for e, *_ in cambios["cambios"]):
+            return set()
+        return {(e, x["id"]) for e in (M.NOMBRE, M.DESCRIPCION) for x in self._b.buscar(e, "titular_id", suyas)} | {
+            (M.EVENTO, i) for i in suyas if self._b.nodo(M.EVENTO, i) is not None}
 
     def correccion(self, ident: str) -> tuple[Registro, Permiso] | None:
         """El registro y el permiso que exige deshacerla: el de la orden original."""

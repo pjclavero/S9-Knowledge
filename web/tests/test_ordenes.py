@@ -1221,6 +1221,32 @@ def test_lo_que_solo_apunta_el_escritor_de_algo_que_no_ve_no_le_quita_su_orden_d
     assert (de(nuevo)["nivel"], de(RETOCADO)["nivel"]) == ("partida", "denegado")
 
 
+def test_confirmar_el_nivel_de_un_nombre_que_no_ve_no_sale_en_su_ficha(w):
+    """Uno lo cerró su fuente: al confirmarlo solo cambia que lo ha decidido una persona. El otro, una persona: no cambia nada."""
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], R, ["clasificar"], "m")
+    que = lambda q: w.abrir(q).historial(elemento("entidad", ANA))  # noqa: E731
+    antes = que("directora")
+    for alias, cambian in (("la Heredera", 1), ("la Exiliada", 0)):
+        cor = corregir(w.mundo, "cambiar_visibilidad", [ANA], {"nivel": "secreto", "ambito_id": R, "elementos": [
+            elemento("alias", ANA, alias).model_dump(mode="json")]}, f"confirma {alias}")
+        cambios = json.loads(w.mundo.almacen.nodos[(M.CORRECCION, V, cor)]["cambios"])["cambios"]
+        assert len(cambios) == cambian and all(set(props) <= DE_CONTROL for *_, props in cambios)      # si no, no se prueba nada
+        assert que("directora") == antes and cor in [x.correction_id for x in que("general")]
+
+
+def test_el_motivo_de_lo_que_se_decide_de_un_apodo_personal_no_le_llega_a_quien_dirige(w):
+    l = Lote("apodo", ambito=P1, nivel="usuario", sesion=1, doc="apodo")
+    l.entidad("Eva", (a := l.frase("A Eva la llamo Pelusa")), alias=[("Pelusa", [a])], clave="Eva")
+    w.mundo.lote(l)
+    antes = w.abrir("directora", ambito_id=P1_).exportar()
+    for n in range(2):
+        corregir(w.mundo, "cambiar_visibilidad", [EVA], {"nivel": "usuario", "ambito_id": P1_, "elementos": [
+            elemento("alias", EVA, "Pelusa").model_dump(mode="json")]}, f"Pelusa es cosa mía, {n}")
+        q = w.abrir("directora", ambito_id=P1_)
+        assert not [x for x in (*q.historial(elemento("entidad", EVA)), *q.correcciones(), *q.auditoria()) if "Pelusa" in x.model_dump_json()]
+        assert b"Pelusa" not in q.exportar() and b"Pelusa" not in antes
+
+
 def test_lo_que_no_ve_de_una_entidad_no_impide_retirarla_ni_se_le_dice(w):
     o, d = w.ordenes, w["directora"]
     n = Lote("nota", ambito=P1, nivel="usuario", sesion=1, doc="nota")
