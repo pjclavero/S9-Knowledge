@@ -232,3 +232,17 @@ def _externo_simulado(request, monkeypatch):
 @pytest.fixture
 def red_estricta():
     """Las reglas de red del producto, sin la excepción de las pruebas."""
+
+
+# ----------------------------------------------------------------- escritor canónico (B06)
+@pytest.fixture(params=["memoria", "neo4j"])
+def almacen(request):
+    """Los mismos casos contra la planificación pura y contra Neo4j real (si hay servidor de pruebas)."""
+    if request.param == "memoria":
+        from escritor_almacen_memoria import AlmacenMemoria
+
+        yield AlmacenMemoria()
+        return
+    from escritor_almacen_neo4j import almacen_neo4j
+
+    yield from almacen_neo4j()

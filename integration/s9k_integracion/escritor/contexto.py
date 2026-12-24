@@ -1,0 +1,353 @@
+"""Operaciones comunes de la planificación: ámbitos, clasificación y resolución de entidades."""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any, Iterable
+
+from s9k_contrato.comun import (
+    AmbitoRef,
+    ElementoRef,
+    NivelAmbito,
+    NivelVisibilidad,
+    PrivacyClass,
+    TipoElemento,
+    combinar_restrictivo,
+    comparar_restriccion,
+)
+from s9k_contrato.conocimiento import Claim
+from s9k_contrato.errores import CodigoError as C
+from s9k_contrato.ids import ambito_raiz
+from s9k_contrato.publicacion import Clasificacion, OrigenClasificacion, clave_logica_afirmacion
+
+from . import modelo as M
+from .estado import Borrador, Registro
+from .ocultacion import heredado, restringe
+from .resolucion import ANULADA, sustituir_ids
+
+N = NivelVisibilidad
+ESCRITOR = "escritor"
+AVISO_NO_APLICABLE = "AVISO_NO_APLICABLE"
+POR_DECIDIR = "por_decidir"                                  # clase de aviso: textos que podrían ser lo que se ocultó
+_LISTA = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}         # dónde los apunta
+
+
+class NoAplicable(Exception):
+    """Una orden (catálogo, corrección o revelación) que no puede ejecutarse. No escribe nada."""
+
+    def __init__(self, codigo: str, mensaje_es: str, objeto: str | None = None, *, deshacer_antes: Iterable[str] = ()) -> None:
+        super().__init__(f"{codigo}: {mensaje_es}")
+        self.codigo, self.mensaje_es, self.objeto = str(codigo), mensaje_es, objeto
+        self.deshacer_antes = tuple(deshacer_antes)          # correcciones que hay que deshacer antes, la última primero
+
+
+# ----------------------------------------------------------------- serialización
+def volcar(obj: Any) -> str:
+    if hasattr(obj, "model_dump"):
+        obj = obj.model_dump(mode="json")
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False)
+
+
+def clave_elemento(e: ElementoRef) -> str:
+    return f"{e.tipo.value}|{e.id}|{e.subclave or ''}"
+
+
+def ref_de(r: Registro) -> ElementoRef:
+    tipo, ident, sub = r["elemento_clave"].split("|")
+    return ElementoRef(tipo=TipoElemento(tipo), id=ident, subclave=sub or None)
+
+
+#: Etiqueta que guarda cada tipo de elemento clasificable.
+ETIQUETA_DE = {
+    TipoElemento.entidad: M.ENTIDAD, TipoElemento.nombre: M.NOMBRE, TipoElemento.alias: M.NOMBRE,
+    TipoElemento.descripcion: M.DESCRIPCION, TipoElemento.afirmacion: M.AFIRMACION, TipoElemento.evento: M.EVENTO,
+    TipoElemento.equivalencia_identidad: M.EQUIVALENCIA, TipoElemento.evidencia: M.EVIDENCIA,
+    TipoElemento.documento: M.DOCUMENTO, TipoElemento.fragmento: M.FRAGMENTO,
+}
+
+
+# ----------------------------------------------------------------- niveles
+def mas_permisivo(niveles: Iterable[NivelVisibilidad]) -> NivelVisibilidad:
+    """Para una IDENTIDAD (entidad o nombre): la ve quien ve alguna de las citas que la muestran
+    (PROPUESTA §5.8.2). Si ninguna es la menor de todas, hace falta clasificar.
+    Nunca se usa para el contenido (afirmaciones, eventos, descripciones, equivalencias)."""
+    ns = list(niveles)
+    return next((m for m in ns if all(comparar_restriccion(m, n) in ("menor", "igual") for n in ns)),
+                N.pendiente_clasificacion)
+
+
+def mas_reservada(*clases: str | None) -> PrivacyClass:
+    """Privacidad (envío a proveedores) de un conjunto: la más reservada. Sin dato, `reservado`."""
+    orden = [PrivacyClass.publico, PrivacyClass.privado, PrivacyClass.reservado]
+    return max((PrivacyClass(c or PrivacyClass.reservado) for c in clases), key=orden.index, default=PrivacyClass.reservado)
+
+
+# ----------------------------------------------------------------- lectura del catálogo
+def ambito_ref(b: Borrador, ambito_id: str) -> AmbitoRef | None:
+    r = b.nodo(M.AMBITO, ambito_id)
+    return None if r is None else AmbitoRef(ambito_id=ambito_id, nivel=NivelAmbito(r["nivel_ambito"]),
+                                            cadena=r.get("cadena") or [])
+
+
+class Contexto:
+    """Borrador + instante + revisión: todo lo que necesita una planificación."""
+
+    def __init__(self, b: Borrador, ahora: datetime, por: str = ESCRITOR) -> None:
+        self.b, self.ahora, self.por = b, ahora, por
+        self.vault = b.vault_id
+        boveda = b.nodo(M.BOVEDA, b.vault_id)
+        self.revision = int(boveda["revision"]) if boveda else 0
+        self._n = 0
+        #: Ámbito de la fuente que se está publicando: sus avisos solo los ve quien alcanza ese ámbito.
+        self.ambito_fuente: str | None = None
+        #: Lo que una persona había decidido antes y esta orden, más reciente, cambia.
+        self.sustituidas: set[str] = set()
+
+    @property
+    def instante(self) -> str:
+        return self.ahora.isoformat()
+
+    # ------------------------------------------------------------- ámbitos
+    def asegurar_raiz(self) -> str:
+        raiz = ambito_raiz(self.vault)
+        if self.b.nodo(M.AMBITO, raiz) is None:
+            self.b.crear(M.AMBITO, raiz, nivel_ambito=NivelAmbito.boveda.value, cadena=[], nombre="Bóveda",
+                         regla_activada=False, registrado_por=ESCRITOR, registrado_en=self.instante)
+        return raiz
+
+    def cadena(self, ambito_id: str) -> list[str]:
+        """Desde la raíz hasta el ámbito incluido, según el CATÁLOGO."""
+        a = ambito_ref(self.b, ambito_id)
+        if a is None:
+            raise NoAplicable(C.AISLAMIENTO_AMBITO, "el ámbito no está registrado en el catálogo", ambito_id)
+        return [*a.cadena, ambito_id]
+
+    # ------------------------------------------------------------- clasificación
+    def _registrar(self, r: Registro, origen: OrigenClasificacion, por: str) -> None:
+        c = Clasificacion(elemento=ref_de(r), nivel=N(r["nivel"]), ambito_id=r["ambito_id"], origen=origen,
+                          decidida_por=por, registrada_en=self.ahora)
+        self._n += 1
+        self.b.crear(M.CLASIFICACION, M.huella("clasificacion", self.vault, str(self.revision), str(self._n),
+                                               r["elemento_clave"], r["ambito_id"]),
+                     elemento_clave=r["elemento_clave"], ambito_id=c.ambito_id, nivel=c.nivel.value,
+                     origen=c.origen.value, decidida_por=c.decidida_por, registrada_en=self.instante,
+                     revision=self.revision + 1, orden=self._n)
+
+    def crear_elemento(self, etiqueta: str, ident: str, ref: ElementoRef, ambito_id: str,
+                       nivel: NivelVisibilidad, origenes: Iterable[NivelVisibilidad], *,
+                       origen: OrigenClasificacion = OrigenClasificacion.fuente, por: str = ESCRITOR,
+                       por_fusion: Iterable[NivelVisibilidad] = (), **props: Any) -> Registro:
+        """`por_fusion`: niveles de las entidades absorbidas a las que se refería la fuente. Lo que cuelga de la
+        superviviente por una fusión solo lo ve quien veía a la absorbida; `nivel_sin_fusion` permite deshacerlo."""
+        por_fusion, origenes = list(por_fusion), list(origenes)
+        if por_fusion:
+            props["nivel_sin_fusion"] = nivel.value
+            nivel = combinar_restrictivo(nivel, *por_fusion)
+        todas = dict(elemento_clave=clave_elemento(ref), ambito_id=ambito_id, nivel=nivel.value,
+                     niveles_origen=sorted({n.value for n in [*origenes, *por_fusion]}), nivel_humano=False,
+                     **{"estado": "vigente", "registrado_en": self.instante, **props})
+        previo = self.b.nodo(etiqueta, ident)
+        if previo is not None and previo["estado"] == ANULADA:   # lo creó una corrección deshecha: nace de nuevo
+            r = self.b.cambiar(etiqueta, ident, **{k: None for k in previo if k not in ("id", "vault_id")} | todas)
+        else:
+            r = self.b.crear(etiqueta, ident, **todas)
+        self._registrar(r, origen, por)
+        return r
+
+    def restringir(self, etiqueta: str, ident: str, niveles: Iterable[NivelVisibilidad], *,
+                   aunque_humano: bool = False, por: str | None = None) -> Registro:
+        """Añade niveles a un elemento: el resultado nunca es más permisivo que el actual. Para lo que nace en
+        este lote, para la propia fuente cuando se reclasifica y para las fusiones; una fuente NUEVA no cambia
+        el nivel de lo ya publicado (`avisar`). Una clasificación humana prevalece salvo en una fusión. `por`: quién lo
+        ordena, si es una persona."""
+        r = self.b.nodo(etiqueta, ident)
+        niveles = list(niveles)
+        if not niveles or (r["nivel_humano"] and not aunque_humano):
+            return r
+        nuevo = combinar_restrictivo(N(r["nivel"]), *niveles)
+        origenes = sorted({*(r.get("niveles_origen") or [r["nivel"]]), *(n.value for n in niveles)})
+        if nuevo.value == r["nivel"]:
+            # sin cambio de nivel no hay nada que recordar, salvo en cuarentena (quién puede clasificar)
+            if nuevo == N.pendiente_clasificacion and origenes != r.get("niveles_origen"):
+                return self.b.cambiar(etiqueta, ident, niveles_origen=origenes)
+            return r
+        r = self.b.cambiar(etiqueta, ident, nivel=nuevo.value, niveles_origen=origenes)
+        self._registrar(r, OrigenClasificacion.humano if por else OrigenClasificacion.fuente, por or ESCRITOR)
+        return r
+
+    def cerrar(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, hereda_de: str | None = None) -> bool:
+        """Una persona acaba de restringir aquello de lo que esto forma parte (su fragmento, su documento) o el mismo texto en
+        otra versión (`hereda_de`). Manda la decisión más reciente: también si antes alguien había abierto esto. Pero lo que ya
+        había ocultado una persona por sí mismo sigue siendo decisión suya: abrir después el todo no lo abre. ¿Cambia?"""
+        antes = self.b.nodo(etiqueta, ident)
+        cambia = self.restringir(etiqueta, ident, [nivel], aunque_humano=True, por=por)["nivel"] != antes["nivel"]
+        origenes = [N(n) for n in antes.get("niveles_origen") or [antes["nivel"]]]
+        propio = antes["nivel_humano"] and not heredado(antes)
+        if cambia and propio:
+            self.sustituidas.add(ident)
+        if propio and any(restringe(N(antes["nivel"]), n) for n in origenes):
+            return cambia
+        if hereda_de is not None:                            # aunque ya estuviera cerrado por otro motivo, que puede acabarse
+            if any(restringe(nivel, n) for n in origenes):
+                self.b.cambiar(etiqueta, ident, nivel_humano=True, hereda_de=sorted({*(antes.get("hereda_de") or []), hereda_de}))
+        elif cambia and not heredado(antes):
+            self.b.cambiar(etiqueta, ident, nivel_humano=False)   # lo decidido es sobre el todo, no sobre esta parte
+        return cambia
+
+    def otra_fuente(self, etiqueta: str, ident: str, nivel_fuente: NivelVisibilidad, evidencias: Iterable[str]) -> None:
+        """ÚNICO punto que decide qué le pasa al nivel de un elemento YA publicado cuando lo menciona otra fuente:
+        nada, solo se avisa. Incluye «nació secreto y llega una fuente pública» (en consulta con el propietario):
+        si esa regla cambia, cambia aquí."""
+        self.avisar(etiqueta, ident, nivel_fuente, evidencias)
+
+    def avisar(self, etiqueta: str, ident: str, nivel_fuente: NivelVisibilidad, evidencias: Iterable[str] = ()) -> None:
+        """Una fuente nueva tiene otro nivel que el elemento ya publicado. El elemento ni se abre ni se cierra
+        (que un hecho conocido desapareciera delataría que la fuente lo menciona): queda un aviso para quien
+        clasifica. Lo que una persona ya resolvió (los mismos dos niveles) no se vuelve a avisar."""
+        r = self.b.nodo(etiqueta, ident)
+        if nivel_fuente.value == r["nivel"]:
+            return
+        fuente = self.ambito_fuente or r["ambito_id"]
+        aviso = M.huella("aviso", r["elemento_clave"], r["ambito_id"], fuente, *sorted([r["nivel"], nivel_fuente.value]))
+        ya = self.b.nodo(M.AVISO, aviso)
+        if ya is None:
+            self.b.crear(M.AVISO, aviso, elemento_clave=r["elemento_clave"], ambito_id=r["ambito_id"], nivel_publicado=r["nivel"],
+                         nivel_fuente=nivel_fuente.value, evidencias=sorted(set(evidencias)), estado="pendiente",
+                         clase="nivel", ambito_fuente=fuente, registrado_en=self.instante)
+        elif ya["estado"] == "pendiente":
+            self.b.cambiar(M.AVISO, aviso, evidencias=sorted({*ya["evidencias"], *evidencias}))
+
+    def por_decidir(self, ident: str, etiqueta: str = M.FRAGMENTO) -> None:
+        """Una pieza queda restringida porque podría ser lo que alguien ocultó. UN aviso por documento, con todos los fragmentos
+        que esperan (`elementos`) y, aparte, las citas que esperan sin su fragmento (`evidencias`): se resuelven de una vez
+        (`cambiar_visibilidad` con «por_decidir») o una a una."""
+        doc = self.b.nodo(etiqueta, ident)["document_id"]
+        d, esperan = self.b.nodo(M.DOCUMENTO, doc), {e: set(self.en_espera_de(doc, e)) for e in _LISTA}
+        esperan[etiqueta].add(ident)
+        niveles = [NivelVisibilidad(self.b.nodo(e, i)["nivel"]) for e, ids in esperan.items() for i in ids]
+        datos = dict(nivel_publicado=d["nivel"], estado="pendiente", nivel_fuente=combinar_restrictivo(*niveles).value,
+                     **{_LISTA[e]: sorted(ids) for e, ids in esperan.items()})
+        ident = self._aviso_por_decidir(d)
+        if self.b.nodo(M.AVISO, ident) is None:
+            self.b.crear(M.AVISO, ident, elemento_clave=d["elemento_clave"], ambito_id=d["ambito_id"], clase=POR_DECIDIR,
+                         ambito_fuente=d["ambito_id"], registrado_en=self.instante, **datos)
+        else:
+            self.b.cambiar(M.AVISO, ident, **datos)
+
+    @staticmethod
+    def _aviso_por_decidir(d: Registro) -> str:
+        return M.huella("aviso", POR_DECIDIR, d["elemento_clave"], d["ambito_id"])
+
+    def en_espera_de(self, documento_id: str, etiqueta: str = M.FRAGMENTO) -> list[str]:
+        """Los fragmentos (o las citas) del documento que esperan a que alguien decida."""
+        a = self.b.nodo(M.AVISO, self._aviso_por_decidir(self.b.nodo(M.DOCUMENTO, documento_id)))
+        return list(a.get(_LISTA[etiqueta]) or []) if a is not None and a["estado"] == "pendiente" else []
+
+    def ya_no_espera(self, etiqueta: str, r: Registro) -> None:
+        esperan = {e: self.en_espera_de(r["document_id"], e) for e in _LISTA}
+        if r["id"] in esperan[etiqueta]:
+            esperan[etiqueta].remove(r["id"])
+            self.b.cambiar(M.AVISO, self._aviso_por_decidir(self.b.nodo(M.DOCUMENTO, r["document_id"])),
+                           **{_LISTA[etiqueta]: esperan[etiqueta]}, **({} if any(esperan.values()) else {"estado": "resuelto"}))
+
+    def avisar_contradiccion(self, publicado: Registro, campo: str, valor: str, nivel_fuente: NivelVisibilidad,
+                             evidencias: Iterable[str]) -> None:
+        """Una fuente nueva contradice un dato publicado: no se publica y queda para revisión."""
+        fuente = self.ambito_fuente or publicado["ambito_id"]
+        aviso = M.huella("aviso", "contradiccion", publicado["elemento_clave"], fuente, campo, valor)
+        if self.b.nodo(M.AVISO, aviso) is None:
+            self.b.crear(M.AVISO, aviso, elemento_clave=publicado["elemento_clave"], ambito_id=publicado["ambito_id"],
+                         nivel_publicado=publicado["nivel"], nivel_fuente=nivel_fuente.value, evidencias=sorted(set(evidencias)),
+                         estado="pendiente", clase="contradiccion", campo=campo, propuesto=valor, ambito_fuente=fuente,
+                         registrado_en=self.instante)
+
+    def resolver_contradiccion(self, aviso_id: str, autor: str, motivo: str) -> None:
+        """Una persona mira el aviso y deja lo publicado como está (cambiarlo es una corrección). El mismo dato de la
+        misma fuente no vuelve a avisar. Repetir la orden no hace nada."""
+        a = self.b.nodo(M.AVISO, aviso_id)
+        if not autor.strip() or not motivo.strip():
+            raise NoAplicable(AVISO_NO_APLICABLE, "resolver un aviso se firma: faltan autor o motivo")
+        if a is None or a["clase"] != "contradiccion":
+            raise NoAplicable(AVISO_NO_APLICABLE, "no consta ese aviso de contradicción; uno de nivel se resuelve cambiando "
+                                                  "la visibilidad")
+        if a["estado"] != "pendiente":
+            return
+        self.b.cambiar(M.AVISO, aviso_id, estado="resuelto")
+        self.b.crear(M.MIGRACION, M.huella("aviso_resuelto", aviso_id, str(self.revision + 1)), clase="aviso_resuelto",
+                     aviso_id=aviso_id, autor=autor, motivo_es=motivo, revision=self.revision + 1, registrado_en=self.instante)
+
+    def absorbidas(self, ids: Iterable[str | None]) -> list[NivelVisibilidad]:
+        """Niveles de las entidades fusionadas por las que hay que pasar desde los ids de ingesta."""
+        res = []
+        for i in dict.fromkeys(ids):
+            while (r := self.b.nodo(M.ENTIDAD, i)) is not None and r["estado"] == "fusionada":
+                res.append(NivelVisibilidad(r["nivel"]))
+                i = r["fusionada_en"]
+        return res
+
+    def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str, *, en_bloque: bool = False) -> None:
+        """`en_bloque`: con una orden que no nombraba esta pieza."""
+        r = self.b.nodo(etiqueta, ident)
+        # Si lo heredaba del texto de otra versión (`ocultacion`), ya está decidido sobre este.
+        decidido = {d: sorted({*(r.get(d) or []), *r[h]}) for h, d in (("hereda_de", "decidido_de"), ("cautela_de", "decidido_cautela"))
+                    if r.get(h)}
+        r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None,
+                           en_bloque=en_bloque or None)
+        self._registrar(r, OrigenClasificacion.humano, por)
+        for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
+            if a["ambito_id"] == r["ambito_id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":
+                self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
+        if etiqueta in _LISTA:
+            self.ya_no_espera(etiqueta, r)
+
+    def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
+        """Deshacer un cambio de nivel también queda en el historial de clasificación. El aviso de una fuente que
+        tiene ya el mismo nivel que el elemento deja de tener objeto."""
+        r = self.b.nodo(etiqueta, ident)
+        self._registrar(r, OrigenClasificacion.humano, por)
+        for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
+            if (a["ambito_id"], a["estado"], a["clase"], a["nivel_fuente"]) == (r["ambito_id"], "pendiente", "nivel", r["nivel"]):
+                self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
+
+    # ------------------------------------------------------------- entidades
+    def resolver(self, entity_id: str) -> str:
+        """Entidad superviviente tras las fusiones publicadas."""
+        visto = {entity_id}
+        while True:
+            r = self.b.nodo(M.ENTIDAD, entity_id)
+            if r is None or r["estado"] != "fusionada":
+                return entity_id
+            entity_id = r["fusionada_en"]
+            if entity_id in visto:
+                raise ValueError(f"ciclo de fusiones en {entity_id}")
+            visto.add(entity_id)
+
+    def disponible(self, entity_id: str, cadena: Iterable[str]) -> tuple[str, str] | None:
+        """None si la entidad está publicada y pertenece a la cadena de ámbitos; si no, (código, motivo)."""
+        r = self.b.nodo(M.ENTIDAD, self.resolver(entity_id))
+        if r is None or r["estado"] == ANULADA:
+            return C.EXTREMO_NO_PUBLICABLE.value, f"la entidad {entity_id} no está publicada"
+        if r["ambito_id"] not in cadena:
+            return C.AISLAMIENTO_AMBITO.value, f"la entidad {entity_id} pertenece a otro ámbito"
+        if r["estado"] != "vigente":
+            return "CORRECCION_HUMANA_PREVALECE", f"la entidad {entity_id} fue retirada por una persona"
+        return None
+
+
+# ----------------------------------------------------------------- afirmaciones
+#: Lo que se guarda de una afirmación en su registro canónico no incluye lo que no es identitario del grafo.
+_NO_CANONICO = {"evidence_ids": [], "contradicts": [], "restriccion_propuesta": None}
+
+
+def canonica(claim: Claim, mapa: dict[str, str], claim_id: str | None = None) -> Claim:
+    """La afirmación con las entidades y afirmaciones publicadas a las que se refiere."""
+    datos = sustituir_ids(claim.model_dump(mode="json"), mapa)
+    return Claim.model_validate({**datos, **_NO_CANONICO, "claim_id": claim_id or claim.claim_id})
+
+
+def claves_de(claim: Claim, ambito_id: str) -> tuple[str, str]:
+    """(clave lógica, clave de la misma afirmación sin tiempo). El ámbito es SIEMPRE explícito."""
+    clave = clave_logica_afirmacion(claim, ambito_id)
+    if claim.valid_time is None and claim.vigencia is None:
+        return clave, clave
+    return clave, clave_logica_afirmacion(claim.model_copy(update={"valid_time": None, "vigencia": None}), ambito_id)

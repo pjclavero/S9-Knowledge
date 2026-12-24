@@ -102,6 +102,24 @@ jobs:
     if: needs.cambios.outputs.integracion == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # T04: Neo4j efímero para el escritor canónico (B06). Vive y muere con el job, sin
+    # autenticación ni datos; ninguna prueba se conecta a otra base.
+    services:
+      neo4j:
+        image: neo4j:5.26.34
+        env:
+          NEO4J_AUTH: none
+          # Cada prueba llena y vacía la base: con el valor de fábrica (10 s) el servidor da por viejos sus planes y los rehace.
+          NEO4J_dbms_cypher_min__replan__interval: "1h"
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p sin-uso 'RETURN 1'"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      S9K_NEO4J_PRUEBAS_URL: bolt://localhost:7687
+      # Sin servidor, estas pruebas fallan en vez de omitirse.
+      S9K_NEO4J_PRUEBAS_OBLIGATORIAS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -123,7 +141,7 @@ jobs:
         env:
           # OCR real activado en CI (desactivado por defecto en local, conftest): sin las herramientas, rojo.
           S9K_PRUEBAS_OCR_REAL: "1"
-        # Las pruebas con Neo4j real se añaden en B06 como servicio del job (T04).
+        # Incluye las del escritor con Neo4j real (servicio de este job, T04).
         # Cada directorio existente debe recoger pruebas: un evaluador sin calibración no pasa.
         # Solo se llega aquí si alguno tiene código (grupos_aplicables.py); cada
         # directorio con código debe recoger pruebas. Los que no tienen código no se citan.
@@ -132,7 +150,19 @@ jobs:
           for d in integration evaluation; do
             if [ -d "$d" ] && [ -n "$(find "$d" -name '*.py' -print -quit)" ]; then DIRS+=("$d"); fi
           done
-          for d in "${DIRS[@]}"; do python -m pytest "$d" -q -p no:cacheprovider; done
+          for d in "${DIRS[@]}"; do python -m pytest "$d" -q -p no:cacheprovider --durations=25 --junitxml="$RUNNER_TEMP/$d.xml"; done
+      - name: Escritor con Neo4j real (ejecutadas y 0 omitidas)
+        if: hashFiles('integration/tests/test_escritor*.py') != ''
+        run: |
+          python3 - "$RUNNER_TEMP/integration.xml" <<'EOF'
+          import sys
+          import xml.etree.ElementTree as ET
+          casos = [c for c in ET.parse(sys.argv[1]).iter("testcase") if "test_escritor" in c.get("classname", "")]
+          omitidas = [c.get("name") for c in casos if c.find("skipped") is not None]
+          reales = [c for c in casos if "[neo4j" in c.get("name", "")]
+          print(f"escritor: {len(casos)} pruebas, {len(reales)} con Neo4j real, {len(omitidas)} omitidas {omitidas}")
+          sys.exit(0 if reales and not omitidas else 1)
+          EOF
 
   # ------------------------------------------------------------ Grupo 4
   web:

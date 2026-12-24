@@ -18,8 +18,10 @@ Garantías:
   `.ocTransferId…part`) y de editores se ignoran;
 - un documento que desaparece NO borra conocimiento: queda señalado como `desaparecido` en el inventario y
   en los sucesos, para que una persona decida. Si reaparece con el mismo contenido, vuelve a estar vigente;
-- revisión (la `document_revision` del escritor): sube en cada cambio de contenido y en el regreso de un
-  documento dado de baja; va en la clave del trabajo y del checkpoint (A→B→A se reprocesa);
+- un documento que una persona dio de baja y vuelve, con el mismo contenido o con otro, NO se repone ni se procesa:
+  queda señalado (`regreso`) hasta que una persona lo readmita o mantenga la baja (`decisiones`);
+- revisión (la `document_revision` del escritor): sube en cada cambio de contenido y al readmitir un documento
+  dado de baja; va en la clave del trabajo y del checkpoint (A→B→A se reprocesa);
 - movimientos resueltos por hash ANTES de escribir nada: cadenas (cap1→cap2→cap3) e intercambios (a↔b)
   conservan cada id; un documento cuya ruta ocupa otro queda señalado, nunca hereda el id ajeno;
 - una bóveda vacía o desaparecida, o la raíz vacía, es un AVISO de montaje: no señala nada como desaparecido;
@@ -27,8 +29,8 @@ Garantías:
   un formato que no se lee se dice una vez (`omitido`);
 - el id de bóveda sale del nombre de la carpeta sin colisiones: si el nombre no es ya un id válido, se
   normaliza y se le añade una huella del nombre exacto («Casa Uno» y «casa-uno» son dos bóvedas);
-- renombrados y regresos se comunican al escritor (`cambiar_ruta`, `reponer_fuente`); si no está disponible,
-  quedan pendientes y se reintentan en cada pasada;
+- los renombrados se comunican al escritor (`cambiar_ruta`); si no está disponible, quedan pendientes y se reintentan
+  en cada pasada; si los rechaza o falla, se dice (suceso `aviso`);
 - identidad estable (decisión del organizador, DO-16): el `document_id` lo asigna el inventario la primera vez
   que ve el documento (derivado de la ruta, como en `fragmentacion.id_documento`) y lo conserva al renombrarlo o
   moverlo dentro de su bóveda y en sus cambios de contenido; la ruta es un dato. Así las evidencias, las
@@ -73,6 +75,8 @@ CREATE TABLE IF NOT EXISTS documentos (
     document_id TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
     inodo INTEGER NOT NULL DEFAULT -1,
+    regreso_hash TEXT,
+    regreso_pendiente INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (vault_id, ruta)
 );
 CREATE TABLE IF NOT EXISTS pendientes_escritor (
@@ -102,7 +106,7 @@ CREATE TABLE IF NOT EXISTS observados (
 
 @dataclass(frozen=True)
 class Suceso:
-    tipo: str                 # alta | cambio | renombrado | desaparecido | reaparecido | omitido | aviso
+    tipo: str                 # alta | cambio | renombrado | desaparecido | reaparecido | regreso | omitido | aviso
     vault_id: str
     ruta: str
     source_hash: str | None = None
@@ -119,11 +123,16 @@ class DocumentoPublicado:
     vault_path: str
     source_hash: str
     revision: int = 1
+    #: Ámbito y nivel vigentes: los publicados, no los que tuviera al ingerirse. `ambito_y_nivel` da la cadena completa.
+    ambito_id: str | None = None
+    nivel: str | None = None
+    #: Su fuente está retirada (baja confirmada): si el fichero vuelve, lo decide una persona.
+    retirado: bool = False
 
 
 class LectorPublicado(Protocol):
-    """Lo que el escritor sabe de una bóveda: los documentos con conocimiento publicado (fuente no retirada),
-    con su ruta y su hash vigentes. Lo implementa el escritor (B06); aquí se prueba con un doble."""
+    """Lo que el escritor sabe de una bóveda: los documentos con conocimiento publicado, con su ruta, su
+    hash y su revisión vigentes; los de fuente retirada, marcados. Lo implementa el escritor (B06); aquí se prueba con un doble."""
 
     def documentos_publicados(self, vault_id: str) -> Iterable[DocumentoPublicado]: ...
 
@@ -167,7 +176,8 @@ class LectorBovedas:
         with self._con() as c:
             c.executescript(ESQUEMA)
             hay = {f[1] for f in c.execute("PRAGMA table_info(documentos)")}
-            for col, tipo in (("revision", "INTEGER NOT NULL DEFAULT 1"), ("inodo", "INTEGER NOT NULL DEFAULT -1")):
+            for col, tipo in (("revision", "INTEGER NOT NULL DEFAULT 1"), ("inodo", "INTEGER NOT NULL DEFAULT -1"),
+                              ("regreso_hash", "TEXT"), ("regreso_pendiente", "INTEGER NOT NULL DEFAULT 0")):
                 if col not in hay:
                     c.execute(f"ALTER TABLE documentos ADD COLUMN {col} {tipo}")
 
@@ -282,33 +292,35 @@ class LectorBovedas:
 
     # ------------------------------------------------------------------ escritor (con reintento)
     def _al_escritor(self, c: sqlite3.Connection, accion: str, vault_id: str, document_id: str,
-                     ruta: str | None) -> bool:
-        """`cambiar_ruta` o `reponer_fuente` en el escritor. Si no está o no responde: pendiente, se reintenta."""
+                     ruta: str | None) -> list[Suceso]:
+        """`cambiar_ruta` en el escritor. Si no está o no responde, o falla su código: pendiente, se reintenta (y se dice en
+        `_reintentar_escritor`). Si lo rechaza con su código, no se reintenta sin fin: se dice aquí."""
         if self.escritor is None:          # lector aislado (sin escritor configurado): nada que comunicar
-            return True
+            return []
+        rechazo = []
         try:
-            if accion == "cambiar_ruta":
+            if accion == "cambiar_ruta":   # reponer una fuente lo decide una persona: lo que quedara pendiente de antes se olvida
                 self.escritor.cambiar_ruta(vault_id, document_id, ruta)
-            else:
-                self.escritor.reponer_fuente(vault_id, document_id, autor="lector_bovedas",
-                                             motivo="el documento ha vuelto a su bóveda")
         except Exception as exc:  # noqa: BLE001
-            if not es_pasajero(exc):
-                c.execute("DELETE FROM pendientes_escritor WHERE vault_id=? AND document_id=? AND accion=?",
-                          (vault_id, document_id, accion))
-                return False                            # el escritor lo rechaza: no se reintenta sin fin
-            c.execute("INSERT INTO pendientes_escritor (vault_id, document_id, accion, ruta, intentos) VALUES"
-                      " (?,?,?,?,1) ON CONFLICT(vault_id, document_id, accion) DO UPDATE SET ruta=excluded.ruta,"
-                      " intentos=intentos+1", (vault_id, document_id, accion, ruta))
-            return False
+            codigo = getattr(exc, "codigo", None)
+            if es_pasajero(exc) or not isinstance(codigo, str):
+                c.execute("INSERT INTO pendientes_escritor (vault_id, document_id, accion, ruta, intentos) VALUES"
+                          " (?,?,?,?,1) ON CONFLICT(vault_id, document_id, accion) DO UPDATE SET ruta=excluded.ruta,"
+                          " intentos=intentos+1", (vault_id, document_id, accion, ruta))
+                return []
+            if codigo != "FUENTE_NO_PUBLICADA":         # aún no se ha publicado: no hay ruta que cambiar
+                rechazo = [Suceso("aviso", vault_id, ruta or "", motivo=f"{accion}_rechazado_por_el_escritor",
+                                  document_id=document_id)]
         c.execute("DELETE FROM pendientes_escritor WHERE vault_id=? AND document_id=? AND accion=?",
                   (vault_id, document_id, accion))
-        return True
+        return rechazo
 
     def _reintentar_escritor(self, c: sqlite3.Connection) -> list[Suceso]:
         out = []
         for f in c.execute("SELECT * FROM pendientes_escritor ORDER BY vault_id, document_id, accion").fetchall():
-            if not self._al_escritor(c, f["accion"], f["vault_id"], f["document_id"], f["ruta"]):
+            out += self._al_escritor(c, f["accion"], f["vault_id"], f["document_id"], f["ruta"])
+            if c.execute("SELECT 1 FROM pendientes_escritor WHERE vault_id=? AND document_id=? AND accion=?",
+                         (f["vault_id"], f["document_id"], f["accion"])).fetchone():
                 out.append(Suceso("aviso", f["vault_id"], f["ruta"] or "", motivo=f"{f['accion']}_pendiente_en_escritor",
                                   document_id=f["document_id"]))
         return out
@@ -338,7 +350,7 @@ class LectorBovedas:
             p = previos.get(ruta)
             # Sin cambios: mismo tamaño, mtime e inodo (un renombrado en cadena conserva mtime y puede conservar el
             # tamaño; el inodo de la ruta cambia).
-            if p is not None and p["estado"] == "vigente" and \
+            if p is not None and (p["estado"] == "vigente" or p["regreso_hash"]) and \
                     (p["tamano"], p["mtime_ns"], p["inodo"]) == (st.st_size, st.st_mtime_ns, st.st_ino):
                 continue
             if observados.get(ruta) != (st.st_size, st.st_mtime_ns) or ahora - st.st_mtime_ns / 1e9 < self.estable_s:
@@ -382,7 +394,8 @@ class LectorBovedas:
             p = previos.get(r)
             if p is not None and r not in movidos:                         # su ruta la ocupa otro documento
                 c.execute("UPDATE documentos SET ruta=?, ruta_anterior=?, estado=CASE WHEN estado='baja' THEN 'baja'"
-                          " ELSE 'desaparecido' END, actualizado=? WHERE vault_id=? AND document_id=?",
+                          " ELSE 'desaparecido' END, actualizado=?, regreso_hash=NULL, regreso_pendiente=0"
+                          " WHERE vault_id=? AND document_id=?",
                           (DESPLAZADO + p["document_id"], r, ahora, vault_id, p["document_id"]))
                 if p["estado"] == "vigente":
                     desplazados.append(p)
@@ -395,10 +408,10 @@ class LectorBovedas:
                       (r, anterior, st.st_size, st.st_mtime_ns, st.st_ino, ahora, vault_id, doc))
             if self.cola is not None:
                 self.cola.actualizar_ruta(vault_id, doc, r, h, previos[o]["revision"])
-            self._al_escritor(c, "cambiar_ruta", vault_id, doc, r)
             sucesos.append(Suceso("renombrado", vault_id, r, h, ruta_anterior=anterior, document_id=doc,
                                   revision=previos[o]["revision"]))
-        # 3) Lo que no es un movimiento: tocado, reaparecido, cambio, regreso tras una baja o alta.
+            sucesos += self._al_escritor(c, "cambiar_ruta", vault_id, doc, r)
+        # 3) Lo que no es un movimiento: tocado, reaparecido, regreso tras una baja, cambio o alta.
         for ruta in sorted(r for r in estables if r not in movimientos):
             h, st = estables[ruta]
             p = c.execute("SELECT * FROM documentos WHERE vault_id=? AND ruta=?", (vault_id, ruta)).fetchone()
@@ -409,25 +422,32 @@ class LectorBovedas:
                     sucesos.append(Suceso("reaparecido", vault_id, ruta, h, document_id=p["document_id"],
                                           revision=p["revision"]))
                 continue                                                   # tocado sin cambiar el contenido
+            if p is not None and p["estado"] == "baja":                    # la dio una persona: ni se repone ni se procesa
+                c.execute("UPDATE documentos SET tamano=?, mtime_ns=?, inodo=?, regreso_hash=?, regreso_pendiente=CASE WHEN"
+                          " regreso_hash=? THEN regreso_pendiente ELSE 1 END, actualizado=? WHERE vault_id=? AND ruta=?",
+                          (st.st_size, st.st_mtime_ns, st.st_ino, h, h, ahora, vault_id, ruta))
+                if p["regreso_hash"] != h:
+                    sucesos.append(Suceso("regreso", vault_id, ruta, h, document_id=p["document_id"], revision=p["revision"],
+                                          motivo="mismo_contenido" if h == p["source_hash"] else "otro_contenido"))
+                continue
             if p is None:
                 tipo, doc, revision = "alta", self._id_nuevo(c, vault_id, ruta, h), 1
                 c.execute("INSERT INTO documentos (vault_id, directorio, ruta, source_hash, tamano, mtime_ns, estado,"
                           " actualizado, document_id, revision, inodo) VALUES (?,?,?,?,?,?,'vigente',?,?,?,?)",
                           (vault_id, directorio, ruta, h, st.st_size, st.st_mtime_ns, ahora, doc, revision, st.st_ino))
             else:
-                # Cambio de contenido o regreso de un documento dado de baja: mismo id, revisión nueva.
-                tipo = "alta" if p["estado"] == "baja" else "cambio"
-                doc, revision = p["document_id"], int(p["revision"]) + 1
+                tipo, doc, revision = "cambio", p["document_id"], int(p["revision"]) + 1     # mismo id, revisión nueva
                 c.execute("UPDATE documentos SET source_hash=?, tamano=?, mtime_ns=?, inodo=?, estado='vigente',"
                           " actualizado=?, revision=? WHERE vault_id=? AND ruta=?",
                           (h, st.st_size, st.st_mtime_ns, st.st_ino, ahora, revision, vault_id, ruta))
-                if p["estado"] == "baja":
-                    self._al_escritor(c, "reponer_fuente", vault_id, doc, ruta)
             job = (self.cola.encolar(vault_id, directorio, ruta, h, document_id=doc, revision=revision)
                    if self.cola is not None else None)
             sucesos.append(Suceso(tipo, vault_id, ruta, h, job_id=job, document_id=doc, revision=revision))
         # 4) Desaparecidos: vigentes cuya ruta ya no está y que no se movieron. Señalados, nunca borrados.
         for ruta, p in sorted(previos.items()):
+            if p["regreso_hash"] and ruta not in presentes:                # volvió y se ha vuelto a ir: nada que decidir
+                c.execute("UPDATE documentos SET regreso_hash=NULL, regreso_pendiente=0 WHERE vault_id=? AND document_id=?",
+                          (vault_id, p["document_id"]))
             if p["estado"] == "vigente" and ruta not in presentes and ruta not in movidos:
                 c.execute("UPDATE documentos SET estado='desaparecido', actualizado=? WHERE vault_id=? AND ruta=?",
                           (ahora, vault_id, ruta))
@@ -467,7 +487,7 @@ class LectorBovedas:
         """Rehace el inventario perdido de cada bóveda desde lo publicado: mismos `document_id` y revisiones, sin
         encolar nada. Solo para bóvedas sin inventario (nunca mezcla dos fuentes de verdad). La pasada siguiente
         compara por hash: lo igual no genera sucesos, lo movido es un renombrado con su id y lo ausente queda
-        señalado."""
+        señalado. Lo retirado vuelve como baja; si hoy otro documento ocupa su ruta, sin ruta propia."""
         bovedas, _ = self.bovedas()
         hechos: dict[str, int] = {}
         ahora = self.reloj()
@@ -476,14 +496,18 @@ class LectorBovedas:
                 if c.execute("SELECT 1 FROM documentos WHERE vault_id=? LIMIT 1", (vault_id,)).fetchone():
                     continue
                 n = 0
-                for d in publicado.documentos_publicados(vault_id):
+                ocupadas: set[str] = set()
+                for d in sorted(publicado.documentos_publicados(vault_id), key=lambda d: d.retirado):     # lo vigente, primero
                     if not d.document_id.startswith(f"doc:{vault_id}:"):
                         raise ConfiguracionInvalida(f"{vault_id}: lo publicado trae un documento de otra bóveda")
                     # tamaño y mtime desconocidos (-1): la pasada siguiente vuelve a calcular el hash.
-                    c.execute("INSERT OR IGNORE INTO documentos (vault_id, directorio, ruta, source_hash, tamano,"
-                              " mtime_ns, estado, actualizado, document_id, revision) VALUES (?,?,?,?,-1,-1,'vigente',?,?,?)",
-                              (vault_id, directorio, d.vault_path, d.source_hash, ahora, d.document_id,
-                               int(getattr(d, "revision", 1) or 1)))
+                    sin_ruta = d.retirado and d.vault_path in ocupadas
+                    ocupadas.add(d.vault_path)
+                    c.execute("INSERT OR IGNORE INTO documentos (vault_id, directorio, ruta, ruta_anterior, source_hash, tamano,"
+                              " mtime_ns, estado, actualizado, document_id, revision) VALUES (?,?,?,?,?,-1,-1,?,?,?,?)",
+                              (vault_id, directorio, DESPLAZADO + d.document_id if sin_ruta else d.vault_path,
+                               d.vault_path if sin_ruta else None, d.source_hash, "baja" if d.retirado else "vigente", ahora,
+                               d.document_id, int(getattr(d, "revision", 1) or 1)))
                     n += c.execute("SELECT changes()").fetchone()[0]
                 hechos[vault_id] = n
         return hechos
@@ -491,6 +515,14 @@ class LectorBovedas:
     def documentos(self, vault_id: str) -> dict[str, dict]:
         with self._con() as c:
             return {f["ruta"]: dict(f) for f in c.execute("SELECT * FROM documentos WHERE vault_id=?", (vault_id,))}
+
+    def hash_en_disco(self, vault_id: str, ruta: str) -> str | None:
+        """El del fichero que hay ahora en esa ruta de la bóveda; `None` si no está o no se puede leer."""
+        directorio = self.bovedas()[0].get(vault_id)
+        try:
+            return self._hash(self.raiz / directorio / ruta) if directorio is not None else None
+        except OSError:
+            return None
 
     def en_disco(self, vault_id: str, document_id: str) -> str:
         """Para confirmar una baja: 'ausente' (el montaje responde y el documento no está en su ruta), 'presente'

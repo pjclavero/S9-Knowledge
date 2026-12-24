@@ -7,10 +7,12 @@ base (sin mutación) debe estar verde. Uso:
 
     python integration/herramientas/calibrar_mutaciones.py [PREFIJO …]
 
-Con prefijos (p. ej. `K`) solo se aplican las mutaciones cuyo id empieza por ellos.
+Con prefijos (p. ej. `K`) solo se aplican las mutaciones cuyo id empieza por ellos. `--comprobar` no ejecuta nada: dice
+qué mutaciones ya no se pueden aplicar (el CI lo comprueba en `tests/test_calibracion_aplicable.py`).
 """
 from __future__ import annotations
 
+import ast
 import shutil
 import subprocess
 import sys
@@ -514,8 +516,8 @@ MUTACIONES = [
      '                if self.cola.cancelacion_pedida(job):',
      '                if False:', 'tests/test_cola_worker.py'),
     ('DO8', 'plazo agotado sin continuación (CW7)', 'worker.py',
-     '                    self.cola.encolar(vault, t["directorio"], t["ruta"], t["source_hash"],\n                                      operacion=JobOperation.reanudar, continuacion_de=job, document_id=document_id)',
-     '                    pass', 'tests/test_cola_worker.py'),
+     '        self.cola.encolar(t["vault_id"], t["directorio"], t["ruta"], t["source_hash"],\n                          operacion=JobOperation.reanudar, continuacion_de=job, document_id=document_id,\n                          revision=int(t.get("revision") or 1))',
+     '        pass', 'tests/test_cola_worker.py'),
     ('DO9', 'se procesa una versión que ya no es la encolada (CW8)', 'worker.py',
      '            if hash_fichero(ruta) != t["source_hash"]:',
      '            if False:', 'tests/test_cola_worker.py'),
@@ -526,10 +528,10 @@ MUTACIONES = [
      '            if observados.get(ruta) != (st.st_size, st.st_mtime_ns) or ahora - st.st_mtime_ns / 1e9 < self.estable_s:',
      '            if False:', 'tests/test_lector_bovedas.py'),
     ('DO12', 'un desaparecido borra (LB3)', 'lector_bovedas.py',
-     '            c.execute("UPDATE documentos SET estado=\'desaparecido\', actualizado=? WHERE vault_id=? AND ruta=?",\n                      (ahora, vault_id, ruta))',
-     '            c.execute("DELETE FROM documentos WHERE vault_id=? AND ruta=? AND ?<>0", (vault_id, ruta, ahora))', 'tests/test_lector_bovedas.py'),
+     '"UPDATE documentos SET estado=\'desaparecido\', actualizado=? WHERE vault_id=? AND ruta=?"',
+     '"DELETE FROM documentos WHERE ?<>0 AND vault_id=? AND ruta=?"', 'tests/test_lector_bovedas.py'),
     ('DO13', 'renombrado no se detecta (LB4)', 'lector_bovedas.py',
-     '            if p is None and por_hash.get(h):',
+     '            if cand:',
      '            if False:', 'tests/test_lector_bovedas.py'),
     ('DO14', 'se abre el origen para escribir (LB5)', 'lector_bovedas.py',
      '        with open(ruta, "rb") as f:',
@@ -554,41 +556,41 @@ MUTACIONES = [
      '            self.proveedores = self.administracion.construir(evaluacion=NO_ES_EVALUACION)', 'tests/test_cola_worker.py'),
     # DO-16 (segunda parte): document_id estable, decisiones y orden del worker.
     ('DO21', 'el renombrado no conserva el id (RN1)', 'lector_bovedas.py',
-     '            doc_id = p["document_id"] if p is not None else self._id_nuevo(c, vault_id, ruta, h)',
-     '            doc_id = p["document_id"] if p is not None else id_documento(vault_id, ruta)', 'tests/test_lector_bovedas.py'),
+     '" estado=\'vigente\' WHERE vault_id=? AND document_id=?",',
+     '" estado=\'vigente\', document_id=document_id || \'-otro\' WHERE vault_id=? AND document_id=?",', 'tests/test_lector_bovedas.py'),
     ('DO22', 'el alta reutiliza un id ocupado (RN2)', 'lector_bovedas.py',
      '        while c.execute("SELECT 1 FROM documentos WHERE vault_id=? AND document_id=?", (vault_id, candidato)).fetchone():',
      '        while False:', 'tests/test_lector_bovedas.py'),
     ('DO23', 'la reconstrucción no conserva los ids publicados (RN3)', 'lector_bovedas.py',
-     '                              (vault_id, directorio, d.vault_path, d.source_hash, ahora, d.document_id))',
-     '                              (vault_id, directorio, d.vault_path, d.source_hash, ahora, id_documento(vault_id, d.vault_path)))', 'tests/test_lector_bovedas.py'),
+     '                               d.document_id, int(getattr(d, "revision", 1) or 1)))',
+     '                               id_documento(vault_id, d.vault_path), int(getattr(d, "revision", 1) or 1)))', 'tests/test_lector_bovedas.py'),
     ('DO24', 'la reconstrucción pisa un inventario existente (RN4)', 'lector_bovedas.py',
      '                if c.execute("SELECT 1 FROM documentos WHERE vault_id=? LIMIT 1", (vault_id,)).fetchone():',
      '                if False:', 'tests/test_lector_bovedas.py'),
     ('DO25', 'el trabajo no lleva el id del inventario (RN5)', 'lector_bovedas.py',
-     '            job = (self.cola.encolar(vault_id, directorio, ruta, h, document_id=doc_id)',
-     '            job = (self.cola.encolar(vault_id, directorio, ruta, h)', 'tests/test_lector_bovedas.py'),
+     'self.cola.encolar(vault_id, directorio, ruta, h, document_id=doc, revision=revision)',
+     'self.cola.encolar(vault_id, directorio, ruta, h, revision=revision)', 'tests/test_lector_bovedas.py'),
     ('DO26', 'la baja no pasa por el escritor (DE1)', 'decisiones.py',
-     '            recibo = self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)',
-     '            recibo = None', 'tests/test_decisiones.py'),
+     '            return self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)',
+     '            return None', 'tests/test_decisiones.py'),
     ('DO27', 'un fallo del escritor marca la baja igual (DE2)', 'decisiones.py',
      '            self._anotar(autor, "confirmar_baja", document_id, motivo, "error", vault_id=vault_id,\n                         ruta=d["ruta"], error=type(exc).__name__)\n            raise',
-     '            self._anotar(autor, "confirmar_baja", document_id, motivo, "error", vault_id=vault_id,\n                         ruta=d["ruta"], error=type(exc).__name__)\n            self._marcar(vault_id, document_id, "baja")\n            raise', 'tests/test_decisiones.py'),
+     '            self._anotar(autor, "confirmar_baja", document_id, motivo, "error", vault_id=vault_id,\n                         ruta=d["ruta"], error=type(exc).__name__)\n            with self.lector._con() as c:\n                self._marcar(c, vault_id, document_id, "baja")\n            raise', 'tests/test_decisiones.py'),
     ('DO28', 'sin autor obligatorio (DE3)', 'decisiones.py',
      '    if not v or len(v) > maximo:',
      '    if len(v) > maximo:', 'tests/test_decisiones.py'),
     ('DO29', 'registro modificable (DE4)', 'decisiones.py',
      "CREATE TRIGGER IF NOT EXISTS decisiones_sin_cambios BEFORE UPDATE ON decisiones\nBEGIN SELECT RAISE(ABORT, 'el registro de decisiones no se modifica'); END;",
      '', 'tests/test_decisiones.py'),
-    ('DO30', 'reanudar sin decisión pendiente (DE5)', 'decisiones.py',
-     '        if not t["requiere_decision"]:',
+    ('DO30', 'reanudar dos veces el mismo trabajo (DE5; desde la tanda 2 no se exige `requiere_decision`)', 'decisiones.py',
+     '        if any(x["continuacion_de"] == job_id for x in self.cola.trabajos()):',
      '        if False:', 'tests/test_decisiones.py'),
-    ('DO31', 'la decisión no se cierra (DE6)', 'decisiones.py',
-     '        self.cola.resolver_decision(job_id)',
-     '        pass', 'tests/test_decisiones.py'),
+    ('DO31', 'la decisión no se cierra (DE6)', 'cola.py',
+     '                c.execute("UPDATE trabajos SET requiere_decision=0, actualizado=? WHERE job_id=?", (self.reloj(), job_id))',
+     '                pass', 'tests/test_decisiones.py'),
     ('DO32', 'conservado se vuelve a señalar (DE7)', 'decisiones.py',
-     '        self._marcar(vault_id, document_id, "conservado")',
-     '        self._marcar(vault_id, document_id, "vigente")', 'tests/test_decisiones.py'),
+     '            self._marcar(c, vault_id, document_id, "conservado")',
+     '            self._marcar(c, vault_id, document_id, "vigente")', 'tests/test_decisiones.py'),
     ('DO33', 'secretos admitidos en la configuración (OW1)', 'orden_worker.py',
      '    if secretas:   # se nombra la clave, nunca el valor',
      '    if False:', 'tests/test_orden_worker.py'),
@@ -608,8 +610,8 @@ MUTACIONES = [
      '    while not parar.is_set():\n        r = worker.una_vuelta()',
      '    while True:\n        r = worker.una_vuelta()', 'tests/test_orden_worker.py'),
     ('DO39', 'estado dentro de las bóvedas (OW7)', 'orden_worker.py',
-     '    if estado == raiz or raiz in estado.parents:',
-     '    if False:', 'tests/test_orden_worker.py'),
+     'for campo in ("estado", "proveedores"):\n        if cfg.get(campo):',
+     'for campo in ("proveedores",):\n        if cfg.get(campo):', 'tests/test_orden_worker.py'),
     # Revisión de ad2066d9, tanda 1: páginas sin leer, parada global, reserva heredada, cabeceras, coordenadas, expresión.
     ('DO40', 'páginas sin leer y trabajo completo (T1a)', 'worker.py',
      '        if len(hechos) == len(chunks) and no_leidas:',
@@ -621,7 +623,7 @@ MUTACIONES = [
      '            self._detener(t, exc)          # también durante la lectura o el OCR',
      '            pass', 'tests/test_cola_worker.py'),
     ('DO43', 'la parada no impide reclamar (T3a)', 'cola.py',
-     '                if c.execute("SELECT 1 FROM parada").fetchone():',
+     '                if c.execute("SELECT 1 FROM paradas").fetchone():',
      '                if False:', 'tests/test_cola_worker.py'),
     ('DO44', 'el worker relanzado no mira la parada (T3b)', 'worker.py',
      '        if p is not None:\n            raise ParadaFinal(f"cola detenida',
@@ -685,8 +687,8 @@ MUTACIONES = [
      'return f"{CHUNKING_VERSION}+max{self.max_caracteres}@r{int(revision)}"',
      'return f"{CHUNKING_VERSION}+max{self.max_caracteres}"', 'tests/test_cola_worker.py::test_la_revision_entra_en_los_fragmentos_y_en_su_version'),
     ('DO64', 'cambio sin revisión nueva (T4b)', 'lector_bovedas.py',
-     'doc, revision = p["document_id"], int(p["revision"]) + 1',
-     'doc, revision = p["document_id"], int(p["revision"])', 'tests/test_lector_bovedas.py::test_a_b_a_sube_la_revision_y_cada_version_es_un_trabajo'),
+     'tipo, doc, revision = "cambio", p["document_id"], int(p["revision"]) + 1',
+     'tipo, doc, revision = "cambio", p["document_id"], int(p["revision"])', 'tests/test_lector_bovedas.py::test_a_b_a_sube_la_revision_y_cada_version_es_un_trabajo'),
     ('DO65', 'movimientos aplicados sin apartar antes (T6)', 'lector_bovedas.py',
      'c.execute("UPDATE documentos SET ruta=? WHERE vault_id=? AND document_id=?", (DESPLAZADO + doc, vault_id, doc))',
      'pass', 'tests/test_lector_bovedas.py::test_intercambio_y_cadena_de_renombrados_conservan_cada_id'),
@@ -695,10 +697,10 @@ MUTACIONES = [
      'pass', 'tests/test_lector_bovedas.py::test_un_renombrado_actualiza_la_ruta_del_trabajo_pendiente_y_avisa_al_escritor'),
     ('DO67', 'renombrado sin cambiar_ruta (A12)', 'lector_bovedas.py',
      'self._al_escritor(c, "cambiar_ruta", vault_id, doc, r)',
-     'pass', 'tests/test_lector_bovedas.py::test_un_renombrado_actualiza_la_ruta_del_trabajo_pendiente_y_avisa_al_escritor'),
-    ('DO68', 'regreso sin reponer_fuente (A13)', 'lector_bovedas.py',
-     'self._al_escritor(c, "reponer_fuente", vault_id, doc, ruta)',
-     'pass', 'tests/test_lector_bovedas.py::test_baja_y_regreso_repone_la_fuente_y_reencola'),
+     '[]', 'tests/test_lector_bovedas.py::test_un_renombrado_actualiza_la_ruta_del_trabajo_pendiente_y_avisa_al_escritor'),
+    ('DO68', 'el regreso de una baja no espera a nadie (A13, H7)', 'lector_bovedas.py',
+     'if p is not None and p["estado"] == "baja":',
+     'if False:', 'tests/test_lector_bovedas.py::test_lo_dado_de_baja_que_vuelve_espera_a_una_persona'),
     ('DO69', 'bóveda vacía se toma como borrado (T16a)', 'lector_bovedas.py',
      'return [Suceso("aviso", vault_id, "", motivo="boveda_vacia_posible_montaje_caido")]',
      'pass', 'tests/test_lector_bovedas.py::test_boveda_vacia_desaparecida_o_raiz_vacia_es_un_aviso_no_un_borrado'),
@@ -759,6 +761,81 @@ MUTACIONES = [
     ('DO88', 'un error interno se toma por rechazo de contenido (Me)', 'worker.py',
      '                    if not self.rechazo_declarado(exc):  # un fallo del código, no del contenido',
      '                    if False:', 'tests/test_cola_worker.py::test_un_error_interno_del_escritor_se_dice_como_tal_y_pide_decision'),
+    # Tercera revisión del escritor (H2, H4, H5, H7) y paradas en plural.
+    ('DO89', 'ámbito y nivel leídos una sola vez (H2)', 'worker.py',
+     'if hoy != vigente:',
+     'if False:', 'tests/test_cola_worker.py::test_reclasificar_a_mitad_rehace_el_lote_con_lo_vigente'),
+    ('DO90', 'el lote no dice con qué se construyó (H2)', 'worker.py',
+     'extra["vigente"] = vigente',
+     'pass', 'tests/test_cola_worker.py::test_reclasificar_a_mitad_rehace_el_lote_con_lo_vigente'),
+    ('DO91', 'fallo del código fuera del motor (H4)', 'worker.py',
+     '                        return self._fallo_de_codigo(t, exc, document_id, version, no_leidas + avisos)',
+     '                        raise', 'tests/test_cola_worker.py::test_un_fallo_del_codigo_al_preparar_es_un_error_interno'),
+    ('DO92', 'la parada de otro worker no se mira (H5)', 'worker.py',
+     'if self.cola.parada() is not None:',
+     'if False:', 'tests/test_cola_worker.py::test_la_parada_de_otro_worker_frena_al_que_esta_en_marcha'),
+    ('DO93', 'se levanta una parada sin haberla visto', 'cola.py',
+     'if {f["n"] for f in en_pie} - set(vistas):',
+     'if False:', 'tests/test_cola_worker.py::test_todas_las_paradas_se_guardan_y_solo_se_levantan_las_vistas'),
+    ('DO94', 'cancelar lo terminado lo deja sin reclamar (H7)', 'cola.py',
+     'cancelacion_pedida=1, actualizado=? WHERE job_id=? AND estado=?',
+     'cancelacion_pedida=1, actualizado=? WHERE job_id=? AND ?<>""', 'tests/test_cola_worker.py::test_un_cancelado_no_revive'),
+    ('DO95', 'un cancelado revive al renombrar (H7)', 'cola.py',
+     'AND estado=? AND cancelacion_pedida=0"',
+     'AND estado=?"', 'tests/test_cola_worker.py::test_un_cancelado_no_revive'),
+    ('DO96', 'el rechazo del escritor se calla (H7)', 'lector_bovedas.py',
+     'if codigo != "FUENTE_NO_PUBLICADA":',
+     'if False:', 'tests/test_lector_bovedas.py::test_un_renombrado_que_el_escritor_rechaza_se_dice'),
+    ('DO97', 'un fallo del escritor se toma por rechazo (H7)', 'lector_bovedas.py',
+     'if es_pasajero(exc) or not isinstance(codigo, str):',
+     'if es_pasajero(exc):', 'tests/test_lector_bovedas.py::test_un_renombrado_que_el_escritor_rechaza_se_dice'),
+    ('DO98', 'readmitir sin mirar el disco', 'decisiones.py',
+     'if self.lector.hash_en_disco(vault_id, d["ruta"]) != huella:',
+     'if False:', 'tests/test_decisiones.py::test_readmitir_o_mantener_la_baja_lo_decide_una_persona'),
+    ('DO99', 'otro contenido repone lo viejo', 'decisiones.py',
+     '                if mismo:\n',
+     '                if True:\n', 'tests/test_decisiones.py::test_readmitir_o_mantener_la_baja_lo_decide_una_persona'),
+    ('DO100', 'el mismo contenido es el del inventario (N4)', 'decisiones.py',
+     'mismo = self.escritor.hash_publicado(vault_id, document_id) == huella ',
+     'mismo = d["source_hash"] == huella ', 'tests/test_decisiones.py::test_el_mismo_contenido_es_el_publicado_no_el_ultimo_que_vio_el_inventario'),
+    ('DO101', 'mantener la baja de lo que ya es otra cosa', 'decisiones.py',
+     '" AND estado=\'baja\' AND regreso_hash=?", (self.reloj(), vault_id, document_id, huella)).rowcount:',
+     '" AND estado=\'baja\' AND regreso_hash<>?", (self.reloj(), vault_id, document_id, "")).rowcount:', 'tests/test_decisiones.py::test_readmitir_o_mantener_la_baja_lo_decide_una_persona'),
+    ('DO102', 'deshacer una apertura no cierra lo publicado después', 'escritor/recalculo.py',
+     '                self._marcar(etiqueta, i, hereda, cautela, niveles)',
+     '                pass',
+     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+    ('DO103', 'deshacer una ocultación deja cerrado y callado lo que la heredó', 'escritor/recalculo.py',
+     '            self._abrir(d)\n',
+     '            pass\n',
+     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+    ('DO104', 'lo nuevo no espera aunque falte lo ocultado', 'escritor/ocultacion.py',
+     'elif es_nuevo is not None and not visto and',
+     'elif False and',
+     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+    ('DO105', 'lo retocado se abre de una vez', 'escritor/ocultacion.py',
+     '            if literal or self._retoca(o, dichas):',
+     '            if literal:',
+     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+    ('DO106', 'lo que ya se veía se cierra al reingerir', 'escritor/ocultacion.py',
+     'h.ya_visible = bool(ultimos) and not',
+     'h.ya_visible = False and not',
+     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+    ('DO107', 'el alcance de deshacer solo dice lo que la orden tocó en su día', 'escritor/alcance.py',
+     '    tocado += [(e, i, []) for e, i in escritos]\n', '    tocado = [x for x in tocado if x[2]]\n',
+     'tests/test_escritor_reingesta.py::test_el_alcance_de_deshacer_dice_todo_lo_que_cambia_y_no_escribe'),
+    ('DO108', 'deshacer no comprueba la vista', 'escritor/alcance.py',
+     '    if deshace and "vista" in c.payload:', '    if False:',
+     'tests/test_escritor_ocultacion.py::test_no_se_deshace_sobre_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO109', 'deshacer dice qué orden posterior lo impide a quien no la ha visto', 'escritor/alcance.py',
+     '        if deshace and c.vault_id == cx.vault and "vista" in c.payload:', '        if False:',
+     'tests/test_escritor_ocultacion.py::test_no_se_deshace_sobre_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO110', 'deshacer publica lo que dijo una fuente posterior a la vista', 'escritor/visto.py',
+     '[*b.buscar(M.LOTE, "documentos", esperaban), *(x for x in antes if x is not None)]', '[x for x in antes if x is not None]',
+     'tests/test_escritor.py::test_lo_retirado_no_vuelve_con_otra_fuente_ni_sostiene_nada'),
+    ('DO111', 'la consulta no dice que algo quedaría esperando', 'escritor/alcance.py',
+     'espera = _espera(cx, clave, despues) if motivo is None else esperaba', 'espera = esperaba',
+     'tests/test_escritor_ocultacion.py::test_la_consulta_dice_lo_mismo_que_luego_hace_la_orden'),
 ]
 
 
@@ -770,19 +847,47 @@ def _pytest(dest: Path, prueba: str) -> int:
     return r.returncode
 
 
+def no_aplicables(mutaciones: list[tuple[str, ...]]) -> list[str]:
+    """Sin ejecutar nada: el texto original aparece exactamente una vez, lo mutado compila (si no, cualquier prueba se
+    pondría roja sin demostrar nada) y la prueba que debe detectarlo existe."""
+    leidos: dict[Path, str] = {}
+
+    def leer(ruta: Path) -> str:
+        if ruta not in leidos:
+            leidos[ruta] = ruta.read_text(encoding="utf-8") if ruta.is_file() else ""
+        return leidos[ruta]
+    res = []
+    for mid, _, fichero, orig, mut, prueba in mutaciones:
+        texto = leer(RAIZ / "integration" / "s9k_integracion" / fichero)
+        if (n := texto.count(orig)) != 1:
+            res.append(f"{mid}: el texto original aparece {n} veces en {fichero} (debe ser 1): mutación no aplicable")
+            continue
+        if fichero.endswith(".py"):
+            try:
+                ast.parse(texto.replace(orig, mut))
+            except SyntaxError as exc:
+                res.append(f"{mid}: {fichero} mutado no compila (línea {exc.lineno})")
+        archivo, _, nombre = prueba.partition("::")
+        pruebas = leer(RAIZ / "integration" / archivo)
+        if not pruebas or f"def {nombre.partition('[')[0]}" not in pruebas:
+            res.append(f"{mid}: no existe la prueba {prueba}")
+    return res
+
+
 def main() -> int:
-    prefijos = tuple(sys.argv[1:])
+    argumentos = sys.argv[1:]
+    prefijos = tuple(a for a in argumentos if a != "--comprobar")
     mutaciones = [m for m in MUTACIONES if not prefijos or m[0].startswith(prefijos)]
     # Antes de nada: toda mutación debe poder aplicarse (su texto, exactamente una vez). Si no, error inmediato:
     # una garantía cuyo código cambió y nadie recalibró no cuenta como comprobada.
-    rotas = [(m[0], m[2], (RAIZ / "integration" / "s9k_integracion" / m[2]).read_text(encoding="utf-8").count(m[3]))
-             for m in mutaciones]
-    rotas = [r for r in rotas if r[2] != 1]
-    for mid, fichero, n in rotas:
-        print(f"{mid}: el texto original aparece {n} veces en {fichero} (debe ser 1): mutación no aplicable")
+    rotas = no_aplicables(mutaciones)
+    print(*rotas, sep="\n", end="\n" if rotas else "")
     if rotas:
         print(f"RESULTADO: {len(rotas)} mutación(es) no aplicable(s); no se ejecuta ninguna")
         return 2
+    if "--comprobar" in argumentos:
+        print(f"RESULTADO: {len(mutaciones)} mutaciones aplicables")
+        return 0
     fallos = 0
     with tempfile.TemporaryDirectory(prefix="mut-b-") as tmp:
         base = Path(tmp) / "base"

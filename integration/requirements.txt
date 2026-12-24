@@ -17,3 +17,7 @@ pypdf==7.2.0
 cryptography==51.0.1
 cffi==2.1.1
 pycparser==3.12
+# Escritor canónico de B06: controlador oficial de Neo4j (ya era dependencia de la V3, 5.28.4), serie 5
+# como el servidor, y su única dependencia. Sin vulnerabilidades conocidas a 23-12-2026 (PyPI/OSV).
+neo4j==5.28.8
+pytz==2026.6

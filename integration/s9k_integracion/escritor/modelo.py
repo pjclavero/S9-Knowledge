@@ -1,0 +1,123 @@
+"""Modelo del grafo canónico: etiquetas, referencias entre registros y claves internas.
+
+Conjunto CERRADO y con el prefijo `ESPACIO_CANONICO`: es lo único que se interpola en
+Cypher (Neo4j no admite etiquetas como parámetro); todo valor viaja como parámetro.
+Las relaciones del grafo son una proyección de las propiedades de referencia: se declaran
+aquí una vez y el plan las deriva, de modo que nunca divergen de los registros.
+
+Idea de esquema (identidad única por bóveda, restricciones declaradas en un solo sitio) de
+`legacy/v3/data-engine/app/knowledge_v3/writer/schema.py@v3-archivada`; no se hereda su
+identidad ni su semántica de aceptación.
+"""
+from __future__ import annotations
+
+import hashlib
+
+BOVEDA = "S9KBoveda"
+AMBITO = "S9KAmbito"
+SESION = "S9KSesion"
+GRUPO = "S9KGrupo"
+MEMBRESIA = "S9KMembresia"
+DOCUMENTO = "S9KDocumento"
+FRAGMENTO = "S9KFragmento"
+EVIDENCIA = "S9KEvidencia"
+ENTIDAD = "S9KEntidad"
+NOMBRE = "S9KNombre"                      # nombre preferido y alias: un elemento por texto y ámbito
+DESCRIPCION = "S9KDescripcion"            # una por nivel de visibilidad
+AFIRMACION = "S9KAfirmacion"
+APOYO = "S9KApoyo"                        # (afirmación, evidencia) con la afirmación original del lote
+EVENTO = "S9KEvento"
+PARTICIPACION = "S9KParticipacion"
+EQUIVALENCIA = "S9KEquivalencia"          # dos entidades que siguen separadas
+CONTRADICCION = "S9KContradiccion"
+CLASIFICACION = "S9KClasificacion"        # historial: solo se añade
+PROPUESTA = "S9KPropuesta"
+REVELACION = "S9KRevelacion"
+CONCESION = "S9KConcesion"                # solo se añade
+REVOCACION = "S9KRevocacion"              # solo se añade
+CORRECCION = "S9KCorreccion"
+BLOQUEO_FUSION = "S9KBloqueoFusion"       # una persona separó este par: el motor no lo vuelve a fundir
+CLAVE_HISTORICA = "S9KClaveHistorica"     # clave con que la ingesta conoce una afirmación y que ya no es la suya
+AVISO = "S9KAviso"                        # una fuente nueva tiene otro nivel que lo publicado: solo para quien clasifica
+MIGRACION = "S9KMigracion"                # quién migró las claves, por qué y con qué resultado: solo se añade
+RECIBO = "S9KRecibo"
+TEXTO = "S9KTexto"                        # huellas del texto de un fragmento (mismo id): `ocultacion`
+LOTE = "S9KLote"                          # el lote tal como llegó, sin textos: permite reclasificar su documento
+
+ETIQUETAS: tuple[str, ...] = (
+    BOVEDA, AMBITO, SESION, GRUPO, MEMBRESIA, DOCUMENTO, FRAGMENTO, EVIDENCIA, ENTIDAD, NOMBRE, DESCRIPCION,
+    AFIRMACION, APOYO, EVENTO, PARTICIPACION, EQUIVALENCIA, CONTRADICCION, CLASIFICACION, PROPUESTA, REVELACION,
+    CONCESION, REVOCACION, CORRECCION, BLOQUEO_FUSION, CLAVE_HISTORICA, AVISO, MIGRACION,
+    RECIBO, LOTE, TEXTO)
+
+#: Registros que solo se añaden: el borrador rechaza cualquier cambio posterior.
+SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, MIGRACION, RECIBO, LOTE, TEXTO})
+
+#: propiedad de referencia -> (tipo de relación, etiqueta de destino). La propiedad puede ser una lista.
+REFERENCIAS: dict[str, dict[str, tuple[str, str]]] = {
+    AMBITO: {"padre_id": ("S9K_DENTRO_DE", AMBITO)},
+    SESION: {"ambito_id": ("S9K_EN_AMBITO", AMBITO)},
+    GRUPO: {"ambito_id": ("S9K_EN_AMBITO", AMBITO)},
+    MEMBRESIA: {"grupo_id": ("S9K_DE_GRUPO", GRUPO), "personaje_id": ("S9K_DE_PERSONAJE", ENTIDAD)},
+    DOCUMENTO: {"ambito_id": ("S9K_EN_AMBITO", AMBITO)},
+    FRAGMENTO: {"document_id": ("S9K_FRAGMENTO_DE", DOCUMENTO)},
+    EVIDENCIA: {"chunk_id": ("S9K_CITA_DE", FRAGMENTO)},
+    ENTIDAD: {"ambito_id": ("S9K_EN_AMBITO", AMBITO), "fusionada_en": ("S9K_FUSIONADA_EN", ENTIDAD),
+              "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
+    NOMBRE: {"titular_id": ("S9K_NOMBRA", ENTIDAD), "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
+    DESCRIPCION: {"titular_id": ("S9K_DESCRIBE", ENTIDAD), "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
+    AFIRMACION: {"separada_de": ("S9K_SEPARADA_DE", AFIRMACION), "ambito_id": ("S9K_EN_AMBITO", AMBITO), "sujeto_id": ("S9K_SUJETO", ENTIDAD),
+                 "objeto_id": ("S9K_OBJETO", ENTIDAD), "precisa_a": ("S9K_PRECISA", AFIRMACION),
+                 "unida_a": ("S9K_UNIDA_A", AFIRMACION)},
+    APOYO: {"afirmacion_id": ("S9K_APOYA", AFIRMACION), "evidencia_id": ("S9K_USA_EVIDENCIA", EVIDENCIA)},
+    EVENTO: {"entidad_id": ("S9K_ES_EVENTO", ENTIDAD), "lugar_id": ("S9K_LUGAR", ENTIDAD),
+             "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
+    PARTICIPACION: {"evento_id": ("S9K_EN_EVENTO", EVENTO), "entidad_id": ("S9K_PARTICIPANTE", ENTIDAD),
+                    "afirmacion_id": ("S9K_SUSTENTADA_POR", AFIRMACION),
+                    "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
+    EQUIVALENCIA: {"entidades": ("S9K_EQUIPARA", ENTIDAD), "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
+    CONTRADICCION: {"afirmaciones": ("S9K_CONTRAPONE", AFIRMACION), "evidencias": ("S9K_RESPALDADA_POR", EVIDENCIA)},
+    CONCESION: {"revelacion_id": ("S9K_CONCEDIDA_POR", REVELACION)},
+    REVOCACION: {"concesion_id": ("S9K_REVOCA", CONCESION)},
+    PROPUESTA: {"revelacion_id": ("S9K_RESUELTA_EN", REVELACION)},
+}
+
+#: Propiedades por las que se puede buscar (además de `id`). `True` = la propiedad es una lista.
+BUSQUEDAS: dict[str, dict[str, bool]] = {
+    AMBITO: {"padre_id": False},
+    SESION: {"ambito_id": False},
+    GRUPO: {"ambito_id": False},
+    MEMBRESIA: {"grupo_id": False, "ambito_id": False},
+    FRAGMENTO: {"document_id": False},
+    EVIDENCIA: {"clave_cita": False, "document_id": False},
+    LOTE: {"documentos": True},
+    NOMBRE: {"titular_id": False, "elemento_clave": False, "evidencias": True},
+    DESCRIPCION: {"titular_id": False, "elemento_clave": False},
+    AFIRMACION: {"clave_logica": False, "clave_sin_tiempo": False, "referidos": True, "clave_logica_version": False,
+                 "unida_a": False},
+    APOYO: {"afirmacion_id": False, "document_id": False, "afirmacion_origen_id": False},
+    EVENTO: {"entidad_id": False, "referidos": True},
+    PARTICIPACION: {"evento_id": False, "entidad_id": False, "afirmacion_id": False},
+    EQUIVALENCIA: {"clave_par": False, "entidades": True},
+    CONTRADICCION: {"afirmaciones": True},
+    CLASIFICACION: {"elemento_clave": False},
+    ENTIDAD: {"ambito_id": False},
+    BLOQUEO_FUSION: {"entidades": True},
+    CLAVE_HISTORICA: {"clave_logica_version": False, "registro_id": False, "referidos": True},
+    PROPUESTA: {"session_id": False},
+    REVELACION: {"base_id": False, "revoca_a": False},
+    CONCESION: {"elemento_clave": False, "revelacion_id": False},
+    AVISO: {"elemento_clave": False, "ambito_id": False},
+}
+
+#: Unicidades además de (vault_id, id). La clave lógica incluye bóveda y ámbito en su material.
+UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
+    AFIRMACION: (("clave_logica",),),
+    SESION: (("ambito_id", "orden"),),
+    EQUIVALENCIA: (("clave_par",),),
+}
+
+
+def huella(*partes: str | None) -> str:
+    """Id interno determinista de un registro que no tiene id en el contrato."""
+    return hashlib.sha256("\x1f".join("" if p is None else p for p in partes).encode("utf-8")).hexdigest()[:40]
