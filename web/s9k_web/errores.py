@@ -150,6 +150,10 @@ class SoloVistaPrevia(OrdenNoAplicable):
     mensaje_es = "Por ahora solo se puede ver qué cambiaría: confirmarlo todavía no está disponible. No ha cambiado nada."
 
 
+class SinDestinatarios(OrdenNoAplicable):
+    mensaje_es = "No hay a quién revelarlo: no lo recibiría nadie que veas. No ha cambiado nada."
+
+
 class NoSePuedeDeshacer(OrdenNoAplicable):
     """La misma si afecta a algo que quien la pide no ve, si algo posterior lo impide o si ya está deshecha."""
 
