@@ -256,7 +256,7 @@ MUTACIONES = [
     ("O82", "corregir sin ver o sin dirigir todo lo que cambia", O, "if not cx.p.ve_afectados(a, Permiso.dirigir) or a.codigo is not None:", "if a.codigo is not None:"),
     ("O93", "una nota personal ajena que impide retirar", O, " and not cx.p.nota_ajena(e, r)]", "]"),
     ("O94", "una nota personal ajena que cambia lo que responde fusionar", O, "            a, une = cx.p.sin_notas_ajenas(a)\n            if not", "            une = False\n            if not"),
-    ("O95", "el nivel de la nota, a la vista en lo que se le uniría", P, 'if sin.get("nivel") == _USUARIO != antes.get("nivel"):', "if False:"),
+    ("O95", "el nivel de la nota, a la vista en lo que se le uniría", P, "        if restringen is not None:\n", "        if False:\n"),
     ("O96", "nota perdida al retirar aquello de lo que habla", P, 'or not any(map(retirada, r["referidos"]))', "or True"),
     ("O97", "confirmar sin que se compruebe lo que cambió", O, "                if op in _SOLO_VISTA_PREVIA or not self._admite_vista(cx, op, x.objetivos, payload):\n                    raise SoloVistaPrevia\n", ""),
     ("O105", "fusión confirmada antes de tiempo", O, "op in _SOLO_VISTA_PREVIA or not self._admite", "not self._admite"),
