@@ -200,9 +200,13 @@ jobs:
 
   ocr:
     if: contains(inputs.asunto || github.ref_name, 'ocr') || contains(inputs.asunto || github.ref_name, 'todo')
-    name: OCR con formularios sintéticos
+    name: OCR con formularios sintéticos (${{ matrix.parte }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -219,15 +223,43 @@ jobs:
           # El OCR exige el coordinador de recursos del proyecto: aquí, uno propio del ejecutor.
           mkdir -p "$RUNNER_TEMP/recursos"
           export S9K_RECURSOS_DIR="$RUNNER_TEMP/recursos"
-          PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --comparar-sin-formularios
-          # Un informe hecho solo de errores no es una medición.
-          python -c 'import json,sys; c=json.load(open(sys.argv[1]))["casos"]; e=[x["caso"] for x in c if x.get("error")]; print(len(c),"casos,",len(e),"con error"); sys.exit(bool(e) or not c)' "$RUNNER_TEMP/ocr/formularios_sinteticos.json" || estado=1
+          PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --parte ${{ matrix.parte }}/4 --comparar-sin-formularios || estado=1
           cat "$RUNNER_TEMP"/ocr/*.md | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${estado:-0}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ocr-sintetico
+          name: ocr-sintetico-${{ matrix.parte }}
+          path: ${{ runner.temp }}/ocr
+          retention-days: 7
+
+  ocr-junto:
+    needs: ocr
+    if: always() && needs.ocr.result != 'skipped'
+    name: OCR con formularios sintéticos, resultado conjunto
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install ./contracts -r integration/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ocr-sintetico-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/partes
+      - run: |
+          PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --unir "$RUNNER_TEMP"/partes/*.json || estado=1
+          cat "$RUNNER_TEMP"/ocr/*.md | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${estado:-0}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ocr-conjunto
           path: ${{ runner.temp }}/ocr
           retention-days: 7
 
