@@ -35,7 +35,7 @@ import pytest
 from escritor_fabrica import P1, P2, V, Lote
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction
-from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor import modelo as M, niveles
 from s9k_integracion.escritor.contexto import Contexto, NoAplicable, ref_de
 from s9k_integracion.escritor.lectura import ver_afirmacion, visible
 from s9k_integracion.escritor.ocultacion import Herencia, Seguimiento
@@ -86,6 +86,7 @@ class Historia:
         self.fusiones = random.Random(f"fundir {semilla}")
         self.fundidas: dict[str, str] = {}                   # hecho que no puede leerse -> qué se rompió si se lee
         self.compartidas: set[str] = set()                   # hechos del cuaderno que además dice alguien reservado
+        self.de_reservados: set[str] = set()                 # cómo se llamaban los reservados que se han fundido
         self.reservado: dict[str, str | None] = {}           # texto o marca -> qué nivel propio tiene lo que sale de ahí
         self.siempre = False
         self.sueltas: list[tuple[int, str, str]] = []        # (orden, texto, id) de lo reservado que alguien ha abierto
@@ -275,6 +276,7 @@ class Historia:
             objetivo, dice = ref.id, tuple((p, None) for p in r["texto"].split())
             payload = {"ambito_id": r["ambito_id"], "elementos": [ref.model_dump(mode="json")]}
         antes, nivel = self.a_la_vista(), ABIERTO if abre else a.choice(CERRADOS)
+        solo_lo_suyo = clase == "afirmacion" and self.se_sostiene_sola(objetivo)
         nivel = nivel if abre else self.aparte.choice(OCULTAN)
         if not self.corrige("cambiar_visibilidad", objetivo, payload={"nivel": nivel, **payload}):
             return
@@ -283,9 +285,16 @@ class Historia:
         self.cuenta[f"{clase} {'abre' if abre else 'cierra'}"] += 1
         if abre:                                             # por su nombre: manda sobre lo que la fusión le hizo
             self.fundidas.pop(objetivo, None)
-            self.compartidas.discard(objetivo)
+            # Abrir el hecho no abre la cita de Eva. Salvo que no lo sostuviera ya nada abierto: entonces abre lo menos cerrado, y puede ser esa.
+            if not solo_lo_suyo:
+                self.compartidas.discard(objetivo)
         if clase in ("afirmacion", "nombre") or abre or (clase != "documento" and self.version_de[objetivo] == self.rev):
             self.siguen(antes, "con esa orden")
+
+    def se_sostiene_sola(self, hecho):
+        """¿Tiene alguna cita del cuaderno abierta, y no se le ha unido nada que alguien cerrara (que lo cierra entero)?"""
+        suyas = {x["evidencia_id"] for x in nodos(self.esc, M.APOYO, afirmacion_id=hecho)} & self.dicho.keys()
+        return hecho not in self.fundidas and any(e["nivel"] == ABIERTO for e in nodos(self.esc, M.EVIDENCIA) if e["id"] in suyas)
 
     def bloque(self, nivel=None):
         """No nombra nada: no cambia lo que está oculto. Pero responde a si lo nuevo podía ser lo ocultado."""
@@ -423,6 +432,7 @@ class Historia:
             self.fundidas[hecho["id"]] = "se abre lo que se unió a algo que alguien cerró"
         else:
             self.compartidas.add(hecho["id"])
+        self.de_reservados.add(nombre)
         self.cuenta.update(["fundir", f"fundir {como}", f"fundir {'cerrada' if cerrada else 'abierta'}"])
         self.comprobar()
 
@@ -640,6 +650,9 @@ class Historia:
         mal = {f"{self.fundidas[i]}: {i}" for i in vistas}
         mal |= leer(self.esc, lambda b: {f"lo sostiene, a la vista, lo de alguien reservado: {i}" for i in self.compartidas for x in (P1, P2)
                                          if set(ver_afirmacion(b, i, jugador(b, x, None, 99)).evidencias_visibles) - self.dicho.keys()})
+        mal |= leer(self.esc, lambda b: {f"se abre el nombre de alguien reservado: {r['texto']}" for r in b.listar(M.NOMBRE)
+                                         if r["texto"] in self.de_reservados for x in (P1, P2)
+                                         if visible(b, M.NOMBRE, r["id"], jugador(b, x, None, 99))}) if self.de_reservados else set()
         self.exige(not mal, "; ".join(sorted(mal)))
         self.cuenta["reservado"] += sum(map(self.es_reservado, [*nodos(self.esc, M.EVIDENCIA), *nodos(self.esc, M.AFIRMACION)]))
         self.cuenta["textos a la vista"] += len(leidas)
@@ -688,12 +701,16 @@ def test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre(
     # Un hecho lo cierra dos veces: su nivel guardado (`por_sus_fusiones`) y el de sus apoyos al leerlo. Las dos salen de aquí.
     (Contexto, "absorbidas fundidas", lambda *_: [], "se abre lo que una fusión había cerrado"),
     (Contexto, "que_cierran", lambda *_: [], "lo sostiene, a la vista, lo de alguien reservado"),
-    ], ids=["marcar", "abrir", "falta", "retoca", "anterior", "propio", "fusiones", "cierran"])
+    # De un hecho las absorbidas cuentan también en sus apoyos; de un nombre, solo aquí.
+    (Contexto, "por_sus_fusiones", lambda *_: [], "se abre el nombre de alguien reservado"),
+    # También dos veces: lo que se le unió, en su nivel guardado (`unidas`) y en el de cada apoyo al leerlo (`cierran_las_unidas`).
+    ((Contexto, niveles), "unidas cierran_las_unidas", lambda *_: [], "se abre lo que se unió a algo que alguien cerró"),
+    ], ids=["marcar", "abrir", "falta", "retoca", "anterior", "propio", "fusiones", "cierran", "nombre", "unidas"])
 def test_la_propiedad_ve_cada_garantia_rota(monkeypatch, donde, que, roto, dice):
     """Calibración: sin una de las garantías, alguna historia tiene que incumplir la propiedad por ESO. Otro incumplimiento, un
     guion que no llega a su sitio o cualquier otro error no cuentan."""
     for x in que.split():
-        monkeypatch.setattr(donde, x, roto)
+        monkeypatch.setattr(next(d for d in (donde if isinstance(donde, tuple) else (donde,)) if hasattr(d, x)), x, roto)
     otros: dict[str, list[int]] = {}                         # lo que dicen, entero, y en qué semillas
     for semilla in range(150):
         try:

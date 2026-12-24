@@ -29,8 +29,8 @@ from . import modelo as M, resolucion
 from .contexto import Contexto, NoAplicable
 from .estado import Registro
 from .identidad import enlazar_precision, orden_apoyo, props_afirmacion, unir
-from .niveles import asentar
 from .lectura import efectivas
+from .niveles import asentar, los_que_abre, palabras
 from .revelaciones import guardar_concesion
 
 NO_VERIFICADA = "MIGRACION_NO_VERIFICADA"
@@ -123,11 +123,13 @@ def _regrupar(cx: Contexto, r: Registro, inf: InformeMigracion) -> list[tuple[st
             origen = nueva if a["afirmacion_origen_id"] == r["id"] else a["afirmacion_origen_id"]
             cx.b.cambiar(M.APOYO, a["id"], afirmacion_id=nueva, afirmacion_origen_id=origen)
         for c in efectivas(cx.b, cx.b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]])):
-            abria = (cx.b.nodo(M.CONCESION, c.concesion_id) or {}).get("niveles") or []
+            abria = [x.split()[1] for x in (cx.b.nodo(M.CONCESION, c.concesion_id) or {}).get("niveles") or [] if x.split()[0] == r["id"]]
+            suya = cx.b.nodo(M.AFIRMACION, nueva)
             guardar_concesion(cx, Concesion.model_validate({
                 **c.model_dump(), "elemento": ref, "registrada_en": cx.ahora,
                 "concesion_id": concesion_id(c.revelacion_id, ref, c.beneficiario)}),
-                niveles=[f"{nueva} {x.split()[1]}" for x in abria if x.split()[0] == r["id"]])
+                niveles=[f"{nueva} {n}" for n in abria],
+                dichas=next((dice for n in abria if (dice := palabras(cx.b, suya, los_que_abre(cx.b, suya, n)))), None))   # type: ignore[arg-type]
             inf.concesiones_replicadas += 1
         partes.append((nueva, props))
         inf.separadas += 1

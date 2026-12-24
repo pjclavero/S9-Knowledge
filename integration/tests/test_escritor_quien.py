@@ -15,7 +15,7 @@ from s9k_integracion.escritor.revelaciones import generacion_libre
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_de, estado_para, evidencias_para, ver_afirmacion, visible
 from test_escritor import _activar, _lote_revelado, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar, ve  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria, mover
-from test_escritor_ocultacion import MAR, NUEVA, OTRA, V1, CANTA, avisados, cita_de, revision, version
+from test_escritor_ocultacion import MAR, NUEVA, OTRA, SECRETO, V1, CANTA, avisados, cita_de, deshacer, revision, version
 from test_escritor_reingesta import clasificador
 
 ELEMENTOS = sorted(set(ETIQUETA_DE.values()))
@@ -679,3 +679,25 @@ def test_un_rechazo_por_duplicado_no_nombra_lo_que_no_ve(esc, monkeypatch):  # n
         monkeypatch.setattr(Borrador, "unicidad_violada", lambda self, i=repetida: i)
         r = esc.apply_correction(o, lectores=lectores)
         assert [(x.code, x.object_id) for x in r.rejected] == [("CLAVE_DUPLICADA", dicho)]
+
+
+@pytest.mark.parametrize("nivel", ["secreto", "denegado"])  # con el primero nace sin clasificar; con el otro, denegada
+def test_lo_que_sigue_sin_clasificar_al_deshacer_no_lo_lee_quien_solo_ve_el_nivel_de_su_documento(esc, nivel):  # noqa: F811
+    """Un dibujo reservado en un documento del futuro: dos niveles que no se comparan, los haya cerrado alguien además o no."""
+    l = Lote("v1", ambito=P1, nivel="futuro", doc="cuaderno")
+    l.frase(SECRETO)
+    l.entidad("Dora", *l.evs)
+    publicar(esc, l)
+    corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, SECRETO)["chunk_id"]], {"nivel": nivel})
+    l = Lote("v2", ambito=P1, nivel="futuro", doc="cuaderno", revision=2)
+    e = l.frase(CANTA)
+    l.entidad("Dora", e, l.region(SECRETO, "secreto"))
+    publicar(esc, l)
+    plano = cita_de(esc, 2, SECRETO)["id"]
+    deshacer(esc, l, "1", "d")
+    assert nodo(esc, M.EVIDENCIA, plano)["nivel"] == "pendiente_clasificacion"
+
+    def ve(*permisos):
+        ctx, = quien_dirige_sin_secretos(esc, *permisos)
+        return leer(esc, lambda b: visible(b, M.EVIDENCIA, plano, ctx))
+    assert not ve(Permiso.dirigir, Permiso.clasificar, Permiso.ver_futuro) and ve(*Permiso)

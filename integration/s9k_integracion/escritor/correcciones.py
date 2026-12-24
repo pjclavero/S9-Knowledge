@@ -53,13 +53,11 @@ from s9k_contrato.publicacion import (
     Revelacion,
 )
 
-from . import equivalencias, modelo as M, resolucion, visto
+from . import equivalencias, fundidas, modelo as M, resolucion, visto
 from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas, sin_notas
 from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Borrador, Plan, Registro
 from .identidad import (
-    EDITABLES,
-    a_su_manera,
     absorber,
     apartar,
     comprobar_fusion,
@@ -74,7 +72,7 @@ from .identidad import (
     recordar_clave,
     reemplazar,
 )
-from .niveles import apoyos_en_texto, asentar, de_lectura, poner_palabras
+from .niveles import EDITABLES, a_su_manera, apoyos_en_texto, asentar, de_lectura, poner_palabras
 from .ocultacion import en_otras_versiones, expreso, heredado, libre, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
 from .recalculo import Recalculo, impedimento, tapados
@@ -154,6 +152,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
                **_calculados(cx.b, plan),
                identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
                decisiones_sustituidas=sorted(cx.sustituidas) or None,
+               decidido_de=sorted(cx.decidido) or None, vale_para=sorted(cx.vale_para) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
 
@@ -274,14 +273,16 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
     if ajenos or not cambios:
         raise _no(f"campos no editables: {sorted(ajenos)}" if ajenos else "no hay nada que editar", r["id"])
     quien, nota = quien_ordena(cx), r.get("nota_de")
-    nueva = Claim.model_validate({**json.loads(quien.como_se_le_ensena(M.AFIRMACION, r)["contenido"]), **cambios})   # type: ignore[index]
+    leido, vistos = quien.como_se_le_ensena(M.AFIRMACION, r)["contenido"], quien.apoyos_que_ve(r)      # type: ignore[index]
+    if leido is None or vistos == set():                     # se le reveló, y lo que se le abrió ya no está a su alcance
+        raise _no("no ves ninguna de las fuentes en que se apoya: no puedes editarla", r["id"])
+    nueva = Claim.model_validate({**json.loads(leido), **cambios})
     cadena = cx.cadena(r["ambito_id"])
     for i in referidos_de(nueva):
         af = cx.b.nodo(M.AFIRMACION, i)
         motivo = None if af is not None and af["ambito_id"] in cadena else cx.disponible(i, cadena)
         if motivo:
             raise NoAplicable(*motivo, i)
-    vistos = quien.apoyos_que_ve(r)
     for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):   # una migración de claves conserva la edición
         if vistos is None or a["id"] in vistos:
             cx.b.cambiar(M.APOYO, a["id"], contenido=volcar(Claim.model_validate({**json.loads(a["contenido"]), **cambios})), editado=True)
@@ -308,7 +309,9 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
 
 def _retractar(cx: Contexto, c: Correction) -> None:
     for i in c.target_ids:
-        etiqueta, _ = _vigente(cx, i, M.AFIRMACION, M.ENTIDAD, M.EQUIVALENCIA)
+        etiqueta, r = _vigente(cx, i, M.AFIRMACION, M.ENTIDAD, M.EQUIVALENCIA)
+        if etiqueta == M.ENTIDAD:
+            fundidas.anotar(cx, r, fundidas.RETIRADA)
         cx.ya_no_es_copia(etiqueta, cx.b.cambiar(etiqueta, i, estado="retractada", motivo_estado="correccion_humana"))
 
 
@@ -387,8 +390,17 @@ def _separar(cx: Contexto, c: Correction) -> None:
 
 def _clasificar(cx: Contexto, etiqueta: str, ident: str, nivel: N, por: str) -> None:
     """Nombrándola. Si con eso la abre, abre lo que ve quien lo decide: no lo que dice de ella una fuente más cerrada."""
-    abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, cx.b.nodo(etiqueta, ident))              # type: ignore[arg-type]
+    r = cx.b.nodo(etiqueta, ident)
+    if etiqueta == M.ENTIDAD:
+        fundidas.anotar(cx, r, nivel.value if _cierra(r, nivel) else fundidas.NO_CIERRA)               # type: ignore[arg-type]
+    abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, r)                                       # type: ignore[arg-type]
     cx.clasificar_humano(etiqueta, ident, nivel, por, abierto=abierto)
+
+
+def _cierra(r: Registro, nivel: N) -> bool:
+    """¿Es cerrarla ponerle ese nivel? No, si es menos de lo que ya dicen sus fuentes, ni si se le devuelve justo ese tras haberla cerrado."""
+    como = comparar_restriccion(nivel, mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]]))
+    return como != "menor" and not (como == "igual" and comparar_restriccion(nivel, N(r["nivel"])) == "menor")
 
 
 def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
@@ -740,6 +752,7 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
         if (M.AFIRMACION, i) not in cx.sin_restaurar:
             asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)
     cx.b.cambiar(M.CORRECCION, c.undo_of, estado="deshecha")
+    fundidas.tras_deshacer(cx, previa, absorbidas, [i for e, i in conocidos if e == M.ENTIDAD], c.author)
 
 
 def _de_espera(cx: Contexto, etiqueta: str, ident: str) -> bool:
