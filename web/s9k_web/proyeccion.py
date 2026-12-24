@@ -255,6 +255,7 @@ class _Afirmacion:
     aceptada: tuple[str, bool]
     #: Los apoyos que lee enteros.
     apoyos: list[Registro] = field(default_factory=list)
+    dicha_con: frozenset[str] = frozenset()            # aquellos con cuyas palabras se le dice: si no lee ninguno, los que se le abrieron
     con_opacos: bool = False                           # nombra alguna entidad de la que no ve ningún nombre
 
 
@@ -313,10 +314,15 @@ class Proyeccion:
         """De lo que sostiene una pieza, lo que ve. Lo dice el escritor, también de lo que solo lleva citas."""
         return apoyos_vistos(self._b, r, self._llega, lambda i: self._ve(M.EVIDENCIA, i))
 
-    def _palabras(self, r: Registro, leidos: Iterable[Apoyo]) -> str:
-        """Lo que dice una afirmación, con las palabras de las que lee. Si no lee ninguna (se la revelaron), con las de lo que se le abrió: las
-        que se guardan en la pieza pueden ser ya de otra más cerrada."""
-        return palabras(self._b, r, [*leidos] or los_que_lee(self._b, r, self._llega, lambda i: self._ve(M.EVIDENCIA, i)))
+    def _que_lo_dicen(self, r: Registro, leidos: Iterable[Apoyo]) -> list[Apoyo]:
+        """Aquellos con cuyas palabras se le dice una afirmación: los que lee. Si no lee ninguno (se la revelaron), los que se le abrieron. Si
+        tampoco, no hay con qué decírsela: las palabras que se guardan en la pieza pueden ser ya de otra fuente más cerrada."""
+        return [*leidos] or los_que_lee(self._b, r, self._llega, lambda i: self._ve(M.EVIDENCIA, i))
+
+    def con_que_lee(self, claim_id: str) -> frozenset[str]:
+        """Los apoyos con cuyas palabras se le dice esa afirmación. Ninguno, si no se le enseña."""
+        a = self._cruda(claim_id)
+        return a.dicha_con if a is not None else frozenset()
 
     def _sus_apoyos_vistos(self, r: Registro) -> list[Registro]:
         """De una afirmación, los registros de los que ve."""
@@ -529,7 +535,10 @@ class Proyeccion:
             return None
         # Se dice con las palabras de una fuente que lee este lector, y consta desde la primera que lee. Las de la pieza pueden ser de otra.
         leidos = {a["id"] for a in apoyos}
-        crudo = self._palabras(r, (a for a in vistos if a.registro in leidos))
+        dicen = self._que_lo_dicen(r, (a for a in vistos if a.registro in leidos))
+        if not dicen:
+            return None
+        crudo = palabras(self._b, r, dicen)
         c = self._b.claim(crudo)
         if not apoyos and any(i not in self.entidades for i in (c.subject_id, c.object_entity_id) if i):
             return None                               # ni nombre ni cita: no hay con qué decirla
@@ -540,12 +549,23 @@ class Proyeccion:
             suya = next((a for a in apoyos if con_su_id(a["contenido"], r["id"]) == crudo), apoyos[0])
             decision, desde = json.loads(suya["afirmacion_lote"])["decision"], apoyos[0]["registrado_en"]
             aceptada = decision["decided_by"], decision["auto_accepted"]
-        return _Afirmacion(d, c, desde, aceptada, apoyos, any(i not in self.entidades for i in _ENTIDAD.findall(crudo)))
+        con = frozenset(a.registro for a in dicen if a.registro)
+        return _Afirmacion(d, c, desde, aceptada, apoyos, con, any(i not in self.entidades for i in _ENTIDAD.findall(crudo)))
 
     def contenido(self, claim_id: str) -> dict[str, Any] | None:
         """Lo que dice una afirmación, con las palabras con que la lee."""
         a = self._cruda(claim_id)
         return a.contenido.model_dump(mode="json") if a is not None else None
+
+    def _corregida(self, r: Registro, a: _Afirmacion) -> bool:
+        """¿Son de una persona las palabras que lee? Que la pieza conste corregida puede ser por una fuente que no ve. Si la edición hizo que el
+        hecho fuera otro también le llega, sin marca, a quien no lee ninguna de las editadas: solo lo sabe si ve esa orden."""
+        if any(self._b.nodo(M.APOYO, i).get("editado") for i in a.dicha_con):
+            return True
+        ordenes = [x.registro for x in self._correcciones.values()] if r.get("corregida") else []
+        return any(o["op"] == CorrectionOp.editar.value and o["estado"] == "vigente" and any(
+            (e, i) == (M.AFIRMACION, r["id"]) and "clave_logica" in props and props["clave_logica"][0] != props["clave_logica"][1]
+            for e, i, props in json.loads(o["cambios"])["cambios"]) for o in ordenes)
 
     def _estado(self, r: Registro, citas: list[str]) -> PublishedState:
         return PublishedState(estado_para(_SoloCitables(self._b, citas), r["id"], self._ctx))
@@ -565,7 +585,7 @@ class Proyeccion:
             attribution=AtribucionView(kind=at.kind, speaker_entity_id=at.speaker_entity_id if at.speaker_entity_id in self.entidades else None, verb_es=at.verb_es,
                                        stance=at.stance) if at else None,
             valid_time=c.valid_time, vigencia=c.vigencia, qualifiers=c.qualifiers, evidences=self._citas(citas),
-            decided_by=a.aceptada[0], auto_accepted=a.aceptada[1], corrected=bool(r.get("corregida")),
+            decided_by=a.aceptada[0], auto_accepted=a.aceptada[1], corrected=self._corregida(r, a),
             state=self._estado(r, citas), ambito_id=r["ambito_id"], registrado_en=a.registrado_en,
             revelada_desde_sesion=numero, fuente_revelacion_es=textos.revelado(numero, titulo) if concedida else None,
             nivel_visibilidad=NivelVisibilidad(self.nivel_visto(M.AFIRMACION, r)) if self._dirige(r["ambito_id"]) else None)
@@ -1263,7 +1283,10 @@ class Proyeccion:
         for r in self._b.todos(M.AFIRMACION):
             if r["nivel"] != _USUARIO or not any(map(retirada, r["referidos"])) or not self._ve(M.AFIRMACION, r["id"]):
                 continue
-            c = self._b.claim(self._palabras(r, self._apoyos_vistos(r)))
+            dicen = self._que_lo_dicen(r, self._apoyos_vistos(r))
+            if not dicen:
+                continue
+            c = self._b.claim(palabras(self._b, r, dicen))
             if not self._sesiones_en_tope(c.model_dump(mode="json")):
                 continue
             citas = self._citas(a["evidencia_id"] for a in self._sus_apoyos_vistos(r) if self._citable(a["evidencia_id"]))
