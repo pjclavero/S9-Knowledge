@@ -1,6 +1,6 @@
-"""Versión del contrato. SemVer: MAJOR rompe compatibilidad; MINOR añade campos opcionales."""
+"""Versión del contrato. SemVer: MAJOR rompe compatibilidad; MINOR añade campos opcionales; PATCH corrige una regla sin cambiar campos."""
 
-CONTRACT_VERSION = "1.2.0"
+CONTRACT_VERSION = "1.2.1"
 CONTRACT_MAJOR = CONTRACT_VERSION.split(".")[0]
 
 #: Patrón de `schema_version` aceptado por esta implementación (mismo MAJOR).

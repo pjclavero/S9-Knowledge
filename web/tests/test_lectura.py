@@ -1,0 +1,705 @@
+"""Casos B07 de la PROPUESTA §6 que la propiedad de no interferencia no dice por sí sola. Cada prueba
+protege una regla y se pone roja con su mutación (`herramientas/calibrar_mutaciones.py`)."""
+from __future__ import annotations
+
+import copy
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from enum import StrEnum
+
+import escritor_fabrica as fabrica
+import pytest
+
+from consultar import en_bytes, ids_de
+from mundo import (ANA, BRUNO, CAMPANA, CUERVO, EVA, LECTORES, OBRA, P1, P1_, P2_, PASAJE, PUERTO, R, SOMBRA, T, TODOS, TREGUA, V, Accesos, Lote,
+                   Mundo, Seleccion, corregir, grupo, derive_id, elemento, revelacion, servicio, usr, Destinatario)
+from ocultaciones import BAILE, BUSCA, COMPRA, DAMA, FUE, cuaderno, ocultar_pasaje, sin_nombre, vaiven
+from s9k_contrato.web import DimensionTemporal
+from s9k_integracion.escritor import modelo as M
+from s9k_web import Cuenta, NoEncontrado, PeticionInvalida, SinPermiso, textos
+from s9k_web.acceso import resolver
+from s9k_web.errores import NoDisponible
+from s9k_web.instantanea import Instantaneas
+
+
+@pytest.fixture(scope="module")
+def m():
+    return Mundo()
+
+
+def abrir(m, lector, **kw):
+    usuario, sel, _ = LECTORES[lector]
+    return servicio(m.almacen, **kw).abrir(V, usuario, sel)
+
+
+DECIDIDO = fabrica.decision()
+
+
+def clm(clave):
+    return derive_id("clm", V, clave)
+
+
+def frases(q, entidad=None):
+    return [a.frase for a in q._afirmaciones(entidad)]
+
+
+# ----------------------------------------------------------------- contexto del lector
+AJENO, NADIE = derive_id("amb", V, "no-existe"), derive_id("ent", V, "nadie")
+
+
+@pytest.mark.parametrize("usuario, sel", [
+    ("jugador", Seleccion(ambito_id=P2_)), ("jugador", Seleccion(ambito_id=AJENO)), ("jugador", Seleccion(ambito_id="basura")),
+    ("jugador", Seleccion(personaje_id=EVA)), ("jugador", Seleccion(personaje_id=ANA, ambito_id=P2_)),
+    ("otra", Seleccion(personaje_id=ANA)), ("miembro", Seleccion(ambito_id=P1_)), ("admin", Seleccion(ambito_id=P1_)),
+    (None, Seleccion(personaje_id=ANA)), (None, Seleccion(ambito_id=P1_)), ("jugador", Seleccion(sesiones={P2_: 1})),
+    ("director2", Seleccion(ver_como=ANA)), ("director2", Seleccion(ver_como=NADIE)),
+    ("general", Seleccion(ver_como=PUERTO))])
+def test_una_seleccion_ajena_y_una_inexistente_reciben_la_misma_respuesta(m, usuario, sel):
+    s = servicio(m.almacen)
+    with pytest.raises(NoEncontrado) as e:
+        s.abrir(V, usr(usuario) if usuario else None, sel)
+    assert (str(e.value), e.value.args, e.value.__cause__) == (NoEncontrado.mensaje_es, (NoEncontrado.mensaje_es,), None)
+    assert s.registro == []
+    with pytest.raises(NoEncontrado):                        # ya al calcular el contexto, no solo al servir
+        resolver(s._instantaneas.de(V), Accesos(), usr(usuario) if usuario else None, sel, T)
+
+
+def test_boveda_ajena_no_publica_o_acceso_retirado(m):
+    a = Accesos()
+    a.publica = False
+    s = servicio(m.almacen, a)
+    for vault, quien in (("otra-boveda", "general"), (V, None), (V, "expulsada"), (V, "desconocida")):
+        with pytest.raises(NoEncontrado):
+            s.abrir(vault, usr(quien) if quien else None)
+    # Si la bóveda es pública, a quien se retiró el acceso le queda lo mismo que a cualquiera, sin sus permisos.
+    ids = ids_de(m.almacen)
+    p = servicio(m.almacen)
+    assert en_bytes(p.abrir(V, usr("expulsada")), ids) == en_bytes(p.abrir(V, None), ids)
+
+
+def test_la_sesion_pedida_solo_baja_el_tope_y_sin_tope_no_se_abre_nada(m):
+    revelado = lambda q: [x for x in frases(q) if "conoce" in x]  # noqa: E731
+    s = servicio(m.almacen)
+    de = lambda n: s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA, sesiones={P1_: n}))  # noqa: E731
+    assert [len(revelado(de(n))) for n in (1, 2, 3, 4, 99)] == [0, 1, 2, 2, 2]
+    assert [x.titulo for x in de(99).sesiones()] == [f"Sesión {n}" for n in (1, 2, 3, 4)]      # el tope de Ana es 4
+    a = Accesos()
+    a.perspectivas[ANA] = type(a.perspectivas[ANA])(ANA, P1_, {})
+    q = servicio(m.almacen, a).abrir(V, usr("jugador"), Seleccion(personaje_id=ANA))
+    assert revelado(q) == [] and q.sesiones() == [] and q.revelaciones() == []
+
+
+def test_peticion_mal_formada():
+    s = servicio(Mundo().almacen)
+    for sel in (Seleccion(personaje_id=ANA, ver_como=ANA), Seleccion(sesiones={P1_: -1}), Seleccion(sesiones={P1_: True}),
+                Seleccion(ambito_id=7)):
+        with pytest.raises(PeticionInvalida):
+            s.abrir(V, usr("jugador"), sel)
+    q = s.abrir(V, usr("jugador"))
+    for f in (lambda: q.afirmaciones(desde=-1), lambda: q.afirmaciones(limite=10**6), lambda: q.buscar(" "), lambda: q.vecindad(ANA, 99),
+              lambda: q.linea_temporal("todas"), lambda: q.autocompletar("")):
+        with pytest.raises(PeticionInvalida):
+            f()
+
+
+# ----------------------------------------------------------------- «ver como»
+@pytest.mark.parametrize("quien", ["general", "director"])
+def test_ver_como_es_la_proyeccion_exacta_del_personaje_y_queda_auditado(m, quien):
+    s, ids = servicio(m.almacen), ids_de(m.almacen)
+    for personaje in (ANA, BRUNO):
+        suya = en_bytes(s.abrir(V, usr("jugador"), Seleccion(personaje_id=personaje)), ids)
+        assert en_bytes(s.abrir(V, usr(quien), Seleccion(ver_como=personaje)), ids) == suya
+    assert [(r.usuario_id, r.personaje_id, r.ambito_id, r.instante) for r in s.registro] == \
+        [(usr(quien), x, P1_, T) for x in (ANA, BRUNO)]
+
+
+def test_ver_como_exige_rol_y_sin_auditoria_no_se_abre(m):
+    s = servicio(m.almacen)
+    for quien in ("jugador", "miembro", "admin", None):               # sin rol: lo mismo exista o no el personaje
+        for p in (ANA, NADIE):
+            with pytest.raises(SinPermiso):
+                s.abrir(V, usr(quien) if quien else None, Seleccion(ver_como=p))
+
+    def falla(_):
+        raise OSError("disco lleno")
+    s._auditar = falla
+    with pytest.raises(OSError):
+        s.abrir(V, usr("director"), Seleccion(ver_como=ANA))
+
+
+def test_la_lectura_no_escribe(m):
+    antes, n = copy.deepcopy(m.almacen.nodos), m.almacen.escrituras
+    for lector in LECTORES:
+        en_bytes(abrir(m, lector), ids_de(m.almacen)[:20])
+    assert m.almacen.nodos == antes and m.almacen.escrituras == n
+
+
+# ----------------------------------------------------------------- casos A-O
+def test_a_j_cada_partida_y_cada_direccion_ve_lo_suyo(m):
+    una, otra = frases(abrir(m, "directora de P1")), frases(abrir(m, "directora de P2"))
+    assert "Bruno — conoce — la verdad" in una and not any("conoce" in x or "traiciona" in x for x in otra)
+    assert any("Marta" in x for x in otra) and not any("Marta" in x for x in una)
+
+
+def test_c_d_o_cada_personaje_conserva_lo_suyo(m):
+    ana, bruno = abrir(m, "ana"), abrir(m, "bruno")
+    c = ana.afirmacion(clm("conoce-ana"))
+    assert (c.evidences, c.revelada_desde_sesion, c.fuente_revelacion_es, c.nivel_visibilidad) == \
+        ([], None, "Revelado por la dirección en la sesión «Sesión 3»", None)
+    for q, i in ((bruno, "conoce-ana"), (ana, "conoce-bruno"), (ana, "conoce-nadie")):
+        with pytest.raises(NoEncontrado):
+            q.afirmacion(clm(i))
+    assert bruno.afirmacion(clm("conoce-bruno")).fuente_revelacion_es == "Revelado por la dirección"   # en la 5, que no se le enseña
+    assert {r.destinatario_es for r in ana.revelaciones()} == {None}          # no se dice a quién más
+    assert {r.destinatario_es for r in abrir(m, "directora de P1").revelaciones()} == {"Ana", "Bruno", "Grupo Compañía"}
+
+
+def test_g_identidad_oculta_son_dos_fichas(m):
+    q = abrir(m, "dirección general")
+    assert sorted(sorted(e.nombres) for e in q.equivalencias(BRUNO)) == [["Ana", "Bruno"], ["Bruno", "El Cuervo"]]
+    assert q.ficha(CUERVO).entity_id != q.ficha(BRUNO).entity_id
+    assert abrir(m, "bruno").equivalencias(BRUNO) == []
+
+
+def test_i_rumor_y_verdad(m):
+    rumor = "Rumor (rumorea): Bruno — roba — el grano"
+    assert rumor in frases(abrir(m, "ana")) and "Bruno — no roba — el grano" not in frases(abrir(m, "ana"))
+    assert {rumor, "Bruno — no roba — el grano"} <= set(frases(abrir(m, "dirección general")))
+    r = abrir(m, "ana").buscar("grano").elementos
+    assert [x.titulo_es for x in r] == [rumor]                               # nunca se busca o se lista como hecho
+
+
+def test_n_una_revocacion_se_nota_en_la_consulta_siguiente():
+    w = Mundo()
+    s = servicio(w.almacen)
+    ver = lambda: s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA))  # noqa: E731
+    assert ver().afirmacion(clm("conoce-ana"))
+    d = Destinatario(tipo="personaje", id=ANA)
+    e = [elemento("afirmacion", clm("conoce-ana"))]
+    original = revelacion(P1, e, d, 3)
+    w.ok(w.esc.apply_revelation(revelacion(P1, e, d, 3, revoca_a=original.revelacion_id)))
+    with pytest.raises(NoEncontrado):
+        ver().afirmacion(clm("conoce-ana"))
+    assert len(ver().revelaciones()) == 1                                    # queda la del grupo
+
+
+# ----------------------------------------------------------------- estado y avisos según el lector
+def test_estado_y_avisos_dependen_de_lo_que_ve_cada_uno(m):
+    assert abrir(m, "ana").afirmacion(clm("guarda-1")).state == "reemplazada"
+    general = abrir(m, "dirección general")
+    assert general.afirmacion(clm("guarda-1")).state == "vigente"            # la sostiene el documento secreto
+    avisos = {(a.texto_es, a.nivel_publicado.value, a.nivel_fuente.value) for a in general.avisos()}
+    assert ("Ana — vive en — Puerto", "general", "secreto") in avisos
+    assert all(abrir(m, x).avisos() == [] for x in LECTORES if x != "dirección general")
+    a = Accesos()                                            # ve los dos niveles, pero no clasifica
+    c = a.cuentas[usr("general")]
+    a.cuentas[usr("general")] = type(c)(**{**c.__dict__, "permisos": {R: c.permisos[R] - {"clasificar"}}})
+    q = servicio(m.almacen, a).abrir(V, usr("general"), Seleccion(ambito_id=P1_))
+    assert q.avisos() == [] and q.afirmacion(clm("ana-sombra"))
+    assert b"revision" not in general.exportar()                             # la revisión del grafo no se muestra
+
+
+def test_participantes_y_contradicciones_por_sus_citas(m):
+    """Cada papel lo ve quien ve su afirmación y una cita de la fuente que la coloca en el evento."""
+    papeles = lambda q: {(p.label, p.rol.code) for p in q.evento(TREGUA).participantes}  # noqa: E731
+    firmantes = {("Ana", "firmante"), ("Bruno", "firmante")}
+    general = abrir(m, "dirección general")
+    assert papeles(general) == firmantes | {("Bruno", "traidor")} and [c.nota_es for c in general.contradicciones()] == ["Sombra lo desmiente"]
+    for lector in ("ana", "anónimo", "directora de P1"):
+        assert papeles(abrir(m, lector)) == firmantes and abrir(m, lector).contradicciones() == []
+
+
+@pytest.mark.parametrize("nivel", ["general", "secreto"])
+def test_una_contradiccion_la_ve_quien_ve_la_fuente_que_la_senala(nivel):
+    """Las dos afirmaciones son públicas. La nota es de la primera fuente, que puede no ser la que ve el lector."""
+    w = Mundo()
+    antes = abrir(w, "anónimo").contradicciones()
+    l = Lote("disputa", nivel=nivel, doc="disputa")
+    a, b = l.frase("Ana vive en Puerto, dice uno"), l.frase("Bruno vive en Puerto, dice otro")
+    ids = [l.afirma(l.referir(x), "vive_en", l.referir(PUERTO), e, clave=f"d-{x}") for x, e in ((ANA, a), (BRUNO, b))]
+    l.contras.append({"contradiction_id": derive_id("ctr", V, "d"), "claim_ids": ids, "kind": "incompatibles", "note_es": "no pueden ser los dos"})
+    w.lote(l)
+    q = abrir(w, "anónimo")
+    assert q.afirmacion(clm("ana-puerto")) and q.afirmacion(clm("bruno-puerto"))
+    if nivel == "secreto":
+        assert q.contradicciones() == antes == []
+    else:
+        c, = q.contradicciones()
+        assert set(c.claim_ids) == {clm("ana-puerto"), clm("bruno-puerto")} and c.nota_es is None
+    assert "no pueden ser los dos" in {x.nota_es for x in abrir(w, "dirección general").contradicciones()}
+
+
+def test_el_lugar_de_un_evento_que_aporta_una_fuente_oculta_solo_lo_ve_quien_ve_esa_fuente():
+    """La feria no tenía lugar: lo añaden una fuente secreta o una pública, cada una con su registro."""
+    def con(nivel):
+        w = Mundo(sin={"cerrado"})
+        l = Lote("primero", doc="primero")
+        x = l.frase("Hubo una feria")
+        l.eventos.append({"event_id": l.entidad("la feria", x, is_event=True), "evidence_ids": [x], "decision": DECIDIDO})
+        w.lote(l)
+        l = Lote("lugar", nivel=nivel, doc="lugar")
+        x = l.frase("La feria fue en Puerto")
+        l.eventos.append({"event_id": l.entidad("la feria", x, is_event=True), "place_entity_id": l.referir(PUERTO), "evidence_ids": [x],
+                          "decision": DECIDIDO})
+        w.lote(l)
+        return {n: abrir(w, n).evento(derive_id("ent", V, "la feria")) for n in ("anónimo", "dirección general")}
+    publico, secreto = con("general"), con("secreto")
+    assert publico["anónimo"].lugar == secreto["dirección general"].lugar == "Puerto" and len(publico["anónimo"].evidences) == 2
+    assert secreto["anónimo"].lugar is None and len(secreto["anónimo"].evidences) == 1
+
+
+def test_dos_registros_de_la_misma_persona_son_un_participante():
+    """La fuente la nombra de dos maneras; al fundirlas quedan dos registros con la misma entidad."""
+    w = Mundo()
+    l = Lote("doble", doc="doble")
+    e = l.frase("Anita firmó la tregua")
+    c = l.afirma(l.entidad("Anita", e), "firma", l.entidad("la tregua", e, is_event=True), e, clave="anita-tregua")
+    l.eventos.append({"event_id": TREGUA, "evidence_ids": [e], "claim_ids": [c], "decision": DECIDIDO, "participants": [
+        {"entity_id": derive_id("ent", V, "Anita"), "role": {"code": "firmante", "label_es": "firmante"}, "claim_id": c}]})
+    w.lote(l)
+    assert {"Anita", "Ana"} < {p.label for p in abrir(w, "anónimo").evento(TREGUA).participantes}
+    corregir(w, "fusionar", [ANA, derive_id("ent", V, "Anita")], {"superviviente": ANA})
+    ps = [(p.label, p.rol.code, p.claim_id) for p in abrir(w, "anónimo").evento(TREGUA).participantes]
+    assert len(ps) == len(set(ps)) and "Anita" not in {x[0] for x in ps}
+
+
+def test_una_fuente_retirada_y_lo_anulado_no_se_ven():
+    w = Mundo()
+    cronica = derive_id("doc", V, "cronica")
+    w.esc.retirar_fuente(V, cronica, autor="direccion", motivo="era falsa")
+    for lector in ("anónimo", "dirección general"):
+        q = abrir(w, lector)
+        assert cronica not in {d.document_id for d in q.documentos().elementos}
+        assert "Ana y Bruno firmaron la tregua en 1302".encode() not in q.exportar()
+    assert "Ana — firma — la tregua" not in frases(abrir(w, "anónimo"))
+    w = Mundo()
+    nueva = corregir(w, "separar", [ANA], {"tipo": {"code": "persona", "label_es": "persona"}, "nombre": "Ana la Vieja", "afirmaciones": [], "nombres": []})
+    assert "Ana la Vieja".encode() in abrir(w, "dirección general").exportar()
+    corregir(w, "deshacer", [ANA], motivo="no eran dos", undo_of=nueva)
+    assert "Ana la Vieja".encode() not in abrir(w, "dirección general").exportar()
+
+
+def test_sin_ningun_nombre_a_la_vista_se_muestra_la_cita_y_nunca_el_id():
+    w = Mundo()
+    sin_nombre(w)
+    q = abrir(w, "anónimo")
+    c = q.afirmacion(clm("dama"))
+    assert (c.subject_label, c.object_label) == ("Ana", textos.SIN_NOMBRE) and {f"«{BUSCA}»", f"«{FUE}»"} <= set(frases(q))
+    v = next(v for v in q._p.eventos.values() if v.label == f"«{FUE}»")
+    assert (v.lugar, [(p.entity_id, p.label) for p in v.participantes]) == ("Puerto", [(None, textos.SIN_NOMBRE)])
+    assert q.evento(v.event_id) == v and q.vecindad(ANA).nodes and q.buscar("tejados").total == 1
+    assert not any(i.encode() in en_bytes(q, []) for i in (DAMA, BAILE))
+    for i in (DAMA, BAILE, c.object_entity_id):
+        with pytest.raises(NoEncontrado):
+            q.ficha(i)
+    general = abrir(w, "dirección general")
+    assert general.ficha(DAMA).preferred_label == "la Dama Gris" and general.evento(BAILE).label == "el baile"
+
+
+def test_una_frase_que_vuelve_en_otra_version_se_cita_una_vez():
+    w = Mundo()
+    for rev, contenido, objeto in ((1, "uno", "un espejo"), (2, "dos", "un peine"), (3, "uno", "un espejo")):
+        vaiven(w, rev, contenido, objeto)
+    assert len([r for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Ana colecciona un espejo"]) == 2
+    q = abrir(w, "anónimo")
+    c = q.afirmacion(clm("vaiven-1"))
+    assert len(c.evidences) == 1 and c.state == "vigente"
+    assert next(d.fragmentos for d in q.documentos(limite=200).elementos if "vaiven" in d.ruta) == 1
+
+
+def test_la_posicion_de_una_cita_solo_la_ve_quien_clasifica(m):
+    def cita(lector):
+        return abrir(m, lector).afirmacion(clm("mixto")).evidences[0]
+    e = cita("anónimo")
+    assert (e.char_start, e.char_end) == (0, len(e.quote)) and cita("dirección general").char_start == len(PASAJE) + 1
+
+
+def test_un_tipo_que_solo_dice_una_cita_oculta_no_se_ve():
+    """Ni en la ficha, ni en el árbol o el grafo, ni buscándolo: contesta como si no lo dijera nadie."""
+    w = Mundo()
+    l = Lote("doble", doc="doble")
+    a, b = l.frase("Nicolás vive en el molino"), l.frase("Nicolás es el asesino", nivel="secreto")
+    quien = l.entidad("Nicolás", a, b, entity_type={"code": "asesino", "label_es": "asesino"})
+    l.afirma(quien, "vive_en", "el molino", a, clave="doble")
+    w.lote(l)
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "general"}, "se abre el documento")
+    q, todo = abrir(w, "anónimo"), abrir(w, "dirección general")
+    assert (q.ficha(quien).entity_type.code, todo.ficha(quien).entity_type.code) == ("entidad", "asesino")
+    assert b"asesino" not in q.exportar() + en_bytes(q, []) and q.buscar("asesino").total == 0 and todo.buscar("asesino").total
+    assert "asesino" not in {n.key for n in q.arbol()} and "asesino" in {n.key for n in todo.arbol()}
+    assert q.ficha(ANA).entity_type.code == "persona"
+
+
+# ----------------------------------------------------------------- coste
+class Contado:
+    """Un almacén que cuenta las cargas enteras y tarda en darlas."""
+
+    def __init__(self, almacen):
+        self.almacen, self.cargas = almacen, 0
+
+    def leer_con(self, vault_id, trabajo):
+        def contado(tx):
+            fuera = self
+
+            class Tx:
+                vault_id = tx.vault_id
+
+                def leer(self, *a):
+                    return tx.leer(*a)
+
+                def listar(self, etiqueta):
+                    if etiqueta == M.ENTIDAD:
+                        fuera.cargas += 1
+                        time.sleep(0.05)
+                    return tx.listar(etiqueta)
+            return trabajo(Tx())
+        return self.almacen.leer_con(vault_id, contado)
+
+
+def test_sin_acceso_no_se_carga_nada_y_una_carga_sirve_a_todos(m):
+    a, puertas = Contado(m.almacen), Accesos()
+    puertas.publica = False
+    s = servicio(a, puertas)
+    for quien in (None, usr("nadie"), usr("expulsada")):
+        with pytest.raises(NoEncontrado):
+            s.abrir(V, quien)
+    assert a.cargas == 0
+    with ThreadPoolExecutor(6) as e:
+        assert len({id(x) for x in e.map(lambda _: s.publicado(V), range(6))}) == 1
+    assert a.cargas == 1
+
+
+def test_la_cache_se_acota_por_memoria(m):
+    for maximo, quedan in ((1, 1), (1 << 40, len(LECTORES))):
+        s = servicio(m.almacen, cache_bytes=maximo)
+        for usuario, sel, _ in LECTORES.values():
+            s.abrir(V, usuario, sel)
+        assert len(s._proyecciones._hechas) == quedan
+
+
+def test_correcciones_solo_para_quien_ve_todo_lo_que_tocaron(m):
+    assert {a.reason_es for a in abrir(m, "dirección general").auditoria()} >= {"Sombra no es su madre", "alias", "identidad"}
+    assert all(abrir(m, x).auditoria() == [] for x in LECTORES if x != "dirección general")
+
+
+def test_fusion_deja_una_sola_ficha_y_conserva_los_nombres():
+    w = Mundo()
+    l = Lote("doble", doc="doble")
+    e = l.frase("Anita vive en Puerto")
+    l.afirma(l.entidad("Anita", e), "vive_en", l.referir(PUERTO), e, clave="anita-puerto")
+    w.lote(l)
+    anita = derive_id("ent", V, "Anita")
+    corregir(w, "fusionar", [ANA, anita], {"superviviente": ANA})
+    q = abrir(w, "anónimo")
+    with pytest.raises(NoEncontrado):
+        q.ficha(anita)
+    assert "Anita" in [a.text for a in q.ficha(ANA).aliases] and frases(q).count("Ana — vive en — Puerto") == 1
+    assert len(q.afirmacion(clm("ana-puerto")).evidences) == 2
+
+
+# ----------------------------------------------------------------- consultas
+def test_el_tiempo_no_mezcla_dimensiones(m):
+    q = abrir(m, "ana")
+    por = {d: q.linea_temporal(d).elementos for d in DimensionTemporal}
+    assert all(i.dimension == d for d, xs in por.items() for i in xs)
+    assert {(i.event_id or i.claim_id, i.time.start) for i in por["mundo"]} == {(TREGUA, "1302"), (clm("ana-tregua"), "1302")}
+    assert [(i.session_order, i.label_es) for i in por["revelacion"]] == [(2, "Bruno — conoce — el santo y seña"),
+                                                                          (3, "Bruno — conoce — la contraseña")]
+    assert {i.session_order for i in por["sesion_origen"]} == {1} and len(por["sesion_origen"]) == 3   # sin las reveladas sin cita
+    assert len(por["registro"]) == q.resumen().claims and por["vigencia"] == []
+
+
+def test_el_numero_de_una_sesion_solo_lo_recibe_quien_la_dirige(m):
+    """A Bruno solo se le enseñan las compartidas: con sus números sabría cuántas hubo sin él."""
+    def numeros(x):
+        if isinstance(x, dict):
+            return [v for k, v in x.items() if k in ("orden", "sesion_orden", "revelada_desde_sesion", "desde_sesion_orden") and v is not None] + \
+                [n for v in x.values() for n in numeros(v)]
+        return [n for v in x for n in numeros(v)] if isinstance(x, list) else []
+    lee = lambda quien: json.loads(abrir(m, quien).exportar())  # noqa: E731
+    assert numeros(lee("directora de P1")) and not numeros(lee("ana")) and not numeros(lee("bruno"))
+    q = abrir(m, "bruno")
+    assert [s.titulo for s in q.sesiones()] == ["Sesión 2", "Sesión 4", "Sesión 6"]
+    assert [(r.sesion_titulo, r.texto_es) for r in q.revelaciones()] == [
+        ("Sesión 2", "Revelado por la dirección en la sesión «Sesión 2»"), (None, "Revelado por la dirección")]
+
+
+def test_grafo_y_paginas(m):
+    q = abrir(m, "ana")
+    assert sorted([n.label for n in g.nodes] for g in q.rutas(ANA, BRUNO)) == \
+        [["Ana", "Bruno", "Puerto"], ["Ana", "Bruno", "la tregua"]]
+    creencia = [e for e in abrir(m, "dirección general").vecindad(BRUNO, 2).edges if e.modality != "hecho"]
+    assert [(e.texto_es, e.modality.value) for e in creencia] == [("Bruno — desea a — Eva (deseo)", "deseo")]
+    assert len(abrir(m, "dirección general").rutas(ANA, SOMBRA)[0].edges) == 1
+    v = q.vecindad(ANA)
+    assert {n.label for n in v.nodes} == {"Ana", "Puerto", "la tregua"} and not v.truncated and q.vecindad(ANA, limite=2).truncated
+    paginas = [q.afirmaciones(desde=d, limite=3) for d in range(0, 12, 3)]
+    assert [c.claim_id for p in paginas for c in p.elementos] == [c.claim_id for c in q.afirmaciones().elementos]
+    assert {p.total for p in paginas} == {q.resumen().claims}
+
+
+def test_la_via_semantica_solo_recibe_textos_visibles(m):
+    recibidos: list = []
+
+    class Espia:
+        def puntuar(self, consulta, ts):
+            recibidos.extend(ts)
+            return [0.5] * len(ts)
+    q = abrir(m, "ana", puntuador=Espia())
+    assert q.buscar("cualquier cosa").total == len(recibidos) == q.resumen().entities + q.resumen().claims
+    assert not any(x in " ".join(recibidos) for x in ("Sombra", "Heredera", "Cuervo", "Marta", "mapa", "traición"))
+
+
+# ----------------------------------------------------------------- instantánea y textos
+def test_la_proyeccion_guardada_es_solo_de_ese_lector_y_esa_instantanea(m):
+    """Un mismo servicio atiende a todos, dos veces y en desorden: cada uno recibe siempre lo suyo."""
+    ids, s = ids_de(m.almacen)[:40], servicio(m.almacen)
+    solo = {n: en_bytes(abrir(m, n), ids) for n in LECTORES}
+    for n in [*LECTORES, *reversed(LECTORES)]:
+        usuario, sel, _ = LECTORES[n]
+        assert en_bytes(s.abrir(V, usuario, sel), ids) == solo[n], n
+    otro = Mundo(sin={"p1"} | set(LECTORES["miembro sin partida"][2]))      # restaurada, con el mismo número de revisión
+    boveda = (M.BOVEDA, V, V)
+    otro.almacen.nodos[boveda]["revision"] = m.almacen.nodos[boveda]["revision"]
+    usuario, sel, _ = LECTORES["jugador sin personaje"]
+    s.abrir(V, usuario, sel)
+    s._instantaneas = servicio(otro.almacen)._instantaneas
+    assert en_bytes(s.abrir(V, usuario, sel), ids) == en_bytes(servicio(otro.almacen).abrir(V, usuario, sel), ids) != \
+        solo["jugador sin personaje"]
+
+
+def test_no_se_mezclan_dos_revisiones():
+    w = Mundo()
+    s = servicio(w.almacen)
+    original, veces = w.almacen.leer_con, []
+
+    def leer_con(vault_id, trabajo):
+        def dentro(tx):
+            listar = tx.listar
+
+            def intercalada(etiqueta):
+                if etiqueta == M.EVENTO and not veces:       # otra publicación termina a mitad de la carga
+                    veces.append(1)
+                    corregir(w, "retractar", [clm("ana-puerto")])
+                    tx.nodos.update(copy.deepcopy(w.almacen.nodos))
+                return listar(etiqueta)
+            tx.listar = intercalada
+            return trabajo(tx)
+        return original(vault_id, dentro)
+    w.almacen.leer_con = leer_con
+    q = s.abrir(V, None)
+    assert veces and "Ana — vive en — Puerto" not in frases(q)
+    assert s._instantaneas.de(V).nodo(M.CORRECCION, derive_id("cor", V, "retractar", "prueba")) is not None
+
+
+@pytest.fixture
+def ingiriendo():
+    """Una bóveda abierta en la que entra un lote que solo añade: el escritor deja `revision_exigible` como estaba."""
+    w = Mundo()
+    s = servicio(w.almacen)
+    w.ahora, w.s = 0.0, s
+    s._instantaneas._cronometro = lambda: w.ahora
+    w.sale = lambda: "Ana — toca — el laúd" in frases(s.abrir(V, None))
+    assert not w.sale()
+    l = Lote("laud", doc="laud")
+    l.afirma(l.referir(ANA), "toca", "el laúd", l.frase("Ana toca el laúd"), clave="laud")
+    w.lote(l)
+    w.boveda = w.almacen.nodos[(M.BOVEDA, V, V)]
+    assert w.boveda["revision_exigible"] < w.boveda["revision"]
+    return w
+
+
+def sin_poder_cargar(w, monkeypatch, entretanto=lambda: None):
+    """Cada vez que se lee la bóveda entera, otra publicación termina a mitad."""
+    original = w.almacen.leer_con
+
+    def leer_con(vault_id, trabajo):
+        def dentro(tx):
+            listar = tx.listar
+
+            def intercalada(etiqueta):
+                if etiqueta == M.EVENTO:
+                    tx.nodos[(M.BOVEDA, V, V)] = {**tx.nodos[(M.BOVEDA, V, V)], "revision": tx.nodos[(M.BOVEDA, V, V)]["revision"] + 1}
+                    entretanto()
+                return listar(etiqueta)
+            tx.listar = intercalada
+            return trabajo(tx)
+        return original(vault_id, dentro)
+    monkeypatch.setattr(w.almacen, "leer_con", leer_con)
+
+
+def test_mientras_se_ingiere_no_se_recarga_con_cada_lote(ingiriendo):
+    w = ingiriendo
+    w.ahora = Instantaneas.MARGEN_S
+    assert not w.sale()
+    w.ahora += 1
+    assert w.sale()
+    assert w.s.publicado(V).revision == w.boveda["revision"]
+
+
+@pytest.mark.parametrize("marca", ["la nueva", "ninguna", "imposible"])
+def test_un_cierre_se_ve_al_momento_aunque_se_este_ingiriendo(ingiriendo, marca):
+    """Y si el escritor no lo dice, o dice algo imposible, se sirve siempre lo último."""
+    w = ingiriendo
+    w.boveda["revision_exigible"] = {"la nueva": w.boveda["revision"], "ninguna": None, "imposible": w.boveda["revision"] + 1}[marca]
+    assert w.sale()
+
+
+def test_lo_que_ordena_una_persona_se_ve_al_momento_aunque_se_este_ingiriendo(ingiriendo):
+    w = ingiriendo
+    assert not w.sale() and "Ana — vive en — Puerto" in frases(w.s.abrir(V, None))
+    corregir(w, "retractar", [clm("ana-puerto")])
+    assert "Ana — vive en — Puerto" not in frases(w.s.abrir(V, None))
+
+
+def test_lo_pendiente_de_decidir_se_ve_al_momento_aunque_se_este_ingiriendo(ingiriendo, monkeypatch):
+    """Un aviso solo añade, así que no sube `revision_exigible`; quien decide lo ve ya. Los demás no recargan por eso."""
+    w = ingiriendo
+    l = Lote("otro lugar", doc="otro lugar")
+    e = l.frase("La tregua se firmó en el Valle")
+    l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
+                      "decision": fabrica.decision()})
+    assert w.esc.publish(*l.lote()).state == "parcial"
+    boveda, cargada = w.almacen.nodos[(M.BOVEDA, V, V)], lambda: w.s._instantaneas._ultima[V].revision
+    assert boveda["revision_exigible"] <= cargada() < boveda["revision"]
+    juega, dirige = w.s.abrir(V, usr("jugador")), w.s.abrir(V, usr("general"))
+    assert not juega.avisos() and not juega.propuestas() and not w.sale() and cargada() < boveda["revision"]
+    with monkeypatch.context() as mp:
+        sin_poder_cargar(w, mp)
+        for f in (dirige.avisos, dirige.esperas, dirige.propuestas):     # mejor decirlo que dar una lista a la que le falta algo
+            with pytest.raises(NoDisponible):
+                f()
+        assert not juega.avisos()
+    assert "contradiccion" in {a.clase for a in dirige.avisos()} and cargada() == boveda["revision"]
+
+
+def test_si_no_se_consigue_cargar_vale_la_anterior_un_rato(ingiriendo, monkeypatch):
+    w = ingiriendo
+    sin_poder_cargar(w, monkeypatch)
+    w.ahora = Instantaneas.LIMITE_S
+    assert not w.sale()
+    with pytest.raises(NoDisponible):                        # para saber si una orden se aplicó, no vale
+        w.s.publicado(V)
+    w.ahora += 1
+    with pytest.raises(NoDisponible):
+        w.sale()
+
+
+def test_tras_no_conseguir_cargar_no_se_reintenta_con_cada_lectura(ingiriendo, monkeypatch):
+    w, intentos = ingiriendo, []
+    sin_poder_cargar(w, monkeypatch, lambda: intentos.append(1))
+    w.ahora = Instantaneas.MARGEN_S + 1
+    for _ in range(3):
+        assert not w.sale()
+    assert len(intentos) == Instantaneas.INTENTOS
+    w.ahora += Instantaneas.PAUSA_S
+    assert not w.sale() and len(intentos) == 2 * Instantaneas.INTENTOS
+    w.boveda["revision_exigible"] = w.boveda["revision"]     # algo se cierra durante la pausa: el respaldo ya no vale
+    with pytest.raises(NoDisponible):
+        w.sale()
+    monkeypatch.undo()
+    assert w.sale()
+
+
+def test_si_no_se_consigue_cargar_tampoco_vale_una_anterior_a_un_cierre(ingiriendo, monkeypatch):
+    w = ingiriendo
+
+    def cierre():
+        w.boveda["revision_exigible"] = w.boveda["revision"]
+    sin_poder_cargar(w, monkeypatch, cierre)
+    w.ahora = Instantaneas.LIMITE_S
+    with pytest.raises(NoDisponible):
+        w.sale()
+
+
+def test_un_registro_de_otra_boveda_no_se_sirve():
+    w = Mundo()
+    original = w.almacen.nodos[(M.ENTIDAD, V, ANA)]
+    original["vault_id"] = "otra-boveda"
+    with pytest.raises(ValueError, match="AISLAMIENTO_BOVEDA"):
+        servicio(w.almacen).abrir(V, None)
+
+
+def test_todo_valor_visible_tiene_texto_en_castellano():
+    for clase, tabla in textos._TEXTOS.items():
+        assert issubclass(clase, StrEnum) and set(tabla) == {x.value for x in clase}, clase
+        assert all(t and not ("_" in t) for t in tabla.values())
+
+
+# ----------------------------------------------------------------- una pieza visible que depende de otra que no lo es
+def test_una_descripcion_exige_ver_todas_las_citas_que_resume():
+    """Se cierra una cita y nada más: la descripción sigue siendo general, y lo que resume ya no se ve entero."""
+    w = Mundo(sin={"secreto", "correccion"})
+    cita, = [r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Ana vive en Puerto"]
+    lee = lambda quien: b"Vecina de Puerto" in abrir(w, quien).exportar()  # noqa: E731
+    assert lee("anónimo")
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "secreto"}, "solo la cita")
+    assert ANA in abrir(w, "anónimo")._p.entidades and not lee("anónimo") and lee("dirección general")
+
+
+def test_una_afirmacion_que_se_situa_por_otra_sale_solo_si_la_otra_se_muestra():
+    """La otra sigue siendo general, pero sin ninguna cita a la vista no se muestra: ni ella ni su id."""
+    w, l = Mundo(), Lote("fragua", doc="fragua")
+    a, b = l.frase("Ana abre la fragua"), l.frase("Antes de eso, Ana cierra el molino")
+    otra = l.afirma(l.referir(ANA), "abre", "la fragua", a, clave="fragua")
+    l.afirma(ANA, "cierra", "el molino", b, clave="molino", valid_time={"precision": "relativa", "relation": "antes", "relative_to_id": otra,
+                                                                         "original_text": "antes de eso"})
+    w.lote(l)
+    suyas = lambda quien: {otra, clm("molino")} & set(abrir(w, quien)._p.afirmaciones)  # noqa: E731
+    assert suyas("anónimo") == {otra, clm("molino")}
+    corregir(w, "cambiar_visibilidad", [a], {"nivel": "secreto"}, "solo la cita")
+    assert suyas("dirección general") == {otra, clm("molino")} and not suyas("anónimo")
+    assert otra.encode() not in abrir(w, "anónimo").exportar()
+
+
+def test_un_aviso_que_espera_tambien_una_cita_que_no_se_ve_no_sale():
+    w = Mundo()
+    cuaderno(w, 1)
+    ocultar_pasaje(w)
+    l = cuaderno(w, 2, COMPRA)
+    nodos = w.almacen.nodos
+    aviso, = [k for k, r in nodos.items() if k[0] == M.AVISO and r["clase"] == "por_decidir" and r["estado"] == "pendiente"]
+    cita = (M.EVIDENCIA, V, next(i for i, n in l.evs.items() if n == 0))
+    nodos[aviso] = {**nodos[aviso], "evidencias": [cita[2]]}
+    esperan = lambda: [e.id for a in abrir(w, "directora de P1").avisos() if a.clase == "por_decidir" for e in a.uno_a_uno]  # noqa: E731
+    assert cita[2] in esperan()
+    nodos[cita] = {**nodos[cita], "nivel": "denegado"}
+    assert not [a for a in abrir(w, "directora de P1").avisos() if a.clase == "por_decidir"]
+
+
+def test_en_una_sesion_anterior_no_constan_los_que_entraron_despues(m):
+    miembros = lambda **sel: {x.personaje_id for g in servicio(m.almacen).abrir(  # noqa: E731
+        V, usr("director"), Seleccion(ambito_id=P1_, **sel)).grupos() for x in g.miembros}
+    assert {ANA, BRUNO, EVA} <= miembros() and {ANA, BRUNO} <= miembros(sesiones={P1_: 2}) and EVA not in miembros(sesiones={P1_: 2})
+
+
+def test_pertenecer_a_una_partida_no_deja_ver_como_su_grupo_a_quien_dirige_otra(m):
+    a = Accesos()
+    a.cuentas[usr("director2")] = Cuenta(usr("director2"), pertenencias=frozenset({CAMPANA.ambito_id, P1_, P2_}), topes={P1_: 6, P2_: 6},
+                                         permisos={P2_: frozenset(TODOS)})
+    s = servicio(m.almacen, a)
+    assert s.abrir(V, usr("director2"), Seleccion(ambito_id=P1_)).resumen()
+    for como in (grupo(P1).grupo_id, ANA):
+        with pytest.raises(NoEncontrado):
+            s.abrir(V, usr("director2"), Seleccion(ver_como=como))
+    assert s.abrir(V, usr("director"), Seleccion(ver_como=grupo(P1).grupo_id)).advertencia_es
+
+
+def test_un_ambito_compartido_sin_nada_a_la_vista_es_como_si_no_existiera(m):
+    """Que exista «El libro» ya cuenta algo a quien no puede leer nada en él."""
+    pide = lambda w, amb: servicio(w.almacen).abrir(V, usr("miembro"), Seleccion(ambito_id=amb))  # noqa: E731
+    assert pide(m, OBRA.ambito_id).resumen()
+    vacia = Mundo(sin={"obra"})
+    for amb in (OBRA.ambito_id, AJENO):
+        with pytest.raises(NoEncontrado):
+            pide(vacia, amb)
+
+
+def test_la_partida_ajena_no_da_lector_ni_a_quien_pregunta_sin_pasar_por_la_lista_de_ambitos(m):
+    """`ServicioLectura.alcance` (destinos de un documento, avisos sin nadie) resuelve el lector sin mirar qué ámbitos puede elegir."""
+    b = Instantaneas(m.almacen).de(V)
+    assert resolver(b, Accesos(), usr("jugador"), Seleccion(ambito_id=P1_), T)
+    for amb in (P2_, AJENO):
+        with pytest.raises(NoEncontrado):
+            resolver(b, Accesos(), usr("jugador"), Seleccion(ambito_id=amb), T)

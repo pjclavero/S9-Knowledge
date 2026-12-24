@@ -1,6 +1,6 @@
 # Estado del proyecto
 
-Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualización: **2026-12-23**.
+Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualización: **2026-12-24**.
 
 ## 1. Bloque en curso
 
@@ -9,9 +9,10 @@ Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualiz
 | B00 — Archivo, documentación y CI | **Aprobado** (DO-07) | #321, merge commit `9cf0e98` | Independiente: 19 hallazgos, corregidos |
 | B01 — Contrato técnico común | **Aprobado** (DO-11) | #323, merge commit `ddc60b6` | Independiente única: 25 hallazgos, corregidos |
 | B02.1-B02.3 — Selección de la arquitectura | **Cerrado** por decisión del propietario (DO-12): Stanza + LangExtract + Sentence Transformers. La propuesta anterior de A (#327) se conserva como antecedente en `SELECCION_MOTOR.md` | #327 (antecedente), #328 (especificación) | Independiente única de #327: conforme con observaciones, 12 hallazgos corregidos |
-| B02.4 — Implementación del motor integrado | **En curso, no superado.** Código adaptado al contrato 1.2.0; falta la validación medida con el modelo real (§5.0) | Borradores: #331 (motor), #325 (integración), #333 (propuesta del contrato) y #334 (contrato 1.2.0) | Pendiente |
+| B02.4 — Implementación del motor integrado | **En curso, no superado.** Código adaptado al contrato 1.2.0; falta la validación medida con el modelo real (§5.0) | Contrato 1.2.0 **integrado** en `main`: #334, merge commit `feeee62` (incluye la propuesta #333). Borradores: #331 (motor) y #325 (integración) | Contrato: independiente, apto. Motor e integración: pendiente |
 | Preparación de VM110 (DO-13) | **Autorizada y realizada en lo descrito en §4.1**; no adelanta B08 | — | — |
-| B03-B10 | No iniciados | — | — |
+| B06 y B07 — parte independiente de B02.4 | **Desarrollo en ramas** (DO-16 y DO-17). Escritor de Neo4j unido a la rama de integración (#337, `3d60573`), sin integrar en `main`; faltan correcciones de la última revisión. Web: datos y órdenes escritos (#338); pantallas en curso. No se despliega nada ni se cierra ningún bloque; H1 sigue siendo obligatorio | — | — |
+| B03-B05 y B08-B10 | No iniciados | — | — |
 
 ## 2. Repositorio (verificado el 19-12-2026)
 
@@ -70,7 +71,7 @@ Preparación autorizada por el propietario el 19-12-2026. No es la instalación 
 - Durante la preparación (análisis con Stanza, sin Qwen), otro servicio del mismo anfitrión quedó sin comunicación unos 40 s como máximo. El vigilante cortó, el análisis se abortó y no se cargó Qwen ni se consumió inferencia. El servicio afectado se recuperó.
 - **Medido:** el disco que contiene la *swap* del anfitrión pasó del 2-4 % al 86-96 % de ocupación, con lecturas de unos 4 KB, mientras había unos 8 GB de memoria disponible.
 - **Deducido, no demostrado:** que esas lecturas recuperaran memoria de la máquina del proyecto.
-- El uso de modelos queda bloqueado hasta que decida el propietario.
+- El uso de modelos queda en espera (DO-16) hasta que infraestructura confirme condiciones adecuadas y el propietario autorice una nueva carga.
 
 **Situación por capacidad:**
 
@@ -83,7 +84,8 @@ Preparación autorizada por el propietario el 19-12-2026. No es la instalación 
 | Búsqueda de candidatas limitada por ámbito y nivel | Sí | Sí | No |
 | Proveedores externos: desactivados por defecto y con límite de coste | Sí | Sí, servidor local | No; ninguna llamada externa |
 | Valores de formularios PDF y calidad de página | Sí | Sí | OCR real sin medir |
-| Persistencia en Neo4j y visibilidad en la web según 1.2.0 | No (B06 y B07) | — | — |
+| Persistencia en Neo4j según 1.2.0 | Sí, en la rama de integración | Sí: CI con Neo4j real y textos inventados | No |
+| Visibilidad en la web según 1.2.0 | Datos y órdenes, sí; pantallas, no | Sí, sin navegador | No |
 
 **Corrección:** la pérdida de elementos por anclaje, estimada antes en un 15-22 %, es del 12 % (10 de 81) sobre las respuestas grabadas con las instrucciones anteriores; 8 de las 10 son paráfrasis.
 
@@ -124,10 +126,10 @@ Preparación autorizada por el propietario el 19-12-2026. No es la instalación 
 
 ## 6. Próximo paso
 
-1. Decisión del propietario sobre cómo reducir el riesgo del anfitrión antes de volver a cargar modelos.
+1. Intervención de infraestructura en el anfitrión y su confirmación de que hay condiciones adecuadas.
 2. Validación real de B02.4 y, con sus tiempos, estimación de H1.
 3. Revisión humana del gold de desarrollo.
-4. Autorización del propietario para integrar el contrato 1.2.0 (#334) en `main`. La revisión independiente ya está hecha: apto.
+4. Terminar todo lo que no necesita modelos (DO-16), para que solo queden las comprobaciones con modelos en ejecución.
 
 Pendiente antes de B08:
 - resolver la excepción temporal de pip-audit para `orjson` (SD-06; revisión el 2027-01-31) o pedir decisión expresa;

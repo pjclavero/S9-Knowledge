@@ -1,0 +1,68 @@
+"""Documentos que cambian de versión y cosas que una persona oculta después de publicadas."""
+from __future__ import annotations
+
+from escritor_fabrica import decision
+from mundo import ANA, P1, PUERTO, R, V, Lote, corregir, derive_id, elemento, ent
+from s9k_integracion.escritor import modelo as M
+
+CANTA = "Nora canta en el puerto cada noche de feria"
+SECRETO = "Nora escondió la llave de plata bajo el altar mayor de la ermita"
+RETOCADO = "Nora escondió la llave de plata bajo el altar viejo de la ermita"
+COMPRA = "Nora compra pan en la plaza vieja"
+DAMA, BAILE = ent("la Dama Gris"), ent("el baile")
+BUSCA, FUE = "Ana busca a la Dama Gris por los tejados", "El baile de la Dama Gris fue en Puerto"
+
+
+def cuaderno(w, rev, *mas, frases=None):
+    """Diario de P1: la segunda versión retoca el pasaje. De cada frase, una afirmación. `mas`: texto que se añade."""
+    l = Lote(f"cuaderno{rev}", ambito=P1, nivel="partida", doc="cuaderno", revision=rev)
+    frases = [*(frases or [CANTA, SECRETO if rev == 1 else RETOCADO]), *mas]
+    citas = [l.frase(f) for f in frases]
+    nora = l.entidad("Nora", *citas)
+    for n, (f, e) in enumerate(zip(frases, citas)):
+        l.afirma(nora, "cuenta", f, e, clave=f"cuaderno-{rev}-{n}")
+    w.lote(l)
+    return l
+
+
+def ocultar_pasaje(w, nivel="secreto"):
+    cita, = [r for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == SECRETO]
+    corregir(w, "cambiar_visibilidad", [cita["chunk_id"], cita["id"], derive_id("clm", V, "cuaderno-1-1")], {"nivel": nivel}, "el pasaje")
+
+
+def espera_a_medias(w):
+    """Esperan dos fragmentos del cuaderno y uno, con lo suyo, está en un nivel que no abre ningún permiso."""
+    cuaderno(w, 1)
+    ocultar_pasaje(w)
+    cuaderno(w, 2, COMPRA)
+    nodos = w.almacen.nodos
+    cita, = [r for (e, _, _), r in nodos.items() if e == M.EVIDENCIA and r["cita"] == RETOCADO]
+    hechos = [(M.AFIRMACION, r["afirmacion_id"]) for (e, _, _), r in nodos.items() if e == M.APOYO and r["evidencia_id"] == cita["id"]]
+    for e, i in [(M.EVIDENCIA, cita["id"]), (M.FRAGMENTO, cita["chunk_id"]), *hechos]:
+        nodos[(e, V, i)] = {**nodos[(e, V, i)], "nivel": "denegado"}
+
+
+def vaiven(w, rev, contenido, objeto):
+    """Un documento público que vuelve a un contenido anterior: la misma frase consta en dos versiones."""
+    l = Lote(f"vaiven{rev}", doc="vaiven", revision=rev, contenido=contenido)
+    l.afirma(l.referir(ANA), "colecciona", objeto, l.frase(f"Ana colecciona {objeto}"), clave=f"vaiven-{rev}")
+    w.lote(l)
+
+
+def dama(w):
+    """Una persona y un evento de los que hablan dos citas públicas."""
+    l = Lote("dama", doc="dama")
+    a, b = l.frase(BUSCA), l.frase(FUE)
+    l.afirma(l.referir(ANA), "busca", l.entidad("la Dama Gris", a, b), a, clave="dama")
+    papel = l.afirma(DAMA, "abre", l.entidad("el baile", b, is_event=True), b, clave="dama-baile")
+    l.eventos.append({"event_id": BAILE, "place_entity_id": l.referir(PUERTO), "evidence_ids": [b], "claim_ids": [papel], "decision": decision(),
+                      "participants": [{"entity_id": DAMA, "role": {"code": "anfitriona", "label_es": "anfitriona"}, "claim_id": papel}]})
+    w.lote(l)
+
+
+def sin_nombre(w):
+    """Se cierran SOLO los nombres: las citas, las afirmaciones y el evento siguen siendo públicos."""
+    dama(w)
+    for i, n in ((DAMA, "la Dama Gris"), (BAILE, "el baile")):
+        corregir(w, "cambiar_visibilidad", [i], {"nivel": "secreto", "ambito_id": R, "elementos": [elemento("nombre", i, n).model_dump(mode="json")]},
+                 f"nombre {n}")
