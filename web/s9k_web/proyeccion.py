@@ -43,6 +43,7 @@ from s9k_contrato.publicacion import (
     MotivoNoAplicada,
     PublishedState,
     Sesion,
+    Destinatario,
     TipoDestinatario,
 )
 from s9k_contrato.web import (
@@ -1020,6 +1021,10 @@ class Proyeccion:
     def texto(self, e: ElementoRef) -> str | None:
         """Cómo ve este lector el elemento, o None si no lo ve."""
         return self._texto_elemento(e)
+
+    def destinatario(self, d: Destinatario) -> str | None:
+        """Su nombre, si lo ve."""
+        return self._destinatario(d.tipo.value, d.id)
 
     def visibles(self, refs: Iterable[ElementoRef]) -> list[ElementoVisible]:
         """De esos elementos, los que ve."""

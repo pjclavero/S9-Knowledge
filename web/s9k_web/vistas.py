@@ -129,6 +129,24 @@ class RevelacionView(Modelo):
     nota_es: str | None = None
 
 
+class LlegaView(Modelo):
+    personaje_id: ObjId
+    nombre: str
+    personas: list[str] = Field(default_factory=list, description="Nombres de quienes lo juegan.")
+
+
+class RevelarView(Modelo):
+    """Qué se revelaría y a quién, antes de confirmarlo. Solo lo que ve quien lo ordena."""
+
+    huella: str = Field(description="Se devuelve con la orden.")
+    elementos: list[ElementoVisible]
+    destinatario_es: str
+    sesion: SesionView | None = None
+    llega: list[LlegaView] = Field(default_factory=list, description="Vacío si ya está revelado.")
+    ya_revelado: bool = Field(default=False, description="Confirmarlo no hace nada.")
+    aviso_es: str
+
+
 class RegistrarView(Modelo):
     """Qué abre registrar o cambiar una sesión o la pertenencia a un grupo. Solo lo que ve quien lo ordena."""
 
