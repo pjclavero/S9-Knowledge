@@ -158,6 +158,9 @@ class CasillaDibujada:
     tinta: float
     #: Número de pareja (dos recuadros iguales casi pegados), 0 si va suelta: `conciliar_casillas` decide si es peine.
     pareja: int = 0
+    #: Regla que decidió su estado (diagnóstico): `tinta_marcada`, `sin_tinta`, `tinta_intermedia`, `palabra_toca`,
+    #: `lectura_ambigua`.
+    regla: str = ""
 
 
 def leer_pgm(ruta: Path):
@@ -294,8 +297,9 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
             out.descartar("rellena")
             continue
         marcada = True if f >= CASILLA_MARCADA_MIN else False if f <= CASILLA_VACIA_MAX else None
+        regla = "tinta_marcada" if marcada else "sin_tinta" if marcada is False else "tinta_intermedia"
         out.append(CasillaDibujada(Caja(x0 / ancho_n, y0 / alto_n, (x1 - x0) / ancho_n, (y1 - y0) / alto_n),
-                                   marcada, round(f, 4), parejas.get((x0, y0, x1, y1), 0)))
+                                   marcada, round(f, 4), parejas.get((x0, y0, x1, y1), 0), regla))
     return _en_original(out, img0, dpi0, k) if k > 1 else out
 
 
@@ -328,7 +332,7 @@ def _en_original(cs: ResultadoCasillas, img0, dpi0: float, k: int) -> ResultadoC
         if any(_solape(caja, v) >= 0.5 for v in vistas):
             continue
         vistas.append(caja)
-        res.append(CasillaDibujada(caja, d.marcada, d.tinta, c.pareja))
+        res.append(CasillaDibujada(caja, d.marcada, d.tinta, c.pareja, d.regla))
     return res
 
 
@@ -423,22 +427,26 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
             out.descartar("peine")
             continue
         if c.marcada is not None and any(not g and toca(p, c.caja) for p, g in palabras):
-            c = replace(c, marcada=None)
+            c = replace(c, marcada=None, regla="palabra_toca")
         elif c.marcada:                            # suelta con tinta: «O» o «|» dentro puede ser un 0 o un 1
             leido = [a for p, a in ambiguas if _solape(p, c.caja) >= 0.5]
             if leido and all(leido):
-                c = replace(c, marcada=None)
+                c = replace(c, marcada=None, regla="lectura_ambigua")
         quedan.append(c)
     out[:] = quedan
     return out
 
 
-def casillas_contadas(casillas: Sequence[CasillaDibujada]) -> dict:
-    """Contadores de formularios de una zona: casillas escritas, dudosas (incluidas las descartadas, con motivo)."""
+def casillas_contadas(casillas: Sequence[CasillaDibujada], region: Caja = PAGINA_ENTERA) -> dict:
+    """Contadores de formularios de una zona: casillas escritas, dudosas (incluidas las descartadas, con motivo), y
+    el detalle de cada casilla vista (caja sobre la página, estado, tinta, pareja y regla que la decidió)."""
     descartadas = dict(getattr(casillas, "descartadas", None) or {})
+    detalle = [{"caja": [round(region.x + c.caja.x * region.w, 4), round(region.y + c.caja.y * region.h, 4),
+                         round(c.caja.w * region.w, 4), round(c.caja.h * region.h, 4)],
+                "marcada": c.marcada, "tinta": c.tinta, "pareja": c.pareja, "regla": c.regla} for c in casillas]
     return {"casillas": sum(1 for c in casillas if c.marcada is not None),
             "casillas_dudosas": sum(1 for c in casillas if c.marcada is None) + sum(descartadas.values()),
-            "casillas_descartadas": descartadas}
+            "casillas_descartadas": descartadas, "casillas_detalle": detalle}
 
 
 def _solape(a: Caja, b: Caja) -> float:
@@ -703,6 +711,8 @@ class PaginaOcr:
     casillas_descartadas: dict = field(default_factory=dict)
     #: Contadores de formularios por zona (región) de la lectura elegida: la relectura de una zona trae los suyos.
     contadores_zona: list = field(default_factory=list)
+    #: Cada casilla dibujada vista (diagnóstico de la medición): caja en la página, estado, tinta, regla.
+    casillas_detalle: list = field(default_factory=list)
 
     @property
     def palabras(self) -> int:
@@ -1069,7 +1079,7 @@ class MotorOcr:
                                                    casillas=casillas)
                 if self.config.formularios:
                     lineas, unidas = unir_etiqueta_valor(lineas)
-                    zona.update(casillas_contadas(casillas), uniones_etiqueta_valor=unidas)
+                    zona.update(casillas_contadas(casillas, reg), uniones_etiqueta_valor=unidas)
                 zonas.append(zona)
                 # Párrafos de regiones distintas no se mezclan.
                 resultado.lineas += [LineaOcr(x.texto, x.confianza, x.caja, x.palabras, (i, *x.parrafo[1:]))
@@ -1105,6 +1115,7 @@ def contadores_de_zonas(p: PaginaOcr, zonas: Sequence[dict]) -> None:
         for k, v in (z.get("casillas_descartadas") or {}).items():
             descartadas[k] = descartadas.get(k, 0) + v
     p.casillas_descartadas = descartadas
+    p.casillas_detalle = [c for z in zonas for c in z.get("casillas_detalle", [])]
     motivos = [z["casillas_no_buscadas"] for z in zonas if z.get("casillas_no_buscadas")]
     # El que obliga a más: el del reloj (no definitivo) antes que los deterministas.
     p.casillas_no_buscadas = (CASILLAS_PLAZO_AGOTADO if CASILLAS_PLAZO_AGOTADO in motivos

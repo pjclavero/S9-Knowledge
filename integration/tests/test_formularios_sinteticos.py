@@ -568,3 +568,41 @@ def test_la_medicion_no_gasta_su_tiempo_esperando_recursos(tmp_path, monkeypatch
     inf = json.loads((tmp_path / "b" / "formularios_sinteticos.json").read_text())
     assert "primeros casos fallaron por lo mismo" in inf["parada"] and len(inf["casos"]) == 3
     assert "SIN RESULTADOS" in (tmp_path / "b" / "formularios_sinteticos.md").read_text()
+
+
+def test_la_medicion_dice_que_casilla_se_invento_en_que_sentido_fallo_y_si_se_intento_releer():
+    """Diagnóstico de la medición: [X] inventadas aparte de [ ] inventadas; estado erróneo por sentido; cada casilla
+    leída con su resultado y cada línea con su secuencia (una casilla contada dos veces se ve); el producto da la
+    regla que decidió cada casilla dibujada, con su caja en la página; y la relectura intentada que no ganó se dice."""
+    from s9k_integracion.ocr import casillas_contadas
+
+    verdad = [{"etiqueta": "Sí", "marcada": True, "x": 0.1, "y": 0.5}, {"etiqueta": "No", "marcada": False, "x": 0.3,
+                                                                       "y": 0.5}]
+    linea = {"x": 0.05, "y": 0.49, "w": 0.5, "h": 0.02}
+    otra = {"x": 0.05, "y": 0.8, "w": 0.5, "h": 0.02}
+    ext = ([{"tipo": "casilla", "marcada": m, "etiqueta": "Sí No", "caja": linea} for m in (True, True, False, False)]
+           + [{"tipo": "casilla", "marcada": True, "etiqueta": "Otra", "caja": otra}])
+    r = fs.puntuar_casillas(verdad, ext)
+    k = r["cuenta"]
+    assert (k["acierto"], k["estado_erroneo"], k["vacia_leida_marcada"], k["marcada_leida_vacia"]) == (1, 1, 1, 0)
+    assert (k["invencion"], k["invencion_marcada"], k["invencion_vacia"]) == (3, 1, 2)
+    assert [x["estados"] for x in r["lineas"]] == ["[X] [X] [ ] [ ]", "[X]"]
+    assert [x["resultado"] for x in r["detalle"]].count("invencion") == 3
+    assert fs._estado_erroneo(k) == "1 (0 / 1)" and fs._invencion(k) == "1 / 2"
+    # La regla que decidió cada casilla dibujada, con su caja proyectada sobre la página.
+    cs = casillas_dibujadas(_formulario(), DPI)
+    cc = conciliar_casillas(_tsv([(1, 432, 205, 200, 32, 90, "Casado")]), cs)
+    det = casillas_contadas(cc, Caja(0.5, 0.0, 0.5, 1.0))["casillas_detalle"]
+    assert [d["regla"] for d in det] == ["sin_tinta", "palabra_toca"] and [d["marcada"] for d in det] == [False, None]
+    assert abs(det[0]["caja"][0] - (0.5 + cs[0].caja.x * 0.5)) < 1e-3
+    # Relectura intentada que se quedó con la original: se dice, no sale «no relee».
+    caso = fs.casos(7)[0]
+
+    class Leido:
+        texto = ""
+        informe_paginas = {1: {"calidad_ocr": {"decision": "releer_mayor_resolucion"},
+                               "relectura": {"dpi_relectura": 400, "zonas": [{"elegida": "original"}]}}}
+    pag = fs.puntuar_documento(caso, Leido())["pagina"]
+    assert pag["relectura_intentada"] and pag["zonas_elegidas"] == ["original"]
+    assert fs._relectura(pag) == "intentada, original"
+    assert fs._relectura({"calidad_ocr": "releer_mayor_resolucion"}) == "pedida, sin hacer"

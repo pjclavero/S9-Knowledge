@@ -783,7 +783,20 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
             filas_v[-1].append(c)
         else:
             filas_v.append([c])
-    cuenta = {"acierto": 0, "estado_erroneo": 0, "omision": 0, "invencion": 0, "n": len(verdad)}
+    cuenta = {"acierto": 0, "estado_erroneo": 0, "omision": 0, "invencion": 0, "n": len(verdad),
+              # La grave es la [X] inventada; y el estado erróneo, separado por sentido.
+              "invencion_marcada": 0, "invencion_vacia": 0, "marcada_leida_vacia": 0, "vacia_leida_marcada": 0}
+    detalle: list[dict] = []
+
+    def apunta(e: dict, resultado: str, verdad_c: dict | None = None) -> None:
+        detalle.append({"etiqueta": e.get("etiqueta"), "marcada": e.get("marcada"), "caja_linea": e.get("caja"),
+                        "resultado": resultado, "verdad": verdad_c and {"etiqueta": verdad_c.get("etiqueta"),
+                                                                       "marcada": verdad_c.get("marcada")}})
+
+    def inventada(e: dict) -> None:
+        cuenta["invencion"] += 1
+        cuenta["invencion_marcada" if e.get("marcada") else "invencion_vacia"] += 1
+        apunta(e, "invencion")
     usadas: set = set()
     for fila in filas_v:
         yc = sum(c["y"] for c in fila) / len(fila)
@@ -796,11 +809,21 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
                 cuenta["omision"] += 1
             elif bool(leidas[i]["marcada"]) == c["marcada"]:
                 cuenta["acierto"] += 1
+                apunta(leidas[i], "acierto", c)
             else:
                 cuenta["estado_erroneo"] += 1
-        cuenta["invencion"] += max(0, len(leidas) - len(fila))
-    cuenta["invencion"] += sum(len(v) for k, v in lineas.items() if k not in usadas)
-    return {"cuenta": cuenta}
+                cuenta["marcada_leida_vacia" if c["marcada"] else "vacia_leida_marcada"] += 1
+                apunta(leidas[i], "estado_erroneo", c)
+        for e in leidas[len(fila):]:
+            inventada(e)
+    for k, v in lineas.items():
+        if k not in usadas:
+            for e in v:
+                inventada(e)
+    # Cada línea leída con casillas y su secuencia de estados (una casilla contada dos veces se ve aquí).
+    por_linea = [{"etiqueta": v[0].get("etiqueta"), "estados": " ".join("[X]" if e.get("marcada") else "[ ]" for e in v),
+                  "caja_linea": v[0].get("caja")} for _, v in sorted(lineas.items(), key=lambda kv: (kv[0][0], kv[0][2]))]
+    return {"cuenta": cuenta, "detalle": detalle, "lineas": por_linea}
 
 
 def puntuar_tabla(filas: list[list[str]], texto: str, por_celdas: bool | None = None) -> dict:
@@ -842,6 +865,12 @@ def puntuar_documento(caso: Caso, doc) -> dict:
                       "sin_texto": 1 in (getattr(doc, "paginas_sin_texto", None) or []),
                       "releida": any(z.get("elegida") == "relectura" for z in rel.get("zonas", [])),
                       "relectura_omitida": rel.get("omitida")}}
+    # Relectura: intentada (y qué se eligió) aunque no ganara, para no confundir «no relee» con «relee y se queda».
+    res["pagina"]["relectura_intentada"] = bool(rel.get("dpi_relectura"))
+    res["pagina"]["zonas_elegidas"] = [z.get("elegida") for z in rel.get("zonas", [])]
+    # Casillas dibujadas vistas por el producto (regla que decidió cada una), para cruzarlas con lo puntuado.
+    if fila.get("casillas_detalle"):
+        res["casillas"]["dibujadas"] = fila["casillas_detalle"]
     res["pagina"]["senalada"] = calidad == "revision_humana" or res["pagina"]["sin_texto"] or dudosa
     # Tablas detectadas por el orden de lectura: cuántas van por celdas y cuántas quedan dudosas (por filas).
     paginas = (doc.informe_paginas or {}).values()
@@ -903,6 +932,24 @@ def resumen(resultados: list[dict]) -> dict:
     return tot
 
 
+def _estado_erroneo(k: dict) -> str:
+    return f"{k.get('estado_erroneo', 0)} ({k.get('marcada_leida_vacia', 0)} / {k.get('vacia_leida_marcada', 0)})"
+
+
+def _invencion(k: dict) -> str:
+    return f"{k.get('invencion_marcada', 0)} / {k.get('invencion_vacia', 0)}"
+
+
+def _relectura(p: dict) -> str:
+    if p.get("releida"):
+        return "releída"
+    if p.get("relectura_intentada"):
+        return "intentada, original"
+    if p.get("relectura_omitida"):
+        return f"omitida: {p['relectura_omitida']}"
+    return "pedida, sin hacer" if p.get("calidad_ocr") == "releer_mayor_resolucion" else "no"
+
+
 def _rejillas(r: dict | None) -> str:
     """«por celdas / dudosas» de las tablas detectadas (el precio de exigir una rejilla fiable)."""
     if not r:
@@ -927,8 +974,9 @@ def markdown(informe: dict) -> str:
               (" Errores: " + "; ".join(f"`{x}`" for x in errores_vistos[:5]) if errores_vistos else ""), ""]
         return "\n".join(L) + "\n"
     L += ["## Por página (con relectura; Δ = ganancia de la relectura)", "",
-         "| Caso (conjunto) | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | Estado ✗ | Omisión | "
-         "Invención | Filas tabla | Señalada | Releída | Δ campos | Δ casillas |",
+         "| Caso (conjunto) | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
+         "Estado ✗ (X→vacía / vacía→X) | Omisión | Invención [X] / [ ] | Filas tabla | Señalada | Relectura | Δ campos | "
+         "Δ casillas |",
          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|"]
     for r in informe["casos"]:
         if "error" in r:
@@ -937,9 +985,9 @@ def markdown(informe: dict) -> str:
         c, k, t, p, g = (r["con_relectura"]["campos"]["cuenta"], r["con_relectura"]["casillas"]["cuenta"],
                          r["con_relectura"]["tabla"], r["con_relectura"]["pagina"], r["ganancia_relectura"])
         L.append(f"| {r['caso']} ({r.get('conjunto')}) | {c['acierto']}/{c['n']} | {c['aproximado']} | {c['valor_erroneo']} | {c['sin_valor']} | "
-                 f"{c['omision']} | {c['invencion']} | {k['acierto']}/{k['n']} | {k['estado_erroneo']} | {k['omision']} | "
-                 f"{k['invencion']} | {t['filas_en_orden']}/{t['filas']} | {'sí' if p['senalada'] else 'no'} | "
-                 f"{'sí' if p['releida'] else 'no'} | {g['campos_acierto']:+d} | {g['casillas_acierto']:+d} |")
+                 f"{c['omision']} | {c['invencion']} | {k['acierto']}/{k['n']} | {_estado_erroneo(k)} | {k['omision']} | "
+                 f"{_invencion(k)} | {t['filas_en_orden']}/{t['filas']} | {'sí' if p['senalada'] else 'no'} | "
+                 f"{_relectura(p)} | {g['campos_acierto']:+d} | {g['casillas_acierto']:+d} |")
     L += ["", "## Señales y tablas por página", "",
           "| Caso | Esperada | Texto dudoso | Tramos dudosos | Avisos | Casillas no buscadas | Filas por celdas | "
           "Separador en rejilla dudosa | Tablas: por celdas / dudosas |", "|---|---|---|---:|---|---|---:|---:|---:|"]
@@ -956,7 +1004,7 @@ def markdown(informe: dict) -> str:
     L += ["", "## Totales por conjunto y por degradación (con relectura)", "",
           "Los umbrales se miran SOLO con `conjunto:ajuste`; `conjunto:comprobacion` dice si generalizan.", "",
           "| Grupo | Páginas | Errores | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
-          "Estado ✗ | Omisión | Invención | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas | "
+          "Estado ✗ (X→vacía / vacía→X) | Omisión | Invención [X] / [ ] | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas | "
           "Tablas: por celdas / dudosas |",
           "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for nombre, t in informe["totales"].items():
@@ -964,7 +1012,7 @@ def markdown(informe: dict) -> str:
         L.append(f"| {nombre} | {t['paginas']} | {t.get('errores', 0)} | {c.get('acierto', 0)}/{c.get('n', 0)} | "
                  f"{c.get('aproximado', 0)} | {c.get('valor_erroneo', 0)} | {c.get('sin_valor', 0)} | "
                  f"{c.get('omision', 0)} | {c.get('invencion', 0)} | {k.get('acierto', 0)}/{k.get('n', 0)} | "
-                 f"{k.get('estado_erroneo', 0)} | {k.get('omision', 0)} | {k.get('invencion', 0)} | "
+                 f"{_estado_erroneo(k)} | {k.get('omision', 0)} | {_invencion(k)} | "
                  f"{t['tabla'].get('filas_en_orden', 0)}/{t['tabla'].get('filas', 0)} | {t['paginas_senaladas']} | "
                  f"{t['paginas_texto_dudoso']} | {t['paginas_releidas']} | {g.get('campos_acierto', 0):+d} | "
                  f"{g.get('casillas_acierto', 0):+d} | {_rejillas(t.get('rejillas'))} |")

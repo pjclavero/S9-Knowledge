@@ -551,6 +551,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 fila["casillas_no_buscadas"] = r.casillas_no_buscadas
             if getattr(r, "casillas_descartadas", None):
                 fila["casillas_descartadas"] = dict(r.casillas_descartadas)
+            if getattr(r, "casillas_detalle", None):
+                fila["casillas_detalle"] = list(r.casillas_detalle)
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:
@@ -755,6 +757,8 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
             informe[r.pagina]["casillas_no_buscadas"] = r.casillas_no_buscadas
         if getattr(r, "casillas_descartadas", None):
             informe[r.pagina]["casillas_descartadas"] = dict(r.casillas_descartadas)
+        if getattr(r, "casillas_detalle", None):
+            informe[r.pagina]["casillas_detalle"] = list(r.casillas_detalle)
         if r.diagnostico is None:
             informe[r.pagina]["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
         if campos_ocr:
