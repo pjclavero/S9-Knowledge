@@ -57,7 +57,7 @@ from s9k_contrato.web import (
     decidir_visibilidad,
 )
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.alcance import DE_FORMA_DIRECTA, Alcance, ElementoAfectado
+from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, ElementoAfectado
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.fundidas import con_los_unidos
 from s9k_integracion.escritor.identidad import orden_apoyo
@@ -1755,14 +1755,14 @@ class Proyeccion:
     def revelado_a(self, ident: str, beneficiario_id: str) -> ReveladoAView | None:
         """A quién se le reveló esa pieza, o un hecho que es parte de ella, y con qué revelaciones de las que podría anular: las ve quien dirige
         donde se hicieron. None: no sabe quién es."""
-        if beneficiario_id == DE_FORMA_DIRECTA:
-            return ReveladoAView(quien_es=textos.DE_FORMA_DIRECTA, revelaciones=[])
+        if (sin_decirlo := {A_ALGUIEN: textos.A_ALGUIEN, DE_FORMA_DIRECTA: textos.DE_FORMA_DIRECTA}.get(beneficiario_id)) is not None:
+            return ReveladoAView(quien_es=sin_decirlo, revelaciones=[])      # no dirige donde se hizo: solo que cerrarlo no basta
         quien = self._destinatario(TipoDestinatario.usuario.value if prefijo_de(beneficiario_id) == "usr" else TipoDestinatario.personaje.value,
                                    beneficiario_id)
         etiqueta, r = next(((e, r) for e in dict.fromkeys(ETIQUETA_DE.values()) if (r := self._b.nodo(e, ident)) is not None), (None, None))
         if quien is None or r is None:
             return None
-        rs = [self._b.nodo(etiqueta, i) for i in con_los_unidos(self._b, r)] if etiqueta == M.AFIRMACION else [r]
+        rs = [self._b.nodo(etiqueta, i) for i in con_los_unidos(self._b, r, lambda e, i: self._alcanza((e, i), None, (), {}))] if etiqueta == M.AFIRMACION else [r]
         suyas = {c["revelacion_id"] for x in rs for c in self._b.buscar(M.CONCESION, "elemento_clave", [x["elemento_clave"]])
                  if c["beneficiario_id"] == beneficiario_id and la_abre(c, x)}
         return ReveladoAView(quien_es=quien, revelaciones=[

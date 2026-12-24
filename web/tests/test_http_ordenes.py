@@ -12,7 +12,7 @@ from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, hecho_copiado, identidad_copiada
 from ocultaciones import contado, ocultar_pasaje
-from puesto import Puesto
+from puesto import CASI, Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
 from test_http_lectura import dentro
@@ -367,6 +367,11 @@ def test_a_quien_sigue_revelado_se_ensena_antes_de_cerrar_y_despues_con_el_enlac
     _, hecho, rev = contado(w.mundo)
     w.lectura.publicado(V)
     d, ruta = dentro(montar(w), "directora"), f"/clasificar/afirmacion/{hecho}"
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir"}), "m")
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto          # sin dirigir, ni a quién ni con qué
+    leido = " ".join(a_la_vista(p).split())
+    assert "Seguiría revelado a alguien; esta orden no se lo quita" in leido and "revelado a Ana" not in leido and "una=" not in p
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, CASI, "m")
     p = d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
     leido = " ".join(a_la_vista(p).split())
     assert "Seguiría revelado a Ana" in leido and "Si alguien lo unió a otro" in leido and "Cambia solo" not in leido

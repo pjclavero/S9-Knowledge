@@ -68,6 +68,7 @@ SIGUE_APARTE = ("Una orden ha cerrado o retirado un hecho, y hay otro igual que 
 #: En lugar de lo que dice algo que nadie puede ver.
 DENEGADO = "está «denegado», y aquí no se dice qué es"
 #: A quién, si no toca decir de quién se trata.
+A_ALGUIEN = "alguien"
 DE_FORMA_DIRECTA = "alguna persona, de forma directa"
 #: Los cuatro hablan solo de esto: que hubiera otra cosa que era lo mismo, quien lo lee puede no saberlo.
 SIGUE_COPIADO = ("Está así por una orden que no la nombraba: valía también para ella cuando se dio. Sigue así aunque se deshaga aquella orden, "
