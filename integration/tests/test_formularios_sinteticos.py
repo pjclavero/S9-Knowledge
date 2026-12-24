@@ -10,7 +10,8 @@ from pathlib import Path
 import numpy as np
 from pypdf import PdfReader
 
-from s9k_integracion.ocr import LineaOcr, casillas_dibujadas, leer_pgm, lineas_de_tsv, unir_etiqueta_valor
+from s9k_integracion.ocr import (LineaOcr, casillas_dibujadas, conciliar_casillas, leer_pgm, lineas_de_tsv,
+                                 unir_etiqueta_valor)
 from s9k_integracion.paginas_pdf import Caja
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -82,21 +83,42 @@ def _tsv(palabras, ancho=1400, alto=500):
     return "\n".join([cab, *filas])
 
 
-def test_la_lectura_del_recuadro_se_sustituye_por_la_casilla():
+def test_la_casilla_se_anade_y_lo_leido_por_tesseract_se_queda():
     cs = casillas_dibujadas(_formulario(), DPI)
-    # Tesseract lee los recuadros como «D» y «X» junto a sus etiquetas; una tercera línea solo tiene la casilla.
+    # Tesseract lee los recuadros como «D» y «X» junto a sus etiquetas: nada de lo leído se borra.
     tsv = _tsv([(1, 102, 202, 38, 38, 60, "D"), (1, 160, 205, 120, 32, 92, "Soltero"),
                 (1, 402, 202, 38, 38, 55, "X"), (1, 460, 205, 120, 32, 93, "Casado")])
     lineas, *_ = lineas_de_tsv(tsv, casillas=cs)
-    assert [x.texto for x in lineas] == ["[ ] Soltero [X] Casado"]
+    assert [x.texto for x in lineas] == ["[ ] D Soltero [X] X Casado"]
+    # La casilla no es una palabra de Tesseract: ni cuenta ni cambia la confianza de la línea.
+    assert lineas[0].palabras == 4 and abs(lineas[0].confianza - (0.60 + 0.92 + 0.55 + 0.93) / 4) < 1e-3
     # Sin texto en su fila, las casillas forman su propia línea (y «[ ]» no se descarta por no tener letras).
-    lineas, *_ = lineas_de_tsv(_tsv([(1, 160, 405, 120, 32, 92, "Otra")]), casillas=cs)
+    lineas, *_ = lineas_de_tsv(_tsv([(1, 160, 405, 120, 32, 92, "Otra")]), casillas=cs, confianza_minima=0.5)
     assert [x.texto for x in lineas] == ["Otra", "[ ] [X]"]
+    assert (lineas[1].palabras, lineas[1].confianza) == (0, 0.0)            # sin confianza inventada
     # Una casilla dudosa no se escribe.
     dudosa = [fs_c for fs_c in cs]
     dudosa[1] = type(cs[1])(cs[1].caja, None, 0.07)
     lineas, *_ = lineas_de_tsv(tsv, casillas=dudosa)
-    assert [x.texto for x in lineas] == ["[ ] Soltero Casado"]
+    assert [x.texto for x in lineas] == ["[ ] D Soltero X Casado"]
+
+
+def test_ni_peines_ni_vinetas_son_casillas_y_un_digito_dentro_la_deja_dudosa():
+    img = np.full((400, 1400), 255, np.uint8)
+    for k in range(4):                             # código postal en recuadros: un peine, no casillas
+        _recuadro(img, 100 + k * (LADO + 10), 100)
+    img[250:250 + LADO, 100:100 + LADO] = 0        # viñeta «■»
+    _recuadro(img, 600, 250)                       # la única casilla (vacía)
+    cs = casillas_dibujadas(img, DPI)
+    assert [c.marcada for c in cs] == [False] and abs(cs[0].caja.x * 1400 - 600) < 6
+    # Un dígito leído dentro de una casilla «marcada»: queda dudosa (no se escribe) y el dígito se queda.
+    cs = casillas_dibujadas(_formulario(), DPI)
+    tsv = _tsv([(1, 102, 202, 38, 38, 60, "D"), (1, 160, 205, 120, 32, 92, "Soltero"),
+                (1, 405, 205, 30, 32, 80, "7"), (1, 460, 205, 120, 32, 93, "Casado")])
+    cc = conciliar_casillas(tsv, cs)
+    assert [c.marcada for c in cc] == [False, None]
+    lineas, *_ = lineas_de_tsv(tsv, casillas=cc)
+    assert [x.texto for x in lineas] == ["[ ] D Soltero 7 Casado"]
 
 
 def _l(texto, x, y, w=0.15, h=0.02, conf=0.9):
@@ -113,6 +135,24 @@ def test_unir_etiqueta_y_valor_de_la_misma_fila():
                                       "ninguna"]
     assert out[0].caja.x == 0.1 and abs(out[0].caja.x + out[0].caja.w - 0.70) < 1e-9
     assert out[0].palabras == 4 and abs(out[0].confianza - (0.9 + 0.8 * 3) / 4) < 1e-3
+
+
+def test_no_se_une_a_traves_de_un_medianil_ni_con_otra_etiqueta_ni_sin_formulario():
+    # Prosa a dos columnas (con una «Nota:» en la de la derecha): «…y dijo:» no se une con la columna vecina.
+    izq = [_l(t, 0.08, 0.10 + 0.025 * k, 0.38) for k, t in enumerate(
+        ["La tarde caía sobre el puerto", "cuando el patrón se volvió", "hacia los marineros y dijo:",
+         "que nadie saliera esa noche", "porque venía tormenta"])]
+    der = [_l(t, 0.55, 0.10 + 0.025 * k, 0.38) for k, t in enumerate(
+        ["Nota: en la otra orilla", "esperaban las barcas", "amarradas desde el mediodía", "sin luz en las ventanas",
+         "ni humo en las chimeneas"])]
+    out, n = unir_etiqueta_valor(izq + der)
+    assert n == 0 and [x.texto for x in out] == [x.texto for x in izq + der]
+    # «Nombre:» vacío junto a «Teléfono: 600…»: el valor es otra etiqueta.
+    out, n = unir_etiqueta_valor([_l("Nombre:", 0.1, 0.1, 0.1), _l("Teléfono: 600 111 222", 0.45, 0.1, 0.3),
+                                  _l("Localidad:", 0.1, 0.13, 0.12), _l("Robledo", 0.45, 0.13)])
+    assert n == 1 and [x.texto for x in out] == ["Nombre:", "Teléfono: 600 111 222", "Localidad: Robledo"]
+    # Una sola «Etiqueta:» sin formulario alrededor: ante la duda, no se une.
+    assert unir_etiqueta_valor([_l("Precio:", 0.1, 0.5, 0.1), _l("12 euros", 0.5, 0.5)])[1] == 0
 
 
 def test_generador_verdad_y_puntuacion():

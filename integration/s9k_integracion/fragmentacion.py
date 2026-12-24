@@ -175,6 +175,8 @@ def fragmentar(doc: DocumentoLeido, *, vault_id: str, vault_path: str, source_ha
     version = CHUNKING_VERSION_OCR if any(t.ocr for t in doc.tramos) else CHUNKING_VERSION
     if doc.extractor:   # procedencia: el texto lo ordenó el extractor por cajas (ronda 4)
         version = f"{version}+{doc.extractor}"
+    for v in getattr(doc, "versiones_texto", None) or ():   # el texto cambió (formularios): otra versión, otro id
+        version += f"+{v}"
     if any(getattr(t, "dudoso", False) for t in doc.tramos):
         version += SUFIJO_CALIDAD
     momento = created_at or datetime.now(timezone.utc)

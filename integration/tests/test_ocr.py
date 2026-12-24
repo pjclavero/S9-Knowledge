@@ -193,6 +193,25 @@ def test_pagina_de_confianza_baja_se_conserva_marcada_y_no_se_mezcla():
     assert all(c.chunking_version.endswith("+calidad-v1") for c in chunks)
 
 
+def test_el_texto_cambiado_por_formularios_cambia_la_version_y_lo_demas_conserva_sus_ids():
+    """Casillas escritas o etiqueta y valor unidos cambian el texto: cambia la versión y con ella el id del
+    fragmento. Sin formularios, la versión y los ids de siempre."""
+    lineas = {1: [_l("Acta de la reunion de vecinos", Caja(0.1, 0.2, 0.6, 0.03))]}
+
+    class ConCasillas(MotorDoble):
+        def leer_pagina_pdf(self, *a, **k):
+            r = super().leer_pagina_pdf(*a, **k)
+            r.casillas = 1
+            return r
+    datos = _pdf([{"texto": None, "imagen": (0, 0, 612, 792)}])
+    sin = leer_pdf(datos, nombre="v.pdf", ocr=MotorDoble(lineas), relectura=None)
+    con = leer_pdf(datos, nombre="v.pdf", ocr=ConCasillas(lineas), relectura=None)
+    (a,), (b,) = _chunks(sin), _chunks(con)
+    assert sin.versiones_texto == [] and con.versiones_texto == ["formularios-v1"]
+    assert "formularios" not in a.chunking_version and b.chunking_version == a.chunking_version + "+formularios-v1"
+    assert a.chunk_id != b.chunk_id
+
+
 def test_pdf_mixto_solo_lee_la_lamina_y_no_duplica():
     datos = _pdf([{"texto": NATIVO, "imagen": (72, 100, 300, 250)}])
     nativa = Caja(0.11, 0.08, 0.8, 0.03)

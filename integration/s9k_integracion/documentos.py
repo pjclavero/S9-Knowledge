@@ -184,6 +184,19 @@ class DocumentoLeido:
     #: Avisos por página que no impiden leerla, con la forma de las incidencias del trabajo (`code`,
     #: `message_es`, `pagina`): texto OCR dudoso, casillas que no se pudieron buscar.
     avisos_paginas: list[dict] = field(default_factory=list)
+    #: Lo que cambió el texto respecto de la lectura sin análisis de formularios (p. ej. `formularios-v1`): entra
+    #: en la versión de fragmentación, y con ella en el id de cada fragmento. Vacío = el texto de siempre.
+    versiones_texto: list[str] = field(default_factory=list)
+
+
+#: Versión del texto cuando el análisis de formularios lo cambió (casillas dibujadas escritas o etiqueta y valor
+#: unidos). Solo esos documentos cambian de versión; el resto conserva sus ids.
+VERSION_TEXTO_FORMULARIOS = "formularios-v1"
+
+
+def _versiones_texto(informe: dict[int, dict]) -> list[str]:
+    cambio = any(f.get("casillas") or f.get("uniones_etiqueta_valor") for f in informe.values())
+    return [VERSION_TEXTO_FORMULARIOS] if cambio else []
 
 
 #: Sufijo del extractor cuando alguna tabla se escribió por celdas (cambia el texto: otra versión de fragmentos
@@ -342,7 +355,9 @@ class _Ensamblador:
                 self.tramos.append(TramoPagina(base + previo, base + a, pagina, ocr=ocr))
             self.tramos.append(TramoPagina(base + a, base + b, pagina, ocr=ocr,
                                            region=f"p{pagina}-l{i}" if ocr else None, caja=e.caja,
-                                           confianza=getattr(e.dato, "confianza", None) if ocr else None))
+                                           # una línea solo de casillas (0 palabras) no tiene confianza OCR
+                                           confianza=(getattr(e.dato, "confianza", None)
+                                                      if getattr(e.dato, "palabras", 1) else None) if ocr else None))
             previo = b
         self.partes.append(texto)
         self.cursor += len(texto)
@@ -496,7 +511,9 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 continue
             fila.update({"diagnostico": r.diagnostico, "segundos": r.segundos, "dpi": r.dpi,
                          "confianza_media": r.confianza_media, "palabras": r.palabras,
-                         "lineas_descartadas": r.lineas_descartadas, "reanudada": r.reanudada})
+                         "lineas_descartadas": r.lineas_descartadas, "reanudada": r.reanudada,
+                         "casillas": getattr(r, "casillas", 0), "casillas_dudosas": getattr(r, "casillas_dudosas", 0),
+                         "uniones_etiqueta_valor": getattr(r, "uniones_etiqueta_valor", 0)})
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:
@@ -566,7 +583,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                           ocr=motor.descripcion if motor is not None and leidas else None,
                           informe_paginas=informe, paginas_ocr_fallidas=fallidas,
                           cabeceras_pies={k: v for k, v in retirado.items() if v},
-                          extractor=extractor, paginas_confianza_baja=dudosas, avisos_paginas=avisos)
+                          extractor=extractor, paginas_confianza_baja=dudosas, avisos_paginas=avisos,
+                          versiones_texto=_versiones_texto(informe))
 
 
 MIME_IMAGEN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".tif": "image/tiff",
@@ -647,7 +665,9 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
         informe[r.pagina] = {"tipo": "imagen", "diagnostico": r.diagnostico, "segundos": r.segundos,
                              "confianza_media": r.confianza_media, "palabras": r.palabras,
                              "lineas_descartadas": r.lineas_descartadas, "ancho_px": r.ancho_px, "alto_px": r.alto_px,
-                             "psm": r.psm, "lineas_ocr": len(lineas_r)}
+                             "psm": r.psm, "lineas_ocr": len(lineas_r), "casillas": getattr(r, "casillas", 0),
+                             "casillas_dudosas": getattr(r, "casillas_dudosas", 0),
+                             "uniones_etiqueta_valor": getattr(r, "uniones_etiqueta_valor", 0)}
         if getattr(r, "casillas_no_buscadas", None):
             informe[r.pagina]["casillas_no_buscadas"] = r.casillas_no_buscadas
         if r.diagnostico is None:
@@ -669,7 +689,8 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
                           paginas_sin_texto=[r.pagina for r in leidas if not r.lineas and r.pagina not in fallidas],
                           ocr=motor.descripcion, informe_paginas=informe, paginas_ocr_fallidas=fallidas,
                           extractor=EXTRACTOR_ORDEN + (EXTRACTOR_TABLAS if por_celdas else ""),
-                          paginas_confianza_baja=dudosas, avisos_paginas=avisos)
+                          paginas_confianza_baja=dudosas, avisos_paginas=avisos,
+                          versiones_texto=_versiones_texto(informe))
 
 
 def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO, relectura: Any = AUTO) -> DocumentoLeido:

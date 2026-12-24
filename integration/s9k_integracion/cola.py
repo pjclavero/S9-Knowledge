@@ -787,7 +787,7 @@ class Cola:
                                          chunks_total=total, chunks_processed=n_hechos, chunks_failed=n_fall))
         incid = [Issue(issue_id=derive_id("iss", t["vault_id"], job_id, str(i), x["code"]), code=x["code"],
                        severity=Severidad(x.get("severidad", "error")), message_es=x["message_es"],
-                       document_id=t["document_id"],
+                       document_id=t["document_id"], chunk_id=x.get("chunk_id"),
                        retryable=x.get("retryable", False))
                  for i, x in enumerate(json.loads(t["incidencias_json"]))]
         completos = int(estado in (JobState.completo, JobState.completo_sin_hechos))
