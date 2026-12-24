@@ -55,6 +55,14 @@ DUDOSAS = [
     ("Aldo Ferro mandó 1 200 naves.", "200", "naves"),
     ("Aldo Ferro mandó 1.200 naves.", "200", "naves"),
     ("Aldo Ferro mandó dos mil 300 naves.", "300", "naves"),
+    # sexta revisión: «ó» con tilde, «al», y el artículo entre la unión y el número, por delante y por detrás
+    ("Aldo Ferro mandó 10 ó 12 naves.", "12", "naves"),
+    ("Aldo Ferro reinó entre los 10 y los 12 años.", "12", "años"),
+    ("Aldo Ferro reinó entre los 10 y los 12 años.", "10", None),
+    ("Aldo Ferro reinó de los 10 a los 12 años.", "12", "años"),
+    ("Aldo Ferro reinó de los 10 a los 12 años.", "10", None),
+    ("Aldo Ferro subió el tributo del 10 al 12 %.", "12", None),
+    ("Aldo Ferro subió el tributo del 10 al 12 %.", "10", None),
     # aproximación sin comparador del contrato y hora del día
     ("Aldo Ferro mandó casi 12 naves.", "12", "naves"),
     ("Aldo Ferro mandó como 12 naves.", "12", "naves"),
@@ -82,6 +90,8 @@ CLARAS = [
     ("Aldo Ferro mandó 12 grandes naves.", "12 grandes naves", "naves", 12.0),
     ("Aldo Ferro tenía 12 hermanos y una hermana.", "12", "hermanos", 12.0),
     ("Aldo Ferro perdió dos de las 12 naves.", "12", "naves", 12.0),
+    ("Aldo Ferro y los 12 jinetes llegaron a Torre Alta.", "12", "jinetes", 12.0),
+    ("Aldo Ferro reinó durante los 12 años de paz.", "12", "años", 12.0),
     # el valor repetido: todas sus apariciones claras y con la misma unidad
     ("Aldo Ferro mandó 12 naves. Las 12 naves ardieron.", "12", "naves", 12.0),
     ("Aldo Ferro mandó 12 naves y Bruno Sala quemó las 12 naves.", "12", "naves", 12.0),
@@ -167,3 +177,63 @@ def test_con_verificaciones_de_900_s_queda_algo_medible(tmp_path, monkeypatch):
     f = r["documentos"][0]["ER"]
     assert f["procesados"] >= 1 and f["aceptadas"] == f["procesados"] and f["fallidos"] == 0
     assert f["procesados"] + f["pendientes"] == 12 and r["presupuesto"]["usados_s"] <= 5400
+
+
+def test_una_sonda_sin_peticiones_o_de_la_cache_no_vale_y_se_sondea_el_siguiente():
+    """Sexta revisión: una portada (nada que verificar) no da medida; se sondea el siguiente fragmento. Relanzado
+    con el mismo motor, todo sale de la caché: ninguna sonda vale y la reserva sigue siendo la fija."""
+    from s9k_engine.engine import MotorIntegrado
+    portada = fragmento("Crónica de la guerra.", seq=0)
+    chs, ini = [portada], len(portada.text) + 1
+    for i, t in enumerate(("Aldo Ferro atacó Torre Alta.", "Bruno Sala atacó Villa Roca.")):
+        chs.append(fragmento(t, seq=i + 1, inicio=ini))
+        ini += len(t) + 1
+    normal = _generador(chs[1:])
+    gen = GeneradorFalso(lambda req: resultado(respuesta_le([])) if portada.text in req.prompt
+                         else normal.generate(req))
+    motor = MotorIntegrado(analizador=AnalizadorFalso({}))
+    lote = motor.process(chs, contexto(gen, VerificadorFalso()))
+    sin_violaciones(lote, *chs)
+    sondas = motor.diagnostico["sondas"]
+    assert [(x["fragmento"], x["valida"]) for x in sondas] == [(portada.chunk_id, False), (chs[1].chunk_id, True)]
+    assert sondas[0]["peticiones"] == 0 and motor.diagnostico["sonda_verificacion"]["fragmento"] == chs[1].chunk_id
+    assert len(lote.chunk_ids_processed) == 3
+    ver2 = VerificadorFalso()
+    motor.process(chs, contexto(gen, ver2))
+    assert ver2.peticiones == [] and "sonda_verificacion" not in motor.diagnostico
+    assert motor.diagnostico["sondas"] and not any(x["valida"] for x in motor.diagnostico["sondas"])
+
+
+def test_un_corte_despues_de_la_sonda_no_se_come_la_verificacion_de_los_demas():
+    """V1 tras la sonda: verificación medida de 60 s (reserva: el suelo, 150 s), extracción de 100 s y un corte en el
+    tercer fragmento con 850 s. El reintento (200 s) solo cabe si deja la reserva de TODO lo extraído sin
+    verificar; aquí no cabe: se publica lo recuperado y lo extraído se verifica entero (las demás verificaciones
+    tardan 140 s, dentro del margen)."""
+    from s9k_contrato.proveedores import FinishReason
+    from s9k_engine.engine import ConfiguracionMotor, MotorIntegrado
+    chs, reloj, veces = _cuatro(), [0.0], {}
+
+    def responder(req):
+        c = next(c for c in chs if c.text in req.prompt)
+        veces[c.chunk_id] = veces.get(c.chunk_id, 0) + 1
+        p, l = c.text[:-1].split(" atacó ")
+        txt = respuesta_le([P(p), L(l), ("afirmacion", "atacó", {"s": p, "o": l, "f": F})])
+        if c is chs[2] and veces[c.chunk_id] == 1:
+            reloj[0] += 100
+            return resultado(txt[:-30], FinishReason.length)
+        reloj[0] += 200 if veces[c.chunk_id] > 1 else 100
+        return resultado(txt)
+
+    class V(VerificadorFalso):
+        def generate(self, req):
+            reloj[0] += 60 if chs[0].text in req.prompt else 140
+            return super().generate(req)
+    gen, ver = GeneradorFalso(responder), V()
+    motor = MotorIntegrado(ConfiguracionMotor(), analizador=AnalizadorFalso({}))
+    lote = motor.process(chs, contexto(gen, ver, plazo=850.0), reloj=lambda: reloj[0])
+    sin_violaciones(lote, *chs)
+    assert motor.diagnostico["sonda_verificacion"]["reserva_s"] == 150
+    assert len(gen.peticiones) == 3                                   # sin reintento: no cabía
+    assert lote.chunk_ids_processed == [c.chunk_id for c in chs[:3]]
+    assert lote.chunk_ids_pending == [chs[3].chunk_id]
+    assert any(i.code == "respuesta_cortada" and i.chunk_id == chs[2].chunk_id for i in lote.issues)

@@ -338,14 +338,16 @@ _PALABRAS_NUMERO = _MULTIPLICADORES | frozenset({
     "trescientas", "cuatrocientos", "cuatrocientas", "quinientos", "quinientas", "seiscientos", "seiscientas",
     "setecientos", "setecientas", "ochocientos", "ochocientas", "novecientos", "novecientas"})
 _FRACCIONES = frozenset({"medio", "media", "medios", "medias", "cuarto", "cuartos", "tercio", "tercios"})
-_UNIONES = frozenset({"o", "u", "y", "e", "a", "hasta", "ni"})
+_UNIONES = frozenset({"o", "ó", "u", "y", "e", "a", "al", "hasta", "ni"})
+#: Sexta revisión: artículo entre la unión y el número («entre los 10 y los 12», «de los 10 a los 12»).
+_ARTICULOS = frozenset({"el", "la", "los", "las", "lo"})
 #: Aproximaciones sin comparador del contrato («casi 12», «como 12 naves»): publicar 12 sería precisión inventada.
 _APROXIMACIONES = frozenset({"casi", "prácticamente", "como"})
 #: «a las 12», «hasta las 12»: hora del día, no cantidad.
 _ANTES_DE_HORA = frozenset({"a", "hasta", "desde", "hacia", "sobre"})
 _JUNTO_ANTES = re.compile(r"\d\s*[-–]\s*$|\d[.,/]$")
 _JUNTO_DESPUES = re.compile(r"^\s*[-–/]\s*\d|^[.,]\d|^\s*[½¼¾⅓⅔⅛]")
-_PALABRAS_ANTES = re.compile(r"(?:\w+\s+){0,2}$")
+_PALABRAS_ANTES = re.compile(r"(?:\w+\s+){0,4}$")
 _PALABRAS_DESPUES = re.compile(r"^\s+(\w+)(?:\s+(\w+))?(?:\s+(\w+))?")
 
 
@@ -353,6 +355,24 @@ def _dos_antes(antes: str) -> tuple[str | None, str | None]:
     """Las dos palabras justo antes (separadas solo por espacios): (penúltima, última)."""
     w = _PALABRAS_ANTES.search(antes).group(0).split()
     return (w[-2] if len(w) > 1 else None), (w[-1] if w else None)
+
+
+def _numero_unido_antes(antes: str) -> bool:
+    """Delante de la cifra: un número pegado, o [artículo] unión [artículo] número («10 o 12», «de los 10 a los
+    12», «del 10 al 12»). Solo palabras separadas por espacios."""
+    w = _PALABRAS_ANTES.search(antes).group(0).split()
+    if w and w[-1] in _ARTICULOS:
+        w = w[:-1]
+    if not w:
+        return False
+    if _es_numero(w[-1]):
+        return True
+    if w[-1] not in _UNIONES:
+        return False
+    w = w[:-1]
+    if w and w[-1] in _ARTICULOS:
+        w = w[:-1]
+    return bool(w) and _es_numero(w[-1])
 
 
 def _es_numero(w: str | None) -> bool:
@@ -374,14 +394,13 @@ def _aparicion_dudosa(cita: str, ini: int, fin: int) -> bool:
         w2, w1 = _dos_antes(antes)
         if w1 in _APROXIMACIONES or (w1 in ("la", "las") and w2 in _ANTES_DE_HORA):
             return True
-    w2, w1 = _dos_antes(antes)
-    if _es_numero(w1) or (w1 in _UNIONES and _es_numero(w2)):
+    if _numero_unido_antes(antes):
         return True
     x = _PALABRAS_DESPUES.search(despues)
     d1, d2, d3 = x.groups() if x else (None, None, None)
     if _es_numero(d1) or d1 in _FRACCIONES:
         return True
-    return d1 in _UNIONES and (_es_numero(d2) or d2 in _FRACCIONES or (d2 in ("la", "las") and _es_numero(d3)))
+    return d1 in _UNIONES and (_es_numero(d2) or d2 in _FRACCIONES or (d2 in _ARTICULOS and _es_numero(d3)))
 
 
 def _previo_dudoso(cita: str, original: str, unidad: str | None = None, lema=None, categoria=None) -> bool:

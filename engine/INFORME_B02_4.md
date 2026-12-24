@@ -851,13 +851,17 @@ guarda como buena ninguna respuesta cortada o sin filas.
   ESA cifra en la cita la cambia, haya unidad o no. Delante: otra cifra o un número en palabras pegado («1 200»,
   «dos mil 300», «1.200»), o unido por o/u/y/a/hasta/- a un número («10 o 12», «de 10 a 12», «entre 10 y 12»).
   Detrás: otra cifra, «mil», «millones» y demás multiplicadores, una fracción («y medio», «1/2», «,5») o
-  o/u/y/a/hasta/- seguidos de número. «De», «a» e «y» solos no bastan: «una flota de 12 naves», «a 12 leguas»,
+  o/ó/u/y/a/al/hasta/- seguidos de número; un artículo entre la unión y el número se salta («entre los 10
+  y los 12», «de los 10 a los 12», «del 10 al 12 %»). «De», «a» e «y» solos no bastan: «una flota de 12 naves», «a 12 leguas»,
   «en 1204 mandó 12 naves» y «300 infantes y 40 jinetes» se publican con su número. También quedan como texto la
   hora del día («a las 12 horas») y las aproximaciones sin comparador del contrato («casi», «prácticamente»,
   «como»). Un valor repetido en la cita vale si todas sus apariciones son claras y con la misma unidad.
 - **Reserva**: 300 s por fragmento por defecto (motor y `comparar_variantes`), solo hasta la primera medida. El
   primer fragmento extraído se verifica nada más extraerlo, en una copia del estado; desde ahí manda lo medido:
-  `max(30 s, 1,5 × la mayor verificación de un fragmento medida)` (en tokens, suelo de 500), y la reserva se cuenta
-  solo para los fragmentos extraídos que faltan por verificar. Sus veredictos quedan guardados y la consolidación final no los vuelve a pedir. Si
+  `max(150 s, 1,5 × la mayor verificación de un fragmento medida)` (en tokens, suelo de 2.000), y la reserva se
+  cuenta solo para los fragmentos extraídos que faltan por verificar. Sexta revisión: una sonda fallida, sin
+  peticiones (una portada) o servida de la caché no da medida; se mantienen los 300 s y se sondea el siguiente
+  fragmento. El diagnóstico lleva cada intento (`sondas`) y su tiempo va aparte de la extracción
+  (`sonda_verificacion_s`; en la medición, `sonda_verificacion_pared_s`). Sus veredictos quedan guardados y la consolidación final no los vuelve a pedir. Si
   su verificación no se pudo ejecutar, el fragmento queda pendiente en ese momento. El diagnóstico del motor
   lleva `sonda_verificacion` (lo medido y la reserva en uso).

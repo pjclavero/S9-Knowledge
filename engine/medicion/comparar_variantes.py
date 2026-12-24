@@ -575,6 +575,9 @@ def tiempos_lote(llamadas: list, motor: dict, pared: float) -> dict:
             "prellenado_verificacion_s": suma("verificacion", "prompt_eval_s"),
             "generacion_verificacion_s": suma("verificacion", "eval_s"),
             "extraccion_pared_s": motor.get("extraccion_s", 0.0),
+            # Sexta revisión: la verificación de las sondas (fragmentos verificados nada más extraerlos para medir
+            # la reserva) va aparte de la extracción; también está dentro de identidad y verificación de pared.
+            "sonda_verificacion_pared_s": motor.get("sonda_verificacion_s", 0.0),
             "anclaje_y_verificacion_soporte_pared_s": motor.get("anclaje_s", 0.0),
             "identidad_pared_s": motor.get("identidad_s", 0.0),
             "embeddings_s": 0.0,
