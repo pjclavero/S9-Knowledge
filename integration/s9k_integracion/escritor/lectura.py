@@ -29,7 +29,7 @@ from s9k_contrato.web import (
     mostrar_afirmacion,
 )
 
-from . import modelo as M
+from . import fundidas, modelo as M
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
 from .niveles import (
@@ -168,6 +168,8 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
         if a["clase"] == SIN_VERLO and not all(             # habla de piezas concretas: además, hay que verlas
                 (r := b.nodo(*x.split())) is not None and decidir_visibilidad(estado_de(b, r), ctx).visible for x in a["afectados"]):
             continue
+        if a.get("junto_a") and not _veia_el_otro(b, a["junto_a"], ctx):
+            continue
         if a["clase"] == CIERRE_COPIADO and not _ve_lo_copiado(b, a, ctx):
             continue
         ambito = ambito_ref(b, a["ambito_id"])
@@ -179,6 +181,12 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
             if citas or not a["evidencias"]:
                 res.append({**a, "evidencias": citas})
     return res
+
+
+def _veia_el_otro(b: Borrador, junto_a: str, ctx: ContextoLector) -> bool:
+    """El aviso dice que dos hechos son el mismo: también hay que ver, como estaba, el que la orden cerró o retiró."""
+    ident, nivel = junto_a.split()
+    return decidir_visibilidad(estado_de(b, {**b.nodo(M.AFIRMACION, ident), "nivel": nivel, "niveles_origen": [nivel]}), ctx).visible
 
 
 def _citas_del_aviso(b: Borrador, a: Registro, ctx: ContextoLector) -> list[str]:
@@ -286,9 +294,12 @@ def _veria(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
 
 
 def _ve_lo_copiado(b: Borrador, a: Registro, ctx: ContextoLector) -> bool:
-    """La pieza que quedó cerrada o retirada por lo que se decidió sobre otra: la vería, aunque se retirara."""
+    """La pieza que quedó cerrada o retirada por lo que se decidió sobre otra: la vería, aunque se retirara o se denegara. Denegada, con el
+    nivel que dice el aviso: el que tenía, o el que se le puso a la otra siendo una."""
     etiqueta = ETIQUETA_DE[TipoElemento(a["elemento_clave"].split("|")[0])]
     r = b.nodo(etiqueta, a["registro_id"])
+    if r["nivel"] == NivelVisibilidad.denegado.value:                                                 # type: ignore[index]
+        r = {**r, "nivel": a["nivel_publicado"], "niveles_origen": [a["nivel_publicado"]]}            # type: ignore[dict-item]
     if etiqueta in (M.EQUIVALENCIA, M.AFIRMACION):
         return _veria(b, r, ctx)                                                                      # type: ignore[arg-type]
     return r["estado"] in ("vigente", "retractada") and decidir_visibilidad(estado_de(b, r), ctx).visible and any(      # type: ignore[index,arg-type]
@@ -406,11 +417,13 @@ def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector, vistos: It
 
 def _retirada(b: Borrador, r: Registro) -> bool:
     """¿Se retiró, ella o aquella de la que hoy es parte? Dicen lo mismo, y lo que se retira o se deniega de una no se lee por la otra, tampoco
-    si se reveló. Si se quedó aparte, no: quien lo decidió no sabía que estaba."""
+    si se reveló. Si se quedó aparte, solo si quien lo decidió lo veía: consta por su id (`fundidas.anotar`)."""
     while r["estado"] == "unida" and not r.get("union_aparte"):
         r = b.nodo(M.AFIRMACION, r["unida_a"])                                                        # type: ignore[assignment]
         if r["nivel"] == NivelVisibilidad.denegado.value and not libre(r):
             return True
+    if r["estado"] == "unida":
+        return any(c.directa and c.nivel in (None, NivelVisibilidad.denegado) for c in fundidas.cierres(b, r))
     return r["estado"] in _RETIRADAS
 
 
