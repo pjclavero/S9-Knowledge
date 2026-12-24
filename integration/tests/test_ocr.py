@@ -237,15 +237,15 @@ def test_formularios_apagados_por_defecto_leen_como_siempre(tmp_path, monkeypatc
 
 
 def test_una_pagina_leida_con_el_detector_anterior_no_se_recupera(tmp_path):
-    """El detector de casillas entra en la clave de reanudación: lo guardado con `casillas-v3` (que escribía [X]
-    que el actual ya no escribe) no se recupera."""
+    """El detector de casillas entra en la clave de reanudación: lo guardado con `casillas-v4` (que contaba un
+    recuadro hasta tres veces) no se recupera."""
     from s9k_integracion import ocr
     from s9k_integracion.ocr import ConfigOcr, PaginaOcr, Reanudacion
 
     c = ConfigOcr(formularios=True)
     actual = c.clave("5.3")
-    anterior = actual.replace(ocr.DETECTOR_FORMULARIOS, "casillas-v3")
-    assert ocr.DETECTOR_FORMULARIOS == "casillas-v4" and anterior != actual
+    anterior = actual.replace(ocr.DETECTOR_FORMULARIOS, "casillas-v4")
+    assert ocr.DETECTOR_FORMULARIOS == "casillas-v5" and anterior != actual
     Reanudacion(tmp_path, "h" * 64, anterior).guardar(PaginaOcr(1, [], ocr.OCR_SIN_TEXTO, 0.1))
     assert Reanudacion(tmp_path, "h" * 64, anterior).cargar(1) is not None
     assert Reanudacion(tmp_path, "h" * 64, actual).cargar(1) is None
@@ -287,7 +287,7 @@ def test_pagina_de_confianza_baja_se_conserva_marcada_y_no_se_mezcla():
     chunks = _chunks(doc)
     assert [c.source_ref.pages for c in chunks] == [[1], [2]]
     assert chunks[0].ocr.mean_confidence == pytest.approx(0.9) and chunks[1].ocr.mean_confidence == pytest.approx(0.3)
-    assert all(c.chunking_version.endswith("+calidad-v1") for c in chunks)
+    assert all(c.chunking_version.endswith("+calidad-v2") for c in chunks)
 
 
 def test_el_texto_cambiado_por_formularios_cambia_la_version_y_lo_demas_conserva_sus_ids():

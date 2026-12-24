@@ -109,7 +109,7 @@ def test_casillas_y_campos_de_un_formulario_escaneado():
     campos = doc.informe_paginas[1]["campos_ocr"]
     resumen = [(c["tipo"], c["etiqueta"], c.get("valor"), c.get("marcada")) for c in campos]
     assert resumen == [("campo", "Nombre", "Rodrigo Díaz", None), ("campo", "Fecha", None, None),
-                       ("casilla", "Casado Soltero", None, True), ("casilla", "Casado Soltero", None, False)]
+                       ("casilla", "Casado", None, True), ("casilla", "Soltero", None, False)]
     assert all(c["pagina"] == 1 and c["caja"] and c["confianza"] and c["procedencia"] for c in campos)
     lineas, campos = casillas_y_campos([LineaOcr("☑ Acepto", 0.9, ARRIBA, 2, (0, 1, 1), "relectura@400ppp")], 3)
     assert lineas[0].texto == "[X] Acepto" and campos[0]["procedencia"] == "relectura@400ppp"
@@ -229,3 +229,21 @@ def test_releer_sin_mejora_se_senala_y_releer_revision_es_opcional_y_no_da_la_pa
     assert [ll[2] for ll in motor.llamadas] == [None, 400] and "Rodrigo de Vivar partió" in doc.texto
     assert doc.informe_paginas[1]["calidad_ocr"]["decision"] == "aceptar"
     assert [a["code"] for a in doc.avisos_paginas] == ["pagina_confianza_baja"] and doc.paginas_confianza_baja == [1]
+    assert "None" not in doc.avisos_paginas[0]["message_es"] and "primera lectura" in doc.avisos_paginas[0]["message_es"]
+
+
+def test_lectura_elegida_bajo_el_umbral_queda_dudosa_a_cualquier_resolucion():
+    """A 400 ppp ya no se pide «releer», pero una lectura elegida por debajo de `RELEER_SI_MEDIA_MENOR` tampoco se da
+    por buena: 0,62 releída a 0,65 gana, sale «aceptar» y queda dudosa con el motivo cierto (mejoró, no llega)."""
+    flojas = [_l("Rodnigo de Vivar parti0", 0.62), _l("hacia el destierr0", 0.62, ABAJO)]
+    algo_mejor = [_l("Rodrigo de Vivar parti0", 0.65), _l("hacia el destierro", 0.65, ABAJO)]
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=MotorRelectura(flojas, algo_mejor))
+    fila = doc.informe_paginas[1]
+    assert fila["relectura"]["zonas"][0]["elegida"] == "relectura" and fila["calidad_ocr"]["decision"] == "aceptar"
+    (aviso,) = [a for a in doc.avisos_paginas if a["code"] == "pagina_releer_sin_mejora"]
+    assert "mejoró pero no llega" in aviso["message_es"] and doc.paginas_confianza_baja == [1]
+    assert all(t.dudoso for t in doc.tramos if t.ocr)
+    # Por encima del umbral, nada.
+    buenas = [_l("Rodrigo de Vivar partió", 0.80), _l("hacia el destierro", 0.80, ABAJO)]
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=MotorRelectura(buenas, buenas))
+    assert doc.paginas_confianza_baja == [] and not doc.avisos_paginas

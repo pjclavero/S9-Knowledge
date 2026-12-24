@@ -171,6 +171,82 @@ def test_dos_recuadros_con_digitos_no_son_casillas_y_la_palabra_que_toca_la_deja
     assert [c.marcada for c in conciliar_casillas(tsv, cs)] == [False, None]
 
 
+def test_un_recuadro_da_una_casilla_con_su_etiqueta_por_posicion():
+    """ocr7: «Soltero Casado Viudo» (3 recuadros) salía con 8 casillas y «Correo Teléfono» (2) con 5: contornos del
+    mismo recuadro desplazados unos píxeles y el glifo que lee Tesseract (entero o en trozos), cada uno su casilla.
+    Un recuadro físico da UNA casilla, juntando por solape de cajas; un glifo que contradice la tinta la deja
+    dudosa (nunca [X]); y cada casilla lleva SU etiqueta por posición, también en la medición: un error no desplaza
+    a las demás."""
+    from s9k_integracion.estructura import casillas_y_campos
+    from s9k_integracion.ocr import CasillaDibujada
+
+    def caja(x, y, lado=LADO):
+        return Caja(x / 1400, y / 500, lado / 1400, lado / 500)
+
+    def recuadro(x, y, marcada, desplazamientos):        # el mismo recuadro visto con varios contornos
+        return [CasillaDibujada(caja(x, y + d, LADO - (d > 0)), marcada, 0.45 if marcada else 0.0, 0,
+                                "tinta_marcada" if marcada else "sin_tinta") for d in desplazamientos]
+
+    # En píxeles: el detector junta dos contornos desplazados 4 px del mismo recuadro.
+    img = np.full((400, 600), 255, np.uint8)
+    _recuadro(img, 100, 100)
+    _recuadro(img, 100, 104, lado=LADO - 1)
+    assert [c.marcada for c in casillas_dibujadas(img, DPI)] == [False]
+    estado = recuadro(300, 200, False, (0, 5)) + recuadro(500, 200, True, (0, 5)) + recuadro(700, 200, False, (0, 5))
+    avisos = recuadro(300, 300, True, (0, 5)) + recuadro(500, 300, True, (0, 4, 9))
+    palabras = [(1, 100, 205, 80, 32, 95, "Estado"), (1, 185, 205, 70, 32, 95, "civil:"),
+                (1, 360, 205, 110, 32, 95, "Soltero"), (1, 505, 205, 32, 32, 60, "[X]"),
+                (1, 560, 205, 100, 32, 95, "Casado"), (1, 705, 205, 32, 32, 60, "☐"),
+                (1, 760, 205, 90, 32, 95, "Viudo"),
+                (2, 100, 305, 110, 32, 95, "Avisos:"), (2, 360, 305, 100, 32, 95, "Correo"),
+                (2, 503, 305, 8, 32, 50, "["), (2, 515, 305, 20, 32, 50, "X]"),
+                (2, 560, 305, 130, 32, 95, "Teléfono")]
+    cc = conciliar_casillas(_tsv(palabras), estado + avisos)
+    assert [c.marcada for c in cc] == [False, True, False, True, True]          # 3 + 2, no 8 + 5
+    lineas, *_ = lineas_de_tsv(_tsv(palabras), casillas=cc)
+    assert [x.texto for x in lineas] == ["Estado civil: [ ] Soltero [X] Casado [ ] Viudo",
+                                         "Avisos: [X] Correo [X] Teléfono"]
+    _, campos = casillas_y_campos(lineas, 1)
+    assert [(c["etiqueta"], c["marcada"], c["grupo"]) for c in campos] == [
+        ("Soltero", False, "Estado civil"), ("Casado", True, "Estado civil"), ("Viudo", False, "Estado civil"),
+        ("Correo", True, "Avisos"), ("Teléfono", True, "Avisos")]
+    verdad = [{"etiqueta": e, "marcada": m, "x": (x + LADO / 2) / 1400, "y": (y + LADO / 2) / 500}
+              for e, m, x, y in (("Soltero", False, 300, 200), ("Casado", True, 500, 200), ("Viudo", False, 700, 200),
+                                 ("Correo", True, 300, 300), ("Teléfono", True, 500, 300))]
+    k = fs.puntuar_casillas(verdad, campos)["cuenta"]
+    assert (k["acierto"], k["invencion"], k["estado_erroneo"], k["omision"]) == (5, 0, 0, 0)
+    # Un ☒ leído en el recuadro vacío de «Viudo» contradice la tinta: dudosa, sin [X], y «Viudo» no pasa a otra.
+    contra = [p if p[6] != "☐" else (*p[:6], "☒") for p in palabras]
+    cc = conciliar_casillas(_tsv(contra), estado)
+    assert [(c.marcada, c.regla) for c in cc] == [(False, "sin_tinta"), (True, "tinta_marcada"),
+                                                  (None, "glifo_contradice")]
+    lineas, *_ = lineas_de_tsv(_tsv(contra), casillas=cc)
+    assert lineas[0].texto == "Estado civil: [ ] Soltero [X] Casado Viudo"
+    _, campos = casillas_y_campos(lineas[:1], 1)
+    assert [(c["etiqueta"], c["marcada"]) for c in campos] == [("Soltero", False), ("Casado", True)]
+    k = fs.puntuar_casillas(verdad[:3], campos)["cuenta"]
+    assert (k["acierto"], k["omision"], k["invencion"], k["estado_erroneo"]) == (2, 1, 0, 0)
+    # Etiqueta delante de su casilla («Avisos: Sí [X] No [ ]»): el título no es etiqueta y «No» va a la casilla más
+    # cercana (la de su derecha), no a la de su izquierda.
+    from s9k_integracion.ocr import casillas_por_posicion
+
+    def t(texto, x, w):
+        return (texto, 0.9, Caja(x / 1400, 400 / 500, w / 1400, 32 / 500), True, "t")
+    grupo = [t("Avisos:", 100, 100), t("Sí", 260, 40), ("[X]", 0.0, caja(306, 395), False, "c"), t("No", 400, 40),
+             ("[ ]", 0.0, caja(446, 395), False, "c")]
+    assert [e[0] for e in casillas_por_posicion(grupo)] == ["Sí", "No"]
+    # Contornos del mismo recuadro que dicen estados distintos: dudosa, nunca [X].
+    cc = conciliar_casillas(_tsv([]), recuadro(300, 200, True, (0,)) + recuadro(300, 200, False, (5,)))
+    assert [(c.marcada, c.regla) for c in cc] == [(None, "contornos_contradicen")]
+    # La medición por posición: una casilla leída de más entre dos no desplaza a la siguiente.
+    linea = {"x": 0.05, "y": 0.4, "w": 0.6, "h": 0.084}
+    leidas = [{"tipo": "casilla", "marcada": m, "etiqueta": None, "caja": linea,
+               "caja_casilla": {"x": x / 1400, "y": 0.4, "w": LADO / 1400, "h": LADO / 500}}
+              for x, m in ((300, False), (400, True), (500, True), (700, False))]
+    k = fs.puntuar_casillas(verdad[:3], leidas)["cuenta"]
+    assert (k["acierto"], k["invencion_marcada"], k["estado_erroneo"], k["omision"]) == (3, 1, 0, 0)
+
+
 def _l(texto, x, y, w=0.15, h=0.02, conf=0.9):
     return LineaOcr(texto, conf, Caja(x, y, w, h), len(texto.split()), (1, 1, 1))
 
@@ -264,7 +340,9 @@ def test_generador_verdad_y_puntuacion():
     assert len(ajuste) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 2 + 4
     assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + 2 * len(fs.NEGATIVOS) == len(todos) - len(ajuste)
     # Comprobación independiente: otra plantilla (otra tabla) y negativos sin casillas ni campos que acertar.
-    assert {c.disposicion for c in ajuste} <= set(fs.DISPOSICIONES)
+    # Solo disposiciones declaradas: la rejilla y las sueltas de ajuste (cada una con su contraste en comprobación).
+    assert {c.disposicion for c in ajuste} <= set(fs.DISPOSICIONES) | set(fs.DISPOSICIONES_SUELTAS)
+    assert {c.disposicion for c in ajuste} - set(fs.DISPOSICIONES) == set(fs.DISPOSICIONES_SUELTAS)
     assert {c.disposicion for c in comprobacion} == {"plantilla_b", "negativo"}
     assert {c.degradacion.nombre for c in comprobacion if c.disposicion == "plantilla_b"} \
         == {d.nombre for d in fs.DEGRADACIONES}
@@ -335,13 +413,16 @@ def test_generador_verdad_y_puntuacion():
     assert r == {"acierto": 1, "aproximado": 0, "valor_erroneo": 2, "sin_valor": 0, "omision": 1, "invencion": 1,
                  "n": 4}
 
-    cas_v = [{"x": 0.2, "y": 0.5, "marcada": False}, {"x": 0.4, "y": 0.5, "marcada": True},
-             {"x": 0.2, "y": 0.7, "marcada": True}]
+    cas_v = [{"etiqueta": "Sí", "x": 0.2, "y": 0.5, "marcada": False},
+             {"etiqueta": "No", "x": 0.4, "y": 0.5, "marcada": True},
+             {"etiqueta": "Otra", "x": 0.2, "y": 0.7, "marcada": True}]
     linea = {"x": 0.1, "y": 0.49, "w": 0.5, "h": 0.02}
-    cas_l = [{"tipo": "casilla", "marcada": False, "caja": linea}, {"tipo": "casilla", "marcada": False, "caja": linea},
-             {"tipo": "casilla", "marcada": True, "caja": {"x": 0.1, "y": 0.9, "w": 0.1, "h": 0.02}}]
-    assert fs.puntuar_casillas(cas_v, cas_l)["cuenta"] == {"acierto": 1, "estado_erroneo": 1, "omision": 1,
-                                                           "invencion": 1, "n": 3}
+    cas_l = [{"tipo": "casilla", "marcada": False, "etiqueta": "Sí", "caja": linea},
+             {"tipo": "casilla", "marcada": False, "etiqueta": "No", "caja": linea},
+             {"tipo": "casilla", "marcada": True, "etiqueta": "Otra", "caja": {"x": 0.1, "y": 0.9, "w": 0.1, "h": 0.02}}]
+    k = fs.puntuar_casillas(cas_v, cas_l)["cuenta"]
+    assert {x: k[x] for x in ("acierto", "estado_erroneo", "omision", "invencion", "n")} == {
+        "acierto": 1, "estado_erroneo": 1, "omision": 1, "invencion": 1, "n": 3}
     t = fs.puntuar_tabla([["Concepto", "Cantidad"], ["Seguro", "3"]], "Concepto\nCantidad\nSeguro\n\n4 3")
     assert t == {"filas": 2, "filas_en_orden": 1, "celdas": 4, "celdas_leidas": 4}
     # Por celdas: cada valor con su columna y la celda vacía vacía; con rejilla dudosa, ningún separador fingido.
@@ -585,15 +666,16 @@ def test_la_medicion_dice_que_casilla_se_invento_en_que_sentido_fallo_y_si_se_in
                                                                        "y": 0.5}]
     linea = {"x": 0.05, "y": 0.49, "w": 0.5, "h": 0.02}
     otra = {"x": 0.05, "y": 0.8, "w": 0.5, "h": 0.02}
-    ext = ([{"tipo": "casilla", "marcada": m, "etiqueta": "Sí No", "caja": linea} for m in (True, True, False, False)]
+    ext = ([{"tipo": "casilla", "marcada": m, "etiqueta": e, "caja": linea}
+            for e, m in (("Sí", True), ("Sí", True), ("No", True), ("No", False))]
            + [{"tipo": "casilla", "marcada": True, "etiqueta": "Otra", "caja": otra}])
     r = fs.puntuar_casillas(verdad, ext)
     k = r["cuenta"]
     assert (k["acierto"], k["estado_erroneo"], k["vacia_leida_marcada"], k["marcada_leida_vacia"]) == (1, 1, 1, 0)
-    assert (k["invencion"], k["invencion_marcada"], k["invencion_vacia"]) == (3, 1, 2)
-    assert [x["estados"] for x in r["lineas"]] == ["[X] [X] [ ] [ ]", "[X]"]
+    assert (k["invencion"], k["invencion_marcada"], k["invencion_vacia"]) == (3, 2, 1)
+    assert [x["estados"] for x in r["lineas"]] == ["[X] [X] [X] [ ]", "[X]"]
     assert [x["resultado"] for x in r["detalle"]].count("invencion") == 3
-    assert fs._estado_erroneo(k) == "1 (0 / 1)" and fs._invencion(k) == "1 / 2"
+    assert fs._estado_erroneo(k) == "1 (0 / 1)" and fs._invencion(k) == "2 / 1"
     # La regla que decidió cada casilla dibujada, con su caja proyectada sobre la página.
     cs = casillas_dibujadas(_formulario(), DPI)
     cc = conciliar_casillas(_tsv([(1, 432, 205, 200, 32, 90, "Casado")]), cs)

@@ -90,7 +90,7 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 #: Versión del análisis de la imagen que acompaña al OCR (entra en la clave de reanudación).
 #: Entra en la clave de reanudación: cada cambio de lo que escriben las casillas la sube, para no recuperar páginas
 #: guardadas con otro detector (p. ej. con [X] que el actual ya no escribe).
-DETECTOR_FORMULARIOS = "casillas-v4"   # v4: comprobación en la original, parejas con marca, suelta ambigua
+DETECTOR_FORMULARIOS = "casillas-v5"   # v5: un recuadro, una casilla (contornos y glifos juntados); etiqueta por posición
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
@@ -138,6 +138,20 @@ class ResultadoCasillas(list):
         r = cls()
         r.motivo = motivo
         return r
+#: Dos cajas de recuadro que se cubren al menos esto (la menor por la mayor) son el mismo recuadro físico.
+SOLAPE_MISMO_RECUADRO = 0.5
+#: Trozos que Tesseract lee de un recuadro (sus bordes, su marca, su glifo): tocando una casilla dibujada son esa
+#: casilla, que se escribe una vez; no otra casilla ni texto.
+_PIEZAS_DE_RECUADRO = frozenset("[]()|☐□❏❑☒☑⊠xX×✓✔")
+#: Lo que hace casilla en el texto (`estructura.normalizar_casillas`): una palabra con esto que toca una casilla
+#: dibujada se junta con ella (sus glifos salen del texto; la casilla se escribe una vez).
+_HACE_CASILLA = frozenset("[]☐□❏❑☒☑⊠")
+_GLIFO_EN_PALABRA = re.compile(r"[☐□❏❑☒☑⊠]|\[\s*[xX✓✔]?\s*\]")
+#: Lo que se lee como marca (frente a un glifo de recuadro vacío) en los trozos de un recuadro.
+_PIEZAS_DE_MARCA = frozenset("☒☑⊠xX×✓✔")
+_PIEZAS_DE_VACIO = frozenset("☐□❏❑")
+#: Hueco máximo (en anchos de casilla) entre una casilla y el texto que se toma como su etiqueta.
+ETIQUETA_HUECO_MAX = 2.5
 #: Lo único que cuenta como marca dentro de una pareja de recuadros pegados (lo demás puede ser un dígito).
 MARCAS_DE_PAREJA = frozenset({"X", "x", "×", "☑", "☒", "✓", "✔", "[X]", "[x]"})
 #: Lo que Tesseract lee igual en un recuadro vacío que en uno con un dígito (0 → «O», 1 → «|»): con tinta dentro y
@@ -280,11 +294,12 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
         if len(hallados) >= CASILLAS_MAX_POR_IMAGEN:   # quedan recuadros sin mirar: se dice
             out.descartar("tope")
             break
-    # Un recuadro grueso da dos lados por arista: se queda el exterior (sin cajas contenidas en otra).
+    # Un recuadro de trazo grueso da varios lados por arista: contornos anidados o desplazados unos píxeles. Un
+    # recuadro físico, una casilla: se queda la mayor y se juntan con ella las que solapan (por cajas, no por texto).
     hallados.sort(key=lambda c: (c[2] - c[0]) * (c[3] - c[1]), reverse=True)
     finales: list[tuple[int, int, int, int]] = []
     for c in hallados:
-        if not any(f[0] - 2 <= c[0] and f[1] - 2 <= c[1] and c[2] <= f[2] + 2 and c[3] <= f[3] + 2 for f in finales):
+        if not any(_solape_px(c, f) >= SOLAPE_MISMO_RECUADRO for f in finales):
             finales.append(c)
     n_antes = len(finales)
     finales, parejas = _sin_peines(finales)
@@ -336,6 +351,14 @@ def _en_original(cs: ResultadoCasillas, img0, dpi0: float, k: int) -> ResultadoC
     return res
 
 
+def _solape_px(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """Fracción de la caja de píxeles `a` (x0, y0, x1, y1) cubierta por `b`."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    area = (a[2] - a[0]) * (a[3] - a[1])
+    return w * h / area if w > 0 and h > 0 and area > 0 else 0.0
+
+
 def _sin_peines(cajas: list[tuple[int, int, int, int]]
                 ) -> tuple[list[tuple[int, int, int, int]], dict[tuple[int, int, int, int], int]]:
     """Quita los recuadros que forman un peine: `PEINE_MIN` o más del mismo tamaño, alineados y casi pegados. Las
@@ -364,20 +387,48 @@ def _sin_peines(cajas: list[tuple[int, int, int, int]]
     return [c for k, c in enumerate(cajas) if k not in quitar], parejas
 
 
+def _sin_glifos(texto: str) -> str:
+    """La palabra sin glifos de recuadro (☐, ☒, [X]…); vacía si toda ella eran trozos de un recuadro."""
+    t = _GLIFO_EN_PALABRA.sub("", texto).strip()
+    return "" if all(ch in _PIEZAS_DE_RECUADRO for ch in t) else t
+
+
+def _toca(p: Caja, c: Caja) -> bool:
+    return _solape(p, c) >= CASILLA_TOQUE_MIN or _solape(c, p) >= CASILLA_TOQUE_MIN
+
+
+def _una_por_recuadro(casillas: Sequence[CasillaDibujada]) -> list[CasillaDibujada]:
+    """Un recuadro físico, una casilla: las cajas que se cubren (`SOLAPE_MISMO_RECUADRO`) se juntan en la mayor. Si
+    sus contornos dicen estados distintos, dudosa (`contornos_contradicen`), nunca [X]."""
+    out: list[CasillaDibujada] = []
+    for c in sorted(casillas, key=lambda c: c.caja.w * c.caja.h, reverse=True):
+        k = next((i for i, f in enumerate(out) if _solape(c.caja, f.caja) >= SOLAPE_MISMO_RECUADRO), None)
+        if k is None:
+            out.append(c)
+        elif out[k].marcada is not None and out[k].marcada != c.marcada:
+            out[k] = replace(out[k], marcada=None, regla="contornos_contradicen")
+    return sorted(out, key=lambda c: (c.caja.y, c.caja.x))
+
+
 def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv: int | None = None
                        ) -> ResultadoCasillas:
-    """Casillas frente a lo que leyó Tesseract en la misma imagen. Ante la duda, lo leído se queda y se avisa:
+    """Casillas frente a lo que leyó Tesseract en la misma imagen. Un recuadro físico da UNA casilla: las cajas
+    dibujadas que se solapan se juntan (`_una_por_recuadro`) y lo que Tesseract leyó del recuadro (su glifo, sus
+    trozos) no es otra casilla (`lineas_de_tsv` lo junta con ella). Ante la duda, dudosa y se avisa:
 
     - una palabra que no es la lectura típica de un recuadro (`GLIFOS_DE_CASILLA`) y toca la casilla (cubre al menos
       `CASILLA_TOQUE_MIN` de ella, o ella de la palabra) la deja dudosa: no se dice marcada ni vacía;
+    - un glifo leído en el recuadro que contradice la tinta (☐ o «[ ]» con tinta de marca; X o ☒ sin tinta) la deja
+      dudosa (`glifo_contradice`): nunca se escribe [X] por un glifo contra la tinta;
     - una pareja de recuadros pegados en la que alguno tiene tinta sin glifo de casilla leído dentro (los dígitos de
       un día o un mes) es un peine: no se escribe ninguna de las dos (`descartadas["peine"]`).
 
-    La palabra no se toca (nunca se borra lo leído). Conserva `motivo` y `descartadas` de la búsqueda."""
-    out = ResultadoCasillas(casillas)
+    Conserva `motivo` y `descartadas` de la búsqueda."""
+    lista = _una_por_recuadro(casillas)
+    out = ResultadoCasillas(lista)
     out.motivo = getattr(casillas, "motivo", None)
     out.descartadas = dict(getattr(casillas, "descartadas", None) or {}) or None
-    if not casillas:
+    if not lista:
         return out
     filas = list(csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE))
     ancho = alto = None
@@ -393,6 +444,7 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
     palabras: list[tuple[Caja, bool]] = []          # (caja, es glifo de casilla)
     marcas: list[tuple[Caja, bool]] = []            # (caja, es una marca leída: X, ✓…)
     ambiguas: list[tuple[Caja, bool]] = []          # (caja, es una lectura que puede ser un dígito: O, |…)
+    piezas: list[tuple[Caja, str]] = []             # (caja, texto) de lo que es solo trozos de un recuadro
     for f in filas:
         if f.get("level") != "5" or (pagina_tsv is not None and f.get("page_num") != str(pagina_tsv)):
             continue
@@ -403,34 +455,43 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
         except (KeyError, TypeError, ValueError):
             continue
         if texto and conf >= 0:
-            palabras.append((Caja(x / ancho, y / alto, w / ancho, h / alto), texto in GLIFOS_DE_CASILLA))
-            marcas.append((palabras[-1][0], texto in MARCAS_DE_PAREJA))
-            ambiguas.append((palabras[-1][0], texto in LECTURAS_AMBIGUAS))
-
-    def toca(p: Caja, c: Caja) -> bool:
-        return _solape(p, c) >= CASILLA_TOQUE_MIN or _solape(c, p) >= CASILLA_TOQUE_MIN
+            caja = Caja(x / ancho, y / alto, w / ancho, h / alto)
+            palabras.append((caja, texto in GLIFOS_DE_CASILLA or not _sin_glifos(texto)))
+            marcas.append((caja, texto in MARCAS_DE_PAREJA))
+            ambiguas.append((caja, texto in LECTURAS_AMBIGUAS))
+            if not _sin_glifos(texto):
+                piezas.append((caja, texto))
 
     def tinta_sin_marca(c: CasillaDibujada) -> bool:
         # En una pareja solo vale como marca una X o un visto leído dentro (no «O», «|», «[», que son dígitos).
         return c.tinta > CASILLA_VACIA_MAX and not any(m and _solape(p, c.caja) >= 0.5 for p, m in marcas)
 
-    peines = {c.pareja for c in casillas if c.pareja and tinta_sin_marca(c)}
+    def leido(c: CasillaDibujada) -> set[bool]:
+        # Lo que dicen los trozos leídos en el recuadro: marca (X, ☒, ✓) o recuadro vacío (☐, «[» y «]» sin marca).
+        t = "".join(tx for p, tx in piezas if _toca(p, c.caja))
+        marca = any(ch in _PIEZAS_DE_MARCA for ch in t)
+        vacio = any(ch in _PIEZAS_DE_VACIO for ch in t) or ("[" in t and "]" in t and not marca)
+        return {v for v, si in ((True, marca), (False, vacio)) if si}
+
+    peines = {c.pareja for c in lista if c.pareja and tinta_sin_marca(c)}
     por_pareja: dict[int, list[CasillaDibujada]] = {}
-    for c in casillas:
+    for c in lista:
         if c.pareja:
             por_pareja.setdefault(c.pareja, []).append(c)
     # Una pareja con las dos marcadas es un campo de dos caracteres, no «Sí/No»: tampoco se escribe.
     peines |= {n for n, cs in por_pareja.items() if len(cs) == 2 and all(c.marcada for c in cs)}
     quedan = []
-    for c in casillas:
+    for c in lista:
         if c.pareja in peines:
             out.descartar("peine")
             continue
-        if c.marcada is not None and any(not g and toca(p, c.caja) for p, g in palabras):
+        if c.marcada is not None and any(not g and _toca(p, c.caja) for p, g in palabras):
             c = replace(c, marcada=None, regla="palabra_toca")
+        elif c.marcada is not None and leido(c) - {c.marcada}:
+            c = replace(c, marcada=None, regla="glifo_contradice")
         elif c.marcada:                            # suelta con tinta: «O» o «|» dentro puede ser un 0 o un 1
-            leido = [a for p, a in ambiguas if _solape(p, c.caja) >= 0.5]
-            if leido and all(leido):
+            lect = [a for p, a in ambiguas if _solape(p, c.caja) >= 0.5]
+            if lect and all(lect):
                 c = replace(c, marcada=None, regla="lectura_ambigua")
         quedan.append(c)
     out[:] = quedan
@@ -565,7 +626,8 @@ def unir_etiqueta_valor(lineas: Sequence[LineaOcr]) -> tuple[list[LineaOcr], int
         n = e.palabras + v.palabras
         nueva = LineaOcr(f"{e.texto.rstrip()} {v.texto.strip()}",
                          round((e.confianza * e.palabras + v.confianza * v.palabras) / n, 4) if n else e.confianza,
-                         Caja(x0, y0, x1 - x0, y1 - y0), n, e.parrafo, e.lectura)
+                         Caja(x0, y0, x1 - x0, y1 - y0), n, e.parrafo, e.lectura,
+                         tuple(e.casillas_pos) + tuple(v.casillas_pos))
         out[i] = nueva
         del out[mejor]
         unidas += 1
@@ -685,6 +747,9 @@ class LineaOcr:
     parrafo: tuple[int, int, int]   # (página tesseract, bloque, párrafo) para agrupar
     #: Procedencia: qué lectura la dio (`ocr@300ppp`, `relectura@400ppp`); None = la única lectura.
     lectura: str | None = None
+    #: Cada casilla escrita en la línea, en orden: `(etiqueta, x, y, w, h)` (caja de la casilla sobre la página y su
+    #: etiqueta por posición, `casillas_por_posicion`). Vacío = sin casillas o sin posiciones (solo texto).
+    casillas_pos: tuple = ()
 
 
 @dataclass
@@ -731,7 +796,8 @@ class PaginaOcr:
     @classmethod
     def de_json(cls, d: dict) -> "PaginaOcr":
         lineas = [LineaOcr(x["texto"], x["confianza"], Caja(**x["caja"]), x["palabras"], tuple(x["parrafo"]),
-                           x.get("lectura")) for x in d.pop("lineas", [])]
+                           x.get("lectura"), tuple(tuple(c) for c in x.get("casillas_pos") or ()))
+                  for x in d.pop("lineas", [])]
         return cls(lineas=lineas, **{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
@@ -746,8 +812,11 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
     `confianza_minima` se descarta (y se cuenta).
 
     `casillas` (detectadas en la misma imagen, `casillas_dibujadas`, y conciliadas con `conciliar_casillas`): se
-    AÑADEN escritas como en los formularios PDF (`[X]` o `[ ]`) en su sitio de la fila. Lo que Tesseract leyó no
-    se borra nunca (la «D» que lee en un recuadro se queda). Una casilla dudosa no se escribe. Una casilla sin
+    AÑADEN escritas como en los formularios PDF (`[X]` o `[ ]`) en su sitio de la fila. Un recuadro da UNA
+    casilla: el glifo que Tesseract leyó en él y que haría otra casilla en el texto (☐, ☒, «[X]», «[» y «]») se
+    junta con ella y sale del texto; lo demás leído no se borra (la «D» o la «X» que lee en un recuadro se quedan).
+    Una casilla dudosa no se escribe (y su glifo tampoco). Cada línea trae la etiqueta de cada casilla por posición
+    (`LineaOcr.casillas_pos`). Una casilla sin
     texto en su fila forma su propia línea. La casilla no es una palabra de Tesseract: no cuenta en `palabras` ni
     en la confianza de la línea; una línea solo de casillas tiene 0 palabras y confianza 0.0, que no pesa en
     ninguna media (las medias ponderan por palabras) ni la descarta el suelo de confianza.
@@ -786,19 +855,36 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         if clave not in grupos:
             grupos[clave] = []
             orden.append(clave)
-        grupos[clave].append((texto, conf / 100.0, caja, True))
+        grupos[clave].append((texto, conf / 100.0, caja, True, "t"))
+    proyectadas = [Caja(region.x + c.caja.x * region.w, region.y + c.caja.y * region.h, c.caja.w * region.w,
+                        c.caja.h * region.h) for c in casillas]
+    # Un recuadro, una casilla: el glifo o los trozos que Tesseract leyó de un recuadro dibujado («☐», «[X]», «[» y
+    # «]») no son otra casilla; salen del texto y el recuadro se escribe una vez (o ninguna, si es dudoso).
+    for clave in orden:
+        quedan = []
+        for p in grupos[clave]:
+            if set(p[0]) & _HACE_CASILLA and any(_toca(p[2], cc) for cc in proyectadas):
+                resto = _sin_glifos(p[0])
+                if not resto:
+                    continue
+                p = (resto, *p[1:])
+            quedan.append(p)
+        grupos[clave] = quedan
     con_casilla: set = set()
-    for k, c in enumerate(cs for cs in casillas if cs.marcada is not None):
-        caja = Caja(region.x + c.caja.x * region.w, region.y + c.caja.y * region.h, c.caja.w * region.w,
-                    c.caja.h * region.h)
+    for k, (c, caja) in enumerate(zip(casillas, proyectadas)):
         centro = caja.y + caja.h / 2
         fila = [g for g in orden if any(p[2].y <= centro <= p[2].y + p[2].h for p in grupos[g])]
         destino = min(fila, key=lambda g: min(abs(p[2].x - caja.x) for p in grupos[g])) if fila else None
+        if c.marcada is None:                      # dudosa: no se escribe, pero separa etiquetas (posición)
+            if destino is not None:
+                grupos[destino].append(("", 0.0, caja, False, "d"))
+                grupos[destino].sort(key=lambda p: (p[2].x, p[3]))
+            continue
         if destino is None:
             destino = (0, -1, -1, k)
             grupos[destino] = []
             orden.append(destino)
-        grupos[destino].append(("[X]" if c.marcada else "[ ]", 0.0, caja, False))     # no es lectura de Tesseract
+        grupos[destino].append(("[X]" if c.marcada else "[ ]", 0.0, caja, False, "c"))   # no es lectura de Tesseract
         grupos[destino].sort(key=lambda p: (p[2].x, p[3]))
         con_casilla.add(destino)
     if casillas:
@@ -806,7 +892,9 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
     lineas: list[LineaOcr] = []
     descartadas = 0
     for clave in orden:
-        pal = grupos[clave]
+        pal = [p for p in grupos[clave] if p[4] != "d"]
+        if not pal:
+            continue
         texto = " ".join(p[0] for p in pal)
         leidas = [p for p in pal if p[3]]
         conf = sum(p[1] for p in leidas) / len(leidas) if leidas else 0.0
@@ -818,8 +906,81 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         x1 = max(p[2].x + p[2].w for p in pal)
         y1 = max(p[2].y + p[2].h for p in pal)
         caja = Caja(x0, y0, max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)).recortada() or Caja(x0, y0, 1e-6, 1e-6)
-        lineas.append(LineaOcr(texto, round(conf, 4), caja, len(leidas), clave[:3]))
+        lineas.append(LineaOcr(texto, round(conf, 4), caja, len(leidas), clave[:3],
+                               casillas_pos=casillas_por_posicion(grupos[clave])))
     return lineas, descartadas, ancho, alto
+
+
+def casillas_por_posicion(grupo: Sequence[tuple]) -> tuple:
+    """Etiqueta de cada casilla de una línea por POSICIÓN, no por orden en la línea: un error (una casilla de más o
+    de menos) no desplaza las etiquetas de las demás.
+
+    `grupo`: `(texto, confianza, caja, leída, tipo)` ordenadas por x; tipo `c` = casilla escrita, `d` = dudosa (no
+    se escribe, pero separa), `t` = palabra (una palabra con glifo de casilla, ☐ o [X], también es casilla). Entre
+    dos casillas, el texto va a la más cercana (si hay un hueco grande dentro, se parte: el trozo izquierdo a la
+    izquierda, el derecho a la derecha); antes de la primera, lo que sigue al último «Etiqueta:» (el título del grupo
+    no es etiqueta de la casilla); tras la última, a ella. Nada más lejos de `ETIQUETA_HUECO_MAX` anchos de casilla.
+    Devuelve `(etiqueta|None, x, y, w, h)` por cada casilla escrita, en el orden del texto."""
+    from .estructura import normalizar_casillas
+
+    toks: list[list] = []                          # [caja, tipo, texto propio, casillas que escribe]
+    for p in grupo:
+        if p[4] in ("c", "d"):
+            toks.append([p[2], "a", "", 1 if p[4] == "c" else 0])
+            continue
+        _, est = normalizar_casillas(p[0])
+        if est:
+            resto = _GLIFO_EN_PALABRA.sub(" ", p[0]).strip()
+            toks.append([p[2], "a", resto if any(ch.isalnum() for ch in resto) else "", len(est)])
+        else:
+            toks.append([p[2], "t", p[0], 0])
+    anclas = [i for i, t in enumerate(toks) if t[1] == "a"]
+    if not any(toks[i][3] for i in anclas):
+        return ()
+    anchos = sorted(toks[i][0].w for i in anclas)
+    hueco_max = ETIQUETA_HUECO_MAX * anchos[len(anchos) // 2]
+
+    def hueco(a: Caja, b: Caja) -> float:          # de `a` (izquierda) a `b` (derecha)
+        return b.x - (a.x + a.w)
+
+    def trozos(ini: int, fin: int) -> list[list[int]]:   # palabras seguidas, partidas por huecos grandes
+        out: list[list[int]] = []
+        for i in range(ini, fin):
+            if out and hueco(toks[out[-1][-1]][0], toks[i][0]) <= hueco_max:
+                out[-1].append(i)
+            else:
+                out.append([i])
+        return out
+    elegida: dict[int, tuple[float, list[int]]] = {}
+
+    def asigna(ancla: int, palabras: list[int], d: float) -> None:
+        if palabras and d <= hueco_max and (ancla not in elegida or d < elegida[ancla][0]):
+            elegida[ancla] = (d, palabras)
+    bordes = [-1, *anclas, len(toks)]
+    for izq, der in zip(bordes, bordes[1:]):
+        ts = trozos(izq + 1, der)
+        if not ts:
+            continue
+        if izq == -1:                              # antes de la primera: lo que sigue al último «Etiqueta:»
+            ult = ts[-1]
+            dos_puntos = [k for k, i in enumerate(ult) if toks[i][2].endswith(":")]
+            ult = ult[dos_puntos[-1] + 1:] if dos_puntos else ult
+            if ult:
+                asigna(der, ult, hueco(toks[ult[-1]][0], toks[der][0]))
+        elif der == len(toks):                     # tras la última
+            asigna(izq, ts[0], hueco(toks[izq][0], toks[ts[0][0]][0]))
+        elif len(ts) == 1:                         # entre dos: a la más cercana
+            d_izq, d_der = hueco(toks[izq][0], toks[ts[0][0]][0]), hueco(toks[ts[0][-1]][0], toks[der][0])
+            asigna(izq, ts[0], d_izq) if d_izq <= d_der else asigna(der, ts[0], d_der)
+        else:
+            asigna(izq, ts[0], hueco(toks[izq][0], toks[ts[0][0]][0]))
+            asigna(der, ts[-1], hueco(toks[ts[-1][-1]][0], toks[der][0]))
+    out = []
+    for i in anclas:
+        caja, _, propio, n = toks[i]
+        etiqueta = propio or (" ".join(toks[j][2] for j in elegida[i][1]) if i in elegida else None)
+        out += [(etiqueta, round(caja.x, 4), round(caja.y, 4), round(caja.w, 4), round(caja.h, 4))] * n
+    return tuple(out)
 
 
 def texto_de_lineas(lineas: Sequence[LineaOcr]) -> tuple[str, list[tuple[int, int, int]]]:
@@ -1082,8 +1243,7 @@ class MotorOcr:
                     zona.update(casillas_contadas(casillas, reg), uniones_etiqueta_valor=unidas)
                 zonas.append(zona)
                 # Párrafos de regiones distintas no se mezclan.
-                resultado.lineas += [LineaOcr(x.texto, x.confianza, x.caja, x.palabras, (i, *x.parrafo[1:]))
-                                     for x in lineas]
+                resultado.lineas += [replace(x, parrafo=(i, *x.parrafo[1:])) for x in lineas]
                 resultado.lineas_descartadas += desc
         if self.config.formularios:
             contadores_de_zonas(resultado, zonas)

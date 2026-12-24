@@ -159,6 +159,9 @@ def pdf_de_paginas(paginas: list[dict]) -> bytes:
 
 # ------------------------------------------------------------------ formularios
 DISPOSICIONES = ("pegado", "separado", "doble_columna")
+#: Disposiciones de AJUSTE fuera de la rejilla disposición × degradación (casos sueltos, con su contraste en la
+#: comprobación: `dos_pares` frente a los pares en la misma fila de la plantilla B).
+DISPOSICIONES_SUELTAS = ("dos_pares",)
 CASILLA_PT = 10.0
 
 
@@ -650,7 +653,7 @@ def casos(semilla: int = 7) -> list[Caso]:
     # Dos pares por renglón con raya vertical entre ellos (cada etiqueta abre su campo).
     for j, nombre in enumerate(("limpio", "ruido")):
         lz, verdad = dibujar_dos_pares(random.Random(semilla * 1000 + 960 + j))
-        out.append(Caso(f"dos_pares-{nombre}", "dos_pares", _degradacion(nombre), False,
+        out.append(Caso(f"dos_pares-{nombre}", DISPOSICIONES_SUELTAS[0], _degradacion(nombre), False,
                         pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
     # Imagen suelta (PNG y JPEG): casillas buscadas sin bibliotecas nuevas.
     for j, (formato, nombre) in enumerate((("png", "limpio"), ("png", "giro"), ("jpg", "ruido"), ("jpg", "limpio"))):
@@ -801,10 +804,13 @@ def puntuar_campos(verdad: list[dict], extraidos: list[dict], umbral_etiqueta: f
                                                                 for e in libres]}
 
 
-def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila: float = 0.012) -> dict:
-    """Casillas: se agrupan por fila (las de la verdad por su centro; las extraídas por la caja de su línea) y se
-    comparan en orden de izquierda a derecha. Estado igual = acierto; distinto = estado_erroneo; de más en la
-    lectura = invención; de menos = omisión."""
+def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila: float = 0.012,
+                     umbral_etiqueta: float = 0.85) -> dict:
+    """Casillas: se agrupan por fila (las de la verdad por su centro; las extraídas por la caja de su línea) y cada
+    casilla de la verdad se empareja por POSICIÓN, no por orden en la línea: con la leída cuya caja propia
+    (`caja_casilla`) contiene su centro (con un ancho de holgura) y, si la leída no trae caja, con la de etiqueta
+    parecida (≥ `umbral_etiqueta`). Una casilla de más o de menos no desplaza a las demás. Estado igual = acierto;
+    distinto = estado_erroneo; leída sin pareja = invención; verdad sin pareja = omisión."""
     ext = [e for e in extraidos if e.get("tipo") == "casilla"]
     lineas: dict[tuple, list[dict]] = {}
     for e in ext:
@@ -830,31 +836,58 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
         cuenta["invencion"] += 1
         cuenta["invencion_marcada" if e.get("marcada") else "invencion_vacia"] += 1
         apunta(e, "invencion")
+
+    def en_su_sitio(e: dict, c: dict) -> float | None:   # distancia si la caja de la leída cae sobre la verdad
+        k = e.get("caja_casilla")
+        if not k or "x" not in c:
+            return None
+        cx, cy = k["x"] + k["w"] / 2, k["y"] + k["h"] / 2
+        d = abs(cx - c["x"])
+        return d if d <= k["w"] and abs(cy - c["y"]) <= max(k["h"], tolerancia_fila) else None
     usadas: set = set()
     for fila in filas_v:
         yc = sum(c["y"] for c in fila) / len(fila)
         cand = [k for k in lineas if k not in usadas and k[0] - tolerancia_fila <= yc <= k[0] + k[1] + tolerancia_fila]
         leidas = [e for k in sorted(cand, key=lambda k: k[2]) for e in lineas[k]]
         usadas.update(cand)
+        libres = list(range(len(leidas)))
+        pareja: dict[int, int] = {}                # verdad (índice en la fila) -> leída
         fila = sorted(fila, key=lambda c: c["x"])
+        for i, c in enumerate(fila):               # por la caja de cada casilla leída
+            ds = [(d, j) for j in libres if (d := en_su_sitio(leidas[j], c)) is not None]
+            if ds:
+                pareja[i] = min(ds)[1]
+                libres.remove(pareja[i])
+        for i, c in enumerate(fila):               # sin caja, por su etiqueta (cada una una vez)
+            if i in pareja:
+                continue
+            ps = [(_parecido(leidas[j].get("etiqueta") or "", c.get("etiqueta") or ""), -j) for j in libres
+                  if not leidas[j].get("caja_casilla")]
+            if ps and max(ps)[0] >= umbral_etiqueta:
+                pareja[i] = -max(ps)[1]
+                libres.remove(pareja[i])
         for i, c in enumerate(fila):
-            if i >= len(leidas):
+            if i not in pareja:
                 cuenta["omision"] += 1
-            elif bool(leidas[i]["marcada"]) == c["marcada"]:
+                continue
+            e = leidas[pareja[i]]
+            if bool(e["marcada"]) == c["marcada"]:
                 cuenta["acierto"] += 1
-                apunta(leidas[i], "acierto", c)
+                apunta(e, "acierto", c)
             else:
                 cuenta["estado_erroneo"] += 1
                 cuenta["marcada_leida_vacia" if c["marcada"] else "vacia_leida_marcada"] += 1
-                apunta(leidas[i], "estado_erroneo", c)
-        for e in leidas[len(fila):]:
-            inventada(e)
+                apunta(e, "estado_erroneo", c)
+        for j in libres:
+            inventada(leidas[j])
     for k, v in lineas.items():
         if k not in usadas:
             for e in v:
                 inventada(e)
     # Cada línea leída con casillas y su secuencia de estados (una casilla contada dos veces se ve aquí).
-    por_linea = [{"etiqueta": v[0].get("etiqueta"), "estados": " ".join("[X]" if e.get("marcada") else "[ ]" for e in v),
+    por_linea = [{"etiqueta": " ".join(x for x in [v[0].get("grupo") and f"{v[0]['grupo']}:",
+                                                   *(e.get("etiqueta") or "?" for e in v)] if x),
+                  "estados": " ".join("[X]" if e.get("marcada") else "[ ]" for e in v),
                   "caja_linea": v[0].get("caja")} for _, v in sorted(lineas.items(), key=lambda kv: (kv[0][0], kv[0][2]))]
     return {"cuenta": cuenta, "detalle": detalle, "lineas": por_linea}
 
