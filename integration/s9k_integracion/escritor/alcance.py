@@ -14,14 +14,14 @@ from typing import Iterable, Iterator
 from s9k_contrato import CONTRACT_VERSION
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, TipoElemento, comparar_restriccion
 from s9k_contrato.ids import derive_id, prefijo_de
-from s9k_contrato.publicacion import Correction, CorrectionOp
+from s9k_contrato.publicacion import Concesion, Correction, CorrectionOp, TipoBeneficiario
 
-from . import modelo as M, visto
+from . import fundidas, modelo as M, visto
 from .apoyos import apoyado_en
 from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
-from .lectura import efectivas, la_abre, registros_del_elemento, solo_por_revelado
+from .lectura import efectivas, esta_retirada, la_abre, registros_del_elemento, solo_por_revelado, ver_afirmacion
 from .niveles import Apoyo, abre, apoyos_de, con_el_nivel_de, de_lectura
 from .ocultacion import expreso, libre
 from .reclasificacion import reproyectar
@@ -29,6 +29,10 @@ from .quien import DE_CONTROL, DE_OTRAS, QuienOrdena, avisar_de_lo_que_no_ve, pu
 from .revelaciones import Efecto, que_constan, quien_lo_recibe
 
 CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
+#: En `siguen_revelados`, en lugar del id de una persona: a alguna (no se dice si a más) se le reveló de forma directa, y no a un personaje.
+DE_FORMA_DIRECTA = "de_forma_directa"
+#: Y en lugar del de un personaje o un grupo, también una sola vez: se le reveló a alguno.
+A_ALGUIEN = "a_alguien"
 _DE_CONTROL = DE_CONTROL                                    # la web aún lo importa con este nombre: pasará a `quien.DE_CONTROL`
 _DE_LEER = frozenset(ETIQUETA_DE.values())
 Clave = tuple[str, str]                                      # (etiqueta, id)
@@ -197,8 +201,9 @@ def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
 
 def siguen_revelados(cx: Contexto, editadas: Iterable[str] = ()) -> dict[str, list[str]]:
     """De lo que la orden cierra, corrige (`editadas`) o deja sin alguna de las fuentes que lo decían, lo que alguien sigue leyendo solo porque
-    se le reveló: pieza -> a quiénes. Si es un hecho, como se le contó. Para que deje de leerlo hay que revocárselo. Solo de lo que ve quien
-    ordena: la pieza, la fuente, esa revelación y a quién se hizo."""
+    se le reveló, ella o un hecho que ya es parte de ese: pieza -> a quiénes. Si es un hecho, como se le contó. Para que deje de leerlo hay que
+    revocárselo. Solo de lo que ve quien ordena: la pieza, la fuente, esa revelación. A quién se hizo, solo se le dice a quien ya
+    lo tiene en su lista de revelaciones; a los demás, que no basta con cerrarlo (`DE_FORMA_DIRECTA`, `A_ALGUIEN`)."""
     b, plan, res = cx.b, cx.b.plan().cambiar, {}
     antes, quienes = b.publicado(), (quien_ordena(cx), QuienOrdena(b, cx.lectores))
 
@@ -215,13 +220,28 @@ def siguen_revelados(cx: Contexto, editadas: Iterable[str] = ()) -> dict[str, li
             citas.setdefault(b.nodo(M.EVIDENCIA, i)["document_id"], set()).add(i)                      # type: ignore[index]
     piezas |= {(e, r["id"]) for d, suyas in citas.items() for e, r, _ in apoyado_en(cx, d, suyas)}
     rs = [(e, i, r) for e, i in sorted(piezas) if (r := b.nodo(e, i)) is not None and r["estado"] in _PUBLICADO]
-    reveladas = {c["elemento_clave"] for c in b.buscar(M.CONCESION, "elemento_clave", {r["elemento_clave"] for *_, r in rs})}      # de una vez
+    b.buscar(M.AFIRMACION, "unida_a", {i for e, i, _ in rs if e == M.AFIRMACION})                      # de una vez, como las concesiones
+    q = quienes[0]                                           # y los que se quedaron aparte, si los ve
+    con = {i: [r, *(b.nodo(e, u) for u in sorted(fundidas.con_los_unidos(b, r, q.ve) - {i}))] if e == M.AFIRMACION else [r] for e, i, r in rs}
+    reveladas = {c["elemento_clave"] for c in b.buscar(M.CONCESION, "elemento_clave", {x["elemento_clave"] for xs in con.values() for x in xs if x})}
+
+    def sigue(etiqueta: str, r: Registro, x: Registro, c: Concesion) -> bool:
+        """`x`: `r`, o lo que es parte de él; eso no se lee aparte si se lee el entero."""
+        ctx = quien_lo_recibe(cx, c)
+        return solo_por_revelado(b, etiqueta, x, ctx) and (
+            x is r or not ver_afirmacion(b, r["id"], ctx).visible or solo_por_revelado(b, etiqueta, r, ctx))
+
+    def a_quien(c: Concesion) -> str:
+        if quienes[0].administra(c.ambito_id, c.desde_sesion_orden):
+            return c.beneficiario.id
+        return DE_FORMA_DIRECTA if c.beneficiario.tipo == TipoBeneficiario.usuario else A_ALGUIEN
     for etiqueta, ident, r in rs:
-        if r["elemento_clave"] not in reveladas or not quienes[0].ve(etiqueta, ident):
+        if not quienes[0].ve(etiqueta, ident):
             continue
-        suyas = [c for c in que_constan(b, [r["elemento_clave"]], quienes[0]) if la_abre(c, r)]
-        if a_quien := {c.beneficiario.id for c in efectivas(b, suyas) if solo_por_revelado(b, etiqueta, r, quien_lo_recibe(cx, c))}:
-            res[ident] = sorted(a_quien)
+        suyas = [(x, c) for x in con[ident] if x is not None and x["elemento_clave"] in reveladas
+                 for c in efectivas(b, [c for c in que_constan(b, [x["elemento_clave"]], quienes[0]) if la_abre(c, x)])]
+        if quien := {a_quien(c) for x, c in suyas if sigue(etiqueta, r, x, c)}:
+            res[ident] = sorted(quien)
     return res
 
 
@@ -270,6 +290,11 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
             tocado += [(*x, []) for x in sorted(_piezas(hoy.b.nodo(e, i)) ^ _piezas(cx.b.nodo(e, i)))]
     if motivo is None:
         tocado += [(*x, []) for x in _con_otros_apoyos(cx, quienes, escritos)]
+    # Uno que se quedó aparte sigue siendo parte del otro, pero se leía, y ya no; o al revés.
+    leidos = {(M.AFIRMACION, i): [not esta_retirada(b, b.nodo(M.AFIRMACION, i)) for b in (hoy.b, cx.b)]      # type: ignore[arg-type]
+              for i in (cx.apartes if motivo is None else ())}
+    apartes = {x: "aparece" if se_leera else "desaparece" for x, (se_leia, se_leera) in leidos.items() if se_leia != se_leera}
+    tocado += [(*x, []) for x in sorted(apartes)]
 
     def ve(etiqueta: str, ident: str) -> bool:
         return any(q.ve(etiqueta, ident) for q in quienes)
@@ -296,8 +321,8 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         esperaba = _espera(hoy, clave, antes)
         espera = _espera(cx, clave, despues) if motivo is None else esperaba
         elementos.append(ElementoAfectado(
-            *clave, tuple(sorted(ambitos[clave])), tuple(sorted(niveles[clave])),
-            _cambio(clave[0], antes, despues, de_paso[clave], quienes) if motivo is None else None, espera, espera and not esperaba,
+            *clave, tuple(sorted(ambitos[clave])), tuple(sorted(niveles[clave])), None if motivo is not None else
+            apartes.get(clave) or _cambio(clave[0], antes, despues, de_paso[clave], quienes), espera, espera and not esperaba,
             leido := quienes[0].como_se_le_ensena(clave[0], antes), _o_lo_que_leia(quienes[-1].como_se_le_ensena(clave[0], despues), leido),
             quienes[0].nivel_visto(clave[0], antes), quienes[-1].nivel_visto(clave[0], despues)))
     if motivo is not None:

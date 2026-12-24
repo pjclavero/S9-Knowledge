@@ -124,6 +124,10 @@ class Contexto:
         self.repasados: set[str] = set()
         #: Lo que dice lo mismo que deja escrito esta orden y se ha quedado aparte porque quien la da no lo ve.
         self.sin_unir: set[tuple[str, str]] = set()
+        #: De los hechos que siguen leyéndose aparte de uno que la orden cierra o retira: con cuál se unieron y qué nivel tenía («id nivel»).
+        self.junto_a: dict[str, str] = {}
+        #: Los hechos unidos aparte que ve quien la da, y que por ella se dejan de leer o, si la deshace, quizá se vuelvan a leer.
+        self.apartes: set[str] = set()
         #: Los registros que nombra la orden sin que se sepa cuáles por sus objetivos (un nombre, una descripción): solo los que ve quien la da.
         self.nombradas: set[tuple[str, str]] = set()
         #: Lo que la orden decide sobre entidades, y para cuáles vale por ser hoy una (`fundidas`).

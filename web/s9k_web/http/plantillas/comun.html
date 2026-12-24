@@ -119,7 +119,7 @@
 <ul class="lisa">
   {% for x in correcciones %}
   <li><strong>{{ x.op_es }}</strong>, {{ x.author }}, {{ x.created_at|fecha }}{% if x.motivo_es %}. Motivo: {{ x.motivo_es }}{% endif +%}
-  {% if x.undone %}<span class="marca-estado">Deshecha</span>{% elif x.deshacible and not boveda.solo_lectura %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer</a>{% endif %}</li>
+  {% if x.undone %}<span class="marca-estado">Deshecha</span>{% if x.copias and not boveda.solo_lectura %} <a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Recuperar lo que sigue igual</a>{% endif %}{% elif x.deshacible and not boveda.solo_lectura %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer</a>{% endif %}</li>
   {% endfor %}
 </ul>
 </section>
@@ -166,6 +166,18 @@
 {% endif %}
 {% endmacro %}
 
+{# Lo que se cierra, se corrige o pierde una fuente, y alguien sigue leyendo porque se le reveló. Solo llega lo que ve quien ordena. #}
+{% macro siguen_revelados(boveda, xs, hecho=False) %}
+{% if xs %}
+<h3>{{ "Sigue revelado" if hecho else "Seguiría revelado" }} <span class="cuenta">({{ xs|length }})</span></h3>
+<p>Esta orden no quita lo que ya se le contó a alguien: lo {{ "sigue" if hecho else "seguiría" }} leyendo como se le contó. Para que deje de leerlo hay que anular la revelación, y eso es de quien dirige donde se hizo. También se lo quita cerrarlo a «denegado» o retirarlo, pero entonces no lo lee nadie.</p>
+<ul>{% for x in xs %}
+  <li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi>
+  <ul>{% for y in x.quienes %}<li>{{ "Sigue" if hecho else "Seguiría" }} revelado a <bdi>{{ y.quien_es }}</bdi>{% if not y.revelaciones %}; esta orden no se lo quita{% endif %}.{% for r in y.revelaciones %} <a href="{{ boveda.enlace("/revelaciones", ambito=r.ambito_id, una=r.revelacion_id) }}">Anular la revelación</a> ({{ r.texto_es }}).{% endfor %}</li>{% endfor %}</ul></li>
+{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
 {% macro cierre(boveda, a) %}
 {% if a.cerradas %}
 <h3>También se cierra <span class="cuenta">({{ a.cerradas|length }})</span></h3>
@@ -175,9 +187,11 @@
 </table></div>
 {% endif %}
 {{ sustituidas(a.sustituidas) }}
-{% if a.revelaciones %}
+{% set dichas = a.siguen_revelados|map(attribute="quienes")|sum(start=[])|map(attribute="revelaciones")|sum(start=[])|map(attribute="revelacion_id")|list %}
+{% set otras = a.revelaciones|rejectattr("revelacion_id", "in", dichas)|list %}
+{% if otras %}
 <h3>Ya se había revelado, y sigue concedido</h3>
-<ul>{% for r in a.revelaciones %}<li>{{ r.texto_es }}{% if r.destinatario_es %} ({{ r.destinatario_es }}){% endif %}</li>{% endfor %}</ul>
+<ul>{% for r in otras %}<li>{{ r.texto_es }}{% if r.destinatario_es %} ({{ r.destinatario_es }}){% endif %}</li>{% endfor %}</ul>
 {% endif %}
 {% endmacro %}
 
@@ -186,6 +200,33 @@
 <h3>También se lee en estos títulos o rutas</h3>
 <ul>{% for t in xs %}<li><bdi>{{ t }}</bdi></li>{% endfor %}</ul>
 {% endif %}
+{% endmacro %}
+
+{# Los otros enlaces que dicen lo mismo de las mismas dos entidades. La última frase no depende de que los haya: que haya otros que no
+   ve, aquí o en otras partidas, no se le dice. #}
+{% macro los_iguales(boveda, xs) %}
+<ul>{% for x in xs %}<li><bdi>{{ x.texto_es }}</bdi>{% if boveda.nombre_ambito(x.ambito_id) %} ({{ boveda.nombre_ambito(x.ambito_id) }}){% endif %}{% if x.nivel %}: ahora {{ nivel(x.nivel) }}{% endif %}.
+  <a href="{{ boveda.enlace("/entidades/" ~ x.entidades[0], ambito=x.ambito_id) }}">Ver la ficha</a>
+  {%- if boveda.puede_clasificar(x.ambito_id) %} · <a href="{{ boveda.enlace("/clasificar/equivalencia_identidad/" ~ x.elemento.id, ambito=x.ambito_id) }}">Cambiar quién puede verlo</a>{% endif %}
+  {%- if boveda.dirige(x.ambito_id) %} · <a href="{{ boveda.enlace("/corregir/equivalencia_identidad/" ~ x.elemento.id, ambito=x.ambito_id, que="retirar") }}">Retirarlo</a>{% endif %}</li>{% endfor %}</ul>
+{% endmacro %}
+
+{% macro iguales(boveda, xs, hecho=False) %}
+{% set con, sin = xs|selectattr("cambia")|list, xs|rejectattr("cambia")|list %}
+{% if con %}
+<h3>Otros enlaces que dicen lo mismo, y {{ "han cambiado" if hecho else "cambiarían" }} con este</h3>
+{{ los_iguales(boveda, con) }}
+{% endif %}
+{% if sin %}
+<h3>Otros enlaces que dicen lo mismo, y {{ "siguen" if hecho else "seguirían" }} como están</h3>
+{{ los_iguales(boveda, sin) }}
+{% endif %}
+<p class="ayuda">{% if not xs %}No ves ningún otro enlace que diga lo mismo. {% endif %}Si lo hay y no lo puedes ver, aquí no se dice.{% if boveda.en_partida() %} En otras partidas puede haber otros iguales; aquí no se miran.{% endif %}</p>
+{% endmacro %}
+
+{# De lo que puede estar unido a otro. Se dice siempre: que haya alguno que no se ve no se nota. #}
+{% macro si_son_uno(retira=False) %}
+<p class="ayuda">{% if retira %}Si alguien lo unió a otro, retirarlo vale para los dos: aunque después se separen, los dos siguen retirados, y sale un aviso. Deshacerlo recupera los dos.{% else %}Si alguien lo unió a otro, lo que decidas vale para los dos: aunque después se separen, los dos siguen así, y sale un aviso. Cambiarlo otra vez antes de separarlos vale también para los dos; después, solo para el que se nombre.{% endif %} Si está unido a algo que no puedes ver, aquí no se dice.</p>
 {% endmacro %}
 
 {# Segundo paso: lo que cambia y, con el motivo, la orden. #}
@@ -213,10 +254,16 @@
   {% endif %}
   <p>Sus citas y el documento del que sale conservan su nivel.</p>
 {% else %}
-  <p>Cambia solo este elemento. Sus citas y el documento del que sale conservan su nivel.</p>
+  {% set gemelos = p.abre.iguales if p.abre else none %}
+  {% set unible = p.tipo in ("entidad", "afirmacion") %}
+  <p>{% if not unible and not (gemelos and gemelos|selectattr("cambia")|list) %}Cambia solo este elemento. {% endif %}Sus citas y el documento del que sale conservan su nivel.</p>
+  {% if gemelos is not none %}{{ iguales(boveda, gemelos) }}{% endif %}
+  {% if unible %}{{ si_son_uno() }}{% endif %}
 {% endif %}
 {% set no_se_ve = p.avisa or p.abre or p.descripcion %}
 {% if no_se_ve %}{{ sin_cita(boveda, no_se_ve.sin_cita) }}{% endif %}
+{% set se_lee = no_se_ve or p.cierre %}
+{% if se_lee %}{{ siguen_revelados(boveda, se_lee.siguen_revelados) }}{% endif %}
 <form method="post" action="{{ accion }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {% if p.avisa %}<input type="hidden" name="sin_cita" value="{{ p.avisa.huella }}">{% endif +%}
@@ -265,6 +312,7 @@
 {{ grupo("Cambia su contenido o sus citas" if hecho else "Cambiaría su contenido o sus citas", v.cambian) }}
 {{ grupo("Queda por decidir" if hecho else "Quedaría por decidir", v.esperan) }}
 {{ sin_cita(boveda, v.sin_cita, hecho) }}
+{{ siguen_revelados(boveda, v.siguen_revelados, hecho) }}
 {{ sustituidas(v.sustituidas) }}
 {% if v.arrastra is defined and v.arrastra %}
 <h3>Deja de verse con ella <span class="cuenta">({{ v.arrastra|length }})</span></h3>
@@ -284,6 +332,25 @@
 <ul>{% for x in v.sin_clasificar %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
 {% endif %}
 {% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan or (v.no_se_funden is defined and v.no_se_funden)) %}<p>{{ "No ha cambiado nada de lo publicado." if hecho else "Nada de lo publicado cambiaría." }}</p>{% endif %}
+{% if v.iguales is defined and v.iguales is not none %}{{ iguales(boveda, v.iguales, hecho) }}{% endif %}
+{% endmacro %}
+
+{# Lo que una orden dejó cerrado o retirado sin nombrarlo, al separar dos entidades. #}
+{% macro una_copia(boveda, x, hecho=False) %}
+<bdi>{{ x.texto_es }}</bdi>{% if boveda.nombre_ambito(x.ambito_id) %} ({{ boveda.nombre_ambito(x.ambito_id) }}){% endif %}
+{%- if x.sigue or not hecho %}, {{ "retirada" if x.retirada else "cerrada" }}{% if x.nivel and not x.retirada %}: {{ nivel(x.nivel) }}{% endif %}{% endif %}
+{%- endmacro %}
+
+{% macro ir_a_la_copia(boveda, x, hecho=False) %}
+{% if (not x.retirada or (hecho and not x.sigue)) and boveda.puede_clasificar(x.ambito_id) %} <a href="{{ boveda.enlace("/clasificar/equivalencia_identidad/" ~ x.elemento.id, ambito=x.ambito_id) }}">Ir a ella</a>{% endif %}
+{% endmacro %}
+
+{% macro vacias(xs) %}
+{% if xs %}
+<h3>Ya no dicen nada por sí solas</h3>
+<p>Aquella orden las nombraba, pero lo que las sostenía se fue de ellas al separar las entidades: no vuelven.</p>
+<ul>{% for x in xs %}<li><bdi>{{ x.texto_es }}</bdi></li>{% endfor %}</ul>
+{% endif %}
 {% endmacro %}
 
 {# A quién llega una revelación, antes de confirmarla. #}

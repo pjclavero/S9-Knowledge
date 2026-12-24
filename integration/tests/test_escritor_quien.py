@@ -340,6 +340,21 @@ def _orden_con_nota(caso, con_otra, cuando, de_quien):
     return [al_principio, *hechos, *vuelta]
 
 
+@pytest.mark.parametrize("con_nota", [True, False])
+def test_la_nota_que_habla_de_un_acontecimiento_sin_apuntar_su_nombre_no_cambia_como_queda_al_cerrar_el_documento(con_nota):
+    """El nombre no lleva esa cita, pero sale en ella."""
+    esc = _escritor_en_memoria()  # noqa: F811
+    l, n = Lote("uno", ambito=P1, nivel="partida", doc="uno"), Lote("nota", ambito=P1, nivel="usuario", doc="nota")
+    cita = l.frase("Dora baila en la boda")
+    celebra(l, l.entidad("Dora", cita), "la boda", cita)
+    publicar(esc, l)
+    if con_nota:
+        n.eventos.append({**l.eventos[0], "event_id": n.referir(ent("la boda")), "evidence_ids": [n.frase("Me da miedo la boda")], "claim_ids": []})
+        publicar(esc, n)
+    assert esc.apply_correction(orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"})).state == "publicado"
+    assert [r["nivel"] for r in nodos(esc, M.NOMBRE, titular_id=ent("la boda"))] == ["secreto"]
+
+
 def test_llevarse_un_documento_a_otra_partida_no_cierra_lo_que_queda_por_una_nota(esc):  # noqa: F811
     docs = []
     for doc, nivel, hace in (("uno", "partida", "canta"), ("dos", "partida", "baila"), ("nota", "usuario", "miente")):

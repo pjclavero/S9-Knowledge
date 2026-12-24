@@ -5,6 +5,7 @@ import os
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,11 +28,12 @@ class EscritorDoble:
             raise ConnectionError("grafo inaccesible")
         return self.publicado
 
-    def retirar_fuente(self, vault_id, document_id, *, autor, motivo):
+    def retirar_fuente(self, vault_id, document_id, *, autor, motivo, **mas):
         if self.falla:
             raise ConnectionError("grafo inaccesible")
         self.retiradas.append((vault_id, document_id, autor, motivo))
-        return "rcp-1"
+        self.recibido = mas
+        return SimpleNamespace(receipt_id="rcp-1", siguen_revelados={"clm-1": ["ent-1"]})
 
     def reponer_fuente(self, vault_id, document_id, *, autor, motivo):
         if self.falla:
@@ -85,6 +87,14 @@ def test_confirmar_baja_retira_por_el_escritor_y_nunca_toca_el_origen(entorno):
     assert (r["autor"], r["accion"], r["objeto"], r["resultado"]) == ("ana", "confirmar_baja", doc, "hecho")
     with sqlite3.connect(lector.inventario) as c, pytest.raises(sqlite3.DatabaseError):
         c.execute("UPDATE decisiones SET autor='otro'")                        # registro de solo inserción
+
+
+@pytest.mark.parametrize("lectores, dice", [(None, {}), (("ana",), {"clm-1": ["ent-1"]})])
+def test_confirmar_baja_dice_a_quien_se_le_revelo_solo_si_se_sabe_quien_mira(entorno, lectores, dice):
+    _, cola, lector, doc, _ = entorno
+    esc = EscritorDoble()
+    r = Decisiones(lector, cola, esc).confirmar_baja(V, doc, autor="ana", motivo="retirado", lectores=lectores)
+    assert r["siguen_revelados"] == dice and esc.recibido == ({} if lectores is None else {"lectores": lectores})
 
 
 @pytest.mark.parametrize("mismo", [True, False])

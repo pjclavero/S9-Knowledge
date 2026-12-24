@@ -18,7 +18,7 @@ from typing import Iterable, Mapping, Sequence
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, combinar_restrictivo
 from s9k_contrato.ids import prefijo_de
 from s9k_contrato.publicacion import Correction, CorrectionOp
-from s9k_contrato.web import ContextoLector, decidir_visibilidad
+from s9k_contrato.web import ContextoLector, Permiso, decidir_visibilidad
 
 from . import modelo as M
 from .apoyos import sin_notas
@@ -75,6 +75,17 @@ class QuienOrdena:
 
     def registro(self, etiqueta: str, ident: str) -> Registro | None:
         return self._b.nodo(etiqueta, ident)
+
+    def administra(self, ambito_id: str, sesion: int | None) -> bool:
+        """¿Dirige ese ámbito y llega a esa sesión? Entonces tiene en su lista lo que se reveló en ella, y a quién."""
+        def suya(x: ContextoLector) -> bool:
+            cadena, tope = x.cadena(), x.tope_efectivo(ambito_id)
+            if x.personaje_activo_id is not None or ambito_id not in cadena:
+                return False
+            hasta = tope.valor if tope.estado == "valor" else x.sesion_pedida.get(ambito_id)
+            return any(Permiso.dirigir in x.permisos_por_ambito.get(a, ()) for a in cadena[:cadena.index(ambito_id) + 1]) and (
+                sesion is None or hasta is None or sesion <= hasta)
+        return self._lectores is None or any(map(suya, self._lectores))
 
     def ve(self, etiqueta: str, ident: str) -> bool:
         """Por su nivel y por el de aquello sin lo que no se le enseñaría. No mira si sigue vigente: que se retire también lo nota."""
@@ -146,11 +157,12 @@ class QuienOrdena:
         return self._de_hecho[afirmacion_id]
 
     def nivel_al_abrir(self, b: Borrador, etiqueta: str, r: Registro) -> str | None:
-        """Lo más cerrado que abre si decide su nivel o la revela: el que le dan hoy las fuentes que ve. None: no ve ninguna, y no las abre."""
+        """Lo más cerrado que abre si decide su nivel o la revela: el que le dan hoy las fuentes que ve. None: no ve ninguna, y no las abre.
+        O está denegado por otra cosa (una de ellas, o uno que ya es parte de él): por encima de eso ya no hay nada, y lo abriría todo."""
         if etiqueta not in M.SE_ABREN:
             return r["nivel"]
         n = nivel_de_sus_fuentes(b, r, {(a.registro, a.citas) for a in self.apoyos(r)} if self.consta else None)
-        return n.value if n is not None else None
+        return n.value if n not in (None, N.denegado) else None                                        # type: ignore[union-attr]
 
     def nivel_visto(self, etiqueta: str, r: Registro | None) -> str | None:
         """El nivel con que se le puede enseñar. El de lo que se sostiene en sus apoyos puede venir de uno que no ve: para quien ordena
@@ -333,14 +345,16 @@ def avisar_de_lo_que_no_ve(cx: Contexto, c: Correction) -> None:
     for e, i in sorted(tocadas):                             # al retirar una entidad deja de verse todo lo que se dice de ella
         if e == M.ENTIDAD and c.op in (CorrectionOp.retractar, CorrectionOp.deshacer) and "estado" in dict(plan.cambiar[e])[i]:
             tocadas |= {(x, r["id"]) for x, campo in ((M.NOMBRE, "titular_id"), *DE_ELLA) for r in cx.b.buscar(x, campo, [i])}
-    grupos: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+    grupos: dict[tuple[str, str, str, str], list[tuple[str, str]]] = {}
     for e, i in sorted(tocadas | cx.sin_unir | {x for x in cx.sin_restaurar if x[0] in _ELEMENTOS}):
         r = antes.nodo(e, i)
         if r is not None and not quien.ve(e, i):
             hoy = cx.b.nodo(e, i)
-            grupos.setdefault((r["ambito_id"], _reserva(antes, e, r).value, _reserva(cx.b, e, hoy).value), []).append((e, i))   # type: ignore[arg-type]
-    for (ambito, nivel, queda), piezas in sorted(grupos.items()):
-        cx.b.crear(M.AVISO, M.huella("aviso", SIN_VERLO, c.correction_id, ambito, nivel, queda), clase=SIN_VERLO, estado="pendiente",
+            clase = r["ambito_id"], _reserva(antes, e, r).value, _reserva(cx.b, e, hoy).value, cx.junto_a.get(i, "")      # type: ignore[arg-type]
+            grupos.setdefault(clase, []).append((e, i))
+    for (ambito, nivel, queda, junto), piezas in sorted(grupos.items()):
+        cx.b.crear(M.AVISO, M.huella("aviso", SIN_VERLO, c.correction_id, ambito, nivel, queda, *([junto] if junto else [])), clase=SIN_VERLO,
+                   estado="pendiente", **({"junto_a": junto} if junto else {}),
                    elemento_clave=antes.nodo(*piezas[0])["elemento_clave"], ambito_id=ambito, ambito_fuente=ambito,   # type: ignore[index]
                    nivel_publicado=nivel, nivel_fuente=queda, evidencias=[], correccion_id=c.correction_id,
                    afectados=[f"{e} {i}" for e, i in piezas], registrado_en=cx.instante)

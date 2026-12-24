@@ -1,24 +1,49 @@
 {% extends "base.html" %}
 {% import "comun.html" as m %}
-{% block titulo %}Deshacer una corrección · {{ boveda.nombre }}{% endblock %}
+{% block titulo %}{{ "Recuperar lo que sigue igual" if v and v.ya_deshecha else "Deshacer una corrección" }} · {{ boveda.nombre }}{% endblock %}
 {% block contenido %}
+{% set ya = v and v.ya_deshecha %}
+{% set ruta = "/correcciones/" ~ correction_id ~ "/deshacer" %}
 <p><a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a></p>
-<h1>Deshacer una corrección</h1>
-{% if suya %}<p>{{ suya.op|es }} de {{ suya.author }}, {{ suya.created_at|instante }}.{% if suya.motivo %} Motivo: {{ suya.motivo }}{% endif %}</p>{% endif %}
+<h1>{{ "Recuperar lo que sigue igual" if ya else "Deshacer una corrección" }}</h1>
+{% if suya %}<p>{{ suya.op|es }} de {{ suya.author }}, {{ suya.created_at|instante }}.{% if suya.motivo %} Motivo: {{ suya.motivo }}{% endif %}{% if ya %} Ya está deshecha.{% endif %}</p>{% endif %}
 {{ m.errores_de(errores) }}
 {% if antes %}
 <h2>Primero hay que deshacer</h2>
 <ol>{% for i in antes %}<li><a href="{{ boveda.enlace("/correcciones/" ~ i ~ "/deshacer") }}">La orden posterior {{ loop.index }}</a></li>{% endfor %}</ol>
 {% elif v %}
+{% set pedidas = v.copias|selectattr("pedida")|list %}
+{% if v.copias %}
+<section>
+<h2>Siguen cerradas o retiradas por esa orden</h2>
+<p>Nadie las nombró: cuando se dio, sus entidades estaban fundidas. Deshacerla no las recupera. Marca las que quieras recuperar también.</p>
+<form method="get" action="{{ boveda.ruta ~ ruta }}">
+  {% for k, x in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor %}
+  <ul class="lisa">
+  {% for x in v.copias %}
+    <li>{% if x.recuperable %}<span class="casilla"><input id="copia-{{ loop.index0 }}" type="checkbox" name="copia" value="{{ x.elemento.id }}"{% if x.pedida %} checked{% endif %}> <label for="copia-{{ loop.index0 }}">{{ m.una_copia(boveda, x) }}</label></span>{% else %}{{ m.una_copia(boveda, x) }}. Ahora no se puede recuperar.{% endif %}{{ m.ir_a_la_copia(boveda, x) }}
+    {% if x.pedida and x.sigue %}<p class="aviso">Aunque la recuperes ahora, seguiría como está: no es solo esta orden la que la dejó así.</p>{% endif %}</li>
+  {% endfor %}
+  </ul>
+  {% if v.copias|selectattr("recuperable")|list %}<button>Ver qué cambiaría con lo marcado</button>{% endif +%}
+</form>
+</section>
+{% endif %}
+{% if not ya or pedidas %}
 <section>
 <h2>Lo que cambiaría</h2>
 {{ m.lo_que_cambia(boveda, v) }}
-<form method="post" action="{{ boveda.enlace("/correcciones/" ~ correction_id ~ "/deshacer") }}">
+{{ m.vacias(v.ya_no_estan) }}
+{% if not ya or pedidas|rejectattr("sigue")|list %}
+<form method="post" action="{{ boveda.enlace(ruta) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="huella" value="{{ v.huella }}">
+  {% for x in pedidas %}<input type="hidden" name="copia" value="{{ x.elemento.id }}">{% endfor +%}
   {{ m.motivo("motivo", motivo) }}
-  <button>Deshacer la corrección</button>
+  <button>{{ "Recuperar lo marcado" if ya else "Deshacer la corrección y recuperar lo marcado" if pedidas else "Deshacer la corrección" }}</button>
 </form>
+{% endif %}
 </section>
+{% endif %}
 {% endif %}
 {% endblock %}
