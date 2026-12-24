@@ -698,6 +698,22 @@ def test_una_identidad_se_ve_por_la_fuente_que_se_ve_y_no_se_nota_que_hay_otra(a
     assert citas("jugador sin personaje") == ["Eva es la Dama"] and len(citas("directora de P1")) == 4
 
 
+def test_una_identidad_no_sale_a_quien_no_ve_ningun_nombre_de_una_de_las_dos():
+    """Se cierra solo el nombre: la entidad, la identidad y su cita siguen a la vista, y decir que son la misma diría que hay otra."""
+    w, l = Mundo(), Lote("dama", ambito=P1, nivel="partida", doc="dama")
+    dama = l.entidad("la Dama", l.frase("La Dama canta en la plaza"))
+    w.lote(l)
+    w.lote(iguales("carta", "partida", "Eva es la Dama"))
+    ve = lambda quien: [sorted(x.nombres) for x in abrir(w, quien).equivalencias(EVA)]  # noqa: E731
+    assert ve("jugador sin personaje") == [["Eva", "la Dama"]]
+    corregir(w, "cambiar_visibilidad", [dama], {"nivel": "secreto", "ambito_id": P1_,
+                                                "elementos": [elemento("nombre", dama, "la Dama").model_dump(mode="json")]}, "solo el nombre")
+    juega = abrir(w, "jugador sin personaje")
+    idn, = (r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EQUIVALENCIA and dama in r["entidades"])
+    assert juega._p.ve_registro(M.EQUIVALENCIA, idn) and dama not in juega._p.entidades                  # si no, no se prueba nada
+    assert ve("jugador sin personaje") == [] and ve("directora de P1") == [["Eva", "la Dama"]]
+
+
 def test_la_identidad_que_puso_una_persona_no_lleva_citas_y_la_ve_quien_dirige():
     w, l = Mundo(), Lote("dama", ambito=P1, nivel="partida", doc="dama")
     dama = l.entidad("la Dama", l.frase("La Dama canta en la plaza"))

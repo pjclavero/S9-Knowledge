@@ -13,7 +13,7 @@ from escritor_fabrica import decision, grupo, membresia
 
 from mundo import (ANA, BRUNO, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
-from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, dos_nombres, ocultar_pasaje
+from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, dos_nombres, identidad_copiada, ocultar_pasaje
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
@@ -1004,6 +1004,39 @@ def test_que_algo_era_secreto_por_su_fuente_solo_consta_a_quien_llegaba_a_verlo(
     suyas = lambda quien: [x.op for x in w.abrir(quien, ambito_id=R).historial(elemento("equivalencia_identidad", idn))]  # noqa: E731
     assert idn in [x.equivalencia_id for x in w.abrir("directora", ambito_id=R).equivalencias(una)]        # si no, no se prueba nada
     assert "cambiar_visibilidad" in suyas("general") and suyas("directora") == []
+
+
+def test_lo_que_se_veia_al_ordenarlo_consta_aunque_despues_se_cierre_la_cita_por_la_que_se_veia(w, monkeypatch):
+    """La identidad era pública por una carta cuando alguien la restringió. Hoy la carta es secreta y se ve por otra fuente, que llegó después:
+    lo que cuenta es cómo estaba entonces la carta."""
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], R, ["clasificar", "ver_referencia"], "m")
+    l = Lote("oficios", doc="oficios")
+    una, otra = l.entidad("la Mora", l.frase("La Mora vende telas")), l.entidad("la Tejedora", l.frase("La Tejedora trabaja de noche"))
+    w.mundo.lote(l)
+    l = Lote("carta", doc="carta")
+    l.opera("equivalencia", [l.referir(una), l.referir(otra)], cita := l.frase("La Mora es la Tejedora"))
+    w.mundo.lote(l)
+    idn, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EQUIVALENCIA and set(r["entidades"]) == {una, otra})
+    pone(w, idn, "referencia", "solo para consulta")
+    monkeypatch.setattr(w.mundo.esc, "_reloj", lambda: T + timedelta(minutes=1))
+    l = Lote("bando", doc="bando")
+    l.opera("equivalencia", [l.referir(una), l.referir(otra)], l.frase("Bajo ambos nombres vive una sola mujer"))
+    w.mundo.lote(l)
+    pone(w, cita, "secreto", "la carta no la lee nadie")
+    w.lectura.publicado(V)
+    q = w.abrir("directora", ambito_id=R)
+    x, = q.equivalencias(una)
+    assert (x.equivalencia_id, [c.quote for c in x.evidences]) == (idn, ["Bajo ambos nombres vive una sola mujer"])      # si no, no se prueba nada
+    assert [x.op for x in q.historial(elemento("equivalencia_identidad", idn))] == ["cambiar_visibilidad"]
+
+
+@pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
+def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_le_sale_en_un_aviso_a_quien_la_ve(w, orden, datos):
+    copia, _ = identidad_copiada(w.mundo, orden, datos)
+    w.lectura.publicado(V)
+    suyos = lambda quien: [a for a in w.abrir(quien, ambito_id=P1_).avisos() if a.clase == "cierre_copiado"]  # noqa: E731
+    a, = suyos("directora")
+    assert [x.elemento.id for x in a.afectados] == [copia] and not suyos("jugador")
 
 
 def test_si_se_ofrece_otra_descripcion_que_se_llama_igual_no_se_cambia_sin_verla(w):

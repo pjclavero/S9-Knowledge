@@ -107,3 +107,21 @@ def abierta_de_una_nota(w, que, veces=2):
         ordenes.append(corregir(w, "cambiar_visibilidad", [x.id], {"nivel": "partida", **suyo}, f"Pelusa es cosa mía, {n}"))
         assert w.almacen.nodos[clave]["nivel"] == "partida"
     return ordenes
+
+
+def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:
+    """Dos entidades se funden, alguien retira o cierra lo que se dice de las dos y se deshace la fusión: la que recibe lo mismo no la nombró
+    nadie. Da esa y la tercera entidad."""
+    l = Lote("casa", ambito=P1, nivel="partida", doc="casa")
+    nadia, noa, gala = (l.entidad(n, l.frase(f"{n} vive en la casa")) for n in ("Nadia", "Noa", "Gala"))
+    m.lote(l)
+    for quien, nombre in ((nadia, "Nadia"), (noa, "Noa")):
+        l = Lote(f"dicho-{nombre}", ambito=P1, nivel="partida", doc=f"dicho-{nombre}")
+        l.opera("equivalencia", [l.referir(quien), l.referir(gala)], l.frase(f"{nombre} es Gala"))
+        m.lote(l)
+    fusion = corregir(m, "fusionar", [noa], {"superviviente": nadia, "revela_identidad": True}, "son la misma")
+    suyas = lambda: [r for (e, _, _), r in m.almacen.nodos.items() if e == M.EQUIVALENCIA and gala in r["entidades"]]  # noqa: E731
+    junta, = (r["id"] for r in suyas() if r["estado"] == "vigente")
+    corregir(m, orden, [junta], datos, "no lo son")
+    corregir(m, "deshacer", [noa], motivo="ni ellas", undo_of=fusion)
+    return next(r["id"] for r in suyas() if r["id"] != junta), gala
