@@ -22,8 +22,9 @@ from .proyeccion import Proyeccion
 Clave = tuple[str, int, str]
 
 
-def clave_de(b: Instantanea, ctx: ContextoLector) -> Clave:
-    return b.vault_id, b.revision, ctx.model_dump_json()
+def clave_de(b: Instantanea, ctx: ContextoLector, variante: str = "") -> Clave:
+    """`variante`: qué cambia en lo que se lee al ver como otro (`acceso.Lector.leida`)."""
+    return b.vault_id, b.revision, f"{ctx.model_dump_json()}{variante}"
 
 
 CACHE_BYTES = 256 << 20
@@ -68,9 +69,9 @@ class Proyecciones:
             self._hechas.move_to_end(clave)
             return par[1]
 
-    def de(self, b: Instantanea, ctx: ContextoLector) -> Proyeccion:
+    def de(self, b: Instantanea, ctx: ContextoLector, leida: Instantanea | None = None, variante: str = "") -> Proyeccion:
         """Se comparte entre hilos solo cuando ya está calculada; quien pide la misma a la vez, espera."""
-        clave = clave_de(b, ctx)
+        clave = clave_de(b, ctx, variante)
         if (p := self._guardada(clave, b)) is not None:
             return p
         with self._cerrojo:
@@ -79,7 +80,7 @@ class Proyecciones:
             with turno:
                 if (p := self._guardada(clave, b)) is not None:
                     return p
-                p = Proyeccion(b, ctx)
+                p = Proyeccion(leida or b, ctx)
                 p.calcular()
                 peso = peso_de(p)
                 with self._cerrojo:
@@ -93,13 +94,13 @@ class Proyecciones:
             with self._cerrojo:
                 self._en_curso.pop(clave, None)
 
-    def con_algo_en(self, b: Instantanea, ctx: ContextoLector, ambito_id: str) -> bool:
+    def con_algo_en(self, b: Instantanea, ctx: ContextoLector, ambito_id: str, leida: Instantanea | None = None, variante: str = "") -> bool:
         """`Proyeccion.con_algo_en`, sin guardar la proyección."""
-        clave = (clave_de(b, ctx), ambito_id)
+        clave = (clave_de(b, ctx, variante), ambito_id)
         with self._cerrojo:
             par = self._con_algo.get(clave)
         if par is None or par[0] is not b:
-            par = (b, Proyeccion(b, ctx).con_algo_en(ambito_id))
+            par = (b, Proyeccion(leida or b, ctx).con_algo_en(ambito_id))
             with self._cerrojo:
                 self._con_algo = {k: v for k, v in self._con_algo.items() if k[0][0] != b.vault_id or v[0] is b}
                 if len(self._con_algo) >= 1000:

@@ -8,6 +8,7 @@ la misma para todos los lectores (lo que ve cada uno se decide después, en `pro
 """
 from __future__ import annotations
 
+import copy
 import threading
 import time
 from typing import Any, Callable, Iterable, Protocol, TypeVar
@@ -45,6 +46,13 @@ class Instantanea:
         self._rutas: dict[str, list[Registro]] | None = None
         self._indices: dict[tuple[str, str], dict[str, list[str]]] = {}
         self._claims: dict[str, Claim] = {}
+
+    def con(self, cambios: dict[str, list[Registro]]) -> Instantanea:
+        """Otra igual, con esos registros en lugar de los suyos."""
+        otra = copy.copy(self)
+        otra._por_id = {**self._por_id, **{e: {r["id"]: r for r in sorted(rs, key=lambda r: r["id"])} for e, rs in cambios.items()}}
+        otra._indices = {k: v for k, v in dict(self._indices).items() if k[0] not in cambios}
+        return otra
 
     def claim(self, contenido: str) -> Claim:
         """Interpretada una vez para todos los lectores. No depende de quién lee; no se modifica."""

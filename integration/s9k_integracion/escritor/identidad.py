@@ -84,6 +84,7 @@ def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
     espera = {*(g.get("en_espera") or []), *(p.get("en_espera") or [])}
     cx.b.cambiar(M.AFIRMACION, ganadora, clave_logica=clave, estado=estado, **({"en_espera": sorted(espera)} if espera else {}))
     cx.restringir(M.AFIRMACION, ganadora, [N(p["nivel"])], aunque_humano=True)
+    cx.recordar_propio(M.AFIRMACION, ganadora, p.get("nivel_propio"))
     # Lo que se situaba en el tiempo respecto a la perdedora pasa a referirse a la que queda: si no, su
     # reingesta calcularía otra clave y lo duplicaría.
     relativas = [r for r in cx.b.buscar(M.AFIRMACION, "referidos", [perdedora]) if r["id"] not in (ganadora, perdedora)]
@@ -180,7 +181,7 @@ def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
             b.cambiar(etiqueta, r["id"], **cambios)
             cx.restringir(etiqueta, r["id"], [nivel], aunque_humano=True)
     afirmaciones = b.buscar(M.AFIRMACION, "referidos", [absorbida])
-    b.cambiar(M.ENTIDAD, absorbida, estado="fusionada", fusionada_en=superviviente)
+    b.cambiar(M.ENTIDAD, absorbida, estado="fusionada", fusionada_en=superviviente, fusion_revision=cx.revision + 1)
     reasignar(cx, afirmaciones, mapa, nivel)
     _sustituidas_siguen(cx, b.buscar(M.CLAVE_HISTORICA, "referidos", [absorbida]), mapa)
     for e in b.buscar(M.EVENTO, "referidos", [absorbida]):

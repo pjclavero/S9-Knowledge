@@ -482,7 +482,7 @@ def test_lo_que_espera_se_agrupa_por_documento_y_solo_para_quien_lo_ve(w):
     assert (e.document_id, e.ambito_id, e.aviso_id) == (a.elemento.id, P1_, a.aviso_id)
     assert (e.texto_nuevo, e.dice_ocultado) == (a.elementos, a.uno_a_uno) and e.aviso_es == a.ocultacion_es
     assert not w.abrir("jugador", ambito_id=P1_).esperas() and not w.abrir("directora2", ambito_id=P2_).esperas()
-    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"ver_secreto"}), "m")
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
     assert not w.abrir("directora", ambito_id=P1_).esperas()
 
 
@@ -529,7 +529,7 @@ def test_todo_aviso_pendiente_le_sale_a_alguien_o_lo_sabe_quien_administra(w, ni
     assert not any(a["id"] in x.model_dump_json() or a["elemento_clave"] in x.model_dump_json() for x in sin_nadie("administradora") for a in nadie)
     assert error(sin_nadie, "jugador")[0] is SinPermiso
     for q, amb in (("general", R), ("directora", P1_)):       # sin quien vea lo secreto, el de P1 no le sale a nadie
-        w.accesos.fijar_permisos(w.raiz, V, w[q], amb, sorted({*CASI} - {"ver_secreto"}), "m")
+        w.accesos.fijar_permisos(w.raiz, V, w[q], amb, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
     x, = [x for x in sin_nadie("administradora") if x.ambito_id == P1_]
     assert x.avisos >= 1 and (x.denegados > 0) == (textos.SIN_NADIE_DENEGADO in x.aviso_es) == (not alguien)
     assert P1_ not in {x.ambito_id for x in w.accesos.avisos_sin_nadie(w.raiz, V, P2_)}
@@ -754,7 +754,7 @@ def test_lo_que_cierra_un_documento_no_cuenta_un_registro_que_no_ve(w):
     que = lambda: w.ordenes.que_cierra(w["directora"], V, P1_, l.doc, "denegado")  # noqa: E731
     todo = que()
     assert ("nombre", "secreto") in {(x.elemento.tipo.value, x.nivel_actual.value) for x in todo.cerradas} and todo.sustituidas
-    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"ver_secreto"}), "m")
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
     r = que()
     assert {x.elemento.tipo.value for x in r.cerradas} == {"evidencia", "afirmacion"} and not r.sustituidas
     assert "secreto" not in r.model_dump_json() and w.abrir("directora", ambito_id=P1_).ficha(nilo).preferred_label == "Nilo"
@@ -1018,7 +1018,7 @@ def test_pasar_un_documento_a_otro_ambito(w):
     assert error(pasar, "directora2", P2_, P1_)[0] is AmbitoNoDisponible     # no lo alcanza, o no está registrado: lo mismo
     assert error(pasar, "directora", P1_, P1_)[0] is NoEncontrado            # ni la otra el documento
     assert error(pasar, "jugador", P1_, P1_)[0] is SinPermiso
-    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"ver_secreto"}), "m")
+    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
     assert error(pasar, "general", P2_, R)[0] is SinPermiso   # el informe contaría lo que no ve
     w.accesos.fijar_permisos(w.raiz, V, w["general"], R, CASI, "m")
     antes = w.lectura.publicado(V).revision
@@ -1076,6 +1076,6 @@ def test_los_proveedores_son_de_quien_administra_el_sistema(w):
 
 def test_el_grupo_solo_lo_ve_quien_dirige(w):
     g, = w.abrir("directora", ambito_id=P1_).grupos()
-    assert {x.nombre for x in g.miembros} == {"Ana", "Bruno"}                       # Sombra es miembro y no la ve
+    assert {x.nombre for x in g.miembros} == {"Ana", "Bruno", "Eva"}                       # Sombra es miembro y no la ve
     assert "Sombra" in {x.nombre for x in w.abrir("general", ambito_id=P1_).grupos()[0].miembros}
     assert w.abrir("jugador", ambito_id=P1_).grupos() == w.abrir("jugador", personaje_id=ANA).grupos() == []

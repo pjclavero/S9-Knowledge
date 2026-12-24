@@ -115,7 +115,7 @@ def test_ver_como_es_la_proyeccion_exacta_del_personaje_y_queda_auditado(m, quie
 
 def test_ver_como_exige_rol_y_sin_auditoria_no_se_abre(m):
     s = servicio(m.almacen)
-    for quien in ("jugador", "miembro", None):               # sin rol: lo mismo exista o no el personaje
+    for quien in ("jugador", "miembro", "admin", None):               # sin rol: lo mismo exista o no el personaje
         for p in (ANA, NADIE):
             with pytest.raises(SinPermiso):
                 s.abrir(V, usr(quien) if quien else None, Seleccion(ver_como=p))

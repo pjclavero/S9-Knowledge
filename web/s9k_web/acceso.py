@@ -5,8 +5,11 @@ cuenta tiene concedido y nunca amplía nada. La cadena de ámbitos y sus niveles
 publicado; permisos, pertenencias, vínculos y topes, del `Directorio` (lo implementará la
 administración, con la autenticación).
 
-La perspectiva de un personaje se construye SOLO con datos del personaje, tanto si lee quien lo encarna
-como si se adopta con «ver como»: por eso las dos proyecciones son la misma.
+La perspectiva de un personaje o de una persona se construye SOLO con sus datos, tanto si lee ella como si la adopta con «ver como»
+quien dirige: por eso las dos proyecciones son la misma. Lo que puede quien mira no se le suma nunca.
+
+Quien dirige un ámbito consulta todo lo narrativo de él y de lo que cuelga de él: `dirigir` lleva consigo los demás permisos de
+contenido, la pertenencia y todas sus sesiones. No abre otros ámbitos, lo denegado ni lo de nivel «usuario». `administrar` no abre nada.
 """
 from __future__ import annotations
 
@@ -18,16 +21,18 @@ from pydantic import ValidationError
 
 from s9k_contrato.comun import AMBITOS_PARTICULARES, NivelAmbito
 from s9k_contrato.ids import ambito_raiz, prefijo_de, vault_de
-from s9k_contrato.web import AccesoBoveda, ContextoLector, Permiso, TopeSesion
+from s9k_contrato.publicacion import Membresia
+from s9k_contrato.web import PERMISOS_DE_CONTENIDO, AccesoBoveda, ContextoLector, Permiso, TopeSesion
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import NoAplicable
-from s9k_integracion.escritor.lectura import cadena_del_catalogo, contexto_lector
+from s9k_integracion.escritor.lectura import cadena_del_catalogo, contexto_lector, visible
 
 from .errores import NoEncontrado, PeticionInvalida, SinPermiso
 from .instantanea import Instantanea
+from .perspectivas import de_grupo, sin_notas
 
-#: Permisos que permiten adoptar la perspectiva de un personaje de ese ámbito.
-PERMISOS_VER_COMO = frozenset({Permiso.dirigir, Permiso.administrar})
+#: El tope de quien dirige, en su ámbito: también las sesiones que aún no se han jugado.
+SIN_TOPE = (1 << 31) - 1
 
 
 @dataclass(frozen=True)
@@ -52,6 +57,12 @@ class Perspectiva:
     topes: Mapping[str, int] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class Sujetos:
+    personajes: tuple[str, ...] = ()                  # los que se juegan en el ámbito
+    personas: tuple[tuple[str, str], ...] = ()        # (id, nombre) de quienes acceden a la bóveda
+
+
 class Directorio(Protocol):
     def es_publica(self, vault_id: str) -> bool: ...
 
@@ -59,14 +70,18 @@ class Directorio(Protocol):
 
     def perspectiva(self, vault_id: str, personaje_id: str) -> Perspectiva | None: ...
 
+    def sujetos(self, vault_id: str, ambito_id: str) -> Sujetos: ...
+
 
 @dataclass(frozen=True)
 class RegistroVerComo:
     usuario_id: str
     vault_id: str
-    personaje_id: str
+    personaje_id: str                                 # o el grupo o la persona, según `clase`
     ambito_id: str
     instante: datetime
+    clase: str = "personaje"                          # personaje | grupo | persona
+    sesiones: Mapping[str, int] = field(default_factory=dict)
 
 
 #: Guarda el registro o lanza: sin auditoría no hay «ver como».
@@ -79,7 +94,7 @@ class Seleccion:
 
     ambito_id: str | None = None
     personaje_id: str | None = None                   # uno de los suyos
-    ver_como: str | None = None                       # cualquiera de un ámbito que dirige o administra
+    ver_como: str | None = None                       # un personaje (ent:), un grupo (grp:) o una persona de un ámbito que dirige
     sesiones: Mapping[str, int] = field(default_factory=dict)
 
     def comprobar_forma(self) -> None:
@@ -98,6 +113,9 @@ class Lector:
     #: Ámbitos que puede elegir por sí mismo; los demás solo si contienen algo que vea (`servicio`).
     propios: frozenset[str]
     ver_como: RegistroVerComo | None = None
+    #: Lo que se lee, si al ver como otro no es lo publicado tal cual, y qué cambia (para la caché).
+    leida: Instantanea | None = None
+    variante: str = ""
 
 
 def acceso_de(directorio: Directorio, vault_id: str, usuario_id: str | None) -> tuple[Cuenta | None, AccesoBoveda]:
@@ -157,18 +175,88 @@ def _de_personaje(b: Instantanea, directorio: Directorio, usuario_id: str, perso
     return Lector(ctx, frozenset(completa), registro)
 
 
+def _cadena(b: Instantanea, ambito_id: str) -> list[str]:
+    return [*cadena_del_catalogo(b, ambito_id)[0], ambito_id]
+
+
+def _dirige(cuenta: Cuenta, cadena: list[str]) -> bool:
+    return any(Permiso.dirigir in cuenta.permisos.get(a, ()) for a in cadena)
+
+
+def _bajo(b: Instantanea, dirigidos: set[str]) -> set[str]:
+    """Esos ámbitos y los que cuelgan de ellos."""
+    return {r["id"] for r in b.todos(M.AMBITO) if dirigidos & {*(r.get("cadena") or []), r["id"]}}
+
+
 def _ver_como(b: Instantanea, directorio: Directorio, cuenta: Cuenta | None, sel: Seleccion, ahora: datetime) -> Lector:
-    # El rol se comprueba antes que la existencia: quien no dirige ni administra nada recibe siempre lo mismo.
-    if cuenta is None or not any(PERMISOS_VER_COMO & p for p in cuenta.permisos.values()):
+    # El rol se comprueba antes que la existencia: quien no dirige nada recibe siempre lo mismo. Administrar no basta.
+    if cuenta is None or not any(Permiso.dirigir in p for p in cuenta.permisos.values()):
         raise SinPermiso
+    clase = {"ent": "personaje", "grp": "grupo"}.get(prefijo_de(sel.ver_como) or "", "persona")
+
+    def registro(ambito_id: str) -> RegistroVerComo:
+        return RegistroVerComo(cuenta.usuario_id, b.vault_id, sel.ver_como, ambito_id, ahora, clase, dict(sel.sesiones))
+    if clase == "persona":
+        return _como_persona(b, directorio, cuenta, sel, registro)
+    if clase == "grupo":
+        return _como_grupo(b, directorio, cuenta, sel, registro)
     p = directorio.perspectiva(b.vault_id, sel.ver_como)
-    if p is None:
+    if p is None or not _dirige(cuenta, _cadena(b, p.ambito_id)):
         raise NoEncontrado
-    cadena, _ = cadena_del_catalogo(b, p.ambito_id)
-    if not any(PERMISOS_VER_COMO & cuenta.permisos.get(a, frozenset()) for a in [*cadena, p.ambito_id]):
+    return _de_personaje(b, directorio, cuenta.usuario_id, sel.ver_como, sel, registro(p.ambito_id))
+
+
+def _como_grupo(b: Instantanea, directorio: Directorio, cuenta: Cuenta, sel: Seleccion,
+                registro: Callable[[str], RegistroVerComo]) -> Lector:
+    """Lo que saben todos los miembros que tenía en la sesión pedida (o en la última), con el menor de sus topes. Un miembro que quien
+    dirige no ve no cuenta: que faltara algo lo delataría."""
+    g = b.nodo(M.GRUPO, sel.ver_como)
+    if g is None or g["estado"] != "vigente" or not _dirige(cuenta, _cadena(b, g["ambito_id"])):
         raise NoEncontrado
-    registro = RegistroVerComo(cuenta.usuario_id, b.vault_id, sel.ver_como, p.ambito_id, ahora)
-    return _de_personaje(b, directorio, cuenta.usuario_id, sel.ver_como, sel, registro)
+    suyo, (cadena, niveles) = g["ambito_id"], cadena_del_catalogo(b, g["ambito_id"])
+    completa = [*cadena, suyo]
+    activo = sel.ambito_id or suyo
+    if activo not in completa:
+        raise NoEncontrado
+    quien_mira = _de_persona(b, cuenta, AccesoBoveda.miembro, Seleccion(ambito_id=suyo)).ctx
+    orden = sel.sesiones.get(suyo, max((r["orden"] for r in b.buscar(M.SESION, "ambito_id", [suyo])), default=None))
+    miembros = sorted({m.personaje_id for r in b.buscar(M.MEMBRESIA, "grupo_id", [g["id"]])
+                       if (m := Membresia.model_validate_json(r["contenido"])).estado == "vigente"
+                       and (m.hasta_sesion_orden is None if orden is None else m.cubre(orden))
+                       and visible(b, M.ENTIDAD, m.personaje_id, quien_mira)})
+    ps = [p for i in miembros if (p := directorio.perspectiva(b.vault_id, i)) is not None and p.ambito_id == suyo]
+    topes = {a: min(p.topes[a] for p in ps) for a in completa if ps and all(a in p.topes for p in ps)}
+    leida, sujeto = de_grupo(b, g["id"], miembros)
+    ctx = contexto_lector(
+        b, activo, usuario_id=cuenta.usuario_id, acceso_boveda=AccesoBoveda.miembro, personaje_activo_id=sujeto,
+        pertenencias=[a for a in completa if niveles[a] in AMBITOS_PARTICULARES], topes=_topes(b, completa, topes),
+        sesion_pedida=_pedidas(sel, completa))
+    return Lector(ctx, frozenset(completa), registro(suyo), leida, "grupo:" + ",".join(miembros))
+
+
+def _como_persona(b: Instantanea, directorio: Directorio, cuenta: Cuenta, sel: Seleccion,
+                  registro: Callable[[str], RegistroVerComo]) -> Lector:
+    """Lo que ve otra persona sin elegir personaje, menos sus notas personales y los ámbitos ajenos a quien dirige. Solo si no puede ver
+    más que quien mira: si no, «ver como» le daría lo que no tiene."""
+    otra = directorio.cuenta(b.vault_id, sel.ver_como)
+    if otra is None or otra.acceso != AccesoBoveda.miembro:
+        raise NoEncontrado
+    suyo = _de_persona(b, otra, AccesoBoveda.miembro, Seleccion(ambito_id=sel.ambito_id, sesiones=sel.sesiones))
+    comunes = _bajo(b, {a for a, p in cuenta.permisos.items() if Permiso.dirigir in p}) & {ambito_raiz(b.vault_id), *otra.pertenencias}
+    alcanza = {x for a in comunes for x in _cadena(b, a)}
+    activo, cadena = suyo.ctx.ambito_activo_id, suyo.ctx.cadena()
+    if not comunes or (suyo.ctx.nivel_de(activo) in AMBITOS_PARTICULARES and activo not in alcanza):
+        raise NoEncontrado
+    mio = _de_persona(b, cuenta, AccesoBoveda.miembro, Seleccion(ambito_id=activo)).ctx
+
+    def puede(ctx: ContextoLector, hasta: int) -> set[tuple[str, str]]:
+        return {("permiso", p.value) for a in cadena[:hasta] for p in ctx.permisos_por_ambito.get(a, ()) if p != Permiso.administrar} | {
+            ("pertenece", a) for a in cadena[:hasta] if a in ctx.pertenencias}
+    if any(puede(suyo.ctx, n) - puede(mio, n) for n in range(1, len(cadena) + 1)):
+        raise NoEncontrado
+    leida = sin_notas(b, otra.usuario_id)
+    ambito = activo if activo in comunes else sorted(comunes)[0]
+    return Lector(suyo.ctx, suyo.propios & alcanza, registro(ambito), *((leida, "sin notas") if leida is not b else ()))
 
 
 def _de_persona(b: Instantanea, cuenta: Cuenta | None, acceso: AccesoBoveda, sel: Seleccion) -> Lector:
@@ -185,13 +273,20 @@ def _de_persona(b: Instantanea, cuenta: Cuenta | None, acceso: AccesoBoveda, sel
 
     pertenencias = {i for i in cuenta.pertenencias if en_catalogo(i)} if cuenta else set()
     permisos = {i: set(p) for i, p in cuenta.permisos.items() if en_catalogo(i) and p} if cuenta else {}
-    propios = {raiz} | {x for i in {*pertenencias, *permisos} for x in [*cadena_del_catalogo(b, i)[0], i]}
+    dirigidos = {i for i, p in permisos.items() if Permiso.dirigir in p}
+    for i in dirigidos:
+        permisos[i] |= PERMISOS_DE_CONTENIDO
+    dirige = _bajo(b, dirigidos)
+    con_ellos = {x for i in dirige for x in _cadena(b, i)}         # y lo compartido de su campaña, que sus personajes conocen
+    pertenencias |= {a for a in completa if a in con_ellos and niveles[a] in AMBITOS_PARTICULARES}
+    topes = {**(cuenta.topes if cuenta else {}), **{a: SIN_TOPE for a in completa if a in dirige}}
+    propios = {raiz} | con_ellos | {x for i in {*pertenencias, *permisos} for x in _cadena(b, i)}
     if any(niveles[a] in AMBITOS_PARTICULARES and a not in propios for a in completa):
         raise NoEncontrado
     ctx = contexto_lector(
         b, activo, usuario_id=cuenta.usuario_id if cuenta else None, acceso_boveda=acceso,
         pertenencias=sorted(pertenencias), permisos_por_ambito=permisos,
-        topes=_topes(b, completa, cuenta.topes if cuenta else {}), sesion_pedida=_pedidas(sel, completa))
+        topes=_topes(b, completa, topes), sesion_pedida=_pedidas(sel, completa))
     return Lector(ctx, frozenset(propios))
 
 
