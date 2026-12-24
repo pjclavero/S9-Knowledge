@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -36,6 +37,7 @@ from s9k_contrato.proveedores import FinishReason, GenerationRequest, Generation
 
 from .errores import EnvioNoPermitido, ErrorIntegracion, PresupuestoAgotado
 from .politica import PoliticaSalida
+from .uso import respuestas_en_curso
 
 #: Parámetros de configuración que se registran (nunca secretos ni direcciones).
 PARAMS_TRAZABLES = ("num_ctx", "keep_alive", "timeout_s", "temperature", "seed", "concurrency", "max_retries",
@@ -266,7 +268,8 @@ class RespuestasPersistentes:
         respuesta obtenida con otro ámbito o clasificación nunca se reutiliza."""
         self.raiz = raiz
         self.contexto = [list(x) if isinstance(x, (list, tuple)) else x for x in contexto]
-        raiz.mkdir(parents=True, exist_ok=True)
+        raiz.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(raiz, 0o700)
         self.aciertos = 0
         self.guardadas = 0
 
@@ -296,7 +299,8 @@ class RespuestasPersistentes:
         if destino.exists():
             self.sobrescritas = getattr(self, "sobrescritas", 0) + 1     # una respuesta ya obtenida, pedida otra vez
         tmp = self.raiz / f"{clave}.tmp"
-        tmp.write_text(res.model_dump_json(), encoding="utf-8")
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write(res.model_dump_json())
         tmp.replace(destino)
         self.guardadas += 1
 
@@ -373,16 +377,20 @@ class ProveedorTrazado:
             if ultimo is not None and ultimo.finish_reason != FinishReason.error:
                 return ultimo
             anterior = o.cfg.provider_id
-        if ultimo is None and caido is not None:
+        if caido is not None:
+            # Ningún local respondió bien y alguno está caído: se espera (el trabajo vuelve a la cola) en vez de dar
+            # por fallida la petición con el error del otro.
             raise caido
         if ultimo is None:
             raise EnvioNoPermitido("ningún proveedor admite esta petición: " + "; ".join(rechazos))
         return ultimo
 
     def _una(self, o: Opcion, req: GenerationRequest, entrada: str, intento: int, cambio: str | None) -> GenerationResult:
-        clave = self.respuestas.clave(o.cfg, req) if self.respuestas is not None else None
+        # Las del conjunto o, si no tiene, las del trabajo en curso (el worker: una por trabajo y bóveda).
+        respuestas = self.respuestas if self.respuestas is not None else respuestas_en_curso()
+        clave = respuestas.clave(o.cfg, req) if respuestas is not None else None
         if clave is not None:
-            previa = self.respuestas.obtener(clave)
+            previa = respuestas.obtener(clave)
             if previa is not None:   # continuación: ni llamada ni presupuesto
                 self._anotar(o, req, entrada, tokens_entrada=previa.usage.prompt_tokens,
                              tokens_salida=previa.usage.completion_tokens, finish_reason=previa.finish_reason.value,
@@ -424,7 +432,7 @@ class ProveedorTrazado:
                      cambio_de_proveedor=cambio, ollama=m.get("ollama"),
                      salida=res.text if self.traza.guardar_salidas else None)
         if clave is not None:
-            self.respuestas.guardar(clave, res)
+            respuestas.guardar(clave, res)
         return res
 
 

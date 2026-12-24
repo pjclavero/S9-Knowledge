@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import re
 import logging
 import threading
 import traceback
@@ -105,6 +107,14 @@ class _Latido(threading.Thread):
                 return
 
 
+def _nombre_seguro(x: str) -> str:
+    """Componente de ruta seguro (sin «/», «:», «..» ni vacío): el propio texto o su SHA-256."""
+    return x if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}", x) else hashlib.sha256(x.encode()).hexdigest()
+
+
+#: Forma de un código de incidencia (`CodigoSemantico` del contrato).
+_CODIGO_AVISO = re.compile(r"[a-z][a-z0-9_]{1,63}")
+
 @dataclass
 class Worker:
     cola: Cola
@@ -130,13 +140,25 @@ class Worker:
     #: Dónde se guarda la lectura OCR ya hecha para que una continuación no la repita (fuera de las bóvedas).
     dir_reanudacion: Path | None = None
     reloj: Callable[[], float] = time.monotonic
+    #: Retención de los intermedios con texto de documentos (respuestas guardadas, reanudación del OCR), con el mismo
+    #: sentido que `--retener-intermedios-s` de las fases: al terminar bien, 0 = se borran ya, N = se borran N s
+    #: después, <0 = se conservan. Nunca para siempre: lo que lleve `caducidad_intermedios_s` sin tocarse se borra.
+    retener_intermedios_s: float = 0.0
+    caducidad_intermedios_s: float = 7 * 24 * 3600.0
+    #: Cada cuánto, como mucho, repasa la retención el propio worker (sin cron ni servicio).
+    limpieza_cada_s: float = 300.0
     _motor: Any = field(default=None, init=False, repr=False)
     #: Huella de la configuración con la que se construyó el conjunto (None: inyectado, no se reconstruye).
     _huella_cfg: str | None = field(default=None, init=False, repr=False)
+    _ultima_limpieza: float | None = field(default=None, init=False, repr=False)
+    _firmas: dict = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.evaluacion != NO_ES_EVALUACION and self.evaluacion not in EVALUACIONES:
             raise ConfiguracionInvalida("el worker debe decir para qué evaluación es (B02.4, H1, H2) o que no es ninguna")
+        if not self.caducidad_intermedios_s > 0:
+            raise ConfiguracionInvalida("caducidad_intermedios_s debe ser positiva: los intermedios con texto de "
+                                        "documentos no se conservan para siempre")
 
     def conjunto(self) -> Any:
         if self.proveedores is None and self.administracion is not None:
@@ -166,17 +188,29 @@ class Worker:
             return "en_pausa"
         return None
 
-    def _tras_proveedor_caido(self, t: dict, latido: Any) -> JobState:
+    def _tras_proveedor_caido(self, t: dict, latido: Any, incidencias: list[dict] | None = None) -> JobState:
         """El proveedor no está (o se dejó de esperarlo): cancelado, cedido por pausa o parada, o aplazado.
-        Lo confirmado se queda; el fragmento en curso sigue pendiente (no se confirmó)."""
+        Lo confirmado se queda; el fragmento en curso sigue pendiente (no se confirmó). Lo que el intento dejó
+        (fragmentos fallidos, avisos de lectura) se conserva en el trabajo al aplazarlo o cancelarlo."""
         if latido is not None and latido.perdido:
             return JobState.ejecutando                   # ya no es nuestro
         if self.cola.cancelacion_pedida(t["job_id"]):
-            return self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición")
+            return self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición", extra=incidencias)
         if self.cola.parada() is not None or self.cola.en_pausa(t["vault_id"]):
             self.cola.ceder(t["job_id"], t["bloqueado_por"])
             return JobState.pendiente
-        return self._aplazar(t, "proveedor_no_disponible", "el proveedor de IA no está disponible")
+        return self._aplazar(t, "proveedor_no_disponible", "el proveedor de IA no está disponible", incidencias)
+
+    @staticmethod
+    def _recoger(lote: list[Any], incid_lote: list[dict], avisos: list[dict]) -> None:
+        """Lo que los proveedores dejaron para el trabajo (p. ej. un fragmento que agota el plazo con el servidor en
+        pie): consta en sus incidencias, con el número del fragmento y sin su texto, una vez."""
+        seq = min((c.sequence for c in lote), default=0)
+        for x in incid_lote:
+            entrada = {"code": x["code"], "severidad": "error", "message_es": f"fragmento {seq}: {x['message_es']}"}
+            if entrada not in avisos:
+                avisos.append(entrada)
+        incid_lote.clear()
 
     def busqueda(self) -> Any:
         if self.lookup is None and self.crear_lookup is not None:
@@ -198,6 +232,7 @@ class Worker:
         if p is not None:
             raise ParadaFinal(f"cola detenida, pendiente de decisión: {p['motivo']}")
         self.cola.liberar_huerfanos(self.huerfanos_s)
+        self._limpiar_si_toca()
         t = self.cola.reclamar(self.worker_id)
         if t is None:
             return None
@@ -229,7 +264,135 @@ class Worker:
                   extra: list[dict] | None = None, **kw: Any) -> JobState:
         inc = ([{"code": codigo, "message_es": mensaje or codigo.replace("_", " ")}] if codigo else []) + list(extra or [])
         self.cola.terminar(t["job_id"], t["bloqueado_por"], estado, incidencias=inc, **kw)
+        d = self._dir_respuestas(t)
+        if d is not None and d.is_dir():
+            if estado == JobState.cancelado:
+                shutil.rmtree(d, ignore_errors=True)     # cancelado por una persona: fuera ya
+            elif estado in (JobState.completo, JobState.completo_sin_hechos):
+                from .fases import cerrar_almacen        # la retención de los demás intermedios
+                cerrar_almacen(d, self.retener_intermedios_s)
         return estado
+
+    def limpiar_intermedios(self, ahora: float | None = None) -> dict[str, int]:
+        """Retención de los intermedios con texto de documentos, en el propio worker. Borra las respuestas guardadas
+        de una cadena cuyo último trabajo se canceló, cuyo documento se borró o cambió (otro hash), sin trabajo
+        conocido, con la retención vencida o sin tocar desde hace `caducidad_intermedios_s`; y la reanudación del OCR
+        caducada. Un montaje caído (el directorio de la bóveda no está) no cuenta como documento borrado. Devuelve
+        cuántos se borraron por motivo (sin rutas ni nombres)."""
+        if self.dir_reanudacion is None or not Path(self.dir_reanudacion).is_dir():
+            return {}
+        from .fases import MARCA_COMPLETADO
+        ahora = time.time() if ahora is None else ahora
+        base = Path(self.dir_reanudacion)
+        borrados: dict[str, int] = {}
+        trabajos = {x["job_id"]: x for x in self.cola.trabajos()}
+        por_nombre = {_nombre_seguro(j): j for j in trabajos}
+        hijos = {x["continuacion_de"]: x["job_id"] for x in trabajos.values() if x.get("continuacion_de")}
+        hashes: dict[Path, str | None] = {}
+
+        def caducado(d: Path) -> bool:
+            ultimo = max([d.stat().st_mtime] + [f.stat().st_mtime for f in d.rglob("*")])
+            return ahora - ultimo > self.caducidad_intermedios_s
+
+        def motivo(d: Path) -> str | None:
+            marca = d / MARCA_COMPLETADO
+            if marca.exists():
+                try:
+                    vence = float(json.loads(marca.read_text())["borrar_desde"])
+                except (ValueError, KeyError, TypeError):
+                    return "marca_ilegible"
+                return "retencion_vencida" if vence <= ahora else ("caducado" if caducado(d) else None)
+            if caducado(d):
+                return "caducado"
+            t = trabajos.get(por_nombre.get(d.name, ""))
+            if t is None:
+                return "sin_trabajo"
+            n = 0
+            while t["job_id"] in hijos and n < 1000:
+                t, n = trabajos[hijos[t["job_id"]]], n + 1
+            if t["estado"] == JobState.cancelado.value:
+                return "cancelado"
+            if not (Path(self.raiz) / t["directorio"]).is_dir():
+                return None                               # montaje caído: no se decide nada
+            try:
+                ruta = ruta_segura(self.raiz, t["directorio"], t["ruta"])
+            except Exception:  # noqa: BLE001 - ruta que ya no es válida: como borrado
+                return "documento_borrado"
+            if not ruta.is_file():
+                return "documento_borrado"
+            if ruta not in hashes:
+                hashes[ruta] = self._hash_si_cambio(ruta)
+            if hashes[ruta] is not None and hashes[ruta] != t["source_hash"]:
+                return "documento_sustituido"
+            return None
+
+        def borrar(d: Path, m: str) -> None:
+            shutil.rmtree(d, ignore_errors=True)
+            borrados[m] = borrados.get(m, 0) + 1
+
+        resp = base / "respuestas"
+        for bov in sorted(resp.iterdir()) if resp.is_dir() else []:
+            for d in sorted(bov.iterdir()) if bov.is_dir() else []:
+                if d.is_dir() and (m := motivo(d)):
+                    borrar(d, m)
+        for d in sorted(base.iterdir()):                  # reanudación del OCR: por antigüedad
+            if d.is_dir() and d.name != "respuestas" and caducado(d):
+                borrar(d, "ocr_caducado")
+        self._firmas = {k: v for k, v in self._firmas.items() if k in hashes}     # solo lo que sigue en juego
+        return borrados
+
+    def _hash_si_cambio(self, ruta: Path) -> str | None:
+        """Hash del documento para la retención: se recalcula solo si cambian su tamaño o su fecha (la limpieza pasa
+        cada pocos minutos); por encima de `max_bytes`, no se calcula (None: no se decide por el hash)."""
+        st = ruta.stat()
+        firma = (st.st_size, st.st_mtime_ns)
+        previa = self._firmas.get(ruta)
+        if previa is not None and previa[0] == firma:
+            return previa[1]
+        h = hash_fichero(ruta) if st.st_size <= self.max_bytes else None
+        self._firmas[ruta] = (firma, h)
+        return h
+
+    def _limpiar_si_toca(self) -> None:
+        if self.dir_reanudacion is None:
+            return
+        if self._ultima_limpieza is not None and time.monotonic() - self._ultima_limpieza < self.limpieza_cada_s:
+            return
+        self._ultima_limpieza = time.monotonic()
+        try:
+            borrados = self.limpiar_intermedios()
+        except OSError as exc:                            # la retención no para el trabajo: se repite más tarde
+            log.warning("retención de intermedios: %s", type(exc).__name__)
+            return
+        if borrados:
+            log.info("retención de intermedios: %s", borrados)
+
+    def _dir_respuestas(self, t: dict) -> Path | None:
+        """Respuestas guardadas de la cadena de continuaciones del trabajo, por bóveda (nunca compartidas entre
+        bóvedas): `<dir_reanudacion>/respuestas/<vault_id>/<primer trabajo de la cadena>`. Sin `dir_reanudacion`, no
+        se guardan."""
+        if self.dir_reanudacion is None:
+            return None
+        raiz, n = t["job_id"], 0
+        while n < 1000:
+            previo = self.cola.trabajo(raiz).get("continuacion_de")
+            if not previo:
+                break
+            raiz, n = previo, n + 1
+        return Path(self.dir_reanudacion) / "respuestas" / _nombre_seguro(str(t["vault_id"])) / _nombre_seguro(str(raiz))
+
+    def _respuestas(self, t: dict, ambito: Any, nivel: Any) -> Any:
+        """Punto de control de respuestas del trabajo: una reanudación o un aplazamiento no repiten (ni vuelven a
+        pagar) ninguna petición ya respondida. El ámbito y el nivel del lote entran en la clave."""
+        d = self._dir_respuestas(t)
+        if d is None:
+            return None
+        from .ocr import directorio_privado
+        from .trazas import RespuestasPersistentes
+        directorio_privado(Path(self.dir_reanudacion))
+        for x in (d.parent.parent, d.parent):           # solo quien ejecuta el worker las lee
+            directorio_privado(x)
+        return RespuestasPersistentes(d, [(str(getattr(ambito, "ambito_id", ambito)), str(nivel))])
 
     def _detener(self, t: dict, exc: BaseException) -> None:
         self.cola.detener(t["job_id"], t["bloqueado_por"], str(exc))
@@ -246,6 +409,35 @@ class Worker:
         for p in getattr(doc, "paginas_sin_texto", []) or []:
             inc.setdefault(p, {"code": "pagina_sin_texto", "message_es": f"página {p}: sin texto leído", "pagina": p})
         return [inc[p] for p in sorted(inc)]
+
+    @staticmethod
+    def avisos_de_lectura(doc: Any) -> list[dict]:
+        """Avisos por página de la lectura (OCR: `pagina_confianza_baja`, `casillas_no_buscadas`…), con la forma de
+        las incidencias y como avisos. Van en el trabajo del documento: solo los ve quien ve el documento."""
+        out = []
+        for x in getattr(doc, "avisos_paginas", ()) or ():
+            codigo, mensaje = x.get("code"), x.get("message_es")
+            # Lo que el progreso del contrato no admitiría (código no estable, mensaje vacío) no entra.
+            if isinstance(codigo, str) and _CODIGO_AVISO.fullmatch(codigo) and isinstance(mensaje, str) and mensaje.strip():
+                pagina = x.get("pagina") if isinstance(x.get("pagina"), int) else None
+                out.append({"code": codigo, "severidad": "aviso", "pagina": pagina, "message_es": mensaje[:500]})
+        return out
+
+    def _avisos_una_vez(self, t: dict, avisos: list[dict]) -> list[dict]:
+        """Sin repetir un aviso (código y página) que ya conste en este trabajo o en los anteriores de su cadena de
+        continuaciones: reanudar o reintentar vuelve a leer el documento, pero el aviso se da una vez."""
+        vistos: set[tuple] = set()
+        job, n = t["job_id"], 0
+        while job and n < 1000:
+            tr = self.cola.trabajo(job)
+            vistos |= {(x.get("code"), x.get("pagina")) for x in json.loads(tr.get("incidencias_json") or "[]")}
+            job, n = tr.get("continuacion_de"), n + 1
+        out = []
+        for a in avisos:
+            if (a["code"], a.get("pagina")) not in vistos:
+                vistos.add((a["code"], a.get("pagina")))
+                out.append(a)
+        return out
 
     def version_fragmentos(self, revision: int) -> str:
         """Clave del checkpoint: versión de la fragmentación, TAMAÑO de fragmento y revisión del documento. Otro
@@ -267,8 +459,8 @@ class Worker:
         r = consultar(vault, document_id)
         return (r[0], r[1]) if r else (None, None)
 
-    def _aplazar(self, t: dict, codigo: str, mensaje: str) -> JobState:
-        return self.cola.aplazar(t["job_id"], t["bloqueado_por"], codigo, mensaje)
+    def _aplazar(self, t: dict, codigo: str, mensaje: str, incidencias: list[dict] | None = None) -> JobState:
+        return self.cola.aplazar(t["job_id"], t["bloqueado_por"], codigo, mensaje, incidencias=incidencias)
 
     @staticmethod
     def _mensaje_seguro(exc: BaseException) -> str:
@@ -330,6 +522,7 @@ class Worker:
                    "message_es": f"página {n}: {f['regiones_sin_leer']} regiones de imagen sin leer (tope por página)"}
                   for n, f in sorted((getattr(doc, "informe_paginas", {}) or {}).items())
                   if f.get("regiones_sin_leer")]
+        avisos = self._avisos_una_vez(t, avisos + self.avisos_de_lectura(doc))
         self.cola.anotar(job, t["bloqueado_por"], document_id=document_id, chunking_version=version,
                          fragmentos_total=len(chunks), paginas_sin_leer=len(no_leidas), etapa=Stage.extrayendo.value)
         if not chunks:
@@ -358,7 +551,7 @@ class Worker:
                     self.cola.ceder(job, t["bloqueado_por"])
                     return JobState.pendiente
                 if i and self.reloj() - inicio >= self.plazo_s:     # al menos un lote por ejecución
-                    return self._continuar(t, document_id, version, n_al_empezar)
+                    return self._continuar(t, document_id, version, n_al_empezar, avisos)
                 ids = {c.chunk_id for c in pendientes[i:i + self.lote_fragmentos]}
                 batch: KnowledgeBatch | None = None
                 recibo = None
@@ -378,14 +571,19 @@ class Worker:
                     except Exception as exc:  # noqa: BLE001
                         return self._fallo_de_codigo(t, exc, document_id, version, no_leidas + avisos)
                     previo = {k: v for k, v in todos.items() if k not in ids}
+                    incid_lote: list[dict] = []
                     try:
                         with con_uso(quien=self.worker_id, vault_id=vault, job_id=job,
-                                     interrumpir=lambda: self._dejar_de_esperar(job, vault, latido)):
+                                     interrumpir=lambda: self._dejar_de_esperar(job, vault, latido),
+                                     respuestas=self._respuestas(t, *vigente),
+                                     incidencias=incid_lote):
                             res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
                     except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
+                        self._recoger(lote, incid_lote, avisos)
                         if es_pasajero(exc):             # proveedor caído: se espera; lo confirmado se queda
-                            return self._tras_proveedor_caido(t, latido)
+                            return self._tras_proveedor_caido(t, latido, avisos)
                         return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
+                    self._recoger(lote, incid_lote, avisos)
                     batch = res.batch if res.valido else None
                     if batch is None:
                         break                            # un lote inválido no se publica: queda fallido
@@ -402,7 +600,7 @@ class Worker:
                         recibo = self.escritor.publish(batch, {c.chunk_id: c for c in lote}, **extra)
                     except Exception as exc:  # noqa: BLE001
                         if es_pasajero(exc):             # lo confirmado se queda; el resto, más tarde
-                            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible")
+                            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible", avisos)
                         if not self.rechazo_declarado(exc):  # un fallo del código, no del contenido
                             return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
                         break                            # rechazo declarado del escritor (con su código)
@@ -456,7 +654,7 @@ class Worker:
     def _fallo_de_codigo(self, t: dict, exc: Exception, document_id: str, version: str, extra: list[dict]) -> JobState:
         """Al preparar el trabajo o un lote: si el escritor (o su base) no responde, más tarde; si no, error interno."""
         if es_pasajero(exc):
-            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible")
+            return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible", extra)
         return self._error_interno(t, exc, document_id, version, extra)
 
     def _error_interno(self, t: dict, exc: Exception, document_id: str, version: str,
@@ -472,7 +670,8 @@ class Worker:
         return self._terminar(t, JobState.parcial if hechos else JobState.fallido, extra=[inc] + list(extra),
                               requiere_decision=True)
 
-    def _continuar(self, t: dict, document_id: str, version: str, n_al_empezar: int) -> JobState:
+    def _continuar(self, t: dict, document_id: str, version: str, n_al_empezar: int,
+                   avisos: list[dict] | None = None) -> JobState:
         """Plazo agotado. Solo se encola la continuación si esta ejecución avanzó, si no se ha llegado al tope de
         continuaciones y si la relectura OCR se guarda (`dir_reanudacion`); si no, parcial y decisión humana."""
         job = t["job_id"]
@@ -485,9 +684,9 @@ class Worker:
             motivo = ("sin_reanudacion", "plazo agotado sin directorio de reanudación configurado")
         if motivo is not None:
             return self._terminar(t, JobState.parcial, motivo[0], f"{motivo[1]}: pendiente de decisión",
-                                  requiere_decision=True)
+                                  extra=avisos, requiere_decision=True)
         self.cola.encolar(t["vault_id"], t["directorio"], t["ruta"], t["source_hash"],
                           operacion=JobOperation.reanudar, continuacion_de=job, document_id=document_id,
                           revision=int(t.get("revision") or 1))
         return self._terminar(t, JobState.parcial, "plazo_agotado",
-                              "plazo del trabajo agotado: lo pendiente sigue en una continuación")
+                              "plazo del trabajo agotado: lo pendiente sigue en una continuación", extra=avisos)
