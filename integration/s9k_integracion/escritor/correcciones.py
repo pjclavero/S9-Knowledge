@@ -54,7 +54,7 @@ from s9k_contrato.publicacion import (
 
 from . import modelo as M, resolucion, visto
 from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas
-from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, que_cierran, ref_de, volcar
+from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Plan, Registro
 from .identidad import (
     absorber,
@@ -571,7 +571,7 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
             r = cx.b.nodo(etiqueta, ident)
             nivel = N(r["nivel"])                            # y lo que la restringió mientras estaba cerrada
             if expreso(r):                                   # lo decidido por su nombre solo cede ante una fusión posterior
-                nivel = combinar_restrictivo(nivel, *que_cierran(nivel, cx.por_sus_fusiones(etiqueta, r, desde)))
+                nivel = combinar_restrictivo(nivel, *cx.que_cierran(nivel, cx.por_sus_fusiones(etiqueta, r, desde)))
             else:
                 nivel = cx.reabrir(etiqueta, r, nivel, fusiones_desde=desde, con_unidas=False)
             cx.b.cambiar(etiqueta, ident, nivel=nivel.value)

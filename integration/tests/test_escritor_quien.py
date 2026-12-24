@@ -336,6 +336,55 @@ def test_fundir_la_entidad_que_nacio_en_una_nota_no_cierra_lo_que_dicen_los_dema
     assert res[1] == res[0]
 
 
+@pytest.mark.parametrize("nacio", ["partida", "usuario"])
+@pytest.mark.parametrize("funde", ["una persona", "un documento general"])
+def test_fundir_una_entidad_que_alguien_cerro_para_una_persona_no_abre_lo_suyo(esc, funde, nacio):  # noqa: F811
+    """También si nació en una nota y alguien confirmó después que se quedara así."""
+    def dice(doc, verbo, nivel="partida"):
+        l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+        e = l.frase(f"Eva {verbo} de noche")
+        l.afirma(l.entidad("Eva", e), verbo, "de noche", e, clave=doc)
+        publicar(esc, l)
+        return derive_id("clm", V, doc)
+    una = Lote("una", ambito=P1, nivel="partida", doc="una")
+    dora = una.entidad("Dora", una.frase("Dora calla"))
+    publicar(esc, una)
+    if nacio == "usuario":
+        dice("nota", "canta", "usuario")
+    hechos = [dice("cuento", "rie")]
+    assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == nacio
+    corregir(esc, "cambiar_visibilidad", [ent("Eva")], {"nivel": "usuario"})
+    if funde == "una persona":
+        corregir(esc, "fusionar", [ent("Eva")], {"superviviente": dora})
+    else:
+        l = Lote("dos", ambito=P1, nivel="general", doc="dos")
+        e = l.frase("Eva es Dora")
+        l.opera("fusionar", [l.entidad("Dora", e), l.entidad("Eva", e)], e, resultado=dora)
+        publicar(esc, l)
+    assert nodo(esc, M.ENTIDAD, ent("Eva"))["estado"] == "fusionada"
+    hechos.append(dice("relato", "baila"))
+    assert [(r["sujeto_id"], r["nivel"]) for r in (nodo(esc, M.AFIRMACION, i) for i in hechos)] == [(dora, "pendiente_clasificacion")] * 2
+    if funde == "una persona":
+        corregir(esc, "deshacer", [ent("Eva")], undo_of=derive_id("cor", V, "fusionar", "1"))
+        assert [(r["sujeto_id"], r["nivel"]) for r in (nodo(esc, M.AFIRMACION, i) for i in hechos)] == [(ent("Eva"), "partida")] * 2
+        assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == "usuario"
+
+
+@pytest.mark.parametrize("cerrada", [False, True])
+def test_fundir_una_entidad_general_que_alguien_cerro_a_la_partida_cierra_la_nota(esc, cerrada):  # noqa: F811
+    l = Lote("una", doc="una")
+    e = l.frase("Dora y Eva viajan juntas")
+    dora, eva = l.entidad("Dora", e), l.entidad("Eva", e)
+    publicar(esc, l)
+    if cerrada:
+        corregir(esc, "cambiar_visibilidad", [eva], {"nivel": "partida"})     # quien no está en ella deja de ver también lo que anotó
+    n = Lote("nota", ambito=P1, nivel="usuario", doc="nota")
+    canta = n.afirma(n.entidad("Eva", e := n.frase("Eva canta de noche")), "canta", "de noche", e)
+    publicar(esc, n)
+    corregir(esc, "fusionar", [eva], {"superviviente": dora})
+    assert nodo(esc, M.AFIRMACION, canta)["nivel"] == ("pendiente_clasificacion" if cerrada else "usuario")
+
+
 def test_el_recibo_de_una_revelacion_dice_el_id_con_el_que_se_revoca(esc):  # noqa: F811
     _, bruno = base_partida(esc)
     l = Lote("una", ambito=P1, nivel="director", doc="una")
