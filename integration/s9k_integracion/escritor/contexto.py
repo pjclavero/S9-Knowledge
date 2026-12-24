@@ -126,6 +126,9 @@ class Contexto:
         self.sin_unir: set[tuple[str, str]] = set()
         #: Los registros que nombra la orden sin que se sepa cuáles por sus objetivos (un nombre, una descripción): solo los que ve quien la da.
         self.nombradas: set[tuple[str, str]] = set()
+        #: Lo que la orden decide sobre entidades, y para cuáles vale por ser hoy una (`fundidas`).
+        self.decidido: list[str] = []
+        self.vale_para: set[str] = set()
 
     @property
     def instante(self) -> str:
@@ -476,6 +479,14 @@ class Contexto:
             if entity_id in visto:
                 raise ValueError(f"ciclo de fusiones en {entity_id}")
             visto.add(entity_id)
+
+    def con_las_fundidas(self, entity_id: str) -> set[str]:
+        """Todas las que hoy son una con ella, y ella."""
+        todas = nuevas = {self.resolver(entity_id)}
+        while nuevas:
+            nuevas = {r["id"] for r in self.b.buscar(M.ENTIDAD, "fusionada_en", nuevas) if r["estado"] == "fusionada"} - todas
+            todas = todas | nuevas
+        return todas
 
     def disponible(self, entity_id: str, cadena: Iterable[str]) -> tuple[str, str] | None:
         """None si la entidad está publicada y pertenece a la cadena de ámbitos; si no, (código, motivo)."""

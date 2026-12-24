@@ -17,8 +17,9 @@ from s9k_contrato.publicacion import OrigenClasificacion
 from s9k_contrato.validacion import fusion_revela_equivalencia
 
 from . import modelo as M
-from .contexto import CIERRE_COPIADO, Contexto, NoAplicable, volcar
+from .contexto import Contexto, NoAplicable
 from .estado import Borrador, Registro
+from .fundidas import anotar_copia, cerrar_igual
 from .identidad import clave_par
 from .niveles import aporte, apoyos_de, asentar, partes, sumar_a
 from .ocultacion import libre
@@ -28,9 +29,6 @@ from .revelaciones import Efecto, hay_concesiones
 
 #: Lo que alguien sabe sin que conste en ninguna fuente.
 SIN_DOCUMENTAR = N.director
-#: Lo que cambia en una pieza al copiarle lo que se decidió sobre otra.
-_DE_COPIA = ("estado", "motivo_estado", "nivel", "niveles_origen", "nivel_humano", "en_bloque", "nivel_propio", "nivel_abierto", "hereda_de",
-             "cautela_de")
 
 
 def expone(cx: Contexto, apoyo: list[N], piezas: Iterable[Registro]) -> bool:
@@ -219,14 +217,13 @@ def con_lo_decidido(cx: Contexto, ident: str, de: Registro) -> None:
     cierra = not libre(de) and comparar_restriccion(N(de["nivel"]), N(r["nivel"])) != "menor"          # type: ignore[index]
     if not retira and not cierra:
         return
-    _anotar_copia(cx, r, de)                                                                           # type: ignore[arg-type]
+    anotar_copia(cx, M.EQUIVALENCIA, r, de.get("copia_de") or [de["id"]], de["nivel"])                  # type: ignore[arg-type]
     if retira:
         b.cambiar(M.EQUIVALENCIA, ident, estado="retractada", motivo_estado="correccion_humana")
     if not cierra:
         return
-    cx.restringir(M.EQUIVALENCIA, ident, [N(de["nivel"])], aunque_humano=True)
-    cx.recordar_propio(M.EQUIVALENCIA, ident, de.get("nivel_propio"))
-    b.cambiar(M.EQUIVALENCIA, ident, nivel_humano=True, en_bloque=None, nivel_abierto=None, **{      # es un cierre: no abre nada
+    cerrar_igual(cx, M.EQUIVALENCIA, ident, N(de["nivel"]), de.get("nivel_propio"))
+    b.cambiar(M.EQUIVALENCIA, ident, **{
         k: sorted({*(r.get(k) or []), *(de.get(k) or [])}) or None for k in ("hereda_de", "cautela_de")})    # type: ignore[union-attr]
 
 
@@ -237,18 +234,6 @@ def _retirada_por_alguien(r: Registro) -> bool:
 def retirada(r: Registro) -> bool:
     """¿La retiró alguien? También si después acabó dentro de una fusión, que cambia el motivo que consta."""
     return bool(r.get("union_retirada")) or _retirada_por_alguien(r)
-
-
-def _anotar_copia(cx: Contexto, r: Registro, de: Registro) -> None:
-    """Ninguna orden nombró esta pieza: queda dicho de cuál le viene y cómo estaba, para poder recuperarla, y un aviso para quien la ve."""
-    b = cx.b
-    b.cambiar(M.EQUIVALENCIA, r["id"], copia_de=sorted({*(r.get("copia_de") or []), *(de.get("copia_de") or [de["id"]])}),
-              copia_revision=cx.revision + 1, antes_de_copiar=r.get("antes_de_copiar") or volcar({k: r.get(k) for k in _DE_COPIA}))
-    aviso = M.huella("aviso", CIERRE_COPIADO, r["id"], str(cx.revision + 1))
-    if b.nodo(M.AVISO, aviso) is None:
-        b.crear(M.AVISO, aviso, clase=CIERRE_COPIADO, estado="pendiente", elemento_clave=r["elemento_clave"], registro_id=r["id"],
-                ambito_id=r["ambito_id"], ambito_fuente=r["ambito_id"], nivel_publicado=de["nivel"], nivel_fuente=de["nivel"],
-                evidencias=[], afectados=[f"{M.EQUIVALENCIA} {r['id']}"], registrado_en=cx.instante)
 
 
 def sin_lo_de_las_vacias(cx: Contexto, cambios: Iterable[Any]) -> list[Any]:

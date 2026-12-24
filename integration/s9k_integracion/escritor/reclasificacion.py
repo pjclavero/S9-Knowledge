@@ -121,7 +121,9 @@ def reproyectar(cx: Contexto, correccion_id: str, recuperadas: Iterable[str] = (
     equivalencias que se recuperan con ella."""
     b = cx.b
     documentos: set[str] = set()
-    tocadas = [(etiqueta, i) for etiqueta, i, _ in json.loads(b.nodo(M.CORRECCION, correccion_id)["cambios"])["cambios"]]
+    previa = b.nodo(M.CORRECCION, correccion_id)
+    tocadas = [(etiqueta, i) for etiqueta, i, _ in json.loads(previa["cambios"])["cambios"]]             # type: ignore[index]
+    tocadas += [(M.ENTIDAD, i) for i in previa.get("vale_para") or [] if (M.ENTIDAD, i) not in tocadas]      # type: ignore[union-attr]
     for etiqueta, i in [*tocadas, *((M.EQUIVALENCIA, i) for i in recuperadas)]:
         espera = (b.nodo(etiqueta, i) or {}).get("en_espera")
         if espera:
