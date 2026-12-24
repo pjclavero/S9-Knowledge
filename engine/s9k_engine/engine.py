@@ -120,15 +120,19 @@ class ConfiguracionMotor:
     #: A7 (revisión independiente): segundos de plazo que se reservan, por fragmento ya extraído, para su
     #: verificación (identidad y soporte). La extracción no empieza un fragmento más si consumiría esa reserva:
     #: mejor menos fragmentos procesados que todos extraídos y ninguno verificado.
-    #: Quinta revisión: 300 s por defecto, y desde el primer fragmento extraído se usa el máximo de esta reserva y
-    #: lo que costó de verdad verificarlo (`_Ejecucion.sondear`).
+    #: Quinta revisión: 300 s por defecto, SOLO hasta la primera medida. Verificado el primer fragmento extraído
+    #: (`_Ejecucion.sondear`), manda lo medido: `max(reserva_verificacion_minima_s, margen_reserva_medida × lo
+    #: medido)`, y la reserva se cuenta solo para los fragmentos extraídos que faltan por verificar.
     reserva_verificacion_s: float = 300.0
+    reserva_verificacion_minima_s: float = 30.0
+    margen_reserva_medida: float = 1.5
     #: N4 (segunda revisión): duración estimada de la próxima extracción antes de observar ninguna en este lote
     #: (el ejecutor de medición pasa la mayor observada en los lotes anteriores del mismo presupuesto).
     extraccion_estimada_s: float = 0.0
     #: Cuarta revisión: la misma reserva en tokens cuando el presupuesto también se mide en tokens
     #: (`process(..., tokens_restantes=)`): tokens por fragmento extraído para su verificación.
     reserva_verificacion_tokens: int = 4000
+    reserva_verificacion_minima_tokens: int = 500
     hilos: int | None = None
     correferencia: bool = True               # sin el modelo autorizado se degrada y se registra
     #: Ventana lingüística máxima (caracteres) para analizar fragmentos contiguos juntos.
@@ -631,6 +635,8 @@ class _Ejecucion:
         self.reserva_s = motor.config.reserva_verificacion_s
         self.reserva_tok = motor.config.reserva_verificacion_tokens
         self.sondeado = False
+        self.verificados_ya = 0                    # fragmentos extraídos ya verificados (la sonda): sin reserva
+        self.medida_s, self.medida_tok = 0.0, 0    # mayor verificación medida por fragmento (segundos, tokens)
         self.issues_de_verificacion: set[str] = set()   # incidencias nacidas en `verificar` (la sonda las conserva)
         #: Tiempos de pared por etapa (s), para la medición: no forman parte del lote.
         self.tiempos: Counter = Counter()
@@ -731,7 +737,7 @@ class _Ejecucion:
             # N4 (segunda revisión): antes de extraer un fragmento más, tiene que caber su extracción (la mayor
             # observada) y la verificación estimada de todo lo extraído, ESE incluido. Si no, se para de extraer
             # y se verifica lo ya extraído dentro del mismo tope.
-            reserva = (len(estados) + 1) * self.reserva_s + mayor_extraccion
+            reserva = (len(estados) + 1 - self.verificados_ya) * self.reserva_s + mayor_extraccion
             if self.sin_plazo(ch, reserva=reserva):
                 continue
             self.extraidos = len(estados)
@@ -808,7 +814,7 @@ class _Ejecucion:
         """M6: otro intento de extracción (hasta el doble de salida) cabe si deja el margen y la reserva de
         verificación de TODO lo extraído, este fragmento incluido (V1, cuarta revisión): un fragmento cortado no
         puede costar la verificación de los demás. Con `--max-tokens`, la misma reserva en tokens."""
-        reserva = (self.extraidos + 1) * self.reserva_s
+        reserva = (self.extraidos + 1 - self.verificados_ya) * self.reserva_s
         return self.restante() > self.m.config.margen_plazo_s + 2 * segundos + reserva and self.caben_tokens(2)
 
     def verificador(self):
@@ -843,9 +849,7 @@ class _Ejecucion:
         self.mayor_verificacion = max(self.mayor_verificacion, sonda.mayor_verificacion)
         self.mayor_verificacion_tok = max(self.mayor_verificacion_tok, sonda.mayor_verificacion_tok)
         self.modelo_ver = sonda.modelo_ver or self.modelo_ver
-        self.reserva_s = max(self.m.config.reserva_verificacion_s, medido)
-        if self.tokens_restantes is not None:
-            self.reserva_tok = max(self.m.config.reserva_verificacion_tokens, int(medido_tok))
+        self.medir_reserva(medido, medido_tok if self.tokens_restantes is not None else None)
         self.diag["sonda_verificacion"] = {"fragmento": ch.chunk_id, "segundos": round(medido, 2),
                                            "tokens": medido_tok if self.tokens_restantes is not None else None,
                                            "reserva_s": round(self.reserva_s, 2), "reserva_tokens": self.reserva_tok}
@@ -853,7 +857,19 @@ class _Ejecucion:
             self.incidencia("verificacion_no_ejecutada", Severidad.error, ch, retryable=True)
             self.pendientes.append(ch.chunk_id)
             return False
+        self.verificados_ya = 1
         return True
+
+    def medir_reserva(self, segundos: float, tokens: float | None) -> None:
+        """Quinta revisión: la reserva por fragmento pasa a lo medido (la mayor verificación de un fragmento medida
+        hasta ahora) con margen y suelo; la fija de la configuración solo vale hasta la primera medida. Cada
+        verificación de un fragmento que se mida antes del final la vuelve a ajustar."""
+        c = self.m.config
+        self.medida_s = max(self.medida_s, segundos)
+        self.reserva_s = max(c.reserva_verificacion_minima_s, c.margen_reserva_medida * self.medida_s)
+        if tokens is not None:
+            self.medida_tok = max(self.medida_tok, int(tokens))
+            self.reserva_tok = max(c.reserva_verificacion_minima_tokens, int(c.margen_reserva_medida * self.medida_tok))
 
     def tokens(self) -> float:
         return self.tokens_restantes() if self.tokens_restantes is not None else float("inf")
@@ -864,7 +880,7 @@ class _Ejecucion:
         if self.tokens_restantes is None:
             return True
         necesarios = extracciones * self.mayor_extraccion_tok \
-            + (self.extraidos + 1) * self.reserva_tok
+            + (self.extraidos + 1 - self.verificados_ya) * self.reserva_tok
         return self.tokens() > necesarios
 
     def pasada(self, etapa: str, ch: SourceChunk, contexto: str | None):

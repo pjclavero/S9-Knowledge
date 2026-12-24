@@ -124,8 +124,9 @@ def _generador(chs, reloj=None, paso=0.0):
 
 
 def test_la_reserva_pasa_a_lo_medido_al_verificar_el_primer_fragmento():
-    """Reserva configurada de 10 s y verificaciones de 1.000 s: medido el primer fragmento, la reserva pasa a lo
-    medido y no se extrae ningún fragmento más cuya verificación no cabría. Sus veredictos no se vuelven a pedir."""
+    """Reserva configurada de 10 s (solo hasta la primera medida) y verificaciones de 1.000 s: medido el primer
+    fragmento, la reserva pasa a 1,5 × 1.000 s y cuenta solo para lo que falta por verificar. Con 3.000 s se extrae
+    un fragmento más (cabe con su verificación) y ninguno cuya verificación no cabría; nada se pide dos veces."""
     from s9k_engine.engine import ConfiguracionMotor, MotorIntegrado
     chs, reloj = _cuatro(), [0.0]
 
@@ -138,11 +139,11 @@ def test_la_reserva_pasa_a_lo_medido_al_verificar_el_primer_fragmento():
     lote = motor.process(chs, contexto(gen, ver, plazo=3000.0), reloj=lambda: reloj[0])
     sin_violaciones(lote, *chs)
     sonda = motor.diagnostico["sonda_verificacion"]
-    assert sonda["fragmento"] == chs[0].chunk_id and sonda["reserva_s"] >= 1000
-    assert len(gen.peticiones) == 1                                   # ninguna extracción sin verificación posible
-    assert lote.chunk_ids_processed == [chs[0].chunk_id]
-    assert lote.chunk_ids_pending == [c.chunk_id for c in chs[1:]]
-    assert any(c.decision.auto_accepted for c in lote.claims)
+    assert sonda["fragmento"] == chs[0].chunk_id and sonda["segundos"] == 1000 and sonda["reserva_s"] == 1500
+    assert len(gen.peticiones) == 2                                   # ninguna extracción sin verificación posible
+    assert lote.chunk_ids_processed == [c.chunk_id for c in chs[:2]]
+    assert lote.chunk_ids_pending == [c.chunk_id for c in chs[2:]]
+    assert all(c.decision.auto_accepted for c in lote.claims) and len(lote.claims) == 2
     assert len({p.prompt for p in ver.peticiones}) == len(ver.peticiones)   # nada se pide dos veces
 
 

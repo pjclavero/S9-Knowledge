@@ -640,8 +640,8 @@ def main(argv=None) -> int:
     ap.add_argument("--num-ctx", type=int, default=8192)
     ap.add_argument("--max-salida", type=int, default=3072)
     ap.add_argument("--reserva-verificacion", type=float, default=300.0,
-                    help="segundos de inferencia reservados por fragmento extraído para su verificación; desde el "
-                         "primer fragmento verificado, el máximo de esta y lo medido (quinta revisión)")
+                    help="segundos de inferencia reservados por fragmento extraído para su verificación, solo hasta "
+                         "medir el primero; después, 1,5 × lo medido con un suelo de 30 s (quinta revisión)")
     ap.add_argument("--reserva-verificacion-tokens", type=int, default=4000,
                     help="tokens reservados por fragmento extraído para su verificación (con --max-tokens)")
     ap.add_argument("--documentos", default="", help="ids de documento separados por comas (vacío: todos)")

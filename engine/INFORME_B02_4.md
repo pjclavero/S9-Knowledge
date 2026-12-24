@@ -855,8 +855,9 @@ guarda como buena ninguna respuesta cortada o sin filas.
   «en 1204 mandó 12 naves» y «300 infantes y 40 jinetes» se publican con su número. También quedan como texto la
   hora del día («a las 12 horas») y las aproximaciones sin comparador del contrato («casi», «prácticamente»,
   «como»). Un valor repetido en la cita vale si todas sus apariciones son claras y con la misma unidad.
-- **Reserva**: 300 s por fragmento por defecto (motor y `comparar_variantes`). El primer fragmento extraído se
-  verifica nada más extraerlo, en una copia del estado; desde ahí la reserva es `max(reserva, lo medido)` (en segundos y,
-  con `--max-tokens`, en tokens). Sus veredictos quedan guardados y la consolidación final no los vuelve a pedir. Si
+- **Reserva**: 300 s por fragmento por defecto (motor y `comparar_variantes`), solo hasta la primera medida. El
+  primer fragmento extraído se verifica nada más extraerlo, en una copia del estado; desde ahí manda lo medido:
+  `max(30 s, 1,5 × la mayor verificación de un fragmento medida)` (en tokens, suelo de 500), y la reserva se cuenta
+  solo para los fragmentos extraídos que faltan por verificar. Sus veredictos quedan guardados y la consolidación final no los vuelve a pedir. Si
   su verificación no se pudo ejecutar, el fragmento queda pendiente en ese momento. El diagnóstico del motor
   lleva `sonda_verificacion` (lo medido y la reserva en uso).
