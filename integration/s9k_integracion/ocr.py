@@ -192,7 +192,7 @@ class CasillaDibujada:
     regla: str = ""
     #: Palabras leídas que tocan el recuadro (diagnóstico de `palabra_toca`).
     toca: str = ""
-    #: Aspa clara (`aspa_clara`): una letra leída dentro sin confianza no la deja dudosa.
+    #: Marca clara (`marca_clara`: aspa clara o visto): una letra leída dentro sin confianza no la deja dudosa.
     clara: bool = False
 
 
@@ -367,7 +367,7 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
             # Tinta sin forma de marca (un dígito, una letra, un dibujo): no se escribe [X] solo por la tinta.
             marcada, regla = None, "tinta_sin_forma"
         out.append(CasillaDibujada(caja_n(x0, y0, x1, y1), marcada, round(f, 4), parejas.get((x0, y0, x1, y1), 0),
-                                   regla, clara=bool(marcada) and aspa_clara(medidas)))
+                                   regla, clara=bool(marcada) and marca_clara(medidas)))
     return _en_original(out, img0, dpi0, k) if k > 1 else out
 
 
@@ -436,6 +436,12 @@ def aspa_clara(medidas: dict) -> bool:
             and medidas["en_banda"] >= ASPA_CLARA_EN_DIAGONALES_MIN and medidas["en_ejes"] == 0)
 
 
+def marca_clara(medidas: dict) -> bool:
+    """Una marca clara: un aspa clara (`aspa_clara`) o un visto (que ya pasó la forma estricta, `_trazo_de_visto`).
+    Una letra leída dentro sin confianza no la deja dudosa; con confianza, sí."""
+    return aspa_clara(medidas) or medidas.get("forma") == "visto"
+
+
 def _forma_de_marca(interior, medidas: dict | None = None) -> str | None:
     """«aspa», «visto», «relleno» o None si la tinta del interior no tiene forma de marca (un dígito, una letra, una
     mancha centrada). Sin bibliotecas: muestreo de las diagonales con una holgura de un 8 % del lado."""
@@ -478,6 +484,8 @@ def _forma_de_marca(interior, medidas: dict | None = None) -> str | None:
     mh, mw = h // 2, w // 2
     if (float(interior[:mh, :mw].mean()) <= VISTO_VACIO_MAX and float(interior[:mh, mw:].mean()) >= VISTO_TINTA_MIN
             and float(interior[mh:, :mw].mean()) >= VISTO_TINTA_MIN and _trazo_de_visto(interior)):
+        if medidas is not None:
+            medidas["forma"] = "visto"
         return "visto"
     return None
 
@@ -716,7 +724,10 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
         if c.pareja:
             por_pareja.setdefault(c.pareja, []).append(c)
     # Una pareja con las dos marcadas es un campo de dos caracteres, no «Sí/No»: tampoco se escribe.
-    peines |= {n for n, cs in por_pareja.items() if len(cs) == 2 and all(c.marcada for c in cs)}
+    # Marcada por la tinta o con una marca leída dentro (con o sin confianza: aquí no se escribe nada, se descarta).
+    peines |= {n for n, cs in por_pareja.items()
+               if len(cs) == 2 and all(c.marcada or (c.tinta > CASILLA_VACIA_MAX and not tinta_sin_marca(c))
+                                       for c in cs)}
     quedan = []
     for c in lista:
         if c.pareja in peines:
@@ -1991,7 +2002,7 @@ class MotorOcr:
         """Cada casilla dada por marcada se lee aparte (su interior sin borde, un carácter). Una letra o una cifra
         (no `MARCAS_LEIDAS`) leída con confianza (`letra_en_marca`) la deja dudosa (`letra_leida`): una letra con
         trazos en diagonal (A, K, N, V…) puede tener forma de aspa. Leída sin confianza, también, salvo un aspa
-        clara (`letra_dudosa`). Sin comprobar (error de Tesseract o sin tiempo en `presupuesto`), dudosa
+        clara o un visto (`letra_dudosa`). Sin comprobar (error de Tesseract o sin tiempo en `presupuesto`), dudosa
         (`letra_sin_comprobar`): ante la duda, no [X]. Devuelve las casillas y los segundos."""
         t0 = time.monotonic()
         marcadas = [k for k, c in enumerate(casillas) if c.marcada]

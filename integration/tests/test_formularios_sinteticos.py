@@ -733,6 +733,14 @@ def test_una_letra_en_un_recuadro_no_es_una_x_y_un_aspa_desenfocada_si():
     no_clara = [replace(c, clara=False) for c in cs]
     if estados(motor("K", 60)._letras_en_marcadas(img, 300, no_clara)[0]) != [(None, "letra_dudosa")]:
         fallos.append("aspa no clara con «K» sin confianza: no queda dudosa")
+    # Un visto (forma estricta) es marca clara como el aspa: una letra sin confianza no lo veta; con confianza, sí.
+    for dpi, lado, borde in ((200, 28, 3), (300, 42, 4)):
+        img_v = _dibujo_en_recuadro(_VISTO, dpi, lado, borde, 0.117 * lado)
+        cs_v = casillas_dibujadas(img_v, dpi)
+        for texto, conf, esperado in (("V", 60, [(True, "tinta_marcada")]), ("V", 95, [(None, "letra_leida")])):
+            obtenido = estados(motor(texto, conf)._letras_en_marcadas(img_v, dpi, cs_v)[0])
+            if obtenido != esperado:
+                fallos.append(f"visto a {dpi} ppp con «{texto}» ({conf}): {obtenido}, se esperaba {esperado}")
     falla = motor("X", 95)
 
     def tsv_que_falla(*a, **k):
@@ -858,11 +866,13 @@ def test_generador_verdad_y_puntuacion():
     todos = fs.casos(7)
     ajuste = [c for c in todos if c.conjunto == "ajuste"]
     comprobacion = [c for c in todos if c.conjunto == "comprobacion"]
-    assert len(ajuste) == (len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 2 + 2 + 4
+    assert len(ajuste) == (len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 2 + 2 + 3 + 4
                            + 2 * len(fs.NEGATIVOS_AJUSTE))
     # Marcas a mano (ajuste): una casilla marcada por pregunta, las demás vacías.
     manos = [c for c in ajuste if c.disposicion == "marcas_a_mano"]
     assert len(manos) == 2 and all(sum(x["marcada"] for x in c.verdad["casillas"]) == 4 for c in manos)
+    vistos_aj = [c for c in ajuste if c.disposicion == "vistos"]
+    assert len(vistos_aj) == 3 and all(sum(x["marcada"] for x in c.verdad["casillas"]) == 4 for c in vistos_aj)
     assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + 2 * len(fs.NEGATIVOS) == len(todos) - len(ajuste)
     # Comprobación independiente: otra plantilla (otra tabla) y negativos sin casillas ni campos que acertar.
     # Solo disposiciones declaradas: la rejilla y las sueltas de ajuste (cada una con su contraste en comprobación).

@@ -58,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -161,7 +161,7 @@ def pdf_de_paginas(paginas: list[dict]) -> bytes:
 DISPOSICIONES = ("pegado", "separado", "doble_columna")
 #: Disposiciones de AJUSTE fuera de la rejilla disposición × degradación (casos sueltos, con su contraste en la
 #: comprobación: `dos_pares` frente a los pares en la misma fila de la plantilla B).
-DISPOSICIONES_SUELTAS = ("dos_pares", "negativo", "marcas_a_mano")
+DISPOSICIONES_SUELTAS = ("dos_pares", "negativo", "marcas_a_mano", "vistos")
 CASILLA_PT = 10.0
 
 
@@ -699,6 +699,33 @@ def dibujar_marcas_a_mano(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo,
     return lz, verdad
 
 
+def dibujar_vistos(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
+    """AJUSTE: casillas marcadas con un visto impreso (el trazo de la plantilla B, en otros recuadros y con otros
+    textos), una por grupo, y las demás vacías: para ver al ajustar lo que la lectura hace con los vistos."""
+    lz = Lienzo()
+    verdad: dict = {"campos": [], "casillas": [], "tabla": []}
+    lz.texto(60, y0, "Preferencias de contacto", 13)
+    grupos = [("Idioma de las cartas", ["Castellano", "Otro"]), ("Aviso de recibos", ["Correo", "Mensaje", "Ninguno"]),
+              ("Franja para llamar", ["Mañanas", "Tardes"]), ("Publicar el nombre", ["Sí", "No"])]
+    lado, y = 12.0, y0 + 34
+    for titulo, opciones in grupos:
+        lz.texto(60, y, f"{titulo}:", 10)
+        x = 220.0
+        elegida = rng.randrange(len(opciones))
+        for k, op in enumerate(opciones):
+            lz.texto(x, y, op, 10)
+            bx, by = x + 5.4 * len(op) + 6, y - lado + 1
+            lz.recuadro(bx, by, lado, lado, 1.0)
+            if k == elegida:                              # el visto de la plantilla B
+                lz.linea(bx + 2, by + 6, bx + 5, by + 10, 1.4)
+                lz.linea(bx + 5, by + 10, bx + 10, by + 2, 1.4)
+            verdad["casillas"].append({"etiqueta": op, "marcada": k == elegida, "grupo": titulo,
+                                       "x": (bx + lado / 2) / ANCHO_PT, "y": (by + lado / 2) / ALTO_PT})
+            x = bx + lado + 22
+        y += 32
+    return lz, verdad
+
+
 #: COMPROBACIÓN: negativos con forma propia, que no se miran para ajustar. El crucigrama ocupa el sitio (y las
 #: semillas) de la leyenda con letras, que pasó a ajuste.
 NEGATIVOS = (("prosa", dibujar_prosa_dos_columnas), ("vinetas", dibujar_vinetas),
@@ -889,6 +916,11 @@ def casos(semilla: int = 7) -> list[Caso]:
     for j, nombre in enumerate(("limpio", "combinada")):
         lz, verdad = dibujar_marcas_a_mano(random.Random(semilla * 1000 + 980 + j))
         out.append(Caso(f"marcas_a_mano-{nombre}", DISPOSICIONES_SUELTAS[2], _degradacion(nombre), False,
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
+    # Vistos impresos, limpios y degradados.
+    for j, nombre in enumerate(("limpio", "desenfoque", "combinada")):
+        lz, verdad = dibujar_vistos(random.Random(semilla * 1000 + 985 + j))
+        out.append(Caso(f"vistos-{nombre}", DISPOSICIONES_SUELTAS[3], _degradacion(nombre), False,
                         pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
     # Imagen suelta (PNG y JPEG): casillas buscadas sin bibliotecas nuevas.
     for j, (formato, nombre) in enumerate((("png", "limpio"), ("png", "giro"), ("jpg", "ruido"), ("jpg", "limpio"))):
