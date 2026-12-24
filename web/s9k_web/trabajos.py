@@ -11,11 +11,12 @@ from s9k_contrato.ids import ambito_raiz
 from s9k_integracion.cola import Cola
 from s9k_integracion.decisiones import Decisiones, RetiradaDeFuentes
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.lector_bovedas import LectorBovedas
+from s9k_integracion.lector_bovedas import DESPLAZADO, LectorBovedas
 
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion
-from .vistas import DesaparecidoView, TrabajoView
+from .textos import LEVANTAR_PARADA
+from .vistas import DesaparecidoView, ParadaView, TrabajoView
 
 
 class Trabajos:
@@ -46,17 +47,23 @@ class Trabajos:
     def desaparecidos(self, b: Instantanea, p: Proyeccion) -> list[DesaparecidoView]:
         """Ausentes del origen sobre los que nadie ha decidido. Su conocimiento sigue publicado."""
         res = []
-        for ruta, d in sorted(self.lector.documentos(b.vault_id).items()):
+        for d in self.lector.documentos(b.vault_id).values():
+            ruta = d["ruta_anterior"] if d["ruta"].startswith(DESPLAZADO) else d["ruta"]      # otro documento ocupa la suya
             if d["estado"] == "desaparecido" and self._visible(b, p, ruta, d["document_id"])[0]:
                 res.append(DesaparecidoView(ruta=ruta, document_id=d["document_id"]))
-        return res
+        return sorted(res, key=lambda v: (v.ruta, v.document_id))
+
+    def parada(self) -> ParadaView | None:
+        p = self.cola.parada()
+        return ParadaView(desde=p["momento"], motivo=p["motivo"], aviso_es=LEVANTAR_PARADA) if p else None
 
     # ------------------------------------------------------------- decisiones (ya autorizadas por `ordenes`)
     def reanudar(self, v: TrabajoView, autor: str, motivo: str) -> None:
-        if v.requiere_decision:
-            self.decisiones.reanudar(v.progreso.job_id, autor=autor, motivo=motivo)
-        else:
-            self.cola.reanudar(v.progreso.job_id)
+        self.decisiones.reanudar(v.progreso.job_id, autor=autor, motivo=motivo)
+
+    def descartar(self, v: TrabajoView, autor: str, motivo: str) -> None:
+        """No continuarlo. Lo que ya publicó se queda."""
+        self.cola.resolver_decision(v.progreso.job_id, autor=autor, motivo=motivo)
 
 
 #: Un trabajo se puede reanudar si terminó a medias, y cancelar si no ha terminado.

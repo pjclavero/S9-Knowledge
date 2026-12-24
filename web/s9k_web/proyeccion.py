@@ -4,7 +4,8 @@ Reglas de visibilidad: las del contrato (`decidir_visibilidad`, `mostrar_afirmac
 `escritor.lectura`. Aquí solo se AÑADEN condiciones para poder mostrar algo sin delatar otra cosa
 (PROPUESTA §5.8); ninguna abre lo que la regla cierra:
 
-- una entidad se muestra con un nombre visible; sin ninguno, no se muestra (§5.8.2);
+- una entidad tiene ficha y nodo solo con un nombre visible (§5.8.2); sin ninguno, lo que dicen de ella las fuentes
+  que sí ve se muestra con la cita, y nunca su id;
 - una cita, con su fragmento y su documento visibles (§5.8.8);
 - lo que apunta a algo que no se muestra (extremos, hablante, periodo, otra afirmación, sesión posterior
   al tope) tampoco se muestra: su id bastaría para saber que existe (§5.8.6).
@@ -15,9 +16,10 @@ instantánea, de modo que no puede contar, ordenar ni puntuar lo que el lector n
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from s9k_contrato.comun import (
     MENOS_RESTRICTIVO,
@@ -57,6 +59,7 @@ from s9k_integracion.escritor.lectura import (
     avisos_para,
     con_fuente,
     contradicciones_para,
+    de_version,
     efectivas,
     estado_de,
     estado_para,
@@ -78,15 +81,28 @@ from .vistas import (
     EquivalenciaView,
     DocumentoView,
     EventoView,
+    FragmentoView,
     GrupoView,
     MiembroView,
     ParticipanteView,
+    PiezaView,
     PropuestaRevelacionView,
     RevelacionView,
     SesionView,
 )
 
 _PUBLICADO = ("vigente", "reemplazada")
+
+
+_ENTIDAD = re.compile(r'"(ent:[^"]+)"')
+
+
+def _cambiar_ids(valor: Any, cambio: Callable[[str], str]) -> Any:
+    if isinstance(valor, dict):
+        return {k: _cambiar_ids(v, cambio) for k, v in valor.items()}
+    if isinstance(valor, list):
+        return [_cambiar_ids(v, cambio) for v in valor]
+    return cambio(valor) if isinstance(valor, str) and prefijo_de(valor) == "ent" else valor
 
 
 @dataclass(frozen=True)
@@ -115,6 +131,7 @@ class _Afirmacion:
     contenido: Claim
     registrado_en: str
     citas: list[str] = field(default_factory=list)
+    con_opacos: bool = False                           # nombra alguna entidad de la que no ve ningún nombre
 
 
 class _SoloCitables:
@@ -143,6 +160,7 @@ class Proyeccion:
         self._decisiones: dict[tuple[str, str], DecisionVisibilidad] = {}
         self._crudas: dict[str, _Afirmacion | None] = {}
         self._de_entidad: dict[str, list[Registro]] = {}
+        self._id_evento: dict[str, str] = {}            # evento publicado -> id con que se muestra
 
     # ------------------------------------------------------------- decisiones
     def _decidir(self, etiqueta: str, r: Registro) -> DecisionVisibilidad:
@@ -252,6 +270,22 @@ class Proyeccion:
                 self._descripcion(r["id"]))
         return res
 
+    def _alcanza_entidad(self, i: str) -> bool:
+        """La ve, aunque no vea ningún nombre suyo: lo que dicen de ella SUS fuentes se muestra con la cita."""
+        r = self._b.nodo(M.ENTIDAD, i)
+        return r is not None and r["estado"] == "vigente" and self._ve(M.ENTIDAD, i)
+
+    def _sin_opacos(self, base: str) -> Callable[[str], str]:
+        """Cambia el id de cada entidad sin nombre a la vista por uno que solo vale dentro de `base` (algo que sí ve):
+        ni lleva a ninguna ficha ni permite atar entre sí lo que se dice de ella en sitios distintos."""
+        puestos: dict[str, str] = {}
+
+        def cambio(i: str) -> str:
+            if i in self.entidades:
+                return i
+            return puestos.setdefault(i, derive_id("ent", self._b.vault_id, "sin-nombre", base, str(len(puestos))))
+        return cambio
+
     # ------------------------------------------------------------- citas y afirmaciones
     @staticmethod
     def _titulo(d: Registro) -> str:
@@ -264,9 +298,16 @@ class Proyeccion:
         return {self._b.nodo(M.EVIDENCIA, e.evidence_id)["document_id"] for e in citas}
 
     def _citas(self, ids: Iterable[str]) -> list[EvidenceView]:
-        res = []
-        for i in ids:
+        """Una frase que consta en varias versiones del documento sale una vez: la más reciente de las que ve."""
+        def reciente(i: str) -> tuple:
             e = self._b.nodo(M.EVIDENCIA, i)
+            return -(self._b.nodo(M.FRAGMENTO, e["chunk_id"]).get("revision_documento") or 0), e["inicio"], i
+        res, dichas = [], set()
+        for i in sorted(ids, key=reciente):
+            e = self._b.nodo(M.EVIDENCIA, i)
+            if (e["document_id"], e["cita"]) in dichas:
+                continue
+            dichas.add((e["document_id"], e["cita"]))
             d = self._b.nodo(M.DOCUMENTO, e["document_id"])
             res.append(EvidenceView(evidence_id=i, document_title=self._titulo(d), vault_path=d.get("ruta") or "", page=e.get("pagina"), quote=e["cita"],
                                     char_start=e["inicio"], char_end=e["fin"]))
@@ -277,7 +318,7 @@ class Proyeccion:
         return self._b.buscar(M.APOYO, campo, [r["id"]])
 
     def _referido_visible(self, i: str) -> bool:
-        return self._cruda(i) is not None if prefijo_de(i) == "clm" else i in self.entidades
+        return self._cruda(i) is not None if prefijo_de(i) == "clm" else self._alcanza_entidad(i)
 
     def _cruda(self, ident: str) -> _Afirmacion | None:
         """¿Se puede mostrar? Con las citas que este lector puede leer enteras."""
@@ -296,14 +337,17 @@ class Proyeccion:
         if not apoyos and not self._por_concesion(M.AFIRMACION, r):
             return None
         # Lo que se muestra es lo que dice la primera fuente que lee este lector, y desde cuándo consta en ella.
-        c, desde = Claim.model_validate_json(r["contenido"]), r["registrado_en"]
+        c, desde, crudo = Claim.model_validate_json(r["contenido"]), r["registrado_en"], r["contenido"]
         if apoyos:
             suyo, desde = Claim.model_validate_json(apoyos[0]["contenido"]), apoyos[0]["registrado_en"]
             if (suyo.subject_id, suyo.object_entity_id) == (c.subject_id, c.object_entity_id):
-                c = suyo
+                c, crudo = suyo, apoyos[0]["contenido"]
+        elif any(i not in self.entidades for i in (c.subject_id, c.object_entity_id) if i):
+            return None                               # ni nombre ni cita: no hay con qué decirla
         if not self._sesiones_en_tope(c.model_dump(mode="json")):
             return None
-        return _Afirmacion(d, c, desde, [a["evidencia_id"] for a in apoyos])
+        return _Afirmacion(d, c, desde, [a["evidencia_id"] for a in apoyos],
+                           any(i not in self.entidades for i in _ENTIDAD.findall(crudo)))
 
     def _estado(self, r: Registro, citas: list[str]) -> PublishedState:
         return PublishedState(estado_para(_SoloCitables(self._b, citas), r["id"], self._ctx))
@@ -315,11 +359,11 @@ class Proyeccion:
         valor = c.object_value
         at = c.attribution
         vista = ClaimView(
-            claim_id=r["id"], subject_id=c.subject_id, subject_label=nombre[c.subject_id], predicate=c.predicate,
+            claim_id=r["id"], subject_id=c.subject_id, subject_label=nombre.get(c.subject_id, textos.SIN_NOMBRE), predicate=c.predicate,
             object_entity_id=c.object_entity_id, object_value=valor,
-            object_label=nombre[c.object_entity_id] if c.object_entity_id else (valor.text_es or valor.original_text),
+            object_label=nombre.get(c.object_entity_id, textos.SIN_NOMBRE) if c.object_entity_id else (valor.text_es or valor.original_text),
             polarity=c.polarity, modality=c.modality,
-            attribution=AtribucionView(kind=at.kind, speaker_entity_id=at.speaker_entity_id, verb_es=at.verb_es,
+            attribution=AtribucionView(kind=at.kind, speaker_entity_id=at.speaker_entity_id if at.speaker_entity_id in self.entidades else None, verb_es=at.verb_es,
                                        stance=at.stance) if at else None,
             valid_time=c.valid_time, vigencia=c.vigencia, qualifiers=c.qualifiers, evidences=self._citas(a.citas),
             decided_by=r["decidida_por"], auto_accepted=r["auto_aceptada"], corrected=bool(r.get("corregida")),
@@ -327,14 +371,17 @@ class Proyeccion:
             revelada_desde_sesion=a.decision.revelada_desde_sesion if concedida else None,
             fuente_revelacion_es=textos.revelado(a.decision.revelada_desde_sesion) if concedida else None,
             nivel_visibilidad=NivelVisibilidad(r["nivel"]) if self._dirige(r["ambito_id"]) else None)
+        anonima = any(i not in nombre for i in (c.subject_id, c.object_entity_id) if i)
+        frase = textos.cita(vista.evidences[0].quote) if anonima else textos.frase(vista, nombre.get(at.speaker_entity_id) if at else None)
+        if a.con_opacos:
+            vista = ClaimView.model_validate(_cambiar_ids(vista.model_dump(mode="json"), self._sin_opacos(r["id"])))
         origen = set()
         for i in a.citas:
             f = self._b.nodo(M.FRAGMENTO, self._b.nodo(M.EVIDENCIA, i)["chunk_id"])
             s = self._b.nodo(M.SESION, f.get("session_id"))
             if s is not None and self._ve_sesion(s):
                 origen.add((s["ambito_id"], s["orden"]))
-        return AfirmacionVisible(vista, textos.frase(vista, nombre.get(at.speaker_entity_id) if at else None), c.symmetric,
-                                 tuple(sorted(origen)))
+        return AfirmacionVisible(vista, frase, c.symmetric, tuple(sorted(origen)))
 
     def canonica(self, ident: str) -> str | None:
         """La afirmación con la que se muestra `ident`: la que la absorbió, si también la ve."""
@@ -365,7 +412,9 @@ class Proyeccion:
     def _datos_evento(self) -> dict[str, list[tuple[Registro, list[str], Any]]]:
         """Por evento, lo que ve de él: el propio registro y el lugar o la fecha que aportaron otras fuentes."""
         res: dict[str, list[tuple[Registro, list[str], Any]]] = {}
-        for entidad in sorted({r["entidad_id"] for r in self._b.todos(M.EVENTO)} & set(self.entidades)):
+        for entidad in sorted({r["entidad_id"] for r in self._b.todos(M.EVENTO)}):
+            if not self._alcanza_entidad(entidad):
+                continue
             for r in eventos_para(self._b, entidad, self._ctx):
                 citas = self._con_cita(M.EVENTO, r)
                 tiempo = json.loads(r["tiempo"]) if r.get("tiempo") else None
@@ -381,20 +430,31 @@ class Proyeccion:
             quienes = {}
             for p in participantes_para(self._b, ident, self._ctx):
                 claim = self.canonica(p["afirmacion_id"])
-                if claim is not None and p["entidad_id"] in self.entidades and any(self._citable(i) for i in p["evidencias"]):
+                if claim is not None and self._alcanza_entidad(p["entidad_id"]) and any(self._citable(i) for i in p["evidencias"]):
+                    quien = self.entidades.get(p["entidad_id"])
                     quienes[(p["entidad_id"], p["rol_codigo"], claim)] = ParticipanteView(
-                        entity_id=p["entidad_id"], label=self.entidades[p["entidad_id"]].label,
+                        entity_id=quien.entity_id if quien else None, label=quien.label if quien else textos.SIN_NOMBRE,
                         rol=Etiqueta(code=p["rol_codigo"], label_es=p["rol_es"]), claim_id=claim)
             lugar = next((r["lugar_id"] for r, _, _ in datos if r.get("lugar_id")), None)
             tiempo = next((t for _, _, t in datos if t), None)
-            primero = datos[0][0]
-            res[ident] = EventoView(
-                event_id=ident, ambito_id=primero["ambito_id"], label=self.entidades[primero["entidad_id"]].label,
-                tiempo=TemporalValue.model_validate(tiempo) if tiempo else None, lugar_id=lugar,
-                lugar=self.entidades[lugar].label if lugar else None,
-                evidences=self._citas(sorted({i for _, citas, _ in datos for i in citas})),
+            primero, citas = datos[0][0], self._citas({i for _, suyas, _ in datos for i in suyas})
+            suyo, sitio = self.entidades.get(primero["entidad_id"]), self.entidades.get(lugar)
+            if suyo is None and not citas:
+                continue
+            visto = ident if suyo else derive_id("ent", self._b.vault_id, "sin-nombre", "evento", citas[0].evidence_id, str(len(res)))
+            self._id_evento[ident] = visto
+            res[visto] = EventoView(
+                event_id=visto, ambito_id=primero["ambito_id"], label=suyo.label if suyo else textos.cita(citas[0].quote),
+                tiempo=TemporalValue.model_validate(_cambiar_ids(tiempo, self._sin_opacos(visto))) if tiempo else None,
+                lugar_id=sitio.entity_id if sitio else None, lugar=sitio.label if sitio else textos.SIN_NOMBRE if lugar else None,
+                evidences=citas,
                 participantes=sorted(quienes.values(), key=lambda p: (p.label, p.rol.code, p.claim_id)))
         return res
+
+    def evento_de(self, ident: str) -> EventoView | None:
+        """El evento publicado como `ident`, si lo ve."""
+        eventos = self.eventos                        # primero: al calcularlos se llena `_id_evento`
+        return eventos.get(self._id_evento.get(ident, ""))
 
     @cached_property
     def equivalencias(self) -> dict[str, EquivalenciaView]:
@@ -435,7 +495,7 @@ class Proyeccion:
             return self.afirmaciones[i].frase if i else None
         if e.tipo == T.evento:
             r = self._b.nodo(M.EVENTO, e.id)
-            v = self.eventos.get(r.get("detalle_de") or e.id) if self._ve(M.EVENTO, e.id) else None
+            v = self.evento_de(r.get("detalle_de") or e.id) if self._ve(M.EVENTO, e.id) else None
             return v.label if v else None
         if e.tipo == T.equivalencia_identidad:
             q = self.equivalencias.get(e.id)
@@ -536,8 +596,29 @@ class Proyeccion:
             if t is not None:
                 res.append(AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=t,
                                      nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
-                                     clase=a["clase"], campo=a.get("campo")))
+                                     clase=a["clase"], campo=a.get("campo"), propuesto_es=self._propuesto(a),
+                                     evidences=self._citas(i for i in a["evidencias"] if self._citable(i)),
+                                     ocultacion_es=self._ocultacion(e, a["ambito_id"]) if a["clase"] == "nivel" else None))
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
+
+    def _propuesto(self, a: Registro) -> str | None:
+        """El dato que da la fuente nueva: un lugar (id de entidad) o un tiempo (JSON)."""
+        v = a.get("propuesto")
+        if not v:
+            return None
+        if prefijo_de(v) == "ent":
+            return self.entidades[v].label if v in self.entidades else textos.SIN_NOMBRE
+        try:
+            t = json.loads(v)
+        except ValueError:
+            return v
+        return (t.get("original_text") or t.get("start")) if isinstance(t, dict) else str(t)
+
+    def _ocultacion(self, e: ElementoRef, ambito_id: str) -> str | None:
+        rs = [r for r in registros_del_elemento(self._b, e) if r["ambito_id"] == ambito_id]
+        if any(r.get("cautela_de") for r in rs):
+            return textos.OCULTACION_DUDOSA
+        return textos.OCULTACION_SEGUIDA if any(r.get("hereda_de") for r in rs) else None
 
     @cached_property
     def grupos(self) -> list[GrupoView]:
@@ -562,9 +643,54 @@ class Proyeccion:
         for d in self._b.todos(M.DOCUMENTO):
             if self._ve(M.DOCUMENTO, d["id"]):
                 fs = [f for f in self._b.buscar(M.FRAGMENTO, "document_id", [d["id"]])
-                      if f["source_hash"] == d["source_hash"] and self._ve(M.FRAGMENTO, f["id"])]
+                      if de_version(f, d["source_hash"], d["revision"]) and self._ve(M.FRAGMENTO, f["id"])]
                 res[d["id"]] = DocumentoView(document_id=d["id"], ambito_id=d["ambito_id"], titulo=self._titulo(d),
                                              ruta=d.get("ruta") or "", fragmentos=len(fs))
+        return res
+
+    def _pieza(self, etiqueta: str, r: Registro, ambito_id: str, otras: bool = False) -> PiezaView | None:
+        e = ref_de(r)
+        if not self.ve_elemento(e, ambito_id):
+            return None
+        avisado = any(a.elemento == e and a.ambito_id == ambito_id and a.clase == "nivel" for a in self.avisos)
+        return PiezaView(elemento=e, texto_es=self._texto_elemento(e), nivel=r["nivel"], otras_fuentes=otras,
+                         por_decidir=avisado or bool(r.get("hereda_de") or r.get("cautela_de")))
+
+    def fragmento(self, ident: str, ambito_id: str) -> FragmentoView | None:
+        """El fragmento con sus citas y las afirmaciones que se apoyan en ellas: lo que ve y puede clasificar ahí."""
+        f = self._b.nodo(M.FRAGMENTO, ident)
+        suyo = self._pieza(M.FRAGMENTO, f, ambito_id) if f is not None and self._ve(M.DOCUMENTO, f["document_id"]) else None
+        if suyo is None:
+            return None
+        citas = {e["id"]: v for e in self._b.buscar(M.EVIDENCIA, "document_id", [f["document_id"]]) if e["chunk_id"] == ident
+                 and (v := self._pieza(M.EVIDENCIA, e, ambito_id)) is not None}
+        afirmaciones, dichas = [], {self._dicho(i) for i in citas}      # la misma frase en otra versión no es otra fuente
+        for i in sorted({a["afirmacion_id"] for a in self._b.buscar(M.APOYO, "document_id", [f["document_id"]]) if a["evidencia_id"] in citas}):
+            r = self._b.nodo(M.AFIRMACION, i)
+            otras = any(self._citable(a["evidencia_id"]) and self._dicho(a["evidencia_id"]) not in dichas for a in self._apoyos(r))
+            if (v := self._pieza(M.AFIRMACION, r, ambito_id, otras)) is not None:
+                afirmaciones.append(v)
+        return FragmentoView(fragmento=suyo, document_id=f["document_id"], ambito_id=ambito_id,
+                             documento_es=self._titulo(self._b.nodo(M.DOCUMENTO, f["document_id"])), citas=list(citas.values()),
+                             afirmaciones=afirmaciones)
+
+    def _dicho(self, evidencia_id: str) -> tuple[str, str]:
+        e = self._b.nodo(M.EVIDENCIA, evidencia_id)
+        return e["document_id"], e["cita"]
+
+    def fragmentos(self, documento_id: str, ambito_id: str) -> list[FragmentoView]:
+        """Los de la versión publicada y la última, y los de otras que tengan algo por decidir."""
+        d = self._b.nodo(M.DOCUMENTO, documento_id)
+        if d is None or not self._ve(M.DOCUMENTO, documento_id):
+            return []
+        res = []
+        for f in sorted(self._b.buscar(M.FRAGMENTO, "document_id", [documento_id]),
+                        key=lambda f: (-(f.get("revision_documento") or 0), f["inicio"], f["id"])):
+            v = self.fragmento(f["id"], ambito_id)
+            actual = de_version(f, d["source_hash"], d["revision"]) or (
+                bool(d.get("ultimo_hash")) and de_version(f, d["ultimo_hash"], d["ultima_revision"]))
+            if v is not None and (actual or any(x.por_decidir for x in (v.fragmento, *v.citas, *v.afirmaciones))):
+                res.append(v)
         return res
 
     def sin_clasificar_visible(self, vault_id: str, ambito_id: str) -> bool:
@@ -629,7 +755,7 @@ class Proyeccion:
         def de(etiqueta: str) -> list[Registro]:
             return [r for r in self._b.todos(etiqueta) if r["ambito_id"] == ambito_id]
         return any(r["id"] in self.entidades for r in de(M.ENTIDAD)) or any(
-            self.canonica(r["id"]) == r["id"] for r in de(M.AFIRMACION)) or any(r["id"] in self.eventos for r in de(M.EVENTO))
+            self.canonica(r["id"]) == r["id"] for r in de(M.AFIRMACION)) or any(self.evento_de(r["id"]) for r in de(M.EVENTO))
 
     def calcular(self) -> None:
         """Lo costoso, de una vez: después se puede leer desde varios hilos."""

@@ -48,6 +48,20 @@ _TEXTOS: dict[type[StrEnum], dict[str, str]] = {
 }
 
 
+#: Para una entidad de la que este lector no ve ningún nombre. Nunca su id, ni si tiene nombre.
+SIN_NOMBRE = "Sin nombre a la vista"
+OCULTACION_SEGUIDA = "Contiene un texto que alguien ocultó en otra versión del documento."
+OCULTACION_DUDOSA = ("En esta versión se ha retocado o borrado algo que alguien ocultó, y podría seguir aquí con otras palabras. Queda "
+                     "oculto hasta que lo decidas.")
+LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo avanza. Al levantar la parada, la cola vuelve a "
+                   "procesar enseguida los documentos pendientes de TODAS las bóvedas. Hazlo solo si la causa está resuelta. El "
+                   "trabajo que se interrumpió no continúa solo: hay que reanudarlo aparte.")
+
+
+def cita(texto_literal: str) -> str:
+    return f"«{texto_literal}»"
+
+
 def texto(valor: StrEnum) -> str:
     return _TEXTOS[type(valor)][valor.value]
 

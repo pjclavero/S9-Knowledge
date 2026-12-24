@@ -40,6 +40,11 @@ class ServicioLectura:
         """Sin filtrar: solo para que el propio servidor compruebe el catálogo."""
         return self._instantaneas.de(vault_id)
 
+    def alcance(self, b: Instantanea, persona_id: str, ambito_id: str) -> tuple[Lector, Proyeccion]:
+        """Perspectiva de un ámbito sin proyectarlo, para comprobar permisos. No mira si hay algo en él."""
+        lector = resolver(b, self._directorio, persona_id, Seleccion(ambito_id=ambito_id), self._reloj())
+        return lector, Proyeccion(b, lector.ctx)
+
     def perspectiva(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion) \
             -> tuple[Instantanea, Lector, Proyeccion, list[AmbitoView]]:
         """`NoEncontrado` tanto si la bóveda, el ámbito o el personaje no existen como si no son suyos."""

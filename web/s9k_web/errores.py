@@ -54,9 +54,24 @@ class DemasiadosIntentos(ErrorLectura):
     mensaje_es = "Demasiados intentos. Espera unos minutos antes de volver a probar."
 
 
+class AmbitoNoDisponible(NoEncontrado):
+    """La misma para un ámbito sin registrar y para uno que la persona no alcanza."""
+
+    estado = 409
+    mensaje_es = ("Ese ámbito no está registrado o no puedes usarlo. Elige uno de la lista o pide a quien administra que "
+                  "registre la campaña o la partida.")
+
+
 class OrdenNoAplicable(ErrorLectura):
     """La orden estaba autorizada y no se ha podido aplicar. El motivo queda en el registro: el texto del
     escritor puede nombrar cosas que quien la da no ve."""
 
     estado = 409
     mensaje_es = "No se ha podido aplicar la orden. Comprueba que los datos siguen siendo actuales."
+
+
+class FaltaDecidir(OrdenNoAplicable):
+    """Faltan piezas que quien ordena sí ve: no revela nada."""
+
+    mensaje_es = ("Un fragmento se decide junto con sus citas y sus afirmaciones: elige el nivel de cada una. Abrir solo el "
+                  "fragmento no abre lo demás.")

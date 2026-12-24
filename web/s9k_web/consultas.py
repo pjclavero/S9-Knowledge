@@ -185,7 +185,8 @@ class Consultas:
         por_nodo: dict[str, list[AristaView]] = defaultdict(list)
         for a in self._afirmaciones():
             c = a.vista
-            if c.object_entity_id is None or c.state != PublishedState.vigente:
+            if c.object_entity_id is None or c.state != PublishedState.vigente or not {
+                    c.subject_id, c.object_entity_id} <= self._p.entidades.keys():      # sin nombre no hay nodo que dibujar
                 continue
             arista = AristaView(claim_id=c.claim_id, source=c.subject_id, target=c.object_entity_id, predicate=c.predicate,
                                 directed=not a.simetrica, polarity=c.polarity, texto_es=a.frase,
@@ -308,7 +309,7 @@ class Consultas:
                     c = self._p.afirmaciones[claim].vista
                     implicadas = {c.subject_id, c.object_entity_id}
                 elif e.tipo == TipoElemento.evento:
-                    evento = e.id
+                    evento = self._p.evento_de(e.id).event_id
                 if entity_id is not None and entity_id not in implicadas:
                     continue
                 item = TimelineItem(time=self._tiempo_sesion(r.ambito_id, r.sesion_orden), claim_id=claim, event_id=evento,

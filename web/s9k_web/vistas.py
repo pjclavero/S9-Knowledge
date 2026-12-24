@@ -94,6 +94,25 @@ class DocumentoView(Modelo):
     fragmentos: int = Field(ge=0, description="Los que ve este lector; no se dice si hay más.")
 
 
+class PiezaView(Modelo):
+    elemento: ElementoRef
+    texto_es: str
+    nivel: NivelVisibilidad
+    por_decidir: bool = Field(description="Hay un aviso pendiente, o su nivel viene de otra versión del documento.")
+    otras_fuentes: bool = Field(default=False, description="La dicen también otras citas que ve: su nivel vale para todas.")
+
+
+class FragmentoView(Modelo):
+    """Un fragmento con todo lo que se decide con él. Solo para quien clasifica en su ámbito."""
+
+    fragmento: PiezaView
+    document_id: ObjId
+    ambito_id: ObjId
+    documento_es: str
+    citas: list[PiezaView]
+    afirmaciones: list[PiezaView]
+
+
 class TrabajoView(Modelo):
     """Solo para quien puede ver todo lo que el documento pueda contener (`trabajos`)."""
 
@@ -108,14 +127,24 @@ class DesaparecidoView(Modelo):
     document_id: ObjId
 
 
+class ParadaView(Modelo):
+    """La cola entera está detenida. Solo para quien administra la bóveda."""
+
+    desde: float = Field(description="Se devuelve al levantarla: si entretanto hubo otra parada, no se levanta.")
+    motivo: str
+    aviso_es: str
+
+
 class ParticipanteView(Modelo):
-    entity_id: ObjId
+    entity_id: ObjId | None = Field(default=None, description="None si no ve ningún nombre suyo.")
     label: str
     rol: Etiqueta
     claim_id: ObjId
 
 
 class EventoView(Modelo):
+    """Si no ve ningún nombre del evento, `label` es la cita y `event_id` uno propio de esta vista."""
+
     event_id: ObjId
     ambito_id: ObjId
     label: str
@@ -152,6 +181,9 @@ class AvisoView(Modelo):
     nivel_fuente: NivelVisibilidad
     clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar.")
     campo: str | None = None
+    propuesto_es: str | None = Field(default=None, description="El dato de la fuente nueva, en una contradicción.")
+    evidences: list[EvidenceView] = Field(default_factory=list)
+    ocultacion_es: str | None = Field(default=None, description="Si está restringido por algo que se ocultó en otra versión.")
 
 
 class AristaView(GraphEdge):

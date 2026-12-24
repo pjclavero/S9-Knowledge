@@ -7,11 +7,12 @@ Todavía sin rutas HTTP ni páginas: son servicios que las rutas llamarán.
 | `ServicioLectura.abrir(vault, persona, Seleccion)` | Devuelve `Consultas`: solo lo que ese lector ve. No escribe |
 | `Autenticacion` | Iniciar y cerrar sesión, `persona_de(valor)`, cuentas |
 | `DirectorioPersistente`, `AdministracionAccesos` | Accesos, permisos por ámbito, pertenencias, personajes, vínculos y topes; registro |
-| `ServicioOrdenes` | Clasificar, avisos, revelar, revocar, propuestas, documentos de otro ámbito, cola, desaparecidos y proveedores |
+| `ServicioOrdenes` | Clasificar, avisos, revelar, revocar, propuestas, registrar campañas y partidas, documentos de otro ámbito, fragmentos (con sus citas y afirmaciones a la vez), cola, parada de emergencia, desaparecidos y proveedores |
 
 - El contexto del lector se calcula en el servidor; del cliente solo se aceptan selecciones (`acceso.py`).
 - `proyeccion.py` es el único módulo que ve lo oculto y decide con `decidir_visibilidad` y `mostrar_afirmacion` (contrato). `consultas.py` cuenta, ordena, pagina, puntúa y exporta solo lo que la proyección deja pasar.
 - Lo no visible y lo inexistente dan la misma respuesta (`NoEncontrado`). `SinPermiso` depende solo del rol y se decide antes de buscar el objeto.
+- De una entidad sin ningún nombre a la vista no hay ficha: lo que dicen de ella las fuentes visibles sale con la cita y con un id que solo vale en esa vista.
 - Una orden se anota antes de ejecutarse; si no se puede anotar, no se ejecuta. El registro solo se añade: lo imponen disparadores de la base. No protege de quien pueda escribir el fichero directamente.
 
 ## Primer administrador

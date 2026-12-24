@@ -26,8 +26,9 @@ class AlmacenLectura(Protocol):
     def leer_con(self, vault_id: str, trabajo: Callable[[LecturaEstado], T]) -> T: ...
 
 
-#: Etiquetas que la lectura no necesita. `LOTE` guarda además el lote entero, con lo que no se publicó.
-_SIN_USO = frozenset({M.RECIBO, M.CLASIFICACION, M.BLOQUEO_FUSION, M.CLAVE_HISTORICA, M.MIGRACION, M.LOTE})
+#: Etiquetas que la lectura no necesita. `LOTE` guarda además el lote entero, con lo que no se publicó, y `TEXTO`,
+#: huellas de lo oculto.
+_SIN_USO = frozenset({M.RECIBO, M.CLASIFICACION, M.BLOQUEO_FUSION, M.CLAVE_HISTORICA, M.MIGRACION, M.LOTE, M.TEXTO})
 ETIQUETAS = tuple(e for e in M.ETIQUETAS if e not in _SIN_USO)
 
 

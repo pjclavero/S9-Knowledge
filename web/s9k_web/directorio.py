@@ -96,6 +96,11 @@ class AdministracionAccesos:
                                             for a in [*(r.get("cadena") or []), ambito_id])):
             raise NoEncontrado
 
+    def exigir(self, actor: str, vault_id: str, ambito_id: str, permisos: Iterable[Permiso]) -> None:
+        """Para órdenes de gestión que no son del directorio."""
+        with self._b.leer() as c:
+            self._autorizar(c, actor, vault_id, ambito_id, permisos)
+
     def _miembro(self, c: sqlite3.Connection, vault_id: str, persona_id: str) -> None:
         if cuenta_de(c, vault_id, persona_id) is None:
             raise NoEncontrado
