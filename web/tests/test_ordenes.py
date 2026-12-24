@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 from escritor_fabrica import decision
@@ -12,13 +13,16 @@ from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, cua
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
+from s9k_contrato.publicacion import PublicationState, Rejection
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.alcance import ElementoAfectado
 from s9k_integracion.escritor.contexto import ref_de
 from s9k_integracion.escritor.lectura import registros_del_elemento
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
-from s9k_web.errores import (AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada,
-                             DocumentoMasReservado, ErrorLectura, FaltaDecidir,
+from s9k_web.errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
+                             ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir,
+                             NoSePuedeDeshacer,
                              FaltanPiezas, HayMasPorDecidir, NoDisponible, OrdenNoAplicable, OtraParada, RegresoCambiado, SinConfirmar,
                              VistaCambiada)
 
@@ -56,14 +60,15 @@ def test_quien_no_tiene_el_permiso_recibe_lo_mismo_exista_o_no_el_objeto(w):
     """El rol se decide antes de mirar el objeto; en un ámbito ajeno, ni eso."""
     o, no = w.ordenes, derive_id("clm", V, "no existe")
     rev = next(r["id"] for r in w.mundo.almacen.nodos.values() if r["id"].startswith("rev:"))
-    trozo = next(r["id"] for (t, _, _), r in w.mundo.almacen.nodos.items() if t == M.FRAGMENTO)
+    trozo, cor = (next(r["id"] for (t, _, _), r in w.mundo.almacen.nodos.items() if t == e) for e in (M.FRAGMENTO, M.CORRECCION))
     casos = [(lambda q, a, i: o.clasificar(q, V, a, elemento("afirmacion", i), "general", "m"), clm("conoce-nadie")),
              (lambda q, a, i: o.revelar(q, V, a, [elemento("afirmacion", i)], A_ANA, None, "m"), clm("conoce-nadie")),
              (lambda q, a, i: o.revocar(q, V, a, i, "m"), rev), (lambda q, a, i: o.resolver_aviso(q, V, a, i, "general", "m"), rev),
              (lambda q, a, i: o.resolver_propuesta(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.reanudar_trabajo(q, V, a, i, "m"), rev),
              (lambda q, a, i: o.resolver_desaparecido(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.descartar_trabajo(q, V, a, i, "m"), rev),
              (lambda q, a, i: o.decidir_fragmento(q, V, a, i, {i: "general"}, "m"), trozo),
-             (lambda q, a, i: o.que_cierra(q, V, a, i, "secreto"), rev), (lambda q, a, i: o.resolver_regreso(q, V, a, i, "h", True, "m"), rev)]
+             (lambda q, a, i: o.que_cierra(q, V, a, i, "secreto"), rev), (lambda q, a, i: o.resolver_regreso(q, V, a, i, "h", True, "m"), rev),
+             (lambda q, a, i: o.que_deshace(q, V, a, i), cor), (lambda q, a, i: o.deshacer(q, V, a, i, "m", huella="h"), cor)]
     antes = json.dumps(sorted(map(str, w.mundo.almacen.nodos.items())))
     for f, real in casos:
         for quien, ambito, clase in (("jugador", P1_, SinPermiso), ("administradora", R, SinPermiso), ("directora2", P1_, NoEncontrado),
@@ -524,8 +529,146 @@ def test_todo_aviso_pendiente_le_sale_a_alguien_o_lo_sabe_quien_administra(w, ni
     assert error(sin_nadie, "jugador")[0] is SinPermiso
     for q, amb in (("general", R), ("directora", P1_)):       # sin quien vea lo secreto, el de P1 no le sale a nadie
         w.accesos.fijar_permisos(w.raiz, V, w[q], amb, sorted({*CASI} - {"ver_secreto"}), "m")
-    assert {x.ambito_id: x.avisos for x in sin_nadie("administradora")}[P1_] >= 1
+    x, = [x for x in sin_nadie("administradora") if x.ambito_id == P1_]
+    assert x.avisos >= 1 and (x.denegados > 0) == (textos.SIN_NADIE_DENEGADO in x.aviso_es) == (not alguien)
     assert P1_ not in {x.ambito_id for x in w.accesos.avisos_sin_nadie(w.raiz, V, P2_)}
+
+
+# ------------------------------------------------------------- historial y deshacer
+def del_rumor(w, quien="directora"):
+    return w.abrir(quien, ambito_id=P1_).historial(af("rumor"))
+
+
+def test_deshacer_ensena_antes_lo_que_cambia_y_queda_en_el_historial(w):
+    o, d = w.ordenes, w["directora"]
+    assert not del_rumor(w)
+    o.clasificar(d, V, P1_, af("rumor"), "secreto", "aún no se sabe")
+    x, = del_rumor(w)
+    assert (x.op, x.motivo_es, x.undone, x.deshacible) == ("cambiar_visibilidad", "aún no se sabe", False, True)
+    assert error(del_rumor, w, "jugador")[0] is NoEncontrado
+    v = o.que_deshace(d, V, P1_, x.correction_id)
+    assert [(c.elemento, c.nivel_actual.value, c.nivel_nuevo.value) for c in v.abre] == [(af("rumor"), "secreto", "partida")]
+    assert not (v.cierra or v.vuelven or v.desaparecen or v.esperan) and v.aviso_es == textos.DESHACE_ABRE
+    for h in (None, "otra"):
+        assert error(lambda: o.deshacer(d, V, P1_, x.correction_id, "m", huella=h))[0] is DeshacerSinVer
+    assert error(lambda: o.deshacer(d, V, P1_, x.correction_id, " ", huella=v.huella))[0] is PeticionInvalida
+    assert not ve(w, "jugador", "rumor", ambito_id=P1_)
+    assert o.deshacer(d, V, P1_, x.correction_id, "me equivoqué", huella=v.huella) == v
+    assert ve(w, "jugador", "rumor", ambito_id=P1_)
+    assert [(r["accion"], r["resultado"]) for r in w.registro()[-2:]] == [("deshacer", "solicitada"), ("deshacer", "hecha")]
+    assert {(y.op, y.undone, y.deshacible) for y in del_rumor(w)} == {("cambiar_visibilidad", True, False), ("deshacer", False, False)}
+    assert error(o.que_deshace, d, V, P1_, x.correction_id)[0] is NoSePuedeDeshacer
+
+
+def test_deshace_quien_podria_haber_dado_la_orden_y_el_motivo_es_de_quien_dirige(w):
+    o, d = w.ordenes, w["directora"]
+    o.clasificar(d, V, P1_, af("rumor"), "general", "ya lo sabe todo el mundo")
+    x, = del_rumor(w)
+    no = error(o.que_deshace, d, V, P1_, derive_id("cor", V, "no existe"))
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, ["clasificar"], "m")
+    y, = del_rumor(w)
+    assert x.motivo_es and y.motivo_es is None and [c.elemento for c in o.que_deshace(d, V, P1_, x.correction_id).cierra] == [af("rumor")]
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, ["dirigir"], "m")
+    assert not del_rumor(w) and error(o.que_deshace, d, V, P1_, x.correction_id) == no and no[0] is NoEncontrado
+
+
+def test_deshacer_alcanza_a_lo_que_llego_despues(w):
+    espera_en_el_cuaderno(w)
+    cor, visto = derive_id("cor", V, "cambiar_visibilidad", "el pasaje"), lambda: w.abrir("jugador", ambito_id=P1_).exportar()
+    v = w.ordenes.que_deshace(w["directora"], V, P1_, cor)
+    assert {textos.cita(x) for x in (RETOCADO, COMPRA)} <= {x.texto_es for x in v.abre} and not v.cierra
+    assert not any(x.encode() in visto() for x in (RETOCADO, COMPRA))
+    w.ordenes.deshacer(w["directora"], V, P1_, cor, "no hacía falta", huella=v.huella)
+    assert all(x.encode() in visto() for x in (RETOCADO, COMPRA)) and not w.abrir("directora", ambito_id=P1_).esperas()
+
+
+@pytest.mark.parametrize("con_motivo", [False, True])
+@pytest.mark.parametrize("que", ["un elemento", "un ámbito", "un nivel", "no se sabe"])
+def test_quien_no_ve_todo_lo_afectado_no_deshace_ni_sabe_que_falta(w, monkeypatch, que, con_motivo):
+    o, d = w.ordenes, w["directora"]
+    o.clasificar(d, V, P1_, af("rumor"), "secreto", "m")
+    x, = del_rumor(w)
+    real, suya = w.mundo.esc.alcance_de_deshacer, clm("rumor")
+    otro = {"un elemento": ElementoAfectado(M.AFIRMACION, clm("ana-sombra"), (R,), ("secreto",)),
+            "un ámbito": ElementoAfectado(M.AFIRMACION, suya, (P1_, P2_), ("partida",)),
+            "un nivel": ElementoAfectado(M.AFIRMACION, suya, (P1_,), ("denegado", "partida")),
+            "no se sabe": ElementoAfectado(M.AFIRMACION, suya, (P1_,), ())}[que]
+    monkeypatch.setattr(w.mundo.esc, "alcance_de_deshacer", lambda *a: replace(
+        real(*a), elementos=[*real(*a).elementos, otro], codigo="APERTURA_EN_OTRO_AMBITO" if con_motivo else None))
+    for f in (lambda: o.que_deshace(d, V, P1_, x.correction_id), lambda: o.deshacer(d, V, P1_, x.correction_id, "m", huella="h")):
+        assert error(f) == (NoSePuedeDeshacer, NoSePuedeDeshacer.mensaje_es, (NoSePuedeDeshacer.mensaje_es,))
+    assert not ve(w, "jugador", "rumor", ambito_id=P1_)
+
+
+def rechaza(w, monkeypatch, codigo, veces=1):
+    """El escritor rechaza con ese código las primeras `veces`, sin aplicar nada. Devuelve las que se mandan."""
+    real, mandadas = w.mundo.esc.apply_correction, []
+
+    def f(c):
+        mandadas.append(c)
+        if len(mandadas) > veces:
+            return real(c)
+        return real(c.model_copy(update={"undo_of": derive_id("cor", V, "no existe"), "payload": {}})).model_copy(update={
+            "state": PublicationState.rechazado, "rejected": [Rejection(object_id=SOMBRA, code=codigo, message_es="Sombra lo impide")]})
+    monkeypatch.setattr(w.mundo.esc, "apply_correction", f)
+    return mandadas
+
+
+@pytest.mark.parametrize("codigo, clase", [("DESHACER_ANTES_LA_POSTERIOR", NoSePuedeDeshacer), ("APERTURA_EN_OTRO_AMBITO", AbiertoEnOtroAmbito),
+                                           ("CORRECCION_NO_APLICABLE", NoSePuedeDeshacer)])
+def test_lo_que_impide_deshacer_se_explica_sin_nombrarlo(w, monkeypatch, codigo, clase):
+    """La orden posterior no consta para quien pregunta: ni se le dice que la hay."""
+    o, d = w.ordenes, w["directora"]
+    o.clasificar(d, V, P1_, af("rumor"), "secreto", "m")
+    x, = del_rumor(w)
+    huella, alcance = o.que_deshace(d, V, P1_, x.correction_id).huella, w.mundo.esc.alcance_de_deshacer
+    rechaza(w, monkeypatch, codigo)
+    assert error(lambda: o.deshacer(d, V, P1_, x.correction_id, "m", huella=huella))[0] is NoSePuedeDeshacer
+    assert json.loads(w.registro()[-1]["detalle"])["codigos"] == [codigo]
+    monkeypatch.setattr(w.mundo.esc, "alcance_de_deshacer", lambda *a: replace(alcance(*a), codigo=codigo, mensaje_es="Sombra lo impide",
+                                                                               deshacer_antes=[derive_id("cor", V, "otra")]))
+    assert error(o.que_deshace, d, V, P1_, x.correction_id) == (clase, clase.mensaje_es, (clase.mensaje_es,))
+    assert not ve(w, "jugador", "rumor", ambito_id=P1_)
+
+
+def test_se_dice_que_orden_posterior_hay_que_deshacer_antes(w):
+    o, d, doc = w.ordenes, w["directora"], derive_id("doc", V, "cuaderno")
+    cuaderno(w.mundo, 1)
+    ocultar_pasaje(w.mundo)
+    corregir(w.mundo, "cambiar_visibilidad", [doc], {"nivel": "secreto"}, "todo")
+    primera, segunda = (derive_id("cor", V, "cambiar_visibilidad", m) for m in ("el pasaje", "todo"))
+    with pytest.raises(DeshacerAntesOtra) as e:
+        o.que_deshace(d, V, P1_, primera)
+    assert e.value.antes == [segunda]
+    for i in (segunda, primera):
+        o.deshacer(d, V, P1_, i, "m", huella=o.que_deshace(d, V, P1_, i).huella)
+    assert SECRETO.encode() in w.abrir("jugador", ambito_id=P1_).exportar()
+
+
+def test_lo_que_llega_justo_al_deshacer_no_se_abre_sin_haberlo_visto(w, monkeypatch):
+    espera_en_el_cuaderno(w)
+    cor, otro = derive_id("cor", V, "cambiar_visibilidad", "el pasaje"), "Nora vende flores junto al molino"
+    huella = w.ordenes.que_deshace(w["directora"], V, P1_, cor).huella
+    mandadas = entremedias(w, monkeypatch, lambda n: cuaderno(w.mundo, 3, COMPRA, otro))
+    assert error(lambda: w.ordenes.deshacer(w["directora"], V, P1_, cor, "m", huella=huella))[0] is VistaCambiada and len(mandadas) == 1
+    visto = w.abrir("jugador", ambito_id=P1_).exportar()
+    assert not any(x.encode() in visto for x in (RETOCADO, COMPRA, otro))
+
+
+@pytest.mark.parametrize("veces", [1, 20])
+def test_si_al_deshacer_ha_cambiado_algo_que_no_se_ve_no_se_dice(w, monkeypatch, veces):
+    o, d = w.ordenes, w["directora"]
+    o.clasificar(d, V, P1_, af("rumor"), "secreto", "m")
+    x, = del_rumor(w)
+    huella = o.que_deshace(d, V, P1_, x.correction_id).huella
+    mandadas = rechaza(w, monkeypatch, "VISTA_CAMBIADA", veces)
+    deshacer = lambda: o.deshacer(d, V, P1_, x.correction_id, "m", huella=huella)  # noqa: E731
+    if veces == 1:
+        deshacer()
+    else:
+        assert error(deshacer)[0] is NoDisponible
+    assert len(mandadas) == (2 if veces == 1 else 4) and all(type(c.payload["vista"]["revision"]) is int for c in mandadas)
+    assert ve(w, "jugador", "rumor", ambito_id=P1_) is (veces == 1)
 
 
 def test_cerrar_un_documento_ensena_antes_todo_lo_que_se_cierra(w):

@@ -267,7 +267,42 @@ class SinNadieView(Modelo):
 
     ambito_id: ObjId
     avisos: int
+    denegados: int = Field(description="De ellos, los que ningún permiso ni revelación abre.")
     aviso_es: str
+
+
+class CorreccionView(Modelo):
+    """Una corrección que afectó a un elemento. Solo para quien ve todo lo que tocó y podría haberla dado."""
+
+    correction_id: ObjId
+    op: str
+    op_es: str
+    author: str
+    created_at: str
+    motivo_es: str | None = Field(default=None, description="Texto libre: solo para quien dirige.")
+    undone: bool
+    deshacible: bool = Field(description="Se puede pedir. `que_deshace` dice qué cambiaría, o que no es posible.")
+
+
+class CambioView(Modelo):
+    elemento: ElementoRef
+    texto_es: str
+    ambito_id: ObjId
+    nivel_actual: NivelVisibilidad | None = None
+    nivel_nuevo: NivelVisibilidad | None = None
+
+
+class DeshacerView(Modelo):
+    """Lo que cambia al deshacer una corrección. Quien lo recibe ve todo lo afectado."""
+
+    huella: str = Field(description="Se devuelve en `deshacer`.")
+    abre: list[CambioView] = Field(default_factory=list, description="Quedaría más a la vista, o a la vista de otras personas.")
+    cierra: list[CambioView] = Field(default_factory=list)
+    vuelven: list[CambioView] = Field(default_factory=list, description="No estaba publicado y volvería a estarlo.")
+    desaparecen: list[CambioView] = Field(default_factory=list)
+    cambian: list[CambioView] = Field(default_factory=list, description="Con el mismo nivel, otro contenido u otras citas.")
+    esperan: list[CambioView] = Field(default_factory=list, description="Quedaría por decidir.")
+    aviso_es: str | None = None
 
 
 class AristaView(GraphEdge):

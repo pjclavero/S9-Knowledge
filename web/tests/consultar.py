@@ -1,12 +1,15 @@
 """TODAS las consultas de un lector en unos solos bytes, también las que fallan."""
 from __future__ import annotations
 
+from s9k_contrato.comun import ElementoRef
 from s9k_contrato.web import DimensionTemporal, Permiso
 from s9k_web.consultas import a_json
 from s9k_web.errores import ErrorLectura
 
 PALABRAS = ("Ana", "bruno", "sombra", "heredera", "puerto", "la llave", "vive en puerto", "marta", "cuervo", "teme al mar",
             "conoce", "faro", "traiciona", "persona", "grano")
+
+TIPOS = {"ent": "entidad", "clm": "afirmacion", "evd": "evidencia", "doc": "documento", "chk": "fragmento", "idn": "equivalencia_identidad"}
 
 
 def _intentar(f, *a, **k):
@@ -33,6 +36,10 @@ def todo(q, ids) -> dict:
     if any(Permiso.clasificar in p for p in q._p._ctx.permisos_por_ambito.values()):      # lo que le ofrecería `ordenes`
         for i in ids:
             r[f"fragmentos {i}"] = q._p.fragmentos(i, q._cadena[-1])
+    if any(Permiso.dirigir in p for p in q._p._ctx.permisos_por_ambito.values()):
+        for i in ids:
+            if i[:3] in TIPOS:
+                r[f"historial {i}"] = _intentar(q.historial, ElementoRef(tipo=TIPOS[i[:3]], id=i))
     ents = [i for i in ids if i.startswith("ent:")]
     for i in ids:
         r[i] = [_intentar(f, i) for f in (q.ficha, q.afirmacion, q.evento, q.afirmaciones, q.equivalencias, q.vecindad)]

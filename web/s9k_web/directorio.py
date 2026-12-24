@@ -15,8 +15,8 @@ from s9k_integracion.escritor import modelo as M
 from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion
 from .base import Base, motivo_valido
 from .errores import NoEncontrado, PeticionInvalida, SinPermiso
-from .proyeccion import avisos_vivos
-from .textos import SIN_NADIE
+from .proyeccion import avisos_vivos, sin_permiso_que_los_abra
+from .textos import SIN_NADIE, SIN_NADIE_CONCESION, SIN_NADIE_DENEGADO
 from .vistas import SinNadieView
 
 
@@ -253,13 +253,18 @@ class AdministracionAccesos:
             if (persona, ambito) not in listas:
                 listas[persona, ambito] = self._lectura.avisos_de(b, persona, ambito)
             return aviso in listas[persona, ambito]
-        cuantos: dict[str, int] = {}
+        cuantos: dict[str, list[tuple[bool, bool]]] = {}
         for a in avisos_vivos(b):
             # Desde cualquier ámbito que alcance los dos: el de lo avisado y el de la fuente.
             desde = sorted((i for i, suya in cadenas.items() if {a["ambito_id"], a["ambito_fuente"]} <= suya), key=lambda i: (len(cadenas[i]), i))
             if ambito_id in cadenas.get(a["ambito_id"], ()) and not any(le_sale(p, i, a["id"]) for i in desde for p in personas):
-                cuantos[a["ambito_id"]] = cuantos.get(a["ambito_id"], 0) + 1
-        return [SinNadieView(ambito_id=i, avisos=n, aviso_es=SIN_NADIE) for i, n in sorted(cuantos.items())]
+                cuantos.setdefault(a["ambito_id"], []).append(sin_permiso_que_los_abra(b, a))
+        res = []
+        for i, xs in sorted(cuantos.items()):
+            denegados, concedidos = (sum(x[n] for x in xs) for n in (0, 1))
+            avisos = [SIN_NADIE, *([SIN_NADIE_DENEGADO] if denegados else []), *([SIN_NADIE_CONCESION] if concedidos else [])]
+            res.append(SinNadieView(ambito_id=i, avisos=len(xs), denegados=denegados, aviso_es=" ".join(avisos)))
+        return res
 
     # ------------------------------------------------------------- registro
     def registro(self, actor: str, vault_id: str | None = None, ambito_id: str | None = None, limite: int = 100) -> list[dict]:

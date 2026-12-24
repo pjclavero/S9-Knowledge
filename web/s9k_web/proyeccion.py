@@ -19,7 +19,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 
 from s9k_contrato.comun import (
     MENOS_RESTRICTIVO,
@@ -28,12 +28,14 @@ from s9k_contrato.comun import (
     NivelVisibilidad,
     TemporalValue,
     TipoElemento as T,
+    comparar_restriccion,
     normalizar_texto,
 )
 from s9k_contrato.conocimiento import AliasKind, Claim
 from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de
 from s9k_contrato.publicacion import (
     Concesion,
+    CorrectionOp,
     EstadoRevelacion,
     Membresia,
     MotivoNoAplicada,
@@ -42,6 +44,7 @@ from s9k_contrato.publicacion import (
     TipoDestinatario,
 )
 from s9k_contrato.web import (
+    NIVELES_SOLO_POR_CONCESION,
     AliasView,
     AtribucionView,
     AuditEntry,
@@ -54,6 +57,7 @@ from s9k_contrato.web import (
     decidir_visibilidad,
 )
 from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.alcance import ElementoAfectado
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
@@ -74,8 +78,11 @@ from s9k_integracion.escritor.lectura import (
 )
 
 from . import textos
-from .instantanea import Instantanea, Registro
+from .instantanea import ETIQUETAS, Instantanea, Registro
 from .vistas import (
+    CambioView,
+    CorreccionView,
+    DeshacerView,
     AmbitoView,
     AvisoView,
     ContradiccionView,
@@ -94,6 +101,19 @@ from .vistas import (
 )
 
 _PUBLICADO = ("vigente", "reemplazada")
+#: (etiqueta, id) de un registro.
+Clave = tuple[str, str]
+_ELEMENTOS = frozenset(ETIQUETA_DE.values())
+_POR_PREFIJO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn": M.EQUIVALENCIA, "doc": M.DOCUMENTO,
+                "chk": M.FRAGMENTO, "rev": M.REVELACION, "con": M.CONCESION, "rvp": M.PROPUESTA}
+#: Registros de servicio: no enseñan nada que no esté en lo que tocan.
+_INTERNAS = frozenset({M.CLASIFICACION, M.CORRECCION, M.CLAVE_HISTORICA, M.BLOQUEO_FUSION, M.AVISO, M.REVOCACION, M.BOVEDA, M.MIGRACION,
+                       M.RECIBO, M.LOTE, M.TEXTO})
+#: Lo que no es un elemento, pero cambia lo que se lee de otros.
+_DE_QUIEN = {M.APOYO: ((M.EVIDENCIA, "evidencia_id"), (M.AFIRMACION, "afirmacion_id")), M.CONTRADICCION: ((M.AFIRMACION, "afirmaciones"),),
+             M.PARTICIPACION: ((M.AFIRMACION, "afirmacion_id"), (M.EVENTO, "evento_id"), (M.ENTIDAD, "entidad_id"))}
+#: Propiedades que no se ven: cambiar solo estas no es un cambio para nadie.
+_DE_CONTROL = frozenset({"hereda_de", "cautela_de", "nivel_humano", "en_bloque", "ya_visible", "en_espera", "niveles_origen", "motivo_estado"})
 
 
 @dataclass(frozen=True)
@@ -124,6 +144,34 @@ def avisos_vivos(b: Instantanea) -> list[Registro]:
         citas = [b.nodo(M.EVIDENCIA, i) for i in a.get("evidencias") or []]
         return not citas or any(e is not None and e["estado"] in _PUBLICADO for e in citas)
     return [a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and registros_del_elemento(b, ref_de(a)) and queda(a)]
+
+
+def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
+    """SIN FILTRAR. (algo del aviso está denegado, algo solo se abre por concesión)."""
+    f, c = _en_espera(b, a)
+    piezas = [*(b.nodo(M.FRAGMENTO, i) for i in f), *(b.nodo(M.EVIDENCIA, i) for i in c)]
+    rs = [*registros_del_elemento(b, ref_de(a)), *piezas, *(b.nodo(M.DOCUMENTO, x["document_id"]) for x in piezas)]
+    niveles = {NivelVisibilidad(n) for n in (a.get("nivel_publicado"), a.get("nivel_fuente"), *(r["nivel"] for r in rs)) if n}
+    return NivelVisibilidad.denegado in niveles, bool(niveles & NIVELES_SOLO_POR_CONCESION)
+
+
+def _piezas(aviso: Registro) -> set[Clave]:
+    """Las que esperan, según ese registro del aviso."""
+    if aviso["clase"] != POR_DECIDIR or aviso["estado"] != "pendiente":
+        return set()
+    return {(e, i) for e, campo in ((M.FRAGMENTO, "elementos"), (M.EVIDENCIA, "evidencias")) for i in aviso.get(campo) or []}
+
+
+def es_deshacible(correccion: Registro) -> bool:
+    """Una revelación se revoca; un deshacer no se deshace: se repite la orden."""
+    return correccion["estado"] == "vigente" and CorrectionOp(correccion["op"]) not in (
+        CorrectionOp.revelar, CorrectionOp.revocar_revelacion, CorrectionOp.deshacer)
+
+
+def _mas_reservado(nuevo: str, viejo: str) -> bool:
+    N = NivelVisibilidad
+    return N(nuevo) == N.pendiente_clasificacion or (
+        N(viejo) != N.pendiente_clasificacion and comparar_restriccion(N(nuevo), N(viejo)) == "mayor")
 
 
 def _nombra_en(contenido: str, nombre: str) -> bool:
@@ -230,10 +278,7 @@ class Proyeccion:
 
     def _dirige(self, ambito_id: str) -> bool:
         """¿Dirige este ámbito, en su propia perspectiva? Con un personaje activo, nunca (A3)."""
-        if self._ctx.personaje_activo_id is not None or ambito_id not in self._cadena:
-            return False
-        hasta = self._cadena[: self._cadena.index(ambito_id) + 1]
-        return any(Permiso.dirigir in self._ctx.permisos_por_ambito.get(a, set()) for a in hasta)
+        return self._tiene(Permiso.dirigir, ambito_id)
 
     def _citable(self, evidencia_id: str) -> bool:
         e = self._b.nodo(M.EVIDENCIA, evidencia_id)
@@ -863,19 +908,146 @@ class Proyeccion:
     @cached_property
     def auditoria(self) -> list[AuditEntry]:
         """El motivo es texto libre: solo lo ve quien dirige y ve TODO lo que la corrección tocó (§5.8.6)."""
-        por_prefijo = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn": M.EQUIVALENCIA, "doc": M.DOCUMENTO,
-                       "chk": M.FRAGMENTO, "rev": M.REVELACION, "con": M.CONCESION, "rvp": M.PROPUESTA}
-        internas = {M.CLASIFICACION, M.CORRECCION, M.CLAVE_HISTORICA, M.BLOQUEO_FUSION, M.AVISO, M.REVOCACION}
         visibles = {}
         rs = sorted(self._b.todos(M.CORRECCION), key=lambda r: (r["registrado_en"], r["id"]))
         for r in rs:
             cambios = json.loads(r["cambios"])
-            tocados = {(por_prefijo.get(prefijo_de(i) or ""), i) for i in r["objetivos"]}
-            tocados |= {(e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]] if e not in internas}
+            tocados = {(_POR_PREFIJO.get(prefijo_de(i) or ""), i) for i in r["objetivos"]}
+            tocados |= {(e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]] if e not in _INTERNAS}
             visibles[r["id"]] = all(e is not None and self._tocado_visible(e, i) for e, i in tocados)
         return [AuditEntry(correction_id=r["id"], op=r["op"], author=r["autor"], reason_es=r["motivo_es"],
                            created_at=r["registrado_en"], undone=r["estado"] == "deshecha")
                 for r in rs if visibles[r["id"]] and (not r.get("deshace") or visibles.get(r["deshace"], False))]
+
+    # ------------------------------------------------------------- historial y deshacer
+    def _tiene(self, permiso: Permiso, ambito_id: str) -> bool:
+        if self._ctx.personaje_activo_id is not None or ambito_id not in self._cadena:
+            return False
+        return any(permiso in self._ctx.permisos_por_ambito.get(a, set()) for a in self._cadena[: self._cadena.index(ambito_id) + 1])
+
+    def _habla_de(self, etiqueta: str, ident: str, nuevos: Mapping[Clave, Registro]) -> list[Clave]:
+        """El elemento o, si el registro no es uno (un apoyo, un papel…), aquellos de los que habla, hoy y después."""
+        rs = [r for r in (self._b.nodo(etiqueta, ident), nuevos.get((etiqueta, ident))) if r is not None] if etiqueta in _DE_QUIEN else []
+        if not rs:
+            return [(etiqueta, ident)]
+        return sorted({(e, i) for r in rs for e, campo in _DE_QUIEN[etiqueta]
+                       for v in [r.get(campo)] for i in (v if isinstance(v, list) else [v]) if i is not None})
+
+    def _alcanza(self, x: Clave, permiso: Permiso | None, niveles: Iterable[str], nuevos: Mapping[Clave, Registro]) -> bool:
+        """Lo ve con esos niveles y con el suyo, y todo lo que nombra; y, si se pide, tiene ese permiso en su ámbito. Lo retirado o
+        fusionado, por su nivel. Lo que no se conoce, no."""
+        etiqueta, ident = x
+        hoy = self._b.nodo(etiqueta, ident) if etiqueta in ETIQUETAS else None
+        r = hoy or nuevos.get(x)
+        if r is None or not r.get("elemento_clave") or (permiso is not None and not self._tiene(permiso, r["ambito_id"])):
+            return False
+        if hoy is not None and etiqueta in _ELEMENTOS and hoy["estado"] in _PUBLICADO and not self._ve(etiqueta, ident):
+            return False
+        todos = {*niveles, r.get("nivel")} - {None}
+        return bool(todos) and all(decidir_visibilidad(estado_de(self._b, {**r, "nivel": n}), self._ctx).visible for n in todos) and all(
+            self._alcanza((M.AFIRMACION if prefijo_de(i) == "clm" else M.ENTIDAD, i), None, (), nuevos) for i in r.get("referidos") or [] if i != ident)
+
+    @cached_property
+    def _correcciones(self) -> dict[str, tuple[Registro, frozenset[Clave], Permiso]]:
+        """Las que podría haber dado y de las que ve todo lo que tocaron, con ello y con el permiso que exigen. Las revelaciones, aparte."""
+        res: dict[str, tuple[Registro, frozenset[Clave], Permiso]] = {}
+        for r in sorted(self._b.todos(M.CORRECCION), key=lambda r: (r["revision"], r["id"])):
+            op = CorrectionOp(r["op"])
+            if op in (CorrectionOp.revelar, CorrectionOp.revocar_revelacion) or (op == CorrectionOp.deshacer and r["deshace"] not in res):
+                continue
+            permiso = res[r["deshace"]][2] if op == CorrectionOp.deshacer else \
+                Permiso.clasificar if op == CorrectionOp.cambiar_visibilidad else Permiso.dirigir
+            cambios = json.loads(r["cambios"])
+            niveles: dict[Clave, set[str]] = {(_POR_PREFIJO.get(prefijo_de(i) or "", ""), i): set() for i in r["objetivos"]}
+            for e, i, props in [*((e, i, {}) for e, i in cambios["altas"]), *cambios["cambios"]]:
+                for x in self._habla_de(e, i, {}) if e not in _INTERNAS else ():
+                    niveles.setdefault(x, set()).update(n for n in props.get("nivel") or () if n)
+            if all(self._alcanza(x, permiso, ns, {}) for x, ns in niveles.items()):
+                res[r["id"]] = r, frozenset(niveles), permiso
+        return res
+
+    def correccion(self, ident: str) -> tuple[Registro, Permiso] | None:
+        """El registro y el permiso que exige deshacerla: el de la orden original."""
+        x = self._correcciones.get(ident) if isinstance(ident, str) else None
+        return (x[0], x[2]) if x is not None else None
+
+    def historial(self, e: ElementoRef) -> list[CorreccionView]:
+        """Las que tocaron ese elemento; en una entidad, también sus nombres y descripciones."""
+        def suyo(x: Clave) -> bool:
+            r = self._b.nodo(*x)
+            return r["elemento_clave"] == clave_elemento(e) or (e.tipo == T.entidad and ref_de(r).id == e.id)
+        return [CorreccionView(correction_id=i, op=r["op"], op_es=textos.texto(CorrectionOp(r["op"])), author=r["autor"], created_at=r["registrado_en"],
+                               motivo_es=r["motivo_es"] if all(self._dirige(self._b.nodo(*x)["ambito_id"]) for x in tocados) else None,
+                               undone=r["estado"] == "deshecha", deshacible=es_deshacible(r))
+                for i, (r, tocados, _) in self._correcciones.items() if any(suyo(x) for x in tocados)]
+
+    def ve_afectados(self, afectados: Iterable[ElementoAfectado], permiso: Permiso, nuevos: Mapping[Clave, Registro]) -> bool:
+        """¿Ve todos los ámbitos y todos los niveles, los de hoy y los de después, de lo que dice el escritor? Sin niveles no se sabe: no."""
+        return all(x.niveles and set(x.ambitos) <= set(self._cadena) and self._alcanza((x.etiqueta, x.id), permiso, x.niveles, nuevos)
+                   for x in afectados)
+
+    def _texto_tocado(self, x: Clave, r: Registro, nuevos: Mapping[Clave, Registro]) -> str:
+        """De algo que ve por su nivel, esté o no publicado ahora."""
+        etiqueta, ident = x
+        if etiqueta in (M.NOMBRE, M.DESCRIPCION):
+            return r["texto"]
+        if etiqueta == M.EVIDENCIA:
+            return textos.cita(r["cita"])
+        e, citas = ref_de(r), []
+        if etiqueta == M.FRAGMENTO:
+            citas = [c for c in self._b.buscar(M.EVIDENCIA, "document_id", [r["document_id"]]) if c["chunk_id"] == ident]
+        elif self._b.nodo(etiqueta, ident) is not None and (t := self._texto_elemento(e)) is not None:
+            return t
+        elif etiqueta == M.AFIRMACION:
+            apoyos = [*self._b.buscar(M.APOYO, "afirmacion_id", [ident]),
+                      *(a for (y, _), a in nuevos.items() if y == M.APOYO and a["afirmacion_id"] == ident)]
+            citas = [self._b.nodo(M.EVIDENCIA, a["evidencia_id"]) or nuevos.get((M.EVIDENCIA, a["evidencia_id"])) for a in apoyos]
+        suya = next((c["cita"] for c in citas if c is not None and self._alcanza((M.EVIDENCIA, c["id"]), None, (), nuevos)), None)
+        return f"{textos.texto(e.tipo)}: {textos.cita(suya)}" if suya else textos.texto(e.tipo)
+
+    def al_deshacer(self, cambios: Iterable[tuple[str, Registro]], permiso: Permiso) -> DeshacerView | None:
+        """`cambios`: cómo quedaría cada registro. None si no ve algo de lo afectado o no tiene `permiso` en su ámbito."""
+        quedan = {(e, r["id"]): r for e, r in cambios if e not in _INTERNAS or e == M.AVISO}
+        listas: dict[str, list[CambioView]] = {k: [] for k in ("abre", "cierra", "vuelven", "desaparecen", "cambian", "esperan")}
+        hechos, de_paso = set(), set()
+
+        def anotar(lista: str, x: Clave) -> None:
+            antes, r = self._b.nodo(*x), quedan.get(x) or self._b.nodo(*x)
+            listas[lista].append(CambioView(elemento=ref_de(r), texto_es=self._texto_tocado(x, r, quedan), ambito_id=r["ambito_id"],
+                                            nivel_actual=antes["nivel"] if antes else None, nivel_nuevo=r["nivel"]))
+        for x, r in quedan.items():
+            antes = self._b.nodo(*x)
+            de_que = sorted(_piezas(r) - (_piezas(antes) if antes else set())) if x[0] == M.AVISO else self._habla_de(*x, quedan)
+            if not all(self._alcanza(y, permiso, (), quedan) and (y not in quedan or self._alcanza(y, permiso, (quedan[y]["nivel"],), quedan))
+                       for y in de_que):
+                return None
+            if x[0] == M.AVISO:
+                for y in de_que:
+                    anotar("esperan", y)
+                continue
+            if x[0] in _DE_QUIEN:
+                de_paso |= set(de_que)
+                continue
+            estaba, estara = antes is not None and antes["estado"] in _PUBLICADO, r["estado"] in _PUBLICADO
+            lista = None
+            if estaba and estara:
+                if antes["nivel"] != r["nivel"]:
+                    lista = "cierra" if _mas_reservado(r["nivel"], antes["nivel"]) else "abre"
+                elif any(antes.get(k) != r.get(k) for k in {*antes, *r} - _DE_CONTROL):
+                    lista = "cambian"
+            elif estaba or estara:
+                lista = "desaparecen" if estaba else "vuelven"
+            if lista is not None:
+                anotar(lista, x)
+                hechos.add(x)
+        for x in sorted(de_paso - hechos):
+            if (quedan.get(x) or self._b.nodo(*x))["estado"] in _PUBLICADO:
+                anotar("cambian", x)
+        for v in listas.values():
+            v.sort(key=lambda c: (c.elemento.tipo.value, c.texto_es, c.model_dump_json()))
+        avisos = [t for k, t in (("abre", textos.DESHACE_ABRE), ("cierra", textos.DESHACE_CIERRA), ("esperan", textos.DESHACE_ESPERA)) if listas[k]]
+        return DeshacerView(huella=M.huella("deshacer", *(f"{k}|{c.model_dump_json()}" for k, v in listas.items() for c in v)),
+                            aviso_es=" ".join(avisos) or None, **listas)
 
     # ------------------------------------------------------------- ámbitos
     def con_algo_en(self, ambito_id: str) -> bool:

@@ -42,29 +42,29 @@ from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as Regreso
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.catalogo import YA_EXISTE
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de
-from s9k_integracion.escritor.correcciones import aplicar_correccion
+from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EN_OTRO_AMBITO, aplicar_correccion
 from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
 from s9k_integracion.escritor.lectura import registros_del_elemento
-from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
+from s9k_integracion.escritor.reclasificacion import InformeReclasificacion, reproyectar
 from s9k_integracion.escritor.visto import VISTA_CAMBIADA
 
 from .acceso import Seleccion
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
 from .directorio import AdministracionAccesos
-from .errores import (AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada,
-                      DocumentoMasReservado, ErrorLectura, FaltaDecidir,
+from .errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
+                      ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
                       FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, OrdenNoAplicable, OtraParada, PeticionInvalida, RegresoCambiado,
                       SinConfirmar, SinPermiso, VistaCambiada)
 from .instantanea import Instantanea, Registro
-from .proyeccion import Proyeccion, vista_ambito
+from .proyeccion import Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (ASIGNAR_DIRECCION, CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
-from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, DesaparecidoView, ElementoVisible, FragmentoView, NombreLegibleView, ParadasView,
-                     PiezaCerradaView, PiezaConNombreView, PiezaView, RegresoView, TrabajoView)
+from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, NombreLegibleView,
+                     ParadasView, PiezaCerradaView, PiezaConNombreView, PiezaView, RegresoView, TrabajoView)
 
 _CON_AMBITO = frozenset({T.nombre, T.alias, T.descripcion, T.evento})
 _NOMBRES = frozenset({T.nombre, T.alias})
@@ -82,6 +82,8 @@ _CON_NIVEL = (M.EVIDENCIA, M.AFIRMACION, M.EVENTO, M.EQUIVALENCIA, M.DESCRIPCION
 _RECHAZOS: dict[str, type[OrdenNoAplicable]] = {
     CLASIFICACION_CAMBIADA: ClasificacionCambiada, YA_EXISTE: AmbitoYaRegistrado, VISTA_CAMBIADA: VistaCambiada,
     RegresoYaEsOtro.codigo: RegresoCambiado}
+#: Con uno de estos se puede dar alguna corrección; cuál exige cada una lo dice `Proyeccion.correccion`.
+_DE_CORREGIR = frozenset({Permiso.clasificar, Permiso.dirigir})
 #: Veces que se reenvía una orden de visibilidad porque lo publicado cambió sin que cambiase lo que ve quien la da.
 REENVIOS = 3
 #: (piezas, objetivos, cambio): una corrección de una orden de visibilidad.
@@ -107,6 +109,30 @@ def _sin_detalles() -> Iterator[None]:
         raise orden from None
 
 
+@contextlib.contextmanager
+def _rechazo_al_deshacer() -> Iterator[None]:
+    """Sin un error propio, el mismo que si afectara a algo que no ve: no dice qué lo impide."""
+    try:
+        yield
+    except OrdenNoAplicable as e:
+        if type(e) is not OrdenNoAplicable:
+            raise
+        otro = NoSePuedeDeshacer()
+        otro.codigos = getattr(e, "codigos", [])              # type: ignore[attr-defined]
+        raise otro from None
+
+
+def _impedimento(cx: _Contexto, codigo: str, antes: Sequence[str]) -> OrdenNoAplicable:
+    """Para quien ya ve todo lo afectado. Que hay otras órdenes, y cuáles, solo si también las ve todas."""
+    e: OrdenNoAplicable = NoSePuedeDeshacer()
+    if codigo == ANTES_LA_POSTERIOR and antes and all(cx.p.correccion(i) is not None for i in antes):
+        e = DeshacerAntesOtra(antes)
+    elif codigo == EN_OTRO_AMBITO:
+        e = AbiertoEnOtroAmbito()
+    e.codigos = [codigo]                                      # type: ignore[attr-defined]
+    return e
+
+
 class _Contexto:
     def __init__(self, b: Instantanea | None, p: Proyeccion | None, vault_id: str | None, ambito_id: str | None, persona_id: str, nombre: str) -> None:
         self.b, self.p, self.vault_id, self.ambito_id, self.persona_id, self.nombre = b, p, vault_id, ambito_id, persona_id, nombre
@@ -128,11 +154,13 @@ class ServicioOrdenes:
         self._accesos = AdministracionAccesos(base, lectura)
 
     # ------------------------------------------------------------- camino común
-    def _autorizar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso) -> _Contexto:
+    def _autorizar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso | frozenset[Permiso]) -> _Contexto:
+        """`permiso`: ese, o cualquiera de esos."""
+        pedidos = {permiso} if isinstance(permiso, Permiso) else permiso
         if not isinstance(ambito_id, str) or not isinstance(persona_id, str):
             raise PeticionInvalida
         b, lector, p, _ = self._lectura.perspectiva(vault_id, persona_id, Seleccion(ambito_id=ambito_id))
-        if not any(permiso in lector.ctx.permisos_por_ambito.get(a, ()) for a in lector.ctx.cadena()):
+        if not any(p_ in lector.ctx.permisos_por_ambito.get(a, ()) for a in lector.ctx.cadena() for p_ in pedidos):
             raise SinPermiso
         return _Contexto(b, p, vault_id, ambito_id, persona_id, self._cuentas.nombre_de(persona_id))
 
@@ -151,8 +179,8 @@ class ServicioOrdenes:
             self._b.anotar(c, persona_id, accion, resultado=resultado, **kw)
 
     @contextlib.contextmanager
-    def _orden(self, persona_id: str, vault_id: str | None, ambito_id: str | None, permiso: Permiso | None, accion: str, objeto: str | None, *,
-               motivo: str, gestion: bool = False, **detalle: Any) -> Iterator[_Contexto]:
+    def _orden(self, persona_id: str, vault_id: str | None, ambito_id: str | None, permiso: Permiso | frozenset[Permiso] | None, accion: str,
+               objeto: str | None, *, motivo: str, gestion: bool = False, **detalle: Any) -> Iterator[_Contexto]:
         """Autoriza y, al salir, deja constancia del resultado: toda orden «solicitada» tiene su cierre, con el mismo número de
         orden. Dentro: buscar el objeto, `solicitar` y ejecutar.
         `gestion`: órdenes que no tocan contenido; basta administrar el ámbito, sin pertenecer a él, y no hay proyección.
@@ -205,19 +233,21 @@ class ServicioOrdenes:
             e = _rechazo(sorted({str(x.code) for x in r.rejected}))
             raise e
 
-    def _corregir(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str) -> None:
+    def _corregir(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str,
+                  deshace: str | None = None) -> None:
         cx.consta = False
-        c = self._correccion(cx, op, objetivos, payload, motivo)
+        c = self._correccion(cx, op, objetivos, payload, motivo, deshace)
         cx.solicitar()
         r = self._ejecutar(cx, lambda: self._escritor.apply_correction(c), M.CORRECCION, c.correction_id)
         if op == CorrectionOp.cambiar_visibilidad:
             cx.tras.append(c.correction_id)
         cx.sustituidas |= set((r.get("decisiones_sustituidas") if isinstance(r, dict) else getattr(r, "decisiones_sustituidas", None)) or ())
 
-    def _correccion(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str) -> Correction:
+    def _correccion(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str,
+                    deshace: str | None = None) -> Correction:
         return Correction(
             schema_version=CONTRACT_VERSION, correction_id=self._id_nuevo(cx), vault_id=cx.vault_id, op=op, target_ids=list(objetivos),
-            payload=payload, reason_es=motivo_valido(motivo), author=cx.nombre, created_at=self._reloj())
+            payload=payload, reason_es=motivo_valido(motivo), author=cx.nombre, undo_of=deshace, created_at=self._reloj())
 
     def _ejecutar(self, cx: _Contexto, mandar: Callable[[], PublicationReceipt], etiqueta: str, ident: str) -> PublicationReceipt | Registro:
         """Si falla, se mira lo publicado y no la respuesta: pudo aplicarse y perderse la confirmación. Devuelve el recibo o, si se
@@ -598,6 +628,70 @@ class ServicioOrdenes:
             if a.elemento.tipo == T.fragmento:
                 raise FaltaDecidir
             return self._clasificar(cx, a.elemento, n, piezas, motivo, vista)
+
+    # ------------------------------------------------------------- deshacer
+    def _quedaria(self, cx: _Contexto, c: Correction) -> tuple[int, list[tuple[str, Registro]]]:
+        """La revisión y cómo quedaría cada registro, sin escribir nada: los mismos pasos que da el escritor. Es para enseñarlo; a qué afecta
+        y si se puede lo dice `alcance_de_deshacer`."""
+        def ensayo(b: Borrador) -> tuple[int, list[tuple[str, Registro]]]:
+            borrador = Contexto(b, self._reloj())
+            aplicar_correccion(borrador, c)
+            reproyectar(borrador, c.undo_of)
+            p = b.plan()
+            return borrador.revision, [(e, r) for e, rs in p.crear.items() for r in rs] + [
+                (e, b.nodo(e, i)) for e, filas in p.cambiar.items() for i, _ in filas]
+        return self._lectura.ensayar(cx.vault_id, ensayo)
+
+    def _al_deshacer(self, cx: _Contexto, correction_id: str) -> tuple[Registro, DeshacerView, int]:
+        """La corrección, lo que cambiaría y la revisión en que se ha mirado todo."""
+        for _ in range(REENVIOS):
+            suya = cx.p.correccion(correction_id)
+            if suya is None:                                 # no existe, tocó algo que no ve o no la podría haber dado
+                raise NoEncontrado
+            r, permiso = suya
+            if not es_deshacible(r):
+                raise NoSePuedeDeshacer
+            quedaria: list[tuple[str, Registro]] = []
+            with _rechazo_al_deshacer(), _sin_detalles():
+                a = self._escritor.alcance_de_deshacer(cx.vault_id, correction_id)
+                revision = a.revision
+                if a.codigo is None and revision == cx.b.revision:
+                    revision, quedaria = self._quedaria(cx, self._correccion(cx, CorrectionOp.deshacer, r["objetivos"], {}, "ensayo", correction_id))
+            if not a.revision == revision == cx.b.revision:  # se ha publicado algo entretanto
+                cx = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, _DE_CORREGIR)
+                continue
+            if not cx.p.ve_afectados(a.elementos, permiso, {(e, x["id"]): x for e, x in quedaria}):
+                raise NoSePuedeDeshacer                      # antes de esto no se dice nada, tampoco qué lo impide
+            if a.codigo is not None:
+                raise _impedimento(cx, a.codigo, a.deshacer_antes)
+            v = cx.p.al_deshacer(quedaria, permiso)
+            if v is None:
+                raise NoSePuedeDeshacer
+            return r, v, revision
+        raise NoDisponible
+
+    def que_deshace(self, persona_id: str, vault_id: str, ambito_id: str, correction_id: str) -> DeshacerView:
+        """Lo que se abriría, se cerraría o cambiaría. Su `huella` se devuelve en `deshacer`. Las correcciones: `Consultas.historial`."""
+        return self._al_deshacer(self._autorizar(persona_id, vault_id, ambito_id, _DE_CORREGIR), correction_id)[1]
+
+    def deshacer(self, persona_id: str, vault_id: str, ambito_id: str, correction_id: str, motivo: str, *, huella: str | None = None) -> DeshacerView:
+        """Con el permiso de la orden original, y solo quien ve todo lo que tocó y todo lo que cambiaría. Devuelve lo que ha cambiado.
+        Si algo se mueve justo entonces, se vuelve a comprobar todo, y se reenvía solo si quien ordena vería lo mismo."""
+        motivo = motivo_valido(motivo)
+        with self._orden(persona_id, vault_id, ambito_id, _DE_CORREGIR, "deshacer", correction_id, motivo=motivo) as cx:
+            r, v, revision = self._al_deshacer(cx, correction_id)
+            if v.huella != huella:
+                raise DeshacerSinVer
+            for _ in range(REENVIOS + 1):
+                try:
+                    with _rechazo_al_deshacer():
+                        self._corregir(cx, CorrectionOp.deshacer, r["objetivos"], {"vista": {"revision": revision}}, motivo, correction_id)
+                    return v
+                except VistaCambiada:
+                    r, ahora, revision = self._al_deshacer(self._autorizar(persona_id, vault_id, ambito_id, _DE_CORREGIR), correction_id)
+                    if ahora.huella != v.huella:
+                        raise
+            raise NoDisponible
 
     # ------------------------------------------------------------- revelaciones
     def revelar(self, persona_id: str, vault_id: str, ambito_id: str, elementos: Sequence[ElementoRef],

@@ -2,6 +2,8 @@
 no ve y lo que no existe dan exactamente la misma respuesta."""
 from __future__ import annotations
 
+from typing import Sequence
+
 
 class ErrorLectura(Exception):
     estado = 500
@@ -119,6 +121,32 @@ class AbrirUnoAUno(OrdenNoAplicable):
 
 class DocumentoMasReservado(OrdenNoAplicable):
     mensaje_es = "El documento es más reservado que ese nivel. Cambia antes el del documento, o elige uno tan reservado como el suyo."
+
+
+class NoSePuedeDeshacer(OrdenNoAplicable):
+    """La misma si afecta a algo que quien la pide no ve, si algo posterior lo impide o si ya está deshecha."""
+
+    mensaje_es = "No se puede deshacer desde aquí. No ha cambiado nada."
+
+
+class DeshacerSinVer(OrdenNoAplicable):
+    """La orden lleva la huella de lo que se enseñó antes; falta, o ya no es eso."""
+
+    mensaje_es = "Deshacer esta corrección abre, cierra o cambia otras cosas. Revisa la lista antes de confirmarlo."
+
+
+class DeshacerAntesOtra(OrdenNoAplicable):
+    """`antes`: las que hay que deshacer, en orden. Solo la recibe quien las ve todas."""
+
+    mensaje_es = "Otra orden posterior oculta lo mismo. Hay que deshacer antes esa."
+
+    def __init__(self, antes: Sequence[str]) -> None:
+        super().__init__()
+        self.antes = list(antes)
+
+
+class AbiertoEnOtroAmbito(OrdenNoAplicable):
+    mensaje_es = "Lo que abrió esa orden está ahora en otro ámbito, y deshacerla no lo cerraría. Hay que cerrarlo allí."
 
 
 class FaltaDecidir(OrdenNoAplicable):

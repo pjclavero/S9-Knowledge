@@ -61,8 +61,13 @@ TEXTO_NUEVO_ESPERA = ("Hay texto nuevo en un documento en el que falta algo que 
                       "oculto hasta que lo decidas; puedes hacerlo de una vez.")
 DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Solo se abren uno a uno, después de mirarlos."
 SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
-SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Hace falta una persona del ámbito que clasifique, dirija y vea lo secreto y lo "
-             "futuro. Si ya la hay, están en un nivel que ningún permiso abre, y solo cambiarán deshaciendo o cambiando lo que se ocultó.")
+SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
+             "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")
+SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo abre, así que nadie puede decidirlo ni deshacerlo desde la web."
+SIN_NADIE_CONCESION = "Alguno está reservado a un grupo, un personaje o una persona: ningún permiso lo abre, solo una revelación."
+DESHACE_ABRE = "Al deshacerla, vuelve a estar más a la vista lo que se indica, también lo que llegó después."
+DESHACE_CIERRA = "Al deshacerla, queda más reservado lo que se indica, también lo que llegó después."
+DESHACE_ESPERA = "Lo que no se puede saber queda oculto, a la espera de que alguien lo decida."
 LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo avanza. Al levantar la parada, la cola vuelve a "
                    "procesar enseguida los documentos pendientes de TODAS las bóvedas. Hazlo solo si la causa está resuelta. El "
                    "trabajo que se interrumpió no continúa solo: hay que reanudarlo aparte.")

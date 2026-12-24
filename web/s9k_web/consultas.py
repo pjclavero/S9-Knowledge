@@ -32,6 +32,7 @@ from s9k_contrato.web import (
 from .errores import NoEncontrado, PeticionInvalida
 from .proyeccion import AfirmacionVisible, EntidadVisible, Proyeccion
 from .vistas import (
+    CorreccionView,
     AmbitoView,
     AristaView,
     AvisoView,
@@ -193,6 +194,16 @@ class Consultas:
 
     def auditoria(self) -> list[AuditEntry]:
         return self._p.auditoria
+
+    def historial(self, elemento: ElementoRef) -> list[CorreccionView]:
+        """Las correcciones que tocaron el elemento, de la primera a la última. Las que tocaron además algo que no ve, no salen; las
+        revelaciones, en `revelaciones`."""
+        if not isinstance(elemento, ElementoRef):
+            raise PeticionInvalida
+        res = self._p.historial(elemento)
+        if not res and self._p.texto(elemento) is None:
+            raise NoEncontrado
+        return res
 
     def avisos(self) -> list[AvisoView]:
         return self._al_dia().avisos
