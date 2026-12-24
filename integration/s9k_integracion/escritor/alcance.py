@@ -21,7 +21,7 @@ from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
 from .lectura import la_abre, registros_del_elemento
-from .niveles import abre, apoyos_de, con_el_nivel_de, de_lectura
+from .niveles import Apoyo, abre, apoyos_de, con_el_nivel_de, de_lectura
 from .ocultacion import expreso, libre
 from .reclasificacion import reproyectar
 from .quien import DE_CONTROL, DE_OTRAS, QuienOrdena, avisar_de_lo_que_no_ve, puede_nombrarse, quien_ordena
@@ -140,6 +140,16 @@ def sustituidas(cx: Contexto) -> list[str]:
     return sorted(i for i, e in cx.sustituidas.items() if quien.ve(e, i))
 
 
+def _los_que_ve(cx: Contexto, quien: QuienOrdena, etiqueta: str, r: Registro) -> list[Apoyo]:
+    """De los apoyos de la pieza como la deja la orden, y con el nivel que les deja, los que ve quien la da. De los que tenía, los que ya
+    veía: que la orden abra otro no le dice que estaba. De los que gana, los que se apoyan en lo que ve."""
+    antes = cx.b.publicado()
+    tenia = antes.nodo(etiqueta, r["id"])
+    ocultas = {a.citas for a in apoyos_de(de_lectura(antes), tenia)} - {a.citas for a in quien.apoyos(tenia)}      # type: ignore[arg-type]
+    return [a for a in apoyos_de(de_lectura(cx.b), r) if (
+        quien.ve(M.APOYO, a.registro) if a.registro else a.citas not in ocultas and all(quien.ve(M.EVIDENCIA, i) for i in a.citas))]
+
+
 def quedan_sin_clasificar(cx: Contexto) -> list[str]:
     """Lo que ve quien ordena y, con la orden, deja de verse: dos restricciones que no se pueden comparar."""
     quien, sin, antes = quien_ordena(cx), N.pendiente_clasificacion.value, cx.b.publicado()
@@ -148,11 +158,7 @@ def quedan_sin_clasificar(cx: Contexto) -> list[str]:
         """Con lo que sostienen las citas que ve: si además la sostiene algo que no ve, el nivel de la pieza puede ser otro."""
         if etiqueta not in M.CON_APOYOS or not quien.consta or not libre(r):
             return r["nivel"]
-        tenia = antes.nodo(etiqueta, r["id"])                # los que ya ve; de una fuente más cerrada, ni eso
-        ocultas = {a.citas for a in apoyos_de(de_lectura(antes), tenia)} - {a.citas for a in quien.apoyos(tenia)}      # type: ignore[arg-type]
-        suyos = [a for a in apoyos_de(de_lectura(cx.b), r) if (
-            quien.ve(M.APOYO, a.registro) if a.registro else a.citas not in ocultas and all(quien.ve(M.EVIDENCIA, i) for i in a.citas))]
-        return (con_el_nivel_de(r, suyos) or {}).get("nivel")
+        return (con_el_nivel_de(r, _los_que_ve(cx, quien, etiqueta, r)) or {}).get("nivel")
     return sorted(i for e, filas in cx.b.plan().cambiar.items() if e in _DE_LEER for i, _ in filas
                   if (r := cx.b.nodo(e, i))["estado"] in _PUBLICADO and quien.ve(e, i)                  # type: ignore[index]
                   and queda(e, r) == sin and quien.nivel_visto(e, antes.nodo(e, i)) != sin)             # type: ignore[arg-type]
@@ -160,17 +166,24 @@ def quedan_sin_clasificar(cx: Contexto) -> list[str]:
 
 def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
     """Las piezas que alguien clasifica nombrándolas y que no se enseñarán con ese nivel, porque ninguna de sus citas se ve con él; y las que
-    habría que abrir también (si no, revelarla). Solo por las que ve quien ordena: vacío, si no ve ninguna, y no dice si las hay."""
-    quien, res = quien_ordena(cx), {}
+    habría que abrir también (si no, revelarla). Una cita no se ve si su fragmento o su documento están más cerrados. Solo por lo que ve
+    quien ordena: vacío, si no ve ninguna cita, y no dice si las hay."""
+    b, quien, res = cx.b, quien_ordena(cx), {}
+
+    def se_ve(cita: str, nivel: str) -> bool:
+        e = b.nodo(M.EVIDENCIA, cita)                        # de un fragmento o un documento que no ve quien ordena, no se le dice nada
+        donde = (M.FRAGMENTO, e["chunk_id"]), (M.DOCUMENTO, e["document_id"])                          # type: ignore[index]
+        encima = [b.nodo(x, i) for x, i in donde if quien.ve(x, i)]
+        return all(abre(nivel, x["nivel"]) for x in (e, *encima))                                      # type: ignore[index]
     for etiqueta, i, props in ((e, i, props) for e in M.CON_APOYOS for i, props in cx.b.plan().cambiar.get(e, ())):
         r, antes = cx.b.nodo(etiqueta, i), quien.registro(etiqueta, i)
         if antes is None or r is None or r["estado"] not in _PUBLICADO or not quien.ve(etiqueta, i):
             continue
         if expreso(r) and {"nivel", "nivel_humano"} & set(props) and r["nivel"] not in (N.usuario.value, N.denegado.value):
-            suyos = [(a.nivel.value, [cx.b.nodo(M.EVIDENCIA, x) for x in a.citas]) for a in quien.apoyos(antes) if not a.aparte]
-            abiertos = [es for n, es in suyos if (abre(r.get("nivel_abierto"), n) or abre(r["nivel"], n))
-                        and all(x["estado"] == "vigente" for x in es)]                                 # type: ignore[index]
-            cerradas = [[x["id"] for x in es if not abre(r["nivel"], x["nivel"])] for es in abiertos]  # type: ignore[index]
+            # Con el nivel que les deja esta orden, que puede abrir la cita a la vez, y sin contar el que se le pone a la pieza.
+            suyos = [a for a in _los_que_ve(cx, quien, etiqueta, {**r, "nivel_propio": None}) if not a.aparte]
+            abiertos = [a for a in suyos if abre(r.get("nivel_abierto"), a.nivel.value) or abre(r["nivel"], a.nivel.value)]
+            cerradas = [[i for i in a.citas if not se_ve(i, r["nivel"])] for a in abiertos]             # ninguno: tampoco se verá
             if all(cerradas):
                 res[i] = sorted({x for xs in cerradas for x in xs})
     return res

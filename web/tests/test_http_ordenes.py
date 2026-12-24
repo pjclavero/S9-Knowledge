@@ -121,6 +121,8 @@ def test_lo_que_se_abre_y_no_se_vera_se_ensena_antes_de_confirmar(w):
     p = d.ver(f"{B}{ruta}{DE_P1}&nivel=partida").texto
     enlace = html.unescape(re.search(rf'href="([^"]*{suya}[^"]*)"', p)[1])
     assert no_se_ve in p and "Eva confiesa que apagó el faro" in d.ver(enlace).texto
+    fragmentos = html.unescape(re.search(rf'href="([^"]*/documentos/{doc}/fragmentos[^"]*)"', p)[1])       # quizá los cierren ellos
+    assert "su fragmento y su documento" in p and "Eva confiesa que apagó el faro" in d.ver(fragmentos).texto
     assert no_se_ve not in d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
     datos = {**campos(p, ruta), "motivo": "m"}
     assert d.enviar(f"{B}{ruta}{DE_P1}", {**datos, "vista": ""}).estado == 409 and publicado(w) == antes
