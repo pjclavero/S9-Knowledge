@@ -392,10 +392,12 @@ MARCA_EN_DIAGONALES_MIN = 0.75
 MARCA_RELLENO_MIN = 0.45
 VISTO_VACIO_MAX = 0.05
 VISTO_TINTA_MIN = 0.03
-#: Un aspa deja vacíos los ejes entre sus brazos: de los cuatro puntos a esta fracción del lado desde el centro
-#: (arriba, abajo, izquierda, derecha), como mucho `MARCA_EJES_MAX` con tinta. Una mancha o un dígito grueso
-#: («0», «8», «1») que cubre las diagonales también cubre los ejes.
-MARCA_EJE_DISTANCIA = 0.35
+#: Un aspa deja vacíos los ejes entre sus brazos: de los cuatro puntos medios de los lados de la caja de su propia
+#: tinta (a esta fracción del alto o el ancho desde su centro: arriba, abajo, izquierda, derecha), como mucho
+#: `MARCA_EJES_MAX` con tinta. Una mancha o un dígito grueso («0», «8», «1») que cubre las diagonales llega
+#: también a esos puntos. Sobre la caja de la tinta y no del interior: un aspa impresa de trazo grueso, pequeña o
+#: descentrada en el recuadro sigue dejándolos vacíos (medido en 0,35 del interior: ocr11 perdió aspas buenas).
+MARCA_EJE_DISTANCIA = 0.45
 MARCA_EJES_MAX = 1
 #: Un relleno cubre todo el interior: cada uno de sus nueve tercios con al menos esta tinta (un «1» o un «8» en
 #: negrita deja vacíos los lados).
@@ -428,10 +430,12 @@ def _forma_de_marca(interior) -> str | None:
     banda = (np.abs(yy / max(h - 1, 1) - xx / max(w - 1, 1)) * min(h, w) <= rb) | \
         (np.abs((h - 1 - yy) / max(h - 1, 1) - xx / max(w - 1, 1)) * min(h, w) <= rb)
     en_banda = float(interior[banda].sum()) / float(interior.sum())
-    cy, cx = (h - 1) / 2, (w - 1) / 2
-    ejes = [(cy - MARCA_EJE_DISTANCIA * h, cx), (cy + MARCA_EJE_DISTANCIA * h, cx),
-            (cy, cx - MARCA_EJE_DISTANCIA * w), (cy, cx + MARCA_EJE_DISTANCIA * w)]
-    en_ejes = sum(1 for y, x in ejes if cubierta([round(y)], [round(x)])[0])
+    filas_t, cols_t = np.nonzero(interior)
+    y0, y1, x0, x1 = filas_t.min(), filas_t.max(), cols_t.min(), cols_t.max()
+    cy, cx, th, tw = (y0 + y1) / 2, (x0 + x1) / 2, y1 - y0 + 1, x1 - x0 + 1
+    ejes = [(cy - MARCA_EJE_DISTANCIA * th, cx), (cy + MARCA_EJE_DISTANCIA * th, cx),
+            (cy, cx - MARCA_EJE_DISTANCIA * tw), (cy, cx + MARCA_EJE_DISTANCIA * tw)]
+    en_ejes = sum(1 for y, x in ejes if cubierta([int(round(float(y)))], [int(round(float(x)))])[0])
     if (baja.mean() >= MARCA_DIAGONAL_MIN and sube.mean() >= MARCA_DIAGONAL_MIN and en_banda >= MARCA_EN_DIAGONALES_MIN
             and en_ejes <= MARCA_EJES_MAX):
         return "aspa"

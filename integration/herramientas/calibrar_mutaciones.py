@@ -1237,6 +1237,9 @@ MUTACIONES = [
     ('OC130', 'un dígito en negrita tomado por relleno', 'ocr.py',
      '            float(interior[i * h // 3:(i + 1) * h // 3, j * w // 3:(j + 1) * w // 3].mean()) >= MARCA_RELLENO_CELDA_MIN', '            True',
      'tests/test_formularios_sinteticos.py::test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_casilla'),
+    ('OC134', 'los ejes del aspa medidos sobre el interior y no sobre su tinta', 'ocr.py',
+     '    cy, cx, th, tw = (y0 + y1) / 2, (x0 + x1) / 2, y1 - y0 + 1, x1 - x0 + 1', '    cy, cx, th, tw = (h - 1) / 2, (w - 1) / 2, h, w',
+     'tests/test_formularios_sinteticos.py::test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_casilla'),
     # Control del worker para la web (procesar sin duplicar, pausa).
     ('CTL1', 'la pausa no frena al que está en marcha', 'worker.py',
      'if self.cola.en_pausa(vault):           # una persona',

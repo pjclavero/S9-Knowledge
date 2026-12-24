@@ -337,9 +337,21 @@ def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_ca
     for k in range(40):
         icono[k, max(0, k - 1):k + 2] = True
         icono[k, max(0, 38 - k):41 - k] = True
-    icono[0:3, 10:30] = icono[37:40, 10:30] = True
-    icono[10:30, 0:3] = icono[10:30, 37:40] = True
+    for a_, b_ in ((10, 16), (25, 30)):            # trozos de marco lejos de las diagonales y de los ejes
+        icono[0:3, a_:b_] = icono[37:40, a_:b_] = icono[a_:b_, 0:3] = icono[a_:b_, 37:40] = True
     assert _forma_de_marca(icono) is None
+    # Aspas impresas como las del generador (trazo de 1,3 pt en un recuadro de 10 pt, de esquina a esquina a 2 pt del
+    # borde), a 300 ppp, con trazo más grueso y a 200 ppp (más pequeña en píxeles): marcadas (ocr11 las perdió).
+    for dpi, lado, trazo, borde in ((300, 42, 5.4, 4), (300, 42, 6.0, 4), (200, 28, 3.6, 3)):
+        img = np.full((200, 300), 255, np.uint8)
+        _recuadro(img, 100, 60, lado=lado, grosor=borde)
+        m = 2 / 10 * lado
+        yy2, xx2 = np.mgrid[0:lado, 0:lado]
+        for (y0, x0, y1, x1) in ((m, m, lado - m, lado - m), (lado - m, m, m, lado - m)):
+            d = np.abs((y1 - y0) * (xx2 - x0) - (x1 - x0) * (yy2 - y0)) / np.hypot(y1 - y0, x1 - x0)
+            t = ((yy2 - y0) * (y1 - y0) + (xx2 - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
+            img[60:60 + lado, 100:100 + lado][(d <= trazo / 2) & (t >= 0) & (t <= 1)] = 0
+        assert [c.marcada for c in casillas_dibujadas(img, dpi)] == [True], (dpi, trazo)
     # En la imagen: un «1» con tinta de sobra queda dudoso; con una X leída dentro, marcado por lo leído.
     img = np.full((400, 600), 255, np.uint8)
     _recuadro(img, 100, 100)
