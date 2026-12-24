@@ -573,7 +573,7 @@ def test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro(esc, caso):  # noqa:
         "editar una entidad": ("editar", ent("Dora"), {"nombre": "Dora la Vieja"}, ("Dora", "viene el barco", "la Vecina")),
         "retractar": ("retractar", ent("Dora"), {}, ("Dora", "llueve")),
         "separar": ("separar", ent("Dora"), {"nombre": "Dora la menor", "tipo": {"code": "persona", "label_es": "persona"}}, ("Dora", "llueve")),
-        "fusionar": ("fusionar", ent("Eva"), {"superviviente": ent("Dora")}, ("Dora", "llueve"))}[caso]
+        "fusionar": ("fusionar", ent("Eva"), {"superviviente": ent("Dora"), "revela_identidad": True}, ("Dora", "llueve"))}[caso]
     visto = {"revision": revision(esc)}
     publicar(esc, _dice("tres", *llega)[0])
     antes = esc.almacen.volcado(V)
@@ -764,7 +764,7 @@ def test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_
     publicar(esc, l)
     corregir(esc, "cambiar_visibilidad", [eva], {"nivel": "director"}, n="eva")
     corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="todo")
-    corregir(esc, "fusionar", [eva], {"superviviente": ent("Dora")})
+    corregir(esc, "fusionar", [eva], {"superviviente": ent("Dora"), "revela_identidad": True})
     deshacer(esc, l, "todo", "d")
     assert nodo(esc, M.AFIRMACION, rie)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO, MAR)
 
@@ -782,7 +782,7 @@ def test_lo_que_una_persona_atribuye_a_alguien_reservado_no_se_abre_al_deshacer(
         quien = derive_id("ent", V, "separada", derive_id("cor", V, "separar", "1"))
     corregir(esc, "cambiar_visibilidad", [quien], {"nivel": "director"}, n="quien")
     corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="todo")
-    corregir(esc, "fusionar", [quien], {"superviviente": ent("Dora")})
+    corregir(esc, "fusionar", [quien], {"superviviente": ent("Dora"), "revela_identidad": True})
     deshacer(esc, l, "todo", "d")
     assert nodo(esc, M.AFIRMACION, suyo)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO)
 
@@ -803,7 +803,7 @@ def _fundida_con_reservada(esc, *ordenes):  # noqa: F811
     corregir(esc, "cambiar_visibilidad", [ent("Eva")], {"nivel": "director"}, n="eva")
     for n, (que, nivel) in enumerate(ordenes):
         corregir(esc, "cambiar_visibilidad", [res[que]], {"nivel": nivel}, n=f"orden{n}")
-    corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora")})
+    corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora"), "revela_identidad": True})
     return res
 
 
@@ -819,7 +819,9 @@ def test_lo_que_se_le_unio_mientras_estaba_cerrado_no_se_olvida_al_reabrirlo(esc
     ids = _fundida_con_reservada(esc, (f"Dora {que}", "secreto"))
     corregir(esc, "deshacer", [ids[f"Dora {que}"]], undo_of=derive_id("cor", V, "cambiar_visibilidad", "orden0"))
     visto = "equivalencia" if que == "equivalencia" else "hecho"
-    assert nodo(esc, M.EQUIVALENCIA if que == "equivalencia" else M.AFIRMACION, ids[f"Dora {visto}"])["nivel"] == "director"
+    # La equivalencia la sostiene también, por sí solo, lo que decía el documento de Dora: ese lo ve la partida.
+    assert nodo(esc, M.EQUIVALENCIA if que == "equivalencia" else M.AFIRMACION, ids[f"Dora {visto}"])["nivel"] == (
+        "partida" if que == "equivalencia" else "director")
     assert que == "equivalencia" or hechos(CANTA).isdisjoint(a_la_vista(esc)[0])
 
 

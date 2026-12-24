@@ -23,11 +23,12 @@ from . import modelo as M
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import estado_de
+from .niveles import sostenida_para
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
                         "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "union_revision",
-                        "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", *M.DE_REPASO})
+                        "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes", "union_retirada", *M.DE_REPASO})
 #: Tampoco se leen, y pueden cambiar por otra pieza que no se ve (se le une, se liga a ella).
 DE_OTRAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores", "clave_par", "precisa_a"})
 _ELEMENTOS = frozenset(ETIQUETA_DE.values())
@@ -68,6 +69,8 @@ class QuienOrdena:
             return self.ve(M.EVENTO, r["evento_id"]) and self.ve(M.ENTIDAD, r["entidad_id"]) and self._alguna(r)
         if etiqueta == M.CONTRADICCION:
             return all(self.ve(M.AFIRMACION, i) for i in r["afirmaciones"]) and self._alguna(r)
+        if etiqueta in M.CON_APOYOS:                         # por cualquiera de sus apoyos
+            return self._referidos(r.get("entidades") or [r["titular_id"]]) and sostenida_para(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i))
         if etiqueta not in _ELEMENTOS or not self._alcanza(r):     # la contabilidad del escritor no se le enseña a nadie
             return False
         if etiqueta == M.ENTIDAD:
@@ -75,10 +78,10 @@ class QuienOrdena:
         if etiqueta == M.AFIRMACION:
             apoyos = self.apoyos(r)
             return self._referidos(r["referidos"]) and (not apoyos or any(self._todas(a["evidencias_conjuntas"]) for a in apoyos))
-        if etiqueta in (M.NOMBRE, M.DESCRIPCION):
+        if etiqueta == M.NOMBRE:
             return self.ve(M.ENTIDAD, r["titular_id"])
-        if etiqueta in (M.EVENTO, M.EQUIVALENCIA):
-            return self._referidos(r["referidos" if etiqueta == M.EVENTO else "entidades"]) and self._alguna(r)
+        if etiqueta == M.EVENTO:
+            return self._referidos(r["referidos"]) and self._alguna(r)
         return True
 
     def ve_propuesta(self, p: Registro) -> bool:
@@ -90,7 +93,8 @@ class QuienOrdena:
             etiqueta = ETIQUETA_DE.get(e.tipo)
             if etiqueta is None:
                 return False
-            ids = [r["id"] for r in self._b.buscar(etiqueta, "elemento_clave", [clave_elemento(e)])] \
+            ids = p["registros"] if etiqueta == M.DESCRIPCION and p.get("registros") is not None else [
+                r["id"] for r in self._b.buscar(etiqueta, "elemento_clave", [clave_elemento(e)])] \
                 if etiqueta in (M.NOMBRE, M.DESCRIPCION) else [e.id]
             if not any(self.ve(etiqueta, i) for i in ids):
                 return False

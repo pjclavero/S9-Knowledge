@@ -143,7 +143,7 @@ def _migrar(esc, n):  # noqa: F811
 
 
 OPERACIONES = {
-    "fusionar": _correccion("fusionar", lambda esc: [CUERVO], lambda esc: {"superviviente": DORA}),
+    "fusionar": _correccion("fusionar", lambda esc: [CUERVO], lambda esc: {"superviviente": DORA, "revela_identidad": True}),
     "separar": _correccion("separar", lambda esc: [DORA], lambda esc: {
         "nombre": "Dora la menor", "tipo": PERSONA, "afirmaciones": [_claim(esc, "canta", {DORA})],
         "nombres": [elemento("alias", DORA, "la Dama").model_dump(mode="json")]}),
@@ -160,7 +160,7 @@ OPERACIONES = {
 
 
 #: Sin combinarla con las demás: ejercita la misma fusión, pero sobre acontecimientos.
-DE_EVENTOS = {"fusionar_eventos": _correccion("fusionar", lambda esc: [BODA], lambda esc: {"superviviente": ent("el banquete")})}
+DE_EVENTOS = {"fusionar_eventos": _correccion("fusionar", lambda esc: [BODA], lambda esc: {"superviviente": ent("el banquete"), "revela_identidad": True})}
 
 PARES = [p for p in itertools.permutations(OPERACIONES, 2) if p != ("retirar", "editar")]       # lo retirado no se edita
 
@@ -222,7 +222,6 @@ def posteriores():
 def sin_operacion(mundo):
     """Lo que se vería si la operación nunca se hubiera hecho: el mismo mundo más las fuentes posteriores."""
     otro = EscritorCanonico(AlmacenMemoria(), Reloj())
-    otro.almacen = otro._almacen
     for a in (RAIZ, CAMPANA, P1, P2):
         otro.registrar_ambito(a, "x", "direccion")
     otro.ana, otro.bruno = base_partida(otro)
@@ -534,7 +533,7 @@ def test_la_fuente_de_lo_corregido_no_acaba_en_la_afirmacion_que_hereda_su_clave
     _, dora, cuervo, otra = dos_temen(esc)
     corregir(esc, op, [dora if op == "editar" else DORA], {"cambios": {"polarity": "negativa"}} if op == "editar" else {
         "nombre": "Nueva", "tipo": PERSONA, "afirmaciones": [dora]})
-    corregir(esc, "fusionar", [CUERVO], {"superviviente": DORA})
+    corregir(esc, "fusionar", [CUERVO], {"superviviente": DORA, "revela_identidad": True})
     reingerir(esc)
     assert (citas(esc, dora), citas(esc, otra)) == (["Dora teme al mar"], ["El Cuervo teme al mar"])
     esc.retirar_fuente(V, cuervo.doc, autor="d", motivo="m")
@@ -544,7 +543,7 @@ def test_la_fuente_de_lo_corregido_no_acaba_en_la_afirmacion_que_hereda_su_clave
 def test_separar_fusionar_migrar_y_deshacer_deja_cada_cita_en_lo_suyo(esc):  # noqa: F811
     _, dora, _, otra = dos_temen(esc)
     corregir(esc, "separar", [CUERVO], {"nombre": "Nueva", "tipo": PERSONA, "afirmaciones": [otra]})
-    corregir(esc, "fusionar", [DORA], {"superviviente": CUERVO})
+    corregir(esc, "fusionar", [DORA], {"superviviente": CUERVO, "revela_identidad": True})
     _migrar(esc, "")
     corregir(esc, "deshacer", [DORA], undo_of=derive_id("cor", V, "fusionar", "1"))
     reingerir(esc)
@@ -554,7 +553,7 @@ def test_separar_fusionar_migrar_y_deshacer_deja_cada_cita_en_lo_suyo(esc):  # n
 def test_deshacer_una_separacion_no_cuelga_nada_de_una_entidad_fundida_despues(esc):  # noqa: F811
     _, _, _, otra = dos_temen(esc)
     corregir(esc, "separar", [CUERVO], {"nombre": "Nueva", "tipo": PERSONA, "afirmaciones": [otra]})
-    corregir(esc, "fusionar", [CUERVO], {"superviviente": DORA})
+    corregir(esc, "fusionar", [CUERVO], {"superviviente": DORA, "revela_identidad": True})
     r = corregir(esc, "deshacer", [CUERVO], undo_of=derive_id("cor", V, "separar", "1"), estado="rechazado")
     assert "deshazla antes" in r.rejected[0].message_es
 

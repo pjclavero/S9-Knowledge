@@ -27,6 +27,7 @@ from .revelaciones import Efecto
 
 CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
 _DE_CONTROL = DE_CONTROL                                    # la web aún lo importa con este nombre: pasará a `quien.DE_CONTROL`
+_DE_LEER = frozenset(ETIQUETA_DE.values())
 Clave = tuple[str, str]                                      # (etiqueta, id)
 _PUBLICADO = ("vigente", "reemplazada")
 #: Historial y contabilidad del escritor: no se lee nada de ahí. De una revelación hablan sus concesiones.
@@ -85,6 +86,11 @@ class Alcance:
     #: Lo que otra persona (o la misma) había decidido y la orden cambia, como en `ReciboCorreccion`. Con `lectores`, todo lo de
     #: aquí es solo lo que ve quien ordena; `antes`, `despues` y `registros` son los registros enteros, no para enseñarlos.
     decisiones_sustituidas: list[str] = field(default_factory=list)
+    #: Como en `ReciboCorreccion`. Si hay `equivalencias`, no se fundiría: habría que confirmar aparte que se revela la identidad.
+    equivalencias: list[str] = field(default_factory=list)
+    identidad_revelada: bool = False
+    #: De lo que ve quien ordena, lo que nadie vería hasta que alguien lo clasifique o deshaga la orden.
+    sin_clasificar: list[str] = field(default_factory=list)
     #: Cómo quedaría cada registro que se escribe, sea o no un elemento (apoyos, participaciones, avisos…).
     registros: dict[Clave, Registro] = field(default_factory=dict, compare=False, repr=False)
 
@@ -123,6 +129,15 @@ def sustituidas(cx: Contexto) -> list[str]:
     return sorted(i for i, e in cx.sustituidas.items() if quien.ve(e, i))
 
 
+def quedan_sin_clasificar(cx: Contexto) -> list[str]:
+    """Lo que ve quien ordena y, con la orden, deja de verse: dos restricciones que no se pueden comparar."""
+    quien, sin = quien_ordena(cx), N.pendiente_clasificacion.value
+    plan = cx.b.plan()
+    return sorted(i for e, filas in plan.cambiar.items() if e in _DE_LEER for i, props in filas
+                  if props.get("nivel") == sin and plan.antes[e][i]["nivel"] != sin
+                  and cx.b.nodo(e, i)["estado"] in _PUBLICADO and quien.ve(e, i))                      # type: ignore[index]
+
+
 def deshacer_de(cx: Contexto, correccion_id: str) -> Correction:
     """La orden de deshacer esa corrección, solo para consultarla."""
     return Correction(schema_version=CONTRACT_VERSION, correction_id=derive_id("cor", cx.vault, "alcance", correccion_id),
@@ -144,9 +159,10 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         registrado = json.loads(_previa(hoy.b, c.undo_of)["cambios"])
         tocado = [(e, i, props.get("nivel") or []) for e, i, props in registrado["cambios"]] + [(e, i, []) for e, i in registrado["altas"]]
     motivo: NoAplicable | None = None
+    efecto = Efecto()
     escritos: list[Clave] = []
     try:
-        planificar_correccion(cx, c)
+        efecto = planificar_correccion(cx, c)
         if (repetida := cx.b.unicidad_violada()) is not None:
             raise NoAplicable(CLAVE_DUPLICADA, "el resultado duplicaría algo publicado después", repetida)
         plan = cx.b.plan()
@@ -191,7 +207,8 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
             _cambio(clave[0], antes, despues, de_paso[clave], quienes) if motivo is None else None, espera, espera and not esperaba, antes, despues))
     if motivo is not None:
         return Alcance(c.correction_id, hoy.revision, elementos, motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes))
-    return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sustituidas(cx),
+    return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sustituidas(cx), equivalencias=efecto.equivalencias,
+                   identidad_revelada=efecto.identidad_revelada, sin_clasificar=quedan_sin_clasificar(cx),
                    registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x) and (r := cx.b.nodo(*x)) is not None})
 
 
