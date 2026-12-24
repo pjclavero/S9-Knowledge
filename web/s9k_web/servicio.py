@@ -15,7 +15,7 @@ from s9k_integracion.escritor.estado import Borrador
 from .acceso import Auditar, Directorio, Lector, Seleccion, acceso_de, compartidos, resolver
 from .consultas import Consultas, Puntuador
 from .errores import NoEncontrado
-from .instantanea import AlmacenLectura, Instantanea, Instantaneas
+from .instantanea import AlmacenLectura, Instantanea, Instantaneas, Registro
 from .cache import CACHE_BYTES, Proyecciones
 from .proyeccion import Proyeccion, vista_ambito
 from .vistas import AmbitoView
@@ -77,12 +77,32 @@ class ServicioLectura:
             raise NoEncontrado
         return b, *self._en(b, usuario_id, seleccion)
 
-    def avisos_de(self, b: Instantanea, persona_id: str, ambito_id: str) -> set[str]:
-        """Los que le salen a esa persona en su lista de trabajo de ese ámbito."""
-        try:
-            return {a.aviso_id for a in self._en(b, persona_id, Seleccion(ambito_id=ambito_id))[1].avisos}
-        except NoEncontrado:
-            return set()
+    def quien_ve(self, b: Instantanea) -> Callable[[str, str, Registro], bool]:
+        """(persona, ámbito, aviso): ¿le sale en su lista de trabajo de ese ámbito? Mira solo los avisos: no proyecta la bóveda ni pasa por
+        la caché, que es de quien lee."""
+        miradas: dict[tuple[str, str], Proyeccion | None] = {}
+        elegibles: dict[tuple[str, str], bool] = {}
+
+        def mirada(persona: str, ambito: str) -> Proyeccion | None:
+            if (persona, ambito) not in miradas:
+                try:
+                    miradas[persona, ambito] = self.alcance(b, persona, ambito)[1]
+                except NoEncontrado:
+                    miradas[persona, ambito] = None
+            return miradas[persona, ambito]
+
+        def puede_elegir(persona: str, ambito: str) -> bool:
+            """Lo mismo que estar en `_ambitos`."""
+            if (persona, ambito) not in elegibles:
+                elegibles[persona, ambito] = ambito in resolver(b, self._directorio, persona, Seleccion(), self._reloj()).propios or any(
+                    (p := mirada(persona, c)) is not None and p.con_algo_en(c) for c in compartidos(b)
+                    if ambito in (c, *(b.nodo(M.AMBITO, c).get("cadena") or [])))
+            return elegibles[persona, ambito]
+
+        def le_sale(persona: str, ambito: str, aviso: Registro) -> bool:
+            p = mirada(persona, ambito)
+            return p is not None and p.le_sale(aviso) and puede_elegir(persona, ambito)
+        return le_sale
 
     def _en(self, b: Instantanea, usuario_id: str | None, seleccion: Seleccion) -> tuple[Lector, Proyeccion, list[AmbitoView]]:
         if b.nodo(M.AMBITO, ambito_raiz(b.vault_id)) is None:

@@ -32,6 +32,12 @@ def podar(almacen, ctx) -> AlmacenMemoria:
         return a.leer_con(V, lambda tx: f(Borrador(tx)))
     completos = con_borrador(lambda b: {d["id"] for d in de(M.DOCUMENTO) if version_completa(b, d)})
     avisos = con_borrador(lambda b: {x["id"] for x in avisos_para(b, ctx)})
+    a_medias = set()                             # documentos cuyo aviso no sale: espera también algo que no ve
+
+    def incompleto(r):
+        return r["clase"] == "por_decidir" and any(
+            (p := almacen.nodos.get((e, V, i))) is not None and p["estado"] in ("vigente", "reemplazada") and not esta(e, i)
+            for e, campo in ((M.FRAGMENTO, "elementos"), (M.EVIDENCIA, "evidencias")) for i in r.get(campo) or [])
     while True:
         fuera = con_borrador(lambda b: {(e, r["id"]) for e in ELEMENTOS if e != M.AFIRMACION for r in de(e) if not _alcanza(b, e, r["id"], ctx)} | {
             (M.AFIRMACION, r["id"]) for r in de(M.AFIRMACION) if not ver_afirmacion(b, r["id"], ctx).visible})
@@ -46,7 +52,8 @@ def podar(almacen, ctx) -> AlmacenMemoria:
             esta(M.AFIRMACION, r["afirmacion_id"]) and esta(M.ENTIDAD, r["entidad_id"]) and any(esta(M.EVIDENCIA, i) for i in r["evidencias"]))}
         fuera |= {(M.CONTRADICCION, r["id"]) for r in de(M.CONTRADICCION) if not (
             all(esta(M.AFIRMACION, i) for i in r["afirmaciones"]) and any(esta(M.EVIDENCIA, i) for i in r["evidencias"]))}
-        fuera |= {(M.AVISO, r["id"]) for r in de(M.AVISO) if r["id"] not in avisos}
+        fuera |= {(M.AVISO, r["id"]) for r in de(M.AVISO) if r["id"] not in avisos or incompleto(r)}
+        a_medias |= {r["elemento_clave"].split("|")[1] for r in de(M.AVISO) if incompleto(r)}
         for r in de(M.CONCESION):
             c = json.loads(r["contenido"])
             suya = c["beneficiario"] == {"tipo": TipoBeneficiario.personaje.value, "id": ctx.personaje_activo_id}
@@ -73,6 +80,10 @@ def podar(almacen, ctx) -> AlmacenMemoria:
     for r in a.nodos.values():
         if "evidencias" in r:
             r["evidencias"] = [i for i in r["evidencias"] if esta(M.EVIDENCIA, i)]
+    suyas = {r["afirmacion_id"] for r in de(M.APOYO) if r["document_id"] in a_medias}
+    for r in [*de(M.FRAGMENTO), *de(M.EVIDENCIA), *de(M.AFIRMACION)]:      # sin ese aviso, son piezas reservadas como cualquier otra
+        if r.get("document_id") in a_medias or r["id"] in suyas:
+            r.pop("cautela_de", None)
     for d in de(M.DOCUMENTO):                    # un documento completo lo sigue siendo sin lo que no se ve
         suyos = [f for f in de(M.FRAGMENTO) if f["document_id"] == d["id"] and de_version(f, d["source_hash"], d["revision"])]
         if d["id"] in completos:

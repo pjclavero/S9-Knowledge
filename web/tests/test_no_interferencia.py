@@ -4,9 +4,10 @@ from __future__ import annotations
 import pytest
 
 from consultar import diferencias, en_bytes, ids_de
-from mundo import LECTORES, OBRA, PARTES, PASAJE, PASAJE_CORTO, T, V, Accesos, Mundo, Seleccion, servicio
-from ocultaciones import cuaderno, ocultar_pasaje, sin_nombre, vaiven
+from mundo import LECTORES, OBRA, P1_, PARTES, PASAJE, PASAJE_CORTO, T, V, Accesos, Mundo, Seleccion, servicio
+from ocultaciones import COMPRA, cuaderno, espera_a_medias, ocultar_pasaje, sin_nombre, vaiven
 from podar import podar
+from s9k_web import textos
 from s9k_web.acceso import resolver
 from s9k_web.instantanea import Instantaneas
 
@@ -45,8 +46,15 @@ def ocultado():
     return con_ocultaciones()
 
 
+@pytest.fixture(scope="module")
+def a_medias():
+    w = Mundo()
+    espera_a_medias(w)
+    return w
+
+
 @pytest.mark.parametrize("nombre", LECTORES)
-@pytest.mark.parametrize("mundo", ["completo", "ocultado"])
+@pytest.mark.parametrize("mundo", ["completo", "ocultado", "a_medias"])
 def test_quitar_del_almacen_lo_que_no_ve_no_cambia_nada(request, mundo, nombre):
     completo = request.getfixturevalue(mundo)
     usuario, sel, _ = LECTORES[nombre]
@@ -58,6 +66,22 @@ def test_quitar_del_almacen_lo_que_no_ve_no_cambia_nada(request, mundo, nombre):
     assert len(podado.nodos) < len(completo.almacen.nodos)
     fuga = diferencias(servicio(completo.almacen).abrir(V, usuario, sel), servicio(podado).abrir(V, usuario, sel), completo.almacen)
     assert not fuga, fuga
+
+
+@pytest.mark.parametrize("nombre", ["directora de P1", "dirección general"])
+def test_una_pieza_no_delata_que_espera_otra_que_no_se_ve(a_medias, nombre):
+    """Quien clasifica ve «por decidir» lo que consta en un aviso suyo. Si no le sale, ninguna pieza dice que espera."""
+    usuario, sel, _ = LECTORES[nombre]
+    entero = Mundo()
+    cuaderno(entero, 1)
+    ocultar_pasaje(entero)
+    cuaderno(entero, 2, COMPRA)
+    for w, espera in ((entero, True), (a_medias, False)):
+        q = servicio(w.almacen).abrir(V, usuario, sel)
+        doc, = [d.document_id for d in q._p.fuentes.values() if "cuaderno" in d.ruta]
+        v, = [v for v in q._p.fragmentos(doc, P1_) if textos.cita(COMPRA) in {c.texto_es for c in v.citas}]
+        assert bool(q.esperas()) is espera and v.fragmento.por_decidir is espera
+        assert espera or not any(x.por_decidir for v in q._p.fragmentos(doc, P1_) for x in (v.fragmento, *v.citas, *v.afirmaciones))
 
 
 def test_la_prueba_distingue_lo_que_si_se_ve(completo):

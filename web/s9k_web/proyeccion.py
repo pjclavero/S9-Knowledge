@@ -509,10 +509,10 @@ class Proyeccion:
         citas = [i for i in r.get("evidencias") or [] if self._citable(i)]
         return citas if self._ve(etiqueta, r["id"]) and (citas or self._por_concesion(etiqueta, r)) else None
 
-    def _datos_evento(self) -> dict[str, list[tuple[Registro, list[str], Any]]]:
-        """Por evento, lo que ve de él: el propio registro y el lugar o la fecha que aportaron otras fuentes."""
+    def _datos_evento(self, de: Iterable[str] | None = None) -> dict[str, list[tuple[Registro, list[str], Any]]]:
+        """Por evento, lo que ve de él: el propio registro y el lugar o la fecha que aportaron otras fuentes. `de`: solo de esas entidades."""
         res: dict[str, list[tuple[Registro, list[str], Any]]] = {}
-        for entidad in sorted({r["entidad_id"] for r in self._b.todos(M.EVENTO)}):
+        for entidad in sorted({r["entidad_id"] for r in self._b.todos(M.EVENTO)} if de is None else set(de)):
             if not self._alcanza_entidad(entidad):
                 continue
             for r in eventos_para(self._b, entidad, self._ctx):
@@ -581,6 +581,39 @@ class Proyeccion:
         return res
 
     # ------------------------------------------------------------- revelaciones
+    def _con_ficha(self, entidad_id: str) -> bool:
+        """Lo mismo que estar en `entidades`, sin calcularlas todas."""
+        return self._alcanza_entidad(entidad_id) and bool(self._nombres(entidad_id))
+
+    def _hay_evento(self, ident: str) -> bool:
+        """Lo mismo que `evento_de`, sin calcularlos todos."""
+        r = self._b.nodo(M.EVENTO, ident)
+        if r is None or r.get("detalle_de"):
+            return False
+        datos = sorted(self._datos_evento([r["entidad_id"]]).get(ident, []), key=lambda d: (d[0]["id"] != ident, d[0]["id"]))
+        return bool(datos) and (any(citas for _, citas, _ in datos) or self._con_ficha(datos[0][0]["entidad_id"]))
+
+    def _se_muestra(self, e: ElementoRef) -> bool:
+        """Lo mismo que tener `_texto_elemento`, mirando solo ese elemento."""
+        if e.tipo in (T.entidad, T.nombre, T.alias, T.descripcion):
+            if not self._con_ficha(e.id):
+                return False
+            if e.tipo == T.entidad:
+                return True
+            if e.tipo == T.descripcion:
+                return any(self._ve(M.DESCRIPCION, r["id"]) for r in self._b.buscar(M.DESCRIPCION, "elemento_clave", [clave_elemento(e)]))
+            return any(r["elemento_clave"] == clave_elemento(e) for r in self._nombres(e.id))
+        if e.tipo == T.afirmacion:
+            return self.canonica(e.id) is not None
+        if e.tipo == T.evento:
+            return self._ve(M.EVENTO, e.id) and self._hay_evento(self._b.nodo(M.EVENTO, e.id).get("detalle_de") or e.id)
+        if e.tipo == T.equivalencia_identidad:
+            r = self._b.nodo(M.EQUIVALENCIA, e.id)
+            return r is not None and self._con_cita(M.EQUIVALENCIA, r) is not None and all(self._con_ficha(i) for i in r["entidades"])
+        if e.tipo == T.evidencia:
+            return self._citable(e.id)
+        return e.tipo in (T.documento, T.fragmento) and self._ve(ETIQUETA_DE[e.tipo], e.id)
+
     def _texto_elemento(self, e: ElementoRef) -> str | None:
         """Texto de un elemento que este lector puede ver, o None."""
         if e.tipo == T.entidad:
@@ -687,16 +720,27 @@ class Proyeccion:
         return res
 
     @cached_property
+    def _avisados(self) -> dict[str, Registro]:
+        return {a["id"]: a for a in avisos_para(self._b, self._ctx)}
+
+    def le_sale(self, a: Registro) -> bool:
+        """¿Está en su lista de trabajo? Quién lo ve lo decide `avisos_para`; además, tiene que poder mostrarse el elemento y ver todo lo
+        que espera, o no sale. Mira solo lo de ese aviso: no hace falta proyectar la bóveda."""
+        if a["id"] not in self._avisados:
+            return False
+        esperan, dudosas = _en_espera(self._b, a)
+        if a["clase"] == POR_DECIDIR and not esperan and not dudosas:
+            return False
+        return self._se_muestra(ref_de(a)) and all(self._ve(M.FRAGMENTO, i) for i in esperan) and all(self._citable(i) for i in dudosas)
+
+    @cached_property
     def avisos(self) -> list[AvisoView]:
-        """Quién los ve lo decide `avisos_para`; además, el elemento tiene que poder mostrarse."""
+        """Los que le salen (`le_sale`), con lo que se enseña de cada uno."""
         res = []
-        for a in avisos_para(self._b, self._ctx):
+        for a in self._avisados.values():
             e = ref_de(a)
-            t = self._texto_elemento(e)
             esperan, dudosas = _en_espera(self._b, a)
-            if a["clase"] == POR_DECIDIR and not esperan and not dudosas:
-                continue
-            if t is not None and all(self._ve(M.FRAGMENTO, i) for i in esperan) and all(self._citable(i) for i in dudosas):   # todos, o no sale
+            if self.le_sale(a) and (t := self._texto_elemento(e)) is not None:
                 dicen = [i for i in esperan if self._b.nodo(M.FRAGMENTO, i).get("hereda_de")]
                 nuevos = [i for i in esperan if i not in dicen]
                 res.append(AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=t,
@@ -771,8 +815,31 @@ class Proyeccion:
         return r is not None and self._decidir(M.DOCUMENTO, r).visible
 
     @cached_property
+    def _avisos_de_piezas(self) -> tuple[set[tuple[str, str]], set[str]]:
+        """De los avisos que le salen: (clave, ámbito) de los de nivel, y los fragmentos y citas que esperan."""
+        return ({(clave_elemento(a.elemento), a.ambito_id) for a in self.avisos if a.clase == "nivel"},
+                {e.id for a in self.avisos if a.clase == POR_DECIDIR for e in (*a.elementos, *a.uno_a_uno)})
+
+    def por_decidir(self, etiqueta: str, r: Registro) -> bool:
+        """¿Consta en un aviso que le sale, ella o la cita o el fragmento de los que sale? Si el aviso no le sale porque espera también
+        algo que no ve, no se dice: una pieza «por decidir» sin su aviso delataría a la otra."""
+        de_nivel, piezas = self._avisos_de_piezas
+        if r["id"] in piezas or (clave_elemento(ref_de(r)), r["ambito_id"]) in de_nivel:
+            return True
+        if not (r.get("hereda_de") or r.get("cautela_de")):
+            return False
+        ids = [r["id"]] if etiqueta == M.EVIDENCIA else [a["evidencia_id"] for a in self._apoyos(r)] if etiqueta == M.AFIRMACION else \
+            r.get("evidencias") or []
+        return any(self._citable(i) and (i in piezas or self._b.nodo(M.EVIDENCIA, i)["chunk_id"] in piezas) for i in ids)
+
+    def sin_decidir(self, e: ElementoRef) -> bool:
+        """Sin filtrar, y no se enseña: si al decidir sobre ella hay que mandar la orden aunque se quede con su nivel."""
+        r = self._b.nodo(ETIQUETA_DE[e.tipo], e.id)
+        return r["id"] in self._esperan or bool(r.get("hereda_de") or r.get("cautela_de"))
+
+    @cached_property
     def _esperan(self) -> set[str]:
-        """Lo que espera a que alguien lo decida. Sin filtrar: solo para lo que ya ve. Puede no llevar ninguna marca de ocultación."""
+        """Lo que espera a que alguien lo decida, sin filtrar. Puede no llevar ninguna marca de ocultación."""
         return {i for a in self._b.todos(M.AVISO) if a["estado"] == "pendiente" and a["clase"] == POR_DECIDIR
                 for ids in _en_espera(self._b, a) for i in ids}
 
@@ -780,9 +847,8 @@ class Proyeccion:
         e = ref_de(r)
         if not self.ve_elemento(e, ambito_id):
             return None
-        avisado = any(a.elemento == e and a.ambito_id == ambito_id and a.clase == "nivel" for a in self.avisos)
         return PiezaView(elemento=e, texto_es=self._texto_elemento(e), nivel=r["nivel"], otras_fuentes=otras,
-                         por_decidir=avisado or r["id"] in self._esperan or bool(r.get("hereda_de") or r.get("cautela_de")), dice_ocultado=bool(r.get("hereda_de")))
+                         por_decidir=self.por_decidir(etiqueta, r), dice_ocultado=bool(r.get("hereda_de")))
 
     def fragmento(self, ident: str, ambito_id: str) -> FragmentoView | None:
         """El fragmento con sus citas y las afirmaciones que se apoyan en ellas: lo que ve y puede clasificar ahí."""
@@ -847,7 +913,7 @@ class Proyeccion:
             v = self.fragmento(f["id"], ambito_id)
             actual = de_version(f, d["source_hash"], d["revision"]) or (
                 bool(d.get("ultimo_hash")) and de_version(f, d["ultimo_hash"], d["ultima_revision"]))
-            if v is not None and (actual or any(x.por_decidir for x in (v.fragmento, *v.citas, *v.afirmaciones))):
+            if v is not None and (actual or any(x.por_decidir or x.dice_ocultado for x in (v.fragmento, *v.citas, *v.afirmaciones))):
                 res.append(v)
         return res
 
@@ -1039,8 +1105,8 @@ class Proyeccion:
         """Mira solo lo que hay en ese ámbito: no hace falta proyectar la bóveda entera."""
         def de(etiqueta: str) -> list[Registro]:
             return [r for r in self._b.todos(etiqueta) if r["ambito_id"] == ambito_id]
-        return any(r["id"] in self.entidades for r in de(M.ENTIDAD)) or any(
-            self.canonica(r["id"]) == r["id"] for r in de(M.AFIRMACION)) or any(self.evento_de(r["id"]) for r in de(M.EVENTO))
+        return any(self._con_ficha(r["id"]) for r in de(M.ENTIDAD)) or any(
+            self.canonica(r["id"]) == r["id"] for r in de(M.AFIRMACION)) or any(self._hay_evento(r["id"]) for r in de(M.EVENTO))
 
     def calcular(self) -> None:
         """Lo costoso, de una vez: después se puede leer desde varios hilos."""

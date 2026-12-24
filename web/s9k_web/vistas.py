@@ -103,7 +103,7 @@ class PiezaView(Modelo):
     elemento: ElementoRef
     texto_es: str
     nivel: NivelVisibilidad
-    por_decidir: bool = Field(description="Hay un aviso pendiente, o su nivel viene de otra versión del documento.")
+    por_decidir: bool = Field(description="Consta en un aviso pendiente que le sale a quien lee.")
     dice_ocultado: bool = Field(default=False, description="Dice algo de lo que alguien ocultó: solo se abre nombrándolo.")
     otras_fuentes: bool = Field(default=False, description="La dicen también otras citas que ve: su nivel vale para todas.")
 

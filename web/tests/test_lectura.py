@@ -570,6 +570,22 @@ def test_si_no_se_consigue_cargar_vale_la_anterior_un_rato(ingiriendo, monkeypat
         w.sale()
 
 
+def test_tras_no_conseguir_cargar_no_se_reintenta_con_cada_lectura(ingiriendo, monkeypatch):
+    w, intentos = ingiriendo, []
+    sin_poder_cargar(w, monkeypatch, lambda: intentos.append(1))
+    w.ahora = Instantaneas.MARGEN_S + 1
+    for _ in range(3):
+        assert not w.sale()
+    assert len(intentos) == Instantaneas.INTENTOS
+    w.ahora += Instantaneas.PAUSA_S
+    assert not w.sale() and len(intentos) == 2 * Instantaneas.INTENTOS
+    w.boveda["revision_exigible"] = w.boveda["revision"]     # algo se cierra durante la pausa: el respaldo ya no vale
+    with pytest.raises(NoDisponible):
+        w.sale()
+    monkeypatch.undo()
+    assert w.sale()
+
+
 def test_si_no_se_consigue_cargar_tampoco_vale_una_anterior_a_un_cierre(ingiriendo, monkeypatch):
     w = ingiriendo
 

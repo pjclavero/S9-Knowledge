@@ -30,6 +30,18 @@ def ocultar_pasaje(w, nivel="secreto"):
     corregir(w, "cambiar_visibilidad", [cita["chunk_id"], cita["id"], derive_id("clm", V, "cuaderno-1-1")], {"nivel": nivel}, "el pasaje")
 
 
+def espera_a_medias(w):
+    """Esperan dos fragmentos del cuaderno y uno, con lo suyo, está en un nivel que no abre ningún permiso."""
+    cuaderno(w, 1)
+    ocultar_pasaje(w)
+    cuaderno(w, 2, COMPRA)
+    nodos = w.almacen.nodos
+    cita, = [r for (e, _, _), r in nodos.items() if e == M.EVIDENCIA and r["cita"] == RETOCADO]
+    hechos = [(M.AFIRMACION, r["afirmacion_id"]) for (e, _, _), r in nodos.items() if e == M.APOYO and r["evidencia_id"] == cita["id"]]
+    for e, i in [(M.EVIDENCIA, cita["id"]), (M.FRAGMENTO, cita["chunk_id"]), *hechos]:
+        nodos[(e, V, i)] = {**nodos[(e, V, i)], "nivel": "denegado"}
+
+
 def vaiven(w, rev, contenido, objeto):
     """Un documento público que vuelve a un contenido anterior: la misma frase consta en dos versiones."""
     l = Lote(f"vaiven{rev}", doc="vaiven", revision=rev, contenido=contenido)

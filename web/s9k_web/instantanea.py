@@ -98,11 +98,13 @@ class Instantaneas:
     INTENTOS = 3
     MARGEN_S = 30.0                                           # una lectura no recarga antes
     LIMITE_S = 300.0                                          # si no se consigue cargar, hasta cuándo vale la anterior
+    PAUSA_S = 5.0                                             # tras no conseguirlo, cuánto se sirve la anterior sin volver a intentarlo
 
     def __init__(self, almacen: AlmacenLectura, cronometro: Callable[[], float] = time.monotonic) -> None:
         self._almacen, self._cerrojo, self._ultima = almacen, threading.Lock(), {}
         self._turnos: dict[str, threading.Lock] = {}
         self._cronometro, self._al_dia = cronometro, {}       # cuándo se supo por última vez que era la última
+        self._fallos: dict[str, float] = {}                   # cuándo falló la última carga, si después no ha ido bien ninguna
 
     @staticmethod
     def _revision(tx: LecturaEstado) -> int | None:
@@ -124,21 +126,35 @@ class Instantaneas:
         marcas = self._almacen.leer_con(vault_id, self._marcas)
         if marcas is None:
             return None
-        if (ya := self._servible(vault_id, marcas, margen_s)) is not None:
+        if (ya := self._sin_cargar(vault_id, marcas, margen_s, respaldo)) is not None:
             return ya
         with self._cerrojo:
             turno = self._turnos.setdefault(vault_id, threading.Lock())
         with turno:
-            if margen_s and (ya := self._servible(vault_id, self._almacen.leer_con(vault_id, self._marcas), margen_s)) is not None:
-                return ya                                     # la acaba de cargar otro
+            if (margen_s or respaldo) and (ya := self._sin_cargar(vault_id, self._almacen.leer_con(vault_id, self._marcas), margen_s,
+                                                                  respaldo)) is not None:
+                return ya                                     # la acaba de cargar otro, o acaba de no conseguirlo
             try:
                 return self._almacen.leer_con(vault_id, lambda tx: self._cargar(tx, vault_id))
             except NoDisponible:
+                with self._cerrojo:
+                    self._fallos[vault_id] = self._cronometro()
                 # Se vuelve a preguntar: mientras se cargaba pudo cerrarse algo.
                 ya = self._servible(vault_id, self._almacen.leer_con(vault_id, self._marcas), self.LIMITE_S) if respaldo else None
                 if ya is None:
                     raise
                 return ya
+
+    def _sin_cargar(self, vault_id: str, marcas: tuple[int, int] | None, margen_s: float, respaldo: bool) -> Instantanea | None:
+        """La que vale sin leer la bóveda entera. Si se acaba de fallar y quien pide acepta el respaldo, se le da ya: volver a intentarlo
+        con cada lectura solo carga más el almacén. Nunca una anterior a `revision_exigible`."""
+        if (ya := self._servible(vault_id, marcas, margen_s)) is not None or not respaldo:
+            return ya
+        with self._cerrojo:
+            fallo = self._fallos.get(vault_id)
+        if fallo is None or self._cronometro() - fallo >= self.PAUSA_S:
+            return None
+        return self._servible(vault_id, marcas, self.LIMITE_S)
 
     def _servible(self, vault_id: str, marcas: tuple[int, int] | None, antiguedad_s: float) -> Instantanea | None:
         if marcas is None:
@@ -174,5 +190,6 @@ class Instantaneas:
             nueva = Instantanea(vault_id, revision, registros)
             with self._cerrojo:
                 self._ultima[vault_id], self._al_dia[vault_id] = nueva, self._cronometro()
+                self._fallos.pop(vault_id, None)
             return nueva
         raise NoDisponible

@@ -445,16 +445,17 @@ class ServicioOrdenes:
                 cadena = (cx.b.nodo(M.AMBITO, suyo) or {}).get("cadena") or []
                 puede = x.entera and any(Permiso.clasificar in lector.ctx.permisos_por_ambito.get(i, ()) for i in [*cadena, suyo])
                 que = (r["document_id"], r["cita"]) if e.tipo == T.evidencia else clave_elemento(e)
-                grupos.setdefault((e.tipo, suyo, que, puede), []).append(x)
+                grupos.setdefault((e.tipo, suyo, que, puede), []).append((x, p.por_decidir(ETIQUETA_DE[e.tipo], r)))
         res = {}
-        for (tipo, suyo, _, puede), xs in grupos.items():
+        for (tipo, suyo, _, puede), pares in grupos.items():
+            xs = [x for x, _ in pares]
             e, rs = xs[0].elemento, [x.registro for x in xs]
             clave = f"{clave_elemento(e)}|{suyo}" if tipo in _CON_AMBITO else e.id
             res[clave] = (PiezaConNombreView(
                 clave=clave, ambito_id=suyo, contexto_es=xs[0].contexto_es, decidible=puede,
                 pieza=PiezaView(elemento=e, texto_es=" / ".join(dict.fromkeys(x.texto_es for x in xs)),
                                 nivel=max((NivelVisibilidad(r["nivel"]) for r in rs), key=self._reserva),
-                                por_decidir=any(r.get("hereda_de") or r.get("cautela_de") for r in rs))), rs)
+                                por_decidir=any(espera for _, espera in pares))), rs)
         return res
 
     @staticmethod
@@ -494,7 +495,8 @@ class ServicioOrdenes:
             raise PeticionInvalida
         if any(v.decidible and self._abierta(v.pieza.nivel, n) and i not in elegidos for i, (v, _) in hay.items()):
             raise FaltanPiezas
-        cambian = [i for i, x in elegidos.items() if hay[i][0].pieza.por_decidir or any(r["nivel"] != x for r in hay[i][1])]
+        cambian = [i for i, x in elegidos.items() if hay[i][0].pieza.por_decidir or any(
+            r["nivel"] != x or r.get("hereda_de") or r.get("cautela_de") for r in hay[i][1])]
         pasos = []
         for x in sorted({elegidos[i] for i in cambian}, key=self._reserva):
             suyas = [i for i in cambian if elegidos[i] == x]
@@ -557,7 +559,7 @@ class ServicioOrdenes:
                 raise NoEncontrado
             if set(piezas) - set(elegidos):
                 raise FaltaDecidir
-            cambian = [i for i, x in piezas.items() if x.por_decidir or x.nivel != elegidos[i]]
+            cambian = [i for i, x in piezas.items() if x.por_decidir or cx.p.sin_decidir(x.elemento) or x.nivel != elegidos[i]]
             suyo = elegidos[fragmento_id]
             despues = {x.elemento.id for x in v.citas if comparar_restriccion(elegidos[x.elemento.id], suyo) in ("menor", "incomparable")}
             if fragmento_id in cambian:                      # el escritor cierra con él sus citas: las más abiertas se fijan después

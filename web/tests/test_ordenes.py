@@ -20,6 +20,7 @@ from s9k_integracion.escritor.alcance import ElementoAfectado
 from s9k_integracion.escritor.contexto import ref_de
 from s9k_integracion.escritor.lectura import registros_del_elemento
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
+from s9k_web.proyeccion import Proyeccion
 from s9k_web.errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                              ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir,
                              NoSePuedeDeshacer,
@@ -692,6 +693,22 @@ def test_si_al_deshacer_ha_cambiado_algo_que_no_se_ve_no_se_dice(w, monkeypatch,
         assert error(deshacer)[0] is NoDisponible
     assert len(mandadas) == (2 if veces == 1 else 4) and all(type(c.payload["vista"]["revision"]) is int for c in mandadas)
     assert ve(w, "jugador", "rumor", ambito_id=P1_) is (veces == 1)
+
+
+def test_contar_los_avisos_sin_nadie_no_proyecta_la_boveda_ni_toca_la_cache(w, monkeypatch):
+    cuaderno(w.mundo, 1)
+    ocultar_pasaje(w.mundo, "denegado")
+    cuaderno(w.mundo, 2, COMPRA)
+    w.abrir("directora", ambito_id=P1_)
+    cache = w.lectura._proyecciones
+    guardadas = set(cache._hechas), set(cache._con_algo)
+
+    def no(*a, **k):
+        raise AssertionError("proyecta la bóveda")
+    monkeypatch.setattr(Proyeccion, "calcular", no)
+    monkeypatch.setattr(cache, "de", no)
+    assert P1_ in {x.ambito_id for x in w.accesos.avisos_sin_nadie(w["administradora"], V, R)}
+    assert (set(cache._hechas), set(cache._con_algo)) == guardadas
 
 
 def test_cerrar_un_documento_ensena_antes_todo_lo_que_se_cierra(w):

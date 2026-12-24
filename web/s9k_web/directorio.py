@@ -247,17 +247,12 @@ class AdministracionAccesos:
                                                 (vault_id, Permiso.clasificar.value))]
         b = self._lectura.publicado(vault_id)
         cadenas = {r["id"]: {*(r.get("cadena") or []), r["id"]} for r in b.todos(M.AMBITO)}
-        listas: dict[tuple[str, str], set[str]] = {}
-
-        def le_sale(persona: str, ambito: str, aviso: str) -> bool:
-            if (persona, ambito) not in listas:
-                listas[persona, ambito] = self._lectura.avisos_de(b, persona, ambito)
-            return aviso in listas[persona, ambito]
+        le_sale = self._lectura.quien_ve(b)
         cuantos: dict[str, list[tuple[bool, bool]]] = {}
         for a in avisos_vivos(b):
             # Desde cualquier ámbito que alcance los dos: el de lo avisado y el de la fuente.
             desde = sorted((i for i, suya in cadenas.items() if {a["ambito_id"], a["ambito_fuente"]} <= suya), key=lambda i: (len(cadenas[i]), i))
-            if ambito_id in cadenas.get(a["ambito_id"], ()) and not any(le_sale(p, i, a["id"]) for i in desde for p in personas):
+            if ambito_id in cadenas.get(a["ambito_id"], ()) and not any(le_sale(p, i, a) for i in desde for p in personas):
                 cuantos.setdefault(a["ambito_id"], []).append(sin_permiso_que_los_abra(b, a))
         res = []
         for i, xs in sorted(cuantos.items()):
