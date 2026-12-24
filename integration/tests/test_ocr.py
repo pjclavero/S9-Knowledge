@@ -176,6 +176,26 @@ def test_pdf_escaneado_y_texto_conserva_pagina_bbox_y_no_mezcla():
     assert span.page == 2 and span.region_id == r0.region_id
 
 
+def test_una_imagen_con_metadatos_largos_no_se_salta_el_tope_de_pixeles():
+    """El tamaño de un JPEG va tras sus metadatos: si pasan de lo que se lee primero, se mira el fichero entero; y
+    sin tamaño conocido la imagen no llega al OCR."""
+    import struct
+
+    from s9k_integracion.documentos import dimensiones_imagen
+    from s9k_integracion.errores import FuenteIlegible
+
+    def seg(marca, cuerpo):
+        return b"\xff" + bytes([marca]) + struct.pack(">H", len(cuerpo) + 2) + cuerpo
+    sof = bytes([8]) + struct.pack(">HH", 20_000, 20_000) + bytes([1, 1, 0x11, 0])
+    jpeg = b"\xff\xd8" + seg(0xE1, bytes(40_000)) + seg(0xE2, bytes(40_000)) + seg(0xC0, sof) + b"\xff\xd9"
+    assert dimensiones_imagen(jpeg[:1 << 16]) is None and dimensiones_imagen(jpeg) == (20_000, 20_000)
+    for datos, codigo in ((jpeg, "imagen_demasiado_grande"),
+                          (b"\xff\xd8" + seg(0xE1, bytes(100)), "imagen_sin_dimensiones")):
+        with pytest.raises(FuenteIlegible) as e:
+            leer_imagen(datos, nombre="foto.jpg", ocr=MotorDoble({}))
+        assert e.value.codigo == codigo
+
+
 def test_pagina_de_confianza_baja_se_conserva_marcada_y_no_se_mezcla():
     """Texto OCR dudoso: no se descarta ni se da por bueno en silencio. Aviso con la página, tramos `dudoso` y
     fragmento propio, cuya confianza media es la de ese texto."""

@@ -103,6 +103,25 @@ CASILLA_RELLENA_MIN = 0.6
 #: campo de dígitos o letras en recuadros (código postal, DNI), no casillas de marcar. No se toman.
 PEINE_HUECO_MAX = 0.5
 PEINE_MIN = 3
+#: Plazo de la búsqueda de casillas en una imagen (s). Agotado: no se escribe ninguna casilla de esa imagen y se
+#: dice (`plazo_agotado`); el OCR sigue.
+CASILLAS_PLAZO_S = 20.0
+#: Por encima de esta resolución la imagen se reduce (mínimo por bloques: la tinta se conserva) antes de buscar.
+CASILLAS_DPI_MAX = 200
+#: Más tramos candidatos que esto (ruido, tramas) y no se busca: `demasiado_ruido`.
+CASILLAS_CANDIDATOS_MAX = 60_000
+
+
+class ResultadoCasillas(list):
+    """Lista de `CasillaDibujada` con `motivo`: por qué no se buscaron o se dejó de buscar (None = búsqueda completa)."""
+
+    motivo: str | None = None
+
+    @classmethod
+    def sin_buscar(cls, motivo: str) -> "ResultadoCasillas":
+        r = cls()
+        r.motivo = motivo
+        return r
 #: Lo que Tesseract suele «leer» en un recuadro vacío o marcado. Otra palabra dentro de la casilla (un dígito, una
 #: letra) la deja dudosa: no se decide si está marcada y no se escribe.
 GLIFOS_DE_CASILLA = frozenset({"D", "O", "o", "Q", "X", "x", "×", "□", "☐", "☑", "☒", "✓", "✔", "[]", "[", "]",
@@ -154,19 +173,30 @@ def _tramos(fila_bool) -> list[tuple[int, int]]:
     return list(zip(np.flatnonzero(d == 1).tolist(), np.flatnonzero(d == -1).tolist()))
 
 
-def casillas_dibujadas(img, dpi: int | None) -> list[CasillaDibujada]:
+def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PLAZO_S) -> ResultadoCasillas:
     """Casillas cuadradas de un formulario dibujadas en la imagen (gris), sin bibliotecas de visión.
 
     Un lado horizontal es un tramo de tinta de longitud de casilla (`CASILLA_LADO_MM`) que no sigue más allá (una
     línea de tabla o un subrayado es más larga); se busca otro tramo igual a una distancia igual a su longitud
     (cuadrado) y los dos lados verticales llenos de tinta. Las filas se engrosan un píxel para tolerar un giro
     pequeño de escaneo. El interior (sin el borde) decide: con tinta (una X, un visto, relleno) es marcada; sin
-    ella, vacía; en medio, dudosa (no se interpreta). Una letra «O» o «D» no tiene lados rectos y no pasa."""
+    ella, vacía; en medio, dudosa (no se interpreta). Una letra «O» o «D» no tiene lados rectos y no pasa.
+
+    Con plazo (`plazo_s`) y tope de candidatos: si se agota o hay demasiado ruido, ninguna casilla y el motivo
+    (`ResultadoCasillas.motivo`). Por encima de `CASILLAS_DPI_MAX` la imagen se reduce antes de buscar."""
     import numpy as np
 
     if img is None or not dpi or img.size == 0:
-        return []
+        return ResultadoCasillas()
+    limite = time.monotonic() + plazo_s if plazo_s else None
+    alto0, ancho0 = img.shape
+    k = max(1, int(dpi // CASILLAS_DPI_MAX))
+    if k > 1:                                     # mínimo por bloques k×k: un píxel de tinta basta
+        img = img[:alto0 - alto0 % k, :ancho0 - ancho0 % k]
+        img = img.reshape(img.shape[0] // k, k, img.shape[1] // k, k).min(axis=(1, 3))
+        dpi = dpi / k
     alto, ancho = img.shape
+    ancho_n, alto_n = ancho0 / k, alto0 / k       # normalización sobre la imagen original
     lmin = max(6, int(CASILLA_LADO_MM[0] / 25.4 * dpi))
     lmax = int(CASILLA_LADO_MM[1] / 25.4 * dpi) + 1
     tinta = img < UMBRAL_TINTA
@@ -174,15 +204,23 @@ def casillas_dibujadas(img, dpi: int | None) -> list[CasillaDibujada]:
     gruesa[1:] |= tinta[:-1]
     gruesa[:-1] |= tinta[1:]
     lados: dict[int, list[tuple[int, int]]] = {}
+    total = 0
     for y in range(alto):
+        if limite is not None and time.monotonic() > limite:
+            return ResultadoCasillas.sin_buscar("plazo_agotado")
         if not gruesa[y].any():
             continue
         cand = [(a, b) for a, b in _tramos(gruesa[y]) if lmin <= b - a <= lmax]
         if cand:
             lados[y] = cand
+            total += len(cand)
+            if total > CASILLAS_CANDIDATOS_MAX:
+                return ResultadoCasillas.sin_buscar("demasiado_ruido")
     hallados: list[tuple[int, int, int, int]] = []
     usados: set[tuple[int, int]] = set()
     for y in sorted(lados):
+        if limite is not None and time.monotonic() > limite:
+            return ResultadoCasillas.sin_buscar("plazo_agotado")
         for a, b in lados[y]:
             if (y, a) in usados:
                 continue
@@ -211,7 +249,7 @@ def casillas_dibujadas(img, dpi: int | None) -> list[CasillaDibujada]:
         if not any(f[0] - 2 <= c[0] and f[1] - 2 <= c[1] and c[2] <= f[2] + 2 and c[3] <= f[3] + 2 for f in finales):
             finales.append(c)
     finales = _sin_peines(finales)
-    out = []
+    out = ResultadoCasillas()
     for x0, y0, x1, y1 in sorted(finales, key=lambda c: (c[1], c[0])):
         m = max(2, (x1 - x0) // 5)
         interior = tinta[y0 + m:y1 - m + 1, x0 + m:x1 - m + 1]
@@ -219,8 +257,8 @@ def casillas_dibujadas(img, dpi: int | None) -> list[CasillaDibujada]:
         if f >= CASILLA_RELLENA_MIN:              # viñeta «■» o icono relleno: no es una casilla
             continue
         marcada = True if f >= CASILLA_MARCADA_MIN else False if f <= CASILLA_VACIA_MAX else None
-        out.append(CasillaDibujada(Caja(x0 / ancho, y0 / alto, (x1 - x0) / ancho, (y1 - y0) / alto), marcada,
-                                   round(f, 4)))
+        out.append(CasillaDibujada(Caja(x0 / ancho_n, y0 / alto_n, (x1 - x0) / ancho_n, (y1 - y0) / alto_n),
+                                   marcada, round(f, 4)))
     return out
 
 
@@ -786,7 +824,10 @@ class MotorOcr:
             img = leer_pgm(raiz.with_suffix(".pgm")) if raiz.with_suffix(".pgm").is_file() else None
         if img is None:
             return [], "imagen_no_rasterizable"
-        return casillas_dibujadas(img, dpi), ("resolucion_supuesta" if dpi_supuesto else None)
+        cs = casillas_dibujadas(img, dpi)
+        if cs.motivo:
+            return [], cs.motivo
+        return list(cs), ("resolucion_supuesta" if dpi_supuesto else None)
 
     def dpi_para(self, ancho_pt: float, alto_pt: float) -> int:
         lado_pulgadas = max(ancho_pt, alto_pt) / 72.0
@@ -833,6 +874,9 @@ class MotorOcr:
                     return _con(resultado, OCR_PAGINA_NO_RASTERIZABLE, t0)
                 try:
                     casillas = casillas_dibujadas(leer_pgm(png), dpi) if self.config.formularios else []
+                    if getattr(casillas, "motivo", None):          # plazo o ruido: se dice y no se escribe ninguna
+                        resultado.casillas_no_buscadas = casillas.motivo
+                        casillas = []
                     tsv = self._tsv(png, dpi, plazo_s=plazo)
                 except subprocess.TimeoutExpired:
                     return _con(resultado, OCR_TIEMPO_AGOTADO, t0)

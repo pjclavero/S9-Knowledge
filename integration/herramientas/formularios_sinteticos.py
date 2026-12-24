@@ -4,7 +4,12 @@ MEDICIÓN SINTÉTICA: formularios inventados, dibujados por código y degradados
 ni sustituye a documentos reales.
 
     python integration/herramientas/formularios_sinteticos.py --salida DIR [--semilla 7] [--idiomas spa]
-        [--dpi-ocr 300] [--solo NOMBRE ...] [--comparar-sin-formularios]
+        [--dpi-ocr 300] [--solo NOMBRE ...] [--comparar-sin-formularios] [--parte I/N] [--plazo-caso S]
+    python integration/herramientas/formularios_sinteticos.py --salida DIR --unir PARTE.json ...
+
+`--parte I/N` mide solo los casos I, I+N, I+2N… (para medir en paralelo); `--unir` junta las partes en un informe.
+Cada caso tiene plazo (`--plazo-caso`, 600 s por defecto) y el informe se reescribe tras cada caso: si la medición se
+corta, lo medido queda. Sale con código 1 si algún caso falló o si la parte no se completó.
 
 Necesita lo de `integration/requisitos-sistema.txt` (poppler-utils, tesseract-ocr, tesseract-ocr-spa) y una fuente
 del sistema para la Helvetica estándar del PDF (poppler la sustituye por la que tenga fontconfig, p. ej. DejaVu o
@@ -20,8 +25,11 @@ descartarlo ni darlo por bueno), tabla con una celda en dos renglones (rejilla d
 celdas) y el formulario como imagen suelta PNG y JPEG (dibujada con `pdftoppm -png/-jpeg`, leída con
 `leer_imagen`). Las tablas pueden llevar una celda vacía, que debe seguir vacía.
 
-Conjuntos: cada caso es de AJUSTE o de COMPROBACIÓN (fijo, no depende del resultado). Los umbrales solo se miran con
-los de ajuste; los de comprobación dicen si lo ajustado generaliza. Los totales salen por conjunto.
+Conjuntos (1.2.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
+plantilla (B: otros títulos, etiquetas, dos campos por fila con el valor en su recuadro, casillas DESPUÉS de la
+opción, tabla de cuatro columnas) y casos negativos que no tienen ni casillas ni campos: prosa a dos columnas con
+una línea acabada en «:» junto a la otra columna, dígitos en recuadros, viñetas «■» e iconos. Los umbrales solo
+se miran con los de ajuste; los de comprobación dicen si lo ajustado generaliza. Los totales salen por conjunto.
 
 Mide por campo y por página: acierto, omisión, invención, valor erróneo, casillas (estado), filas de tabla en orden
 (y por celdas), señales de la página y la ganancia de la relectura. Escribe `formularios_sinteticos.json` y
@@ -40,6 +48,7 @@ import tempfile
 import time
 import unicodedata
 import zlib
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -47,7 +56,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -56,6 +65,22 @@ APELLIDOS = ["Ferrer", "Molina", "Garrido", "Navarro", "Campos", "Ibáñez", "Re
 LOCALIDADES = ["Villanueva del Prado", "Santa Olalla", "Robledo", "Fuentesaúco", "Valdelobos", "Castrillo"]
 PROFESIONES = ["carpintera", "maestro", "enfermera", "agricultor", "delineante", "panadero"]
 CONCEPTOS = ["Cuota anual", "Material", "Seguro", "Transporte", "Inscripción", "Fianza"]
+# Plantilla B y negativos (comprobación): contenido propio, no compartido con la plantilla A.
+CALLES = ["Calle Mayor", "Avenida del Río", "Plaza de la Fuente", "Camino Viejo", "Calle del Olmo", "Ronda Norte"]
+ACTIVIDADES = ["Natación", "Taller de cerámica", "Yoga", "Ajedrez", "Coro", "Senderismo"]
+FRASES_IZQ = ["La tarde caía despacio en el puerto", "las barcas volvían una tras otra", "cargadas de redes y de sal",
+              "el patrón miraba el cielo gris", "sin decir nada a los demás", "hasta que se volvió de pronto",
+              "con la gorra entre las manos", "y la voz algo cansada", "los chicos dejaron los cabos",
+              "nadie se atrevía a preguntar"]
+FRASES_DER = ["En la otra orilla esperaban", "las mujeres junto al muelle", "con faroles ya encendidos",
+              "el viento traía olor a lluvia", "y las gaviotas callaban", "una campana sonó a lo lejos",
+              "los perros buscaban refugio", "bajo los toldos del mercado", "el cielo se cerró del todo",
+              "y empezó a llover con fuerza"]
+TAREAS = ["Revisar el tejado del almacén", "Pedir presupuesto de pintura", "Llamar al fontanero",
+          "Ordenar el archivo de facturas", "Renovar el seguro del local", "Preparar la reunión del jueves",
+          "Comprar material de oficina"]
+SERVICIOS = ["Atención telefónica", "Correo de contacto", "Horario de apertura", "Cita previa", "Reclamaciones",
+             "Objetos perdidos"]
 
 
 def _datos(rng: random.Random) -> list[tuple[str, str]]:
@@ -89,6 +114,9 @@ class Lienzo:
 
     def recuadro(self, x: float, y: float, w: float, h: float, grosor: float = 1.0) -> None:
         self.ops.append(f"{grosor} w {x:.2f} {ALTO_PT - y - h:.2f} {w:.2f} {h:.2f} re S")
+
+    def relleno(self, x: float, y: float, w: float, h: float) -> None:
+        self.ops.append(f"{x:.2f} {ALTO_PT - y - h:.2f} {w:.2f} {h:.2f} re f")
 
 
 def pdf_de_paginas(paginas: list[dict]) -> bytes:
@@ -211,6 +239,152 @@ def dibujar_formulario(disposicion: str, rng: random.Random, y0: float = 60.0,
     return lz, verdad
 
 
+def _datos_b(rng: random.Random) -> list[tuple[str, str]]:
+    return [("Apellidos", f"{rng.choice(APELLIDOS)} {rng.choice(APELLIDOS)}"), ("Nombre", rng.choice(NOMBRES)),
+            ("Dirección", f"{rng.choice(CALLES)} {rng.randint(1, 120)}"), ("Municipio", rng.choice(LOCALIDADES)),
+            ("Fecha de alta", f"{rng.randint(1, 28):02d}-{rng.randint(1, 12):02d}-{rng.randint(2015, 2026)}"),
+            ("Móvil", f"6{rng.randint(10, 99)} {rng.randint(100, 999)} {rng.randint(100, 999)}")]
+
+
+def dibujar_formulario_b(rng: random.Random, y0: float = 50.0, celda_partida: bool = False) -> tuple[Lienzo, dict]:
+    """Plantilla B (comprobación): otra ficha. Dos campos por fila con el valor dentro de un recuadro largo, casillas
+    DESPUÉS de su opción (con un visto, no un aspa) y una tabla de cuatro columnas. Misma forma de la verdad."""
+    lz = Lienzo()
+    verdad: dict = {"campos": [], "casillas": [], "tabla": []}
+    lz.texto(70, y0, "FICHA DE ALTA EN EL SERVICIO", 14)
+    lz.linea(70, y0 + 8, 545, y0 + 8, 1.2)
+    y = y0 + 45
+    datos = _datos_b(rng)
+    for k in range(0, len(datos), 2):
+        for (etq, val), x in zip(datos[k:k + 2], (70.0, 320.0)):
+            lz.texto(x, y, f"{etq}:", 10)
+            lz.recuadro(x + 85, y - 12, 140, 17, 0.6)
+            lz.texto(x + 90, y, val, 10.5)
+            verdad["campos"].append({"etiqueta": etq, "valor": val, "y": (y - 8) / ALTO_PT})
+        y += 32
+    y += 8
+    lado = 12.0
+    grupos = [("Turno preferido:", ["Mañana", "Tarde", "Noche"], True), ("Boletín por correo:", ["Sí", "No"], True),
+              ("", ["Autorizo el uso de mi imagen"], False)]
+    for titulo, opciones, exclusivo in grupos:
+        x = 70.0
+        if titulo:
+            lz.texto(x, y, titulo, 10)
+            x += 115
+        marcas = [False] * len(opciones)
+        if exclusivo:
+            marcas[rng.randrange(len(opciones))] = True
+        else:
+            marcas = [rng.random() < 0.5 for _ in opciones]
+        for op, m in zip(opciones, marcas):
+            lz.texto(x, y, op, 10)
+            bx, by = x + 5.4 * len(op) + 6, y - lado + 1
+            lz.recuadro(bx, by, lado, lado, 1.0)
+            if m:                                             # un visto
+                lz.linea(bx + 2, by + 6, bx + 5, by + 10, 1.4)
+                lz.linea(bx + 5, by + 10, bx + 10, by + 2, 1.4)
+            verdad["casillas"].append({"etiqueta": op, "marcada": m, "grupo": titulo.rstrip(":") or None,
+                                       "x": (bx + lado / 2) / ANCHO_PT, "y": (by + lado / 2) / ALTO_PT})
+            x = bx + lado + 18
+        y += 30
+    y += 6
+    cols = [70.0, 160.0, 370.0, 450.0, 545.0]
+    filas = [["Fecha", "Actividad", "Horas", "Precio"]]
+    for a in rng.sample(ACTIVIDADES, 3):
+        filas.append([f"{rng.randint(1, 28):02d}/{rng.randint(1, 12):02d}", a, str(rng.randint(1, 6)),
+                      f"{rng.randint(10, 90)},00"])
+    if rng.random() < 0.5:
+        filas[rng.randint(1, 3)][2] = ""
+    alto_fila = 30.0 if celda_partida else 20.0
+    for i in range(len(filas) + 1):
+        lz.linea(cols[0], y + i * alto_fila, cols[-1], y + i * alto_fila, 0.7)
+    for c in cols:
+        lz.linea(c, y, c, y + len(filas) * alto_fila, 0.7)
+    for i, fila in enumerate(filas):
+        for j, celda in enumerate(fila):
+            if celda_partida and i == 2 and j == 1:
+                lz.texto(cols[j] + 5, y + i * alto_fila + 12, celda, 10)
+                lz.texto(cols[j] + 5, y + i * alto_fila + 25, "(grupo B)", 9)
+            elif celda:
+                lz.texto(cols[j] + 5, y + i * alto_fila + 14, celda, 10)
+    verdad["tabla"] = filas
+    verdad["tabla_por_celdas"] = not celda_partida
+    return lz, verdad
+
+
+def _verdad_negativa(prohibidos: list[str], obligatorios: list[str]) -> dict:
+    """Caso negativo: ni casillas ni campos; `prohibidos` no deben aparecer (uniones falsas) y `obligatorios` sí
+    (lo que se leyó no se borra)."""
+    return {"campos": [], "casillas": [], "tabla": [], "prohibidos": prohibidos, "obligatorios": obligatorios}
+
+
+def dibujar_prosa_dos_columnas(rng: random.Random, y0: float = 70.0) -> tuple[Lienzo, dict]:
+    """Prosa a dos columnas; una línea de la izquierda acaba en «:» a la altura de una de la derecha."""
+    lz = Lienzo()
+    izq, der = rng.sample(FRASES_IZQ, 8), rng.sample(FRASES_DER, 8)
+    k = rng.randint(2, 5)
+    izq[k] = f"{izq[k]} y dijo:"
+    for i, (a, b) in enumerate(zip(izq, der)):
+        lz.texto(60, y0 + i * 16, a, 10)
+        lz.texto(320, y0 + i * 16, b, 10)
+    return lz, _verdad_negativa([f"{izq[k]} {der[k]}"], [izq[k], der[k]])
+
+
+def dibujar_digitos_en_recuadros(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
+    """Dígitos, uno en cada recuadro casi pegado al siguiente (código postal, número de socio): no son casillas."""
+    lz = Lienzo()
+    obligatorios = []
+    y = y0
+    for etiqueta, n in (("Código postal", 5), ("Número de socio", 6), ("Clave de oficina", 4)):
+        digitos = "".join(str(rng.randint(0, 9)) for _ in range(n))
+        lz.texto(60, y, etiqueta, 11)
+        x = 200.0
+        for d in digitos:
+            lz.recuadro(x, y - 12, 15, 15, 1.0)
+            lz.texto(x + 4.5, y, d, 11)
+            x += 18
+        obligatorios.append(digitos)
+        y += 40
+    return lz, _verdad_negativa([], obligatorios)
+
+
+def dibujar_vinetas(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
+    """Lista con viñetas «■» (cuadrados rellenos del tamaño de una casilla): no son casillas marcadas."""
+    lz = Lienzo()
+    items = rng.sample(TAREAS, 5)
+    lz.texto(60, y0, "Tareas pendientes de la semana", 13)
+    for i, t in enumerate(items):
+        y = y0 + 30 + i * 22
+        lz.relleno(62, y - 9, 9, 9)
+        lz.texto(80, y, t, 11)
+    return lz, _verdad_negativa([f"[X] {t}" for t in items], items)
+
+
+def dibujar_iconos(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
+    """Iconos cuadrados con un dibujo dentro (cuadrado, triángulo, cruz) junto a un texto: no son casillas."""
+    lz = Lienzo()
+    items = rng.sample(SERVICIOS, 5)
+    lado = 12.0
+    for i, t in enumerate(items):
+        y, x = y0 + i * 24, 62.0
+        lz.recuadro(x, y - 10, lado, lado, 1.0)
+        if i % 3 == 0:
+            lz.relleno(x + 3, y - 7, lado - 6, lado - 6)
+        elif i % 3 == 1:
+            lz.linea(x + 3, y - 1, x + 6, y - 7, 0.9)
+            lz.linea(x + 6, y - 7, x + 9, y - 1, 0.9)
+            lz.linea(x + 3, y - 1, x + 9, y - 1, 0.9)
+        else:
+            lz.linea(x + 3, y - 4, x + 9, y - 4, 0.9)
+            lz.linea(x + 6, y - 7, x + 6, y - 1, 0.9)
+        lz.texto(x + lado + 6, y, t, 11)
+    return lz, _verdad_negativa([], items)
+
+
+NEGATIVOS = (("prosa", dibujar_prosa_dos_columnas), ("digitos", dibujar_digitos_en_recuadros),
+             ("vinetas", dibujar_vinetas), ("iconos", dibujar_iconos))
+
+
 # ------------------------------------------------------------------ degradaciones (numpy, sin Pillow)
 @dataclass(frozen=True)
 class Degradacion:
@@ -323,14 +497,14 @@ def _degradacion(nombre: str) -> Degradacion:
 
 
 def casos(semilla: int = 7) -> list[Caso]:
-    """Todos los casos, deterministas. El conjunto se reparte en damero sobre la rejilla disposición × degradación
-    (cada degradación cae en los dos conjuntos) y alternando en cada grupo de casos añadidos."""
+    """Todos los casos, deterministas. AJUSTE: plantilla A. COMPROBACIÓN: plantilla B y negativos, con semillas y
+    contenido propios (independiente de lo que se ajusta)."""
     out = []
     for i, (disp, deg) in enumerate((d, g) for d in DISPOSICIONES for g in DEGRADACIONES):
         rng = random.Random(semilla * 1000 + i)
         lz, verdad = dibujar_formulario(disp, rng)
         out.append(Caso(f"{disp}-{deg.nombre}", disp, deg, False, pdf_de_paginas([{"ops": lz.ops}]), verdad,
-                        conjunto=CONJUNTOS[(i + i // len(DEGRADACIONES)) % 2]))   # en damero
+                        conjunto="ajuste"))
     # Página mixta: cabecera nativa y el formulario (de la parte superior de la página) escaneado debajo.
     for j, deg in enumerate((DEGRADACIONES[0], DEGRADACIONES[5])):
         rng = random.Random(semilla * 1000 + 900 + j)
@@ -338,20 +512,54 @@ def casos(semilla: int = 7) -> list[Caso]:
         nativo = ["Registro de entrada número " + str(rng.randint(100, 999)),
                   "Documento recibido por la secretaría de la asociación."]
         out.append(Caso(f"mixto-{deg.nombre}", "pegado", deg, True, pdf_de_paginas([{"ops": lz.ops}]), verdad, nativo,
-                        conjunto=CONJUNTOS[j % 2]))
+                        conjunto="ajuste"))
     # Tabla con una celda en dos renglones: la rejilla es dudosa y se espera texto por filas.
     for j, nombre in enumerate(("limpio", "combinada")):
         rng = random.Random(semilla * 1000 + 950 + j)
         lz, verdad = dibujar_formulario("separado", rng, celda_partida=True)
         out.append(Caso(f"tabla_dudosa-{nombre}", "separado", _degradacion(nombre), False,
-                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto=CONJUNTOS[j % 2]))
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
     # Imagen suelta (PNG y JPEG): casillas buscadas sin bibliotecas nuevas.
     for j, (formato, nombre) in enumerate((("png", "limpio"), ("png", "giro"), ("jpg", "ruido"), ("jpg", "limpio"))):
         rng = random.Random(semilla * 1000 + 970 + j)
         lz, verdad = dibujar_formulario("pegado", rng)
         out.append(Caso(f"imagen_{formato}-{nombre}", "pegado", _degradacion(nombre), False,
-                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto=CONJUNTOS[j % 2], formato=formato))
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste", formato=formato))
+    # COMPROBACIÓN: plantilla B con todas las degradaciones, mixta, tabla dudosa e imágenes; y los negativos.
+    base = semilla * 1000 + 5000
+    for g, deg in enumerate(DEGRADACIONES):
+        lz, verdad = dibujar_formulario_b(random.Random(base + g))
+        out.append(Caso(f"b-{deg.nombre}", "plantilla_b", deg, False, pdf_de_paginas([{"ops": lz.ops}]), verdad,
+                        conjunto="comprobacion"))
+    rng = random.Random(base + 100)
+    lz, verdad = dibujar_formulario_b(rng)
+    out.append(Caso("mixto_b-combinada", "plantilla_b", _degradacion("combinada"), True,
+                    pdf_de_paginas([{"ops": lz.ops}]), verdad,
+                    ["Entrada en registro " + str(rng.randint(1000, 9999)), "Copia para la persona interesada."],
+                    conjunto="comprobacion"))
+    lz, verdad = dibujar_formulario_b(random.Random(base + 101), celda_partida=True)
+    out.append(Caso("tabla_dudosa_b-limpio", "plantilla_b", _degradacion("limpio"), False,
+                    pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="comprobacion"))
+    for j, (formato, nombre) in enumerate((("png", "limpio"), ("jpg", "combinada"))):
+        lz, verdad = dibujar_formulario_b(random.Random(base + 110 + j))
+        out.append(Caso(f"imagen_{formato}_b-{nombre}", "plantilla_b", _degradacion(nombre), False,
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="comprobacion", formato=formato))
+    for j, (nombre, dibujo) in enumerate(NEGATIVOS):
+        for d, deg in enumerate(("limpio", "combinada")):
+            lz, verdad = dibujo(random.Random(base + 200 + 10 * j + d))
+            out.append(Caso(f"neg_{nombre}-{deg}", "negativo", _degradacion(deg), False,
+                            pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="comprobacion"))
     return out
+
+
+def reparto(todos: list, parte: tuple[int, int] | None) -> list:
+    """`parte` = (i, n), 1 ≤ i ≤ n: los casos i, i+n, i+2n… (en paralelo, cada parte mide los suyos)."""
+    if parte is None:
+        return list(todos)
+    i, n = parte
+    if not 1 <= i <= n:
+        raise ValueError(f"parte {i}/{n} fuera de rango")
+    return [c for k, c in enumerate(todos) if k % n == i - 1]
 
 
 def verdad_en_pagina(caso: Caso) -> dict:
@@ -511,6 +719,17 @@ def puntuar_documento(caso: Caso, doc) -> dict:
                       "releida": any(z.get("elegida") == "relectura" for z in rel.get("zonas", [])),
                       "relectura_omitida": rel.get("omitida")}}
     res["pagina"]["senalada"] = calidad == "revision_humana" or res["pagina"]["sin_texto"] or dudosa
+    if "prohibidos" in v or "obligatorios" in v:
+        t = normalizar(doc.texto)
+        compacto = "".join(t.split())
+        res["negativo"] = {
+            "prohibidos": len(v.get("prohibidos", [])),
+            "prohibidos_presentes": sum(1 for x in v.get("prohibidos", []) if normalizar(x) in t),
+            "obligatorios": len(v.get("obligatorios", [])),
+            "obligatorios_ausentes": sum(1 for x in v.get("obligatorios", [])
+                                         if "".join(normalizar(x).split()) not in compacto),
+            "casillas_inventadas": res["casillas"]["cuenta"]["invencion"],
+            "campos_inventados": res["campos"]["cuenta"]["invencion"]}
     if caso.mixto:
         t = normalizar(doc.texto)
         res["nativo"] = {"lineas": len(caso.texto_nativo),
@@ -529,11 +748,13 @@ def resumen(resultados: list[dict]) -> dict:
     """Totales por tipo de campo y por degradación (con relectura, que es la lectura del producto)."""
     tot: dict = {}
     for r in resultados:
-        if "error" in r:
-            continue
         for clave in ("todas", f"conjunto:{r.get('conjunto', 'ajuste')}", r["degradacion"]):
-            t = tot.setdefault(clave, {"paginas": 0, "campos": {}, "casillas": {}, "tabla": {}, "ganancia_relectura": {},
-                                       "paginas_senaladas": 0, "paginas_releidas": 0, "paginas_texto_dudoso": 0})
+            t = tot.setdefault(clave, {"paginas": 0, "errores": 0, "campos": {}, "casillas": {}, "tabla": {},
+                                       "ganancia_relectura": {}, "paginas_senaladas": 0, "paginas_releidas": 0,
+                                       "paginas_texto_dudoso": 0, "negativo": {}})
+            if "error" in r:              # un caso con error cuenta como error, no desaparece de los totales
+                t["errores"] += 1
+                continue
             t["paginas"] += 1
             con = r["con_relectura"]
             for tipo in ("campos", "casillas"):
@@ -546,13 +767,18 @@ def resumen(resultados: list[dict]) -> dict:
             t["paginas_senaladas"] += con["pagina"]["senalada"]
             t["paginas_releidas"] += con["pagina"]["releida"]
             t["paginas_texto_dudoso"] += con.get("senales", {}).get("texto_dudoso", False)
+            for k, n in (con.get("negativo") or {}).items():
+                t["negativo"][k] = t["negativo"].get(k, 0) + n
     return tot
 
 
 def markdown(informe: dict) -> str:
+    errores = sum(1 for r in informe["casos"] if "error" in r)
     L = [f"# Formularios sintéticos — OCR de formularios ({informe['version']})", "", f"> **{AVISO}**", "",
          f"Semilla {informe['semilla']}, Tesseract {informe.get('tesseract')}, idiomas {informe['idiomas']}, "
-         f"{informe['dpi_ocr']} ppp de primera lectura.", "",
+         f"{informe['dpi_ocr']} ppp de primera lectura. Parte {informe.get('parte') or 'única'}: "
+         f"{len(informe['casos'])} de {informe.get('casos_previstos', len(informe['casos']))} casos medidos, "
+         f"**{errores} con error**{'' if informe.get('completo', True) else ', MEDICIÓN INCOMPLETA'}.", "",
          "## Por página (con relectura; Δ = ganancia de la relectura)", "",
          "| Caso (conjunto) | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | Estado ✗ | Omisión | "
          "Invención | Filas tabla | Señalada | Releída | Δ campos | Δ casillas |",
@@ -582,15 +808,27 @@ def markdown(informe: dict) -> str:
                  f"{t.get('separador_en_rejilla_dudosa', '—')} |")
     L += ["", "## Totales por conjunto y por degradación (con relectura)", "",
           "Los umbrales se miran SOLO con `conjunto:ajuste`; `conjunto:comprobacion` dice si generalizan.", "",
-          "| Degradación | Páginas | Campos ✓ | Omisión | Invención | Casillas ✓ | Casillas invención | Filas tabla | "
-          "Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas |",
-          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+          "| Grupo | Páginas | Errores | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
+          "Estado ✗ | Omisión | Invención | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas |",
+          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for nombre, t in informe["totales"].items():
         c, k, g = t["campos"], t["casillas"], t["ganancia_relectura"]
-        L.append(f"| {nombre} | {t['paginas']} | {c.get('acierto', 0)}/{c.get('n', 0)} | {c.get('omision', 0)} | "
-                 f"{c.get('invencion', 0)} | {k.get('acierto', 0)}/{k.get('n', 0)} | {k.get('invencion', 0)} | "
+        L.append(f"| {nombre} | {t['paginas']} | {t.get('errores', 0)} | {c.get('acierto', 0)}/{c.get('n', 0)} | "
+                 f"{c.get('aproximado', 0)} | {c.get('valor_erroneo', 0)} | {c.get('sin_valor', 0)} | "
+                 f"{c.get('omision', 0)} | {c.get('invencion', 0)} | {k.get('acierto', 0)}/{k.get('n', 0)} | "
+                 f"{k.get('estado_erroneo', 0)} | {k.get('omision', 0)} | {k.get('invencion', 0)} | "
                  f"{t['tabla'].get('filas_en_orden', 0)}/{t['tabla'].get('filas', 0)} | {t['paginas_senaladas']} | "
-                 f"{t['paginas_texto_dudoso']} | {t['paginas_releidas']} | {g.get('campos_acierto', 0):+d} | {g.get('casillas_acierto', 0):+d} |")
+                 f"{t['paginas_texto_dudoso']} | {t['paginas_releidas']} | {g.get('campos_acierto', 0):+d} | "
+                 f"{g.get('casillas_acierto', 0):+d} |")
+    negativos = [r for r in informe["casos"] if "error" not in r and r["con_relectura"].get("negativo")]
+    if negativos:
+        L += ["", "## Casos negativos (comprobación): nada debe inventarse ni borrarse", "",
+              "| Caso | Uniones falsas | Texto perdido | Casillas inventadas | Campos inventados |", "|---|---:|---:|---:|---:|"]
+        for r in negativos:
+            n = r["con_relectura"]["negativo"]
+            L.append(f"| {r['caso']} | {n['prohibidos_presentes']}/{n['prohibidos']} | "
+                     f"{n['obligatorios_ausentes']}/{n['obligatorios']} | {n['casillas_inventadas']} | "
+                     f"{n['campos_inventados']} |")
     if informe.get("sin_formularios"):
         L += ["", "## Sin el análisis de formularios (casillas dibujadas y unión etiqueta-valor desactivados)", "",
               json.dumps(informe["sin_formularios"], ensure_ascii=False)]
@@ -626,41 +864,134 @@ def imagen_suelta(pdf: bytes, formato: str, dpi: int, carpeta: Path) -> bytes:
     return (carpeta / "e").with_suffix(ext).read_bytes()
 
 
-def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[str] | None,
-             formularios: bool = True) -> list[dict]:
-    from s9k_integracion.documentos import leer_imagen, leer_pdf
-    from s9k_integracion.ocr import ConfigOcr, MotorOcr, TopesRelectura
+class PlazoDelCaso(BaseException):
+    """El caso pasó de su plazo: se apunta como error y la medición sigue con el siguiente. Hereda de BaseException
+    para que ningún `except Exception` del producto la trague y siga trabajando fuera de plazo."""
 
-    motor = MotorOcr(ConfigOcr(idiomas=idiomas, procesos=1, dpi=dpi_ocr, formularios=formularios))
-    out = []
-    for caso in casos(semilla):
-        if solo and caso.nombre not in solo:
-            continue
+
+@contextmanager
+def plazo_caso(segundos: float | None):
+    """Plazo de un caso con SIGALRM (hilo principal; el OCR con un proceso corre en él). Al vencer salta
+    `PlazoDelCaso` dentro del caso: subprocess.run mata a su hijo al recibir la excepción."""
+    import signal
+
+    if not segundos or not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def vencido(signum, frame):
+        raise PlazoDelCaso(f"plazo del caso agotado ({segundos:g} s)")
+    anterior = signal.signal(signal.SIGALRM, vencido)
+    signal.setitimer(signal.ITIMER_REAL, segundos)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, anterior)
+
+
+def crear_motor(idiomas: tuple[str, ...], dpi_ocr: int, formularios: bool):
+    from s9k_integracion.ocr import ConfigOcr, MotorOcr
+
+    return MotorOcr(ConfigOcr(idiomas=idiomas, procesos=1, dpi=dpi_ocr, formularios=formularios))
+
+
+def version_tesseract() -> str | None:
+    from s9k_integracion.ocr import MotorOcr
+
+    m = MotorOcr.si_disponible()
+    return m.version if m else None
+
+
+def medir_caso(caso: Caso, motor, semilla: int) -> dict:
+    """Dibuja, degrada y lee un caso con el producto (sin y con relectura) y lo puntúa."""
+    from s9k_integracion.documentos import leer_imagen, leer_pdf
+    from s9k_integracion.ocr import TopesRelectura
+
+    fila: dict = {}
+    with tempfile.TemporaryDirectory(prefix="s9k-form-") as d:
+        img = degradar(recortar_region(dibujar(caso.vector, caso.degradacion.dpi, Path(d)), caso),
+                       caso.degradacion, semilla)
+        pdf = escanear(caso, img)
+        t0 = time.monotonic()
+        if caso.formato == "pdf":
+            sin = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=None)
+            t1 = time.monotonic()
+            con = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=TopesRelectura())
+        else:           # imagen suelta: sin relectura (no la hay para imágenes)
+            datos = imagen_suelta(pdf, caso.formato, caso.degradacion.dpi, Path(d))
+            sin = con = leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor)
+            t1 = time.monotonic()
+        t2 = time.monotonic()
+    fila["sin_relectura"] = puntuar_documento(caso, sin)
+    fila["con_relectura"] = puntuar_documento(caso, con)
+    fila["ganancia_relectura"] = ganancia(fila["sin_relectura"], fila["con_relectura"])
+    fila["segundos"] = {"sin_relectura": round(t1 - t0, 2), "con_relectura": round(t2 - t1, 2)}
+    return fila
+
+
+def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[str] | None,
+             formularios: bool = True, parte: tuple[int, int] | None = None, plazo_s: float | None = 600.0,
+             al_terminar_caso=None) -> list[dict]:
+    """Mide los casos (los de `solo`, de la `parte`), cada uno con su plazo. Tras cada caso llama a
+    `al_terminar_caso(resultados)` (para guardar el informe: si la medición se corta, lo medido queda)."""
+    motor = crear_motor(idiomas, dpi_ocr, formularios)
+    out: list[dict] = []
+    for caso in reparto([c for c in casos(semilla) if not solo or c.nombre in solo], parte):
         fila: dict = {"caso": caso.nombre, "disposicion": caso.disposicion, "degradacion": caso.degradacion.nombre,
                       "mixto": caso.mixto, "conjunto": caso.conjunto, "formato": caso.formato}
+        t0 = time.monotonic()
         try:
-            with tempfile.TemporaryDirectory(prefix="s9k-form-") as d:
-                img = degradar(recortar_region(dibujar(caso.vector, caso.degradacion.dpi, Path(d)), caso),
-                               caso.degradacion, semilla)
-                pdf = escanear(caso, img)
-                t0 = time.monotonic()
-                if caso.formato == "pdf":
-                    sin = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=None)
-                    t1 = time.monotonic()
-                    con = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=TopesRelectura())
-                else:           # imagen suelta: sin relectura (no la hay para imágenes)
-                    datos = imagen_suelta(pdf, caso.formato, caso.degradacion.dpi, Path(d))
-                    sin = con = leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor)
-                    t1 = time.monotonic()
-                t2 = time.monotonic()
-            fila["sin_relectura"] = puntuar_documento(caso, sin)
-            fila["con_relectura"] = puntuar_documento(caso, con)
-            fila["ganancia_relectura"] = ganancia(fila["sin_relectura"], fila["con_relectura"])
-            fila["segundos"] = {"sin_relectura": round(t1 - t0, 2), "con_relectura": round(t2 - t1, 2)}
-        except Exception as exc:  # noqa: BLE001 - un caso que falla se informa y no tumba la medición
+            with plazo_caso(plazo_s):
+                fila.update(medir_caso(caso, motor, semilla))
+        except (Exception, PlazoDelCaso) as exc:  # noqa: BLE001 - un caso que falla se informa y no tumba la medición
             fila["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        fila["segundos_caso"] = round(time.monotonic() - t0, 2)
         out.append(fila)
+        if al_terminar_caso is not None:
+            al_terminar_caso(out)
     return out
+
+
+def _parte(texto: str | None) -> tuple[int, int] | None:
+    if not texto:
+        return None
+    m = re.fullmatch(r"(\d+)/(\d+)", texto.strip())
+    if not m:
+        raise argparse.ArgumentTypeError("--parte debe ser I/N, p. ej. 2/4")
+    i, n = int(m.group(1)), int(m.group(2))
+    if not 1 <= i <= n:
+        raise argparse.ArgumentTypeError(f"--parte {texto}: I debe estar entre 1 y N")
+    return i, n
+
+
+def escribir_informe(salida: Path, informe: dict, sufijo: str = "") -> None:
+    salida.mkdir(parents=True, exist_ok=True)
+    tmp = salida / f".formularios_sinteticos{sufijo}.json.tmp"
+    tmp.write_text(json.dumps(informe, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(salida / f"formularios_sinteticos{sufijo}.json")
+    (salida / f"formularios_sinteticos{sufijo}.md").write_text(markdown(informe), encoding="utf-8")
+
+
+def unir(ficheros: list[Path], salida: Path) -> int:
+    """Junta los informes de las partes en uno. Código 1 si falta alguna parte, alguna está incompleta o algún caso
+    falló."""
+    partes = [json.loads(Path(f).read_text(encoding="utf-8")) for f in ficheros]
+    orden = {c.nombre: k for k, c in enumerate(casos(partes[0]["semilla"]))} if partes else {}
+    resultados = sorted((r for p in partes for r in p["casos"]), key=lambda r: orden.get(r["caso"], 10 ** 6))
+    previstos = sum(p.get("casos_previstos", len(p["casos"])) for p in partes)
+    etiquetas = {p.get("parte") for p in partes}
+    ns = {e.split("/")[1] for e in etiquetas if e}
+    todas = len(ns) == 1 and len(partes) == len(etiquetas) and \
+        etiquetas == {f"{i}/{next(iter(ns))}" for i in range(1, int(next(iter(ns))) + 1)}
+    completo = bool(partes) and todas and all(p.get("completo") for p in partes) and len(resultados) == previstos
+    informe = {**{k: partes[0][k] for k in ("aviso", "version", "semilla", "idiomas", "dpi_ocr", "tesseract")},
+               "parte": None, "partes": [p.get("parte") for p in partes], "casos_previstos": previstos,
+               "completo": completo, "casos": resultados, "totales": resumen(resultados)}
+    escribir_informe(salida, informe)
+    errores = sum(1 for r in resultados if "error" in r)
+    print(f"{len(resultados)} casos de {len(partes)} partes, {errores} con error, completo={completo}")
+    return 0 if completo and not errores else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -670,25 +1001,38 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--idiomas", default="spa")
     ap.add_argument("--dpi-ocr", type=int, default=300)
     ap.add_argument("--solo", nargs="*")
+    ap.add_argument("--parte", type=_parte, help="I/N: mide solo los casos I, I+N, I+2N… (medición en paralelo)")
+    ap.add_argument("--plazo-caso", type=float, default=600.0, help="segundos por caso (0 = sin plazo)")
+    ap.add_argument("--unir", nargs="+", type=Path, help="junta los JSON de las partes en un informe")
     ap.add_argument("--comparar-sin-formularios", action="store_true",
                     help="repite la medición con el análisis de formularios desactivado (su ganancia)")
     a = ap.parse_args(argv)
-    from s9k_integracion.ocr import MotorOcr
-
+    if a.unir:
+        return unir(a.unir, a.salida)
     idiomas = tuple(a.idiomas.split("+"))
-    resultados = ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo)
-    informe = {"aviso": AVISO, "version": VERSION, "semilla": a.semilla, "idiomas": a.idiomas, "dpi_ocr": a.dpi_ocr,
-               "tesseract": MotorOcr.si_disponible().version if MotorOcr.si_disponible() else None,
-               "casos": resultados, "totales": resumen(resultados)}
+    previstos = len(reparto([c for c in casos(a.semilla) if not a.solo or c.nombre in a.solo], a.parte))
+    sufijo = f".parte-{a.parte[0]}-de-{a.parte[1]}" if a.parte else ""
+    cabecera = {"aviso": AVISO, "version": VERSION, "semilla": a.semilla, "idiomas": a.idiomas, "dpi_ocr": a.dpi_ocr,
+                "tesseract": version_tesseract(), "parte": f"{a.parte[0]}/{a.parte[1]}" if a.parte else None,
+                "casos_previstos": previstos}
+
+    def guardar(resultados: list[dict], completo: bool = False) -> None:
+        escribir_informe(a.salida, {**cabecera, "completo": completo, "casos": resultados,
+                                    "totales": resumen(resultados)}, sufijo)
+
+    guardar([])
+    resultados = ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, parte=a.parte, plazo_s=a.plazo_caso or None,
+                          al_terminar_caso=guardar)
+    informe_extra = {}
     if a.comparar_sin_formularios:
-        informe["sin_formularios"] = resumen(ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, formularios=False)).get("todas")
-    a.salida.mkdir(parents=True, exist_ok=True)
-    (a.salida / "formularios_sinteticos.json").write_text(json.dumps(informe, ensure_ascii=False, indent=1),
-                                                          encoding="utf-8")
-    (a.salida / "formularios_sinteticos.md").write_text(markdown(informe), encoding="utf-8")
+        informe_extra["sin_formularios"] = resumen(ejecutar(a.semilla, idiomas, a.dpi_ocr, a.solo, formularios=False,
+                                                            parte=a.parte, plazo_s=a.plazo_caso or None)).get("todas")
+    completo = len(resultados) == previstos
+    escribir_informe(a.salida, {**cabecera, "completo": completo, "casos": resultados,
+                                "totales": resumen(resultados), **informe_extra}, sufijo)
     errores = sum(1 for r in resultados if "error" in r)
-    print(f"{len(resultados)} casos, {errores} con error; informe en {a.salida}")
-    return 1 if errores == len(resultados) else 0
+    print(f"{len(resultados)} de {previstos} casos, {errores} con error; informe en {a.salida}")
+    return 1 if errores or not completo else 0
 
 
 if __name__ == "__main__":

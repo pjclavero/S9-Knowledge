@@ -137,6 +137,27 @@ def test_unir_etiqueta_y_valor_de_la_misma_fila():
     assert out[0].palabras == 4 and abs(out[0].confianza - (0.9 + 0.8 * 3) / 4) < 1e-3
 
 
+def test_la_busqueda_de_casillas_tiene_plazo_tope_y_reduce_sin_perder_posiciones(monkeypatch):
+    from s9k_integracion import ocr
+    from s9k_integracion.documentos import _marcar_dudosas
+
+    # Plazo agotado o demasiado ruido: ninguna casilla y el motivo, que llega a los avisos de la página.
+    r = casillas_dibujadas(_formulario(), DPI, plazo_s=1e-9)
+    assert list(r) == [] and r.motivo == "plazo_agotado"
+    monkeypatch.setattr(ocr, "CASILLAS_CANDIDATOS_MAX", 1)
+    r = casillas_dibujadas(_formulario(), DPI)
+    assert list(r) == [] and r.motivo == "demasiado_ruido"
+    monkeypatch.undo()
+    # A más resolución se reduce antes de buscar y las cajas siguen en su sitio de la imagen original.
+    doble = _formulario().repeat(2, axis=0).repeat(2, axis=1)
+    cs = casillas_dibujadas(doble, 2 * DPI)
+    assert cs.motivo is None and [c.marcada for c in cs] == [False, True]
+    assert abs(cs[0].caja.x * 1400 - 100) < 6 and abs(cs[1].caja.x * 1400 - 400) < 6
+    # Casillas dudosas y búsqueda cortada: aviso visible con la página.
+    _, _, avisos = _marcar_dudosas([], {3: {"casillas_dudosas": 2, "casillas_no_buscadas": "plazo_agotado"}})
+    assert sorted((a["code"], a["pagina"]) for a in avisos) == [("casillas_dudosas", 3), ("casillas_no_buscadas", 3)]
+
+
 def test_no_se_une_a_traves_de_un_medianil_ni_con_otra_etiqueta_ni_sin_formulario():
     # Prosa a dos columnas (con una «Nota:» en la de la derecha): «…y dijo:» no se une con la columna vecina.
     izq = [_l(t, 0.08, 0.10 + 0.025 * k, 0.38) for k, t in enumerate(
@@ -157,12 +178,36 @@ def test_no_se_une_a_traves_de_un_medianil_ni_con_otra_etiqueta_ni_sin_formulari
 
 def test_generador_verdad_y_puntuacion():
     todos = fs.casos(7)
-    assert len(todos) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 4
-    # Ajuste y comprobación separados de antemano: cada degradación de la rejilla está en los dos.
-    for d in fs.DEGRADACIONES:
-        assert {c.conjunto for c in todos if c.degradacion is d and c.nombre.split("-")[0] in fs.DISPOSICIONES} \
-            == set(fs.CONJUNTOS)
+    ajuste = [c for c in todos if c.conjunto == "ajuste"]
+    comprobacion = [c for c in todos if c.conjunto == "comprobacion"]
+    assert len(ajuste) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 4
+    assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + 2 * len(fs.NEGATIVOS) == len(todos) - len(ajuste)
+    # Comprobación independiente: otra plantilla (otra tabla) y negativos sin casillas ni campos que acertar.
+    assert {c.disposicion for c in ajuste} <= set(fs.DISPOSICIONES)
+    assert {c.disposicion for c in comprobacion} == {"plantilla_b", "negativo"}
+    assert {c.degradacion.nombre for c in comprobacion if c.disposicion == "plantilla_b"} \
+        == {d.nombre for d in fs.DEGRADACIONES}
+    assert {tuple(c.verdad["tabla"][0]) for c in ajuste} == {("Concepto", "Cantidad", "Importe")}
+    assert {tuple(c.verdad["tabla"][0]) for c in comprobacion if c.disposicion == "plantilla_b"} \
+        == {("Fecha", "Actividad", "Horas", "Precio")}
+    negativos = [c for c in comprobacion if c.disposicion == "negativo"]
+    assert {c.nombre.split("-")[0] for c in negativos} == {f"neg_{n}" for n, _ in fs.NEGATIVOS}
+    assert all(not c.verdad["casillas"] and not c.verdad["campos"] and c.verdad["obligatorios"] for c in negativos)
     assert {c.formato for c in todos} == {"pdf", "png", "jpg"}
+    # Un negativo se puntúa por lo inventado (unión falsa) y lo perdido.
+    prosa = next(c for c in negativos if c.nombre == "neg_prosa-limpio")
+    izq, der = prosa.verdad["obligatorios"]
+    assert izq.endswith(":") and prosa.verdad["prohibidos"] == [f"{izq} {der}"]
+
+    class Leido:
+        texto = f"{der}\n{izq}"
+        informe_paginas: dict = {}
+    n = fs.puntuar_documento(prosa, Leido())["negativo"]
+    assert (n["prohibidos_presentes"], n["obligatorios_ausentes"], n["casillas_inventadas"]) == (0, 0, 0)
+    Leido.texto = f"{izq} {der}"
+    assert fs.puntuar_documento(prosa, Leido())["negativo"]["prohibidos_presentes"] == 1
+    Leido.texto = izq
+    assert fs.puntuar_documento(prosa, Leido())["negativo"]["obligatorios_ausentes"] == 1
     dudosa = next(c for c in todos if c.nombre.startswith("tabla_dudosa"))
     assert dudosa.verdad["tabla_por_celdas"] is False and todos[0].verdad["tabla_por_celdas"] is True
     assert [c.nombre for c in todos] == [c.nombre for c in fs.casos(7)]              # determinista
@@ -266,3 +311,49 @@ def test_png_y_jpeg_se_envuelven_sin_decodificar_y_lo_demas_se_dice():
                                               2: {"casillas_no_buscadas": "resolucion_supuesta"}})
     assert dudosas == [] and [(a["code"], a["pagina"]) for a in avisos] == [("casillas_no_buscadas", 1)]
     assert "png_con_transparencia" in avisos[0]["message_es"]
+
+
+def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde_con_errores(tmp_path, monkeypatch):
+    """La medición no puede volver a cortarse sin dejar nada: plazo por caso, informe reescrito tras cada caso,
+    partes para medir en paralelo que se juntan después, y código 1 si un caso falla o falta alguno."""
+    import json
+    import time
+
+    class Leido:
+        texto = ""
+        informe_paginas: dict = {}
+    medidos = []
+
+    def medir(caso, motor, semilla):
+        medidos.append(caso.nombre)
+        if len(medidos) == 2:
+            raise RuntimeError("falla")
+        if len(medidos) == 3:                        # lo anterior ya está en disco
+            parcial = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-13.json").read_text())
+            assert [r["caso"] for r in parcial["casos"]] == medidos[:2] and parcial["completo"] is False
+        if len(medidos) == 4:
+            time.sleep(5)                            # se corta por plazo
+        p = fs.puntuar_documento(caso, Leido())
+        return {"sin_relectura": p, "con_relectura": p, "ganancia_relectura": fs.ganancia(p, p)}
+    monkeypatch.setattr(fs, "medir_caso", medir)
+    monkeypatch.setattr(fs, "crear_motor", lambda *a: None)
+    monkeypatch.setattr(fs, "version_tesseract", lambda: None)
+    todos = fs.casos(7)
+    partes = [fs.reparto(todos, (i, 13)) for i in range(1, 14)]
+    assert sorted(c.nombre for p in partes for c in p) == sorted(c.nombre for c in todos)
+    assert fs.main(["--salida", str(tmp_path / "p"), "--parte", "1/13", "--plazo-caso", "0.5"]) == 1
+    informe = json.loads((tmp_path / "p" / "formularios_sinteticos.parte-1-de-13.json").read_text())
+    assert [r["caso"] for r in informe["casos"]] == [c.nombre for c in partes[0]] and informe["completo"]
+    errores = [r["error"] for r in informe["casos"] if "error" in r]
+    assert len(errores) == 2 and errores[0].startswith("RuntimeError") and errores[1].startswith("PlazoDelCaso")
+    assert informe["totales"]["todas"]["errores"] == 2
+    md = (tmp_path / "p" / "formularios_sinteticos.parte-1-de-13.md").read_text()
+    assert "2 con error" in md and "Valor ✗" in md and "Estado ✗" in md
+    # Sin errores: verde. Juntar partes: completo solo con todas.
+    medidos.clear()
+    medidos.extend(["x", "y", "z", "w"])            # que ningún caso más falle ni se duerma
+    assert fs.main(["--salida", str(tmp_path / "q"), "--parte", "2/13"]) == 0
+    sola = tmp_path / "q" / "formularios_sinteticos.parte-2-de-13.json"
+    assert fs.main(["--salida", str(tmp_path / "u"), "--unir", str(sola)]) == 1             # faltan partes
+    unido = json.loads((tmp_path / "u" / "formularios_sinteticos.json").read_text())
+    assert unido["completo"] is False and len(unido["casos"]) == len(partes[1])

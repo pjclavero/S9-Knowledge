@@ -224,6 +224,10 @@ def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tupl
         if motivo and motivo != "resolucion_supuesta":
             avisos.append({"code": "casillas_no_buscadas", "pagina": n,
                            "message_es": f"página {n}: no se pudieron buscar casillas dibujadas ({motivo})"})
+        if f.get("casillas_dudosas"):
+            avisos.append({"code": "casillas_dudosas", "pagina": n,
+                           "message_es": f"página {n}: {f['casillas_dudosas']} casillas dibujadas sin decidir si están "
+                                         "marcadas (no se escriben); revisar a mano"})
     marcar = set(dudosas)
     tramos = [replace(t, dudoso=True) if t.ocr and t.pagina in marcar else t for t in tramos]
     return tramos, dudosas, avisos
@@ -514,6 +518,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                          "lineas_descartadas": r.lineas_descartadas, "reanudada": r.reanudada,
                          "casillas": getattr(r, "casillas", 0), "casillas_dudosas": getattr(r, "casillas_dudosas", 0),
                          "uniones_etiqueta_valor": getattr(r, "uniones_etiqueta_valor", 0)})
+            if getattr(r, "casillas_no_buscadas", None):
+                fila["casillas_no_buscadas"] = r.casillas_no_buscadas
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:
@@ -649,7 +655,13 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
         with Path(data).open("rb") as f:
             cab = f.read(1 << 16)
     dims = dimensiones_imagen(cab)
-    if dims is not None and dims[0] * dims[1] > MAX_PIXELES_IMAGEN:
+    if dims is None and len(cab) == 1 << 16:
+        # Cabecera más larga que lo leído (metadatos EXIF o ICC antes del tamaño): se mira el fichero entero.
+        completo = bytes(data) if isinstance(data, (bytes, bytearray)) else Path(data).read_bytes()
+        dims = dimensiones_imagen(completo)
+    if dims is None:                      # sin tamaño conocido no se pasa a ciegas al OCR
+        raise FuenteIlegible(f"{nombre}: no se puede saber el tamaño de la imagen", codigo="imagen_sin_dimensiones")
+    if dims[0] * dims[1] > MAX_PIXELES_IMAGEN:
         raise FuenteIlegible(f"{nombre}: imagen de {dims[0]}×{dims[1]} píxeles, por encima del tope "
                              f"({MAX_PIXELES_IMAGEN})", codigo="imagen_demasiado_grande")
     with _como_fichero(data, sufijo or ".img") as ruta:
