@@ -1,7 +1,9 @@
 """Nada que una persona ocultó vuelve a verse, salvo que una orden humana posterior lo nombre a él; y nada más se esconde.
 
 Secuencias al azar (semillas fijas, en memoria) de versiones de un documento, bajas y regresos, órdenes de visibilidad sobre
-cualquier pieza, decisiones en bloque, órdenes deshechas y cambios de partida. El oráculo no sabe nada de `ocultacion`: cada
+cualquier pieza, decisiones en bloque, órdenes deshechas y cambios de partida. Casi todas empiezan con un guion que lleva a lo que
+el azar casi nunca encuentra (`GUIONES`): ocultar, retocar o borrar lo ocultado con texto nuevo al lado, ver que espera y decidirlo
+de una vez; u ocultar, publicar otra versión y deshacer. El oráculo no sabe nada de `ocultacion`: cada
 palabra lleva el sitio en que se escribió por primera vez (su linaje), también si la frase se retoca, se parte, se junta o se
 reescribe entera, y lo oculto se calcula solo con el registro de órdenes, sin las deshechas. En cada paso:
 
@@ -40,6 +42,8 @@ ABIERTO, CERRADOS = "partida", ("director", "secreto")
 CLASES = ("documento", "fragmento", "cita", "afirmacion", "nombre")
 PASOS = {"version": 5, "documento": .5, "fragmento": 1.4, "cita": 2.2, "afirmacion": .7, "nombre": .5, "bloque": 1.3, "deshacer": 1.8,
          "baja": .6, "mover": .6}
+#: Cómo empieza cada semilla. Cinco seguidas (una tanda) las recorren todas.
+GUIONES = ("guion_espera", "guion_deshacer", "guion_espera", None, "guion_espera")
 #: Lo que cada tanda tiene que haber hecho de verdad para que su verde diga algo.
 MINIMOS = {**{f"{c} {q}": 1 for c in CLASES for q in ("cierra", "abre")}, "bloque": 1, "deshacer cierra": 1, "deshacer abre": 1,
            "versión con algo oculto": 5, "textos a la vista": 200, "textos ocultos": 50, "sigue a la vista": 40, "espera": 3}
@@ -91,12 +95,13 @@ class Historia:
             ps.insert(a.randint(0, len(ps)), a.choice(self.apodos))
         return tuple(self.palabra(p) for x in ps for p in x.split()), a.random() < .8 if citada is None else citada
 
-    def retocar(self, f):
+    def retocar(self, f, como=None):
         """Cambia una palabra, la que la distingue, casi todas o todas. El sitio de cada una sigue siendo el suyo."""
         a, (ts, citada) = self.azar, f
-        como = a.choice(["una", "una", "marca", "casi", "todas"])
+        como = como or a.choice(["una", "una", "marca", "casi", "todas"])
         cambian = {"una": {a.randrange(len(ts))}, "marca": {i for i, (p, _) in enumerate(ts) if p in self.unicas},
-                   "casi": set(range(len(ts))) - {a.randrange(len(ts))}, "todas": set(range(len(ts)))}[como]
+                   "casi": set(range(len(ts))) - {a.randrange(len(ts))},
+                   "menos_marca": {i for i, (p, _) in enumerate(ts) if p not in self.unicas}, "todas": set(range(len(ts)))}[como]
         nueva = self.marca() if a.random() < .5 else None
         res = [((nueva if nueva and i == min(cambian) else a.choice(COMUNES)) if i in cambian else p, s) for i, (p, s) in enumerate(ts)]
         return tuple(res), citada
@@ -183,17 +188,17 @@ class Historia:
                          for e in lote.entities if ids],
             "metrics": lote.metrics.model_copy(update={"chunks_received": 1, "chunks_processed": 1})})
 
-    def version(self):
+    def version(self, editar=True):
         antes = self.a_la_vista()
-        for _ in range(self.azar.randint(1, 3)):
+        for _ in range(self.azar.randint(1, 3) if editar else 0):
             self.editar()
         self.publicar()
         self.siguen(antes, "al publicar")
         ocultas, respuestas, _, cerrado = self.oculto()
         self.cuenta["versión con algo oculto"] += bool(ocultas or cerrado)
         entero = tuple(t for f in self.fragmentos for ts, _ in f for t in ts)
-        if any(o["clase"] != "nombre" and o["queda"] == set(o["dice"]) and not dentro(palabras(o["dice"]), palabras(entero)) and not any(r > o["n"] for r in respuestas)
-               for o in ocultas):
+        if any(o["clase"] != "nombre" and o["queda"] == set(o["dice"]) and not dentro(palabras(o["dice"]), palabras(entero))
+               and not any(r > o["n"] for r in respuestas) for o in ocultas):
             vistas = {i for c, i in self.se_lee() if c in ("cita", "fragmento")}
             self.exige(not (mal := self.nuevas & vistas), f"falta algo de lo ocultado y lo nuevo no espera: {mal}")
             self.cuenta["espera"] += len(self.nuevas)
@@ -206,7 +211,8 @@ class Historia:
         self.historia.append((op, objetivo, kw, r.state.value, [x.message_es for x in r.rejected]))
         return r.state == "publicado"
 
-    def ordenar(self, clase):
+    def ordenar(self, clase, objetivo=None):
+        """Sobre una pieza al azar; `objetivo`: ocultar esa."""
         a, payload = self.azar, {}
         vivas = {"cita": M.EVIDENCIA, "fragmento": M.FRAGMENTO, "afirmacion": M.AFIRMACION, "nombre": M.NOMBRE}
         rs = sorted((r for r in nodos(self.esc, vivas[clase]) if r["estado"] in ("vigente", "reemplazada") and
@@ -214,8 +220,8 @@ class Historia:
         if not rs:
             return
         cerradas = [r for r in rs if r is not None and r["nivel"] != ABIERTO]
-        abre = a.random() < .45
-        r = a.choice(cerradas if abre and cerradas else rs)
+        abre = objetivo is None and a.random() < .45
+        r = a.choice(cerradas if abre and cerradas else rs) if objetivo is None else next(r for r in rs if r["id"] == objetivo)
         objetivo, dice = (self.doc, ()) if r is None else (r["id"], self.dicho.get(r["id"], ()))
         if clase == "afirmacion":
             dice = self.dicho[min(x["evidencia_id"] for x in nodos(self.esc, M.APOYO, afirmacion_id=r["id"]))]
@@ -232,20 +238,20 @@ class Historia:
         if clase in ("afirmacion", "nombre") or abre or (clase != "documento" and self.version_de[objetivo] == self.rev):
             self.siguen(antes, "con esa orden")
 
-    def bloque(self):
+    def bloque(self, nivel=None):
         """No nombra nada: no cambia lo que está oculto. Pero responde a si lo nuevo podía ser lo ocultado."""
         antes = self.a_la_vista()
         if self.corrige("cambiar_visibilidad", self.doc,
-                        payload={"nivel": self.azar.choice([ABIERTO, ABIERTO, "secreto"]), "por_decidir": True}):
+                        payload={"nivel": nivel or self.azar.choice([ABIERTO, ABIERTO, "secreto"]), "por_decidir": True}):
             self.ordenes.append(dict(n=self.n, clase="bloque", id=self.doc, cierra=False, dice=(), rev=self.rev, antes=set(), hito=0))
             self.cuenta["bloque"] += 1
             self.siguen(antes, "al decidir de una vez")
 
-    def deshacer(self):
+    def deshacer(self, la_ultima=False):
         vivas = [o for o in self.ordenes if not o.get("deshecha")]
         if not vivas:
             return
-        o = vivas[-1] if self.azar.random() < .6 else self.azar.choice(vivas)
+        o = vivas[-1] if la_ultima or self.azar.random() < .6 else self.azar.choice(vivas)
         antes = self.a_la_vista()
         if not self.corrige("deshacer", self.doc, payload={}, undo_of=derive_id("cor", V, str(o["n"]))):
             return
@@ -284,6 +290,65 @@ class Historia:
             return
         self.ambito = destino
         self.historia.append(("mover", "P2" if destino is P2 else "P1"))
+
+    # ------------------------------------------------------------- guiones
+    def ocultar_una(self, clase):
+        """Oculta el fragmento de una frase citada, o su cita. Devuelve dónde está."""
+        i, j = self.azar.choice([(i, j) for i, f in enumerate(self.fragmentos) for j, (_, citada) in enumerate(f) if citada])
+        dice = self.fragmentos[i][j][0] if clase == "cita" else tuple(t for ts, _ in self.fragmentos[i] for t in ts)
+        prefijo = {"cita": "evd", "fragmento": "chk"}[clase]
+        antes = len(self.ordenes)
+        self.ordenar(clase, min(x for x, ts in self.dicho.items() if ts == dice and self.version_de[x] == self.rev and x.startswith(prefijo)))
+        self.exige(len(self.ordenes) > antes, "no se puede ocultar lo recién publicado")
+        self.comprobar()
+        return i, j
+
+    def nueva(self):
+        """Una frase que no comparte ni una palabra con nada, en su propio fragmento."""
+        f = tuple(self.palabra(self.marca()) for _ in range(self.azar.randint(4, 8))), True
+        self.fragmentos.insert(self.azar.randint(0, len(self.fragmentos)), [f])
+        return f[0]
+
+    def guion_espera(self):
+        a, clase = self.azar, self.azar.choice(["fragmento", "cita"])
+        i, j = self.ocultar_una(clase)
+        f, como = self.fragmentos[i], a.choice(["una", "marca", "casi", "menos_marca", "menos_marca", "todas", "borrar"])
+        if como == "borrar":
+            self.borradas.append(f.pop(j))
+            if not f:
+                self.fragmentos.pop(i)
+        else:
+            otra = f[j]
+            while palabras(otra[0]) == palabras(f[j][0]):
+                otra = self.retocar(f[j], como)
+            f[j] = otra
+        nuevas = []
+        for _ in range(a.randint(1, 2)):                     # mientras nadie conteste, también lo de la versión siguiente
+            nuevas.append(self.nueva())
+            contadas = self.cuenta["espera"]
+            self.version(editar=False)
+            self.exige(self.cuenta["espera"] > contadas, "el guion no ha llegado a que algo espere")
+            avisados = {x for n in nodos(self.esc, M.AVISO, clase="por_decidir", estado="pendiente") for x in n["elementos"]}
+            callados = {x for x in self.nuevas if x.startswith("chk")} - avisados
+            self.exige(not callados, f"lo nuevo está cerrado y nadie lo sabe: {callados}")
+            self.comprobar()
+        contadas = self.cuenta["bloque"]
+        self.bloque(ABIERTO)
+        self.exige(self.cuenta["bloque"] > contadas, "lo que espera no se puede decidir de una vez")
+        faltan = {x for x in self.de_ahora() if self.dicho[x] in nuevas} - self.a_la_vista()
+        self.exige(not faltan, f"se ha abierto de una vez y lo que no dice nada de lo ocultado sigue cerrado: {faltan}")
+        self.comprobar()
+
+    def guion_deshacer(self):
+        """Lo ocultado sigue igual en la versión siguiente, y hereda sin aviso; al deshacer tiene que volver a verse."""
+        self.ocultar_una("fragmento")
+        self.nueva()
+        self.version(editar=False)
+        self.comprobar()
+        contadas = self.cuenta["deshacer cierra"]
+        self.deshacer(la_ultima=True)
+        self.exige(self.cuenta["deshacer cierra"] > contadas, "no se puede deshacer lo último")
+        self.comprobar()
 
     # ------------------------------------------------------------- lo que sigue oculto, solo con el registro de órdenes
     def oculto(self):
@@ -393,6 +458,8 @@ class Historia:
 
     def correr(self, pasos):
         self.exige(self.a_la_vista() == self.de_ahora(), "recién publicado no se lee todo")
+        if (guion := GUIONES[self.semilla % len(GUIONES)]) is not None:
+            getattr(self, guion)()
         for _ in range(pasos):
             self.paso(self.azar.choices(list(PASOS), list(PASOS.values()))[0])
 
