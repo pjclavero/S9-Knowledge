@@ -14,7 +14,13 @@ from s9k_integracion.externos import LimiteCoste, OpenAICompatibleGenerativo
 from s9k_integracion.politica import PoliticaSalida
 from s9k_integracion.proveedores import construir_proveedores
 
+from boveda_prueba import autorizadas, en_boveda  # noqa: F401
+
+#: Los envíos a externos de este módulo llevan material de una bóveda declarada y autorizada.
+pytestmark = pytest.mark.usefixtures("en_boveda")
+
 CLAVE = "nvapi-" + "q" * 30
+AUT = autorizadas("nim")
 PRECIOS = {"coste_max_eur": 1.0, "precio_entrada_eur_mtok": 1.0, "precio_salida_eur_mtok": 2.0}
 
 
@@ -34,7 +40,7 @@ def _req(texto="texto", privacy=PrivacyClass.publico):
 
 
 def test_externo_sin_limite_de_coste_o_sin_habilitar_no_se_usa(ollama):
-    abierta = PoliticaSalida(externos_permitidos=True)
+    abierta = PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT)
     with pytest.raises(ProveedorNoDisponible, match="sin límite de coste declarado"):
         construir_proveedores([_cfg()], endpoints={"nim": ollama.url}, politica=abierta)
     with pytest.raises(ProveedorNoDisponible):                        # por defecto el despliegue no habilita externos
@@ -48,7 +54,7 @@ def test_tope_de_coste_rechaza_antes_de_enviar_y_se_conserva(ollama, tmp_path):
     libro = tmp_path / "coste-nim.json"
     # Estimación pesimista: 5 bytes = 5 tokens a 1 EUR/Mtok + 64 de salida a 2 EUR/Mtok = 0,000133 EUR.
     coste = LimiteCoste(0.000200, 1.0, 2.0, libro=libro)
-    g = OpenAICompatibleGenerativo(_cfg(PRECIOS), base_url=ollama.url, politica=PoliticaSalida(externos_permitidos=True),
+    g = OpenAICompatibleGenerativo(_cfg(PRECIOS), base_url=ollama.url, politica=PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT),
                                    timeout_s=5, coste=coste)
     ollama.programar(_chat(11, 3))
     assert g.generate(_req()).finish_reason == FinishReason.stop
@@ -67,7 +73,7 @@ def test_errores_en_castellano_y_sin_la_clave(ollama, tmp_path):
     almacen = AlmacenCredenciales(tmp_path / "cred.json", env={ENV_CLAVE_MAESTRA: "m" * 40})
     almacen.guardar("nvidia-clave", CLAVE, ollama.url)
     g = OpenAICompatibleGenerativo(_cfg(PRECIOS, secret_ref="nvidia-clave"), base_url=ollama.url, credenciales=almacen,
-                                   politica=PoliticaSalida(externos_permitidos=True), timeout_s=5,
+                                   politica=PoliticaSalida(externos_permitidos=True, bovedas_autorizadas=AUT), timeout_s=5,
                                    coste=LimiteCoste(1.0, 1.0, 2.0))
     ollama.programar({"error": f"clave no válida: {CLAVE}"}, estado=401)        # el servicio devuelve la clave
     r = g.generate(_req())
