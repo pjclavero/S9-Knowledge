@@ -110,6 +110,6 @@ El nuevo `.github/dependabot.yml` solo vigila `github-actions`. Cada equipo aña
 
 - **No es obligatorio.** No forma parte de `Control obligatorio` ni cambia las protecciones de `main`. Un rojo aquí se corrige, pero no lo sustituye.
 - **Condiciones:** ejecutores estándar de GitHub, sin coste en un repositorio público; solo datos sintéticos; sin secretos, documentos reales, corpus, direcciones ni conexión a máquinas del proyecto.
-- **Cómo se lanza:** subiendo el commit que se quiere comprobar a una rama temporal `comprobaciones/<asunto>`. El asunto elige qué corre: `escritor`, `web`, `motor`, `rendimiento`, `ocr` o `todo`. La rama se borra al terminar: su contenido ya está en la rama del equipo. También se puede lanzar a mano desde Actions cuando el flujo esté en `main`.
+- **Cómo se lanza:** subiendo el commit que se quiere comprobar a una rama temporal `comprobaciones/<asunto>`. El asunto elige qué corre: `escritor`, `web`, `motor`, `rendimiento`, `ocr`, `conjunta` (motor, integración y web juntos) o `todo`. La rama se borra al terminar: su contenido ya está en la rama del equipo. También se puede lanzar a mano desde Actions cuando el flujo esté en `main`.
 - **Reparto:** [`repartir_mutaciones.py`](../.github/scripts/repartir_mutaciones.py) divide la lista de un calibrador entre varios trabajos, sin repetir ni dejar ninguna.
 - **Cuándo:** al cerrar una entrega o cambiar una garantía, no en cada commit.

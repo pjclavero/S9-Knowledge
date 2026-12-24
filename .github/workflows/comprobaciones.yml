@@ -6,7 +6,7 @@
 # - Ejecutores estándar de GitHub, solo datos sintéticos, sin secretos y sin
 #   conexión a ninguna máquina del proyecto.
 # - Lo que corre depende del nombre de la rama: `escritor`, `web`, `motor`,
-#   `rendimiento`, `ocr` o `todo`.
+#   `rendimiento`, `ocr`, `conjunta`, `pantallas` o `todo`.
 name: Comprobaciones
 
 on:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       asunto:
-        description: "escritor, web, motor, rendimiento, ocr o todo"
+        description: "escritor, web, motor, rendimiento, ocr, conjunta, pantallas o todo"
         default: todo
 
 concurrency:
@@ -35,6 +35,22 @@ jobs:
       fail-fast: false
       matrix:
         parte: [1, 2, 3, 4, 5, 6, 7, 8]
+    services:
+      neo4j:
+        image: neo4j:5.26.34
+        env:
+          NEO4J_AUTH: none
+          NEO4J_dbms_usage__report_enabled: "false"   # sin telemetría a terceros
+          NEO4J_dbms_cypher_min__replan__interval: "1h"
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p sin-uso 'RETURN 1'"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      S9K_NEO4J_PRUEBAS_URL: bolt://localhost:7687
+      S9K_NEO4J_PRUEBAS_OBLIGATORIAS: "1"
+      S9K_PRUEBAS_OCR_REAL: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,8 +84,31 @@ jobs:
           python-version: "3.11"
       - run: |
           python -m pip install ./contracts pytest
-          for f in web/requirements*.txt; do [ -f "$f" ] && python -m pip install -r "$f"; done
+          for f in web/requirements*.txt; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
       - run: python .github/scripts/repartir_mutaciones.py web/herramientas/calibrar_mutaciones.py ${{ matrix.parte }} 8
+
+  pantallas:
+    if: contains(inputs.asunto || github.ref_name, 'pantallas') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: Capturas de las pantallas
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          python -m pip install ./contracts pytest
+          for f in web/requirements*.txt; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
+      - run: python web/herramientas/capturas.py "$RUNNER_TEMP/capturas"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas
+          path: ${{ runner.temp }}/capturas
+          retention-days: 7
 
   mutaciones-motor:
     if: contains(inputs.asunto || github.ref_name, 'motor') || contains(inputs.asunto || github.ref_name, 'todo')
@@ -89,19 +128,43 @@ jobs:
           python-version: "3.11"
       - run: |
           python -m pip install ./contracts pytest
-          for f in engine/requirements*.txt engine/requirements*.lock; do [ -f "$f" ] && python -m pip install -r "$f"; done
+          for f in engine/requirements*.txt engine/requirements*.lock; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
       - run: python engine/herramientas/calibrar_mutaciones.py --parte ${{ matrix.parte }}/3
+
+  lote-motor:
+    if: contains(inputs.asunto || github.ref_name, 'motor') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: Tamaño del lote del motor
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          python -m pip install ./contracts pytest
+          for f in engine/requirements.txt engine/requirements*.lock; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
+      - run: |
+          set -o pipefail
+          PYTHONPATH=engine:contracts python engine/herramientas/medir_lote.py --fragmentos 10 100 500 | tee -a "$GITHUB_STEP_SUMMARY"
 
   rendimiento:
     if: contains(inputs.asunto || github.ref_name, 'rendimiento') || contains(inputs.asunto || github.ref_name, 'todo')
-    name: Rendimiento del escritor y de la lectura
+    name: "Rendimiento del escritor y de la lectura (${{ matrix.citas }} citas)"
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        citas: ["100,300,1000", "1000,5000", "10000"]
     services:
       neo4j:
         image: neo4j:5.26.34
         env:
           NEO4J_AUTH: none
+          NEO4J_dbms_usage__report_enabled: "false"   # sin telemetría a terceros
           NEO4J_dbms_cypher_min__replan__interval: "1h"
         ports:
           - 7687:7687
@@ -122,18 +185,112 @@ jobs:
       - name: Escritor
         run: |
           set -o pipefail
-          python integration/herramientas/medir_escritor.py | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/rendimiento"
+          PYTHONPATH=integration:contracts python integration/herramientas/medir_escritor.py --citas "${{ matrix.citas }}" --tope 3600 --salida "$RUNNER_TEMP/rendimiento/escritor.json" --tabla "$RUNNER_TEMP/rendimiento/escritor.md"
+          cat "$RUNNER_TEMP/rendimiento/escritor.md" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Lectura de la web
-        if: always()
+        if: always() && matrix.citas == '100,300,1000' && hashFiles('web/herramientas/medir_proyeccion.py') != ''
         run: |
           set -o pipefail
           python web/herramientas/medir_proyeccion.py 100 | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rendimiento-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/rendimiento
+          retention-days: 14
 
   ocr:
     if: contains(inputs.asunto || github.ref_name, 'ocr') || contains(inputs.asunto || github.ref_name, 'todo')
-    name: OCR con formularios sintéticos
+    name: OCR con formularios sintéticos (${{ matrix.parte }}/8)
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' integration/requisitos-sistema.txt) fonts-dejavu-core
+          python -m pip install ./contracts -r integration/requirements.txt pytest
+      # Corta antes que el trabajo, para que lo medido hasta entonces se pueda guardar.
+      - timeout-minutes: 80
+        run: |
+          set -o pipefail
+          # El OCR exige el coordinador de recursos del proyecto: aquí, uno propio del ejecutor.
+          mkdir -p "$RUNNER_TEMP/recursos"
+          export S9K_RECURSOS_DIR="$RUNNER_TEMP/recursos"
+          # Aquí no hay vigilante del hipervisor: sin esto, el coordinador suspende toda carga pesada y
+          # cada caso agota su plazo esperando. Solo vale en este ejecutor desechable, nunca en el producto.
+          export S9K_SIN_VIGILANCIA=conservador
+          PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --parte ${{ matrix.parte }}/8 --comparar-sin-formularios || estado=1
+          cat "$RUNNER_TEMP"/ocr/*.md | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${estado:-0}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ocr-sintetico-${{ matrix.parte }}
+          path: ${{ runner.temp }}/ocr
+          retention-days: 7
+
+  ocr-junto:
+    needs: ocr
+    if: always() && needs.ocr.result != 'skipped'
+    name: OCR con formularios sintéticos, resultado conjunto
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install ./contracts -r integration/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ocr-sintetico-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/partes
+      - run: |
+          PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --unir "$RUNNER_TEMP"/partes/*.json || estado=1
+          cat "$RUNNER_TEMP"/ocr/*.md | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${estado:-0}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ocr-conjunto
+          path: ${{ runner.temp }}/ocr
+          retention-days: 7
+
+  conjunta:
+    if: contains(inputs.asunto || github.ref_name, 'conjunta') || contains(inputs.asunto || github.ref_name, 'todo')
+    name: Motor, integración y web juntos, con proveedor simulado
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      neo4j:
+        image: neo4j:5.26.34
+        env:
+          NEO4J_AUTH: none
+          NEO4J_dbms_usage__report_enabled: "false"   # sin telemetría a terceros
+          NEO4J_dbms_cypher_min__replan__interval: "1h"
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p sin-uso 'RETURN 1'"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      S9K_NEO4J_PRUEBAS_URL: bolt://localhost:7687
+      S9K_NEO4J_PRUEBAS_OBLIGATORIAS: "1"
+      S9K_PRUEBAS_OCR_REAL: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -144,7 +301,11 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $(grep -v '^#' integration/requisitos-sistema.txt)
-          python -m pip install ./contracts -r integration/requirements.txt pytest
+          python -m pip install ./contracts pytest
+          for f in engine/requirements.txt engine/requirements*.lock integration/requirements.txt web/requirements.txt; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
+      # Las pruebas que se omiten si falta el motor aquí no pueden omitirse.
       - run: |
-          set -o pipefail
-          python integration/herramientas/medir_ocr_sintetico.py | tee -a "$GITHUB_STEP_SUMMARY"
+          PYTHONPATH=engine:integration:contracts python -m pytest integration/tests -q -p no:cacheprovider -k test_motor_real_ -rs | tee salida.txt
+          ! grep -qE ' skipped|no tests ran' salida.txt
+        shell: bash
+      - run: PYTHONPATH=engine:integration:contracts python -m pytest engine -q -p no:cacheprovider
