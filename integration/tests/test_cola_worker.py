@@ -230,6 +230,9 @@ def test_el_worker_declara_la_evaluacion_de_su_configuracion(entorno):
         def construir(self, *, evaluacion):
             self.pedidas.append(evaluacion)
             return object()
+
+        def huella_configuracion(self):             # como `AdministracionProveedores`: sin cambios en la web
+            return "sin-cambios"
     adm = Administracion()
     _worker(raiz, cola, MotorDoble(), EscritorDoble(), evaluacion="H1", administracion=adm).ejecutar(espera_s=0)
     assert adm.pedidas == ["H1"] and cola.progreso(job).state == JobState.completo_sin_hechos

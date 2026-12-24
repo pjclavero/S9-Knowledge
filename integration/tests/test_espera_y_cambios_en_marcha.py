@@ -300,7 +300,7 @@ def test_aplazar_conserva_las_incidencias_del_intento_sin_repetirlas_al_reanudar
     assert [x["code"] for x in json.loads(t["incidencias_json"])].count(FRAGMENTO_NO_PROCESABLE) == 1
 
 
-def test_los_intermedios_con_texto_no_se_quedan_para_siempre(entorno, tmp_path):  # noqa: F811
+def test_los_intermedios_con_texto_no_se_quedan_para_siempre(entorno, tmp_path, monkeypatch):  # noqa: F811
     """Respuestas guardadas: fuera al cancelar, al borrar o cambiar el documento y por antigüedad; un montaje caído
     no cuenta como borrado. Reanudación del OCR: 0700/0600 y fuera por antigüedad. Todo lo hace el propio worker."""
     import os
@@ -337,6 +337,11 @@ def test_los_intermedios_con_texto_no_se_quedan_para_siempre(entorno, tmp_path):
     assert w.limpiar_intermedios() == {"cancelado": 1, "documento_sustituido": 1, "documento_borrado": 1,
                                        "caducado": 1, "ocr_caducado": 1}
     assert dirs["vigente"].exists() and ocr_nuevo.dir.exists() and not ocr_viejo.dir.exists()
+    from s9k_integracion import worker as modulo_worker
+    calculados = []
+    real = modulo_worker.hash_fichero
+    monkeypatch.setattr(modulo_worker, "hash_fichero", lambda r: calculados.append(r.name) or real(r))
+    assert w.limpiar_intermedios() == {} and calculados == []    # mismo tamaño y fecha: no se vuelve a leer
     (raiz / "BovedaA").rename(raiz / "fuera")                     # montaje caído: no se borra nada
     assert w.limpiar_intermedios() == {} and dirs["vigente"].exists()
     (raiz / "fuera").rename(raiz / "BovedaA")

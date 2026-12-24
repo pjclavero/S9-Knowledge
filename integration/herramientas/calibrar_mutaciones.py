@@ -993,6 +993,12 @@ MUTACIONES = [
      '        if codigo in (401, 403):', '        if False:', 'tests/test_espera_y_cambios_en_marcha.py::test_un_local_que_rechaza_la_credencial_es_error_de_configuracion_y_la_credencial_va_solo_a_su_destino'),
     ('CRD2', 'el sondeo no lleva la credencial de su destino', 'externos.py',
      '                cab.update(self._cabeceras(clave))', '                pass', 'tests/test_espera_y_cambios_en_marcha.py::test_un_local_que_rechaza_la_credencial_es_error_de_configuracion_y_la_credencial_va_solo_a_su_destino'),
+    # Fallos del CI de 21ab8c57 y revisión: la garantía sin Stanza y el hash solo si cambia el documento.
+    ('MRL1', 'una prueba que menciona motor_real puede importar Stanza', '../tests/conftest.py',
+     'if not request.node.name.startswith("test_motor_real_"):', 'if "motor_real" not in request.node.name:',
+     'tests/test_pruebas_sin_ocr_real.py::test_sin_marca_no_hay_tesseract_ni_motor_real'),
+    ('RET8', 'la retención relee el documento entero en cada pasada', 'worker.py',
+     '        if previa is not None and previa[0] == firma:', '        if False:', 'tests/test_espera_y_cambios_en_marcha.py::test_los_intermedios_con_texto_no_se_quedan_para_siempre'),
 ]
 
 

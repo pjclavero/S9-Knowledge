@@ -151,6 +151,7 @@ class Worker:
     #: Huella de la configuración con la que se construyó el conjunto (None: inyectado, no se reconstruye).
     _huella_cfg: str | None = field(default=None, init=False, repr=False)
     _ultima_limpieza: float | None = field(default=None, init=False, repr=False)
+    _firmas: dict = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.evaluacion != NO_ES_EVALUACION and self.evaluacion not in EVALUACIONES:
@@ -320,7 +321,7 @@ class Worker:
             if not ruta.is_file():
                 return "documento_borrado"
             if ruta not in hashes:
-                hashes[ruta] = hash_fichero(ruta) if ruta.stat().st_size <= self.max_bytes else None
+                hashes[ruta] = self._hash_si_cambio(ruta)
             if hashes[ruta] is not None and hashes[ruta] != t["source_hash"]:
                 return "documento_sustituido"
             return None
@@ -337,7 +338,20 @@ class Worker:
         for d in sorted(base.iterdir()):                  # reanudación del OCR: por antigüedad
             if d.is_dir() and d.name != "respuestas" and caducado(d):
                 borrar(d, "ocr_caducado")
+        self._firmas = {k: v for k, v in self._firmas.items() if k in hashes}     # solo lo que sigue en juego
         return borrados
+
+    def _hash_si_cambio(self, ruta: Path) -> str | None:
+        """Hash del documento para la retención: se recalcula solo si cambian su tamaño o su fecha (la limpieza pasa
+        cada pocos minutos); por encima de `max_bytes`, no se calcula (None: no se decide por el hash)."""
+        st = ruta.stat()
+        firma = (st.st_size, st.st_mtime_ns)
+        previa = self._firmas.get(ruta)
+        if previa is not None and previa[0] == firma:
+            return previa[1]
+        h = hash_fichero(ruta) if st.st_size <= self.max_bytes else None
+        self._firmas[ruta] = (firma, h)
+        return h
 
     def _limpiar_si_toca(self) -> None:
         if self.dir_reanudacion is None:
