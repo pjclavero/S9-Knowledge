@@ -102,6 +102,11 @@ def apoyos_de(cx: Contexto, r: Registro, citas: Mapping[str, N] | None = None) -
     return res
 
 
+def apoyos_en_texto(cx: Contexto, etiqueta: str, r: Registro) -> list[str]:
+    """Uno por apoyo: «etiqueta id nivel origen1,origen2», para guardarlos. Llevan niveles que quizá no vea quien ordena."""
+    return [f"{etiqueta} {r['id']} {a.nivel.value} {','.join(a.origenes)}" for a in apoyos_de(cx, r)]
+
+
 def el_menos_cerrado(cx: Contexto, r: Registro, citas: Mapping[str, N] | None = None) -> Apoyo | None:
     return min((a for a in apoyos_de(cx, r, citas) if not a.aparte), key=lambda a: _ORDEN.index(a.nivel), default=None)
 
@@ -133,6 +138,14 @@ def sumar_a(cx: Contexto, etiqueta: str, ident: str, nuevos: Iterable[str]) -> N
         asentar(cx, etiqueta, ident, tambien_cerrar=not set(tenia) <= set(aportes))
 
 
+def la_que_se_ensena(rs: Iterable[Registro], cadena: Sequence[str], la_ve: Callable[[Registro], Registro | None]) -> Registro | None:
+    """De las que ve alguien (`rs`), la que se le enseña. `la_ve`: con el nivel que tiene para él (`como_la_ve`), porque el otro lo puede
+    poner una fuente que no ve. La que solo ve porque se la revelaron, como lo que solo se abre así."""
+    rs = {r["id"]: r for r in rs}
+    elegida = elegir_descripcion([la_ve(r) or {**r, "nivel": N.usuario.value} for r in rs.values()], cadena)
+    return rs[elegida["id"]] if elegida is not None else None
+
+
 def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = (), *, la_mas_general: bool = False) -> Registro | None:
     """De las descripciones de una entidad, la que se enseña donde solo cabe una. `registros`: SOLO las que ve quien lee; así, que se
     elija una no dice que haya otras. Primero una sobre la que decidió una persona; después, la del ámbito más cercano y la más
@@ -152,6 +165,15 @@ def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool],
         return []
     return [a for a in apoyos_de(de_lectura(b), r) if all(map(ve_cita, a.citas)) and (decidida or
             alcanza({**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)}))]
+
+
+def como_la_ve(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> Registro | None:
+    """La pieza con el nivel que tiene para quien mira: el del menos cerrado de los apoyos que ve. El suyo puede venir de uno que no ve.
+    None: no ve ninguno (se la revelaron)."""
+    if not libre(r):
+        return r
+    a = min(apoyos_vistos(b, r, alcanza, ve_cita), key=lambda a: (_ORDEN.index(a.nivel), a.origenes), default=None)
+    return {**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)} if a is not None else None
 
 
 def sostenida_para(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> bool:

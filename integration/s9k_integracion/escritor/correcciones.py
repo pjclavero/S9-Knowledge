@@ -71,7 +71,7 @@ from .identidad import (
     recordar_clave,
     reemplazar,
 )
-from .niveles import asentar, elegir_descripcion
+from .niveles import apoyos_en_texto, asentar, de_lectura
 from .ocultacion import en_otras_versiones, expreso, heredado, libre, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
 from .recalculo import Recalculo, impedimento, tapados
@@ -164,11 +164,17 @@ def _calculados(b: Borrador, plan: Plan) -> dict[str, list[str]]:
     """De lo que cambia la orden, aquello cuyo nivel era antes, o es después, el de sus apoyos: «etiqueta id», como `nombradas`. Ese nivel
     puede venir de una fuente que no ve quien ordena: con esto se sabe que no lo decidió nadie y no hay que contarlo. Cada lado por
     separado, porque la orden puede ser justo la que lo decide, o la que deshace esa decisión. Van siempre, aunque estén vacías: sin
-    ellas, no consta."""
+    ellas, no consta. Y los apoyos que tenía cada una (`niveles.apoyos_en_texto`), que después no se pueden reconstruir: es contabilidad con
+    niveles ocultos, y no sale en el recibo, el alcance ni un rechazo."""
     antes = b.publicado()                                    # el registro entero: `plan.antes` solo lleva lo que cambia
     suyas = [(e, i) for e in M.CON_APOYOS for i, _ in plan.cambiar.get(e, ())]
+
+    def apoyos(x: Borrador) -> list[str]:
+        cx = de_lectura(x)
+        return sorted(a for e, i in suyas if libre(r := x.nodo(e, i)) for a in apoyos_en_texto(cx, e, r))      # type: ignore[arg-type]
     return {"niveles_calculados_antes": sorted(f"{e} {i}" for e, i in suyas if libre(antes.nodo(e, i))),      # type: ignore[arg-type]
-            "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i)))}      # type: ignore[arg-type]
+            "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i))),      # type: ignore[arg-type]
+            "apoyos_calculados_antes": apoyos(antes), "apoyos_calculados_despues": apoyos(b)}
 
 
 def _leer_de_una_vez(cx: Contexto, c: Correction) -> None:
@@ -380,7 +386,8 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
             cx.sin_unir |= {(etiqueta, r["id"]) for r in rs if suyos and r not in suyos}
             rs = suyos or [r for r in rs if quien_ordena(cx).ve(etiqueta, r["id"])]      # del que no ve, como si no estuviera
             if etiqueta == M.DESCRIPCION:                    # la que se le enseña; al cerrar, también las otras que ve con ese nivel
-                rs = [r for r in rs if r == elegir_descripcion(rs) or restringe(nivel, N(r["nivel"]))]
+                quien = quien_ordena(cx)                     # siempre con el que tienen para quien ordena
+                rs = [r for r in rs if r is quien.descripcion(rs) or ((n := quien.nivel_visto(etiqueta, r)) and restringe(nivel, N(n)))]
             if not rs:
                 raise _no("el elemento no está publicado en ese ámbito", ref.id)
             for r in rs:

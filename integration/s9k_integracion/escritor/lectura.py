@@ -29,7 +29,7 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
-from .niveles import apoyos_vistos, elegir_descripcion, sostenida_para
+from .niveles import apoyos_vistos, como_la_ve, la_que_se_ensena, sostenida_para
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
 
@@ -253,7 +253,9 @@ def evidencias_para(b: Borrador, r: Registro, ctx: ContextoLector) -> list[str]:
 def descripciones_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Registro]:
     """Todas las que ve este lector, primero la que se le enseña donde solo cabe una."""
     quedan, res = [r for r in b.buscar(M.DESCRIPCION, "titular_id", [entidad_id]) if visible(b, M.DESCRIPCION, r["id"], ctx)], []
-    while (r := elegir_descripcion(quedan, ctx.cadena())) is not None:
+    def la_ve(r: Registro) -> Registro | None:
+        return como_la_ve(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
+    while (r := la_que_se_ensena(quedan, ctx.cadena(), la_ve)) is not None:
         quedan.remove(r)
         res.append(r)
     return res

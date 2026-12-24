@@ -24,7 +24,7 @@ from .apoyos import sin_notas
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import concedida, estado_de
-from .niveles import _ORDEN, apoyos_vistos, sostenida_para
+from .niveles import como_la_ve, la_que_se_ensena, sostenida_para
 from .ocultacion import libre
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
@@ -98,8 +98,11 @@ class QuienOrdena:
         es el del menos cerrado de los que ve; None, si no ve ninguno (se lo revelaron)."""
         if r is None or not self.consta or etiqueta not in M.CON_APOYOS or not libre(r):
             return (r or {}).get("nivel")
-        vistos = apoyos_vistos(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i))
-        return min((a.nivel for a in vistos), key=_ORDEN.index).value if vistos else None
+        return (como_la_ve(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)) or {}).get("nivel")
+
+    def descripcion(self, rs: Iterable[Registro], cadena: Sequence[str] = ()) -> Registro | None:
+        """De esas, que ve, la que se le enseña."""
+        return la_que_se_ensena(rs, cadena, lambda r: {**r, "nivel": n} if (n := self.nivel_visto(M.DESCRIPCION, r)) else None)
 
     def ve_propuesta(self, p: Registro) -> bool:
         """Como se le enseña: todo lo que propone revelar, a quién y todas sus citas."""
