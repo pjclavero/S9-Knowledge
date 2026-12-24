@@ -73,6 +73,7 @@ from .identidad import (
     reemplazar,
 )
 from .lectura import sostenida
+from .ocultacion import Herencia, Seguimiento, heredado, huella_de, texto_de
 from .resolucion import id_elemento, referidos_de
 from .revelaciones import evaluar_propuesta, hay_concesiones
 
@@ -121,9 +122,13 @@ def motivos_de_rechazo(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | No
 
 
 class PlanificadorLote:
-    def __init__(self, cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None) -> None:
+    def __init__(self, cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None,
+                 version: Iterable[SourceChunk] = ()) -> None:
+        """`version`: todos los fragmentos de la versión del documento, si se tienen; solo se mira su texto."""
         self.cx, self.b, self.lote = cx, cx.b, lote
-        self.chunks = dict(chunks or {})
+        self.chunks, self.version = dict(chunks or {}), list(version)
+        self._seguimientos: dict[tuple[str, int, str], Seguimiento] = {}
+        self._herencias: dict[str, Herencia] = {}             # fragmento o cita del lote -> lo que hereda
         self.sin_fragmentos = chunks is None
         self.n = Contadores()
         self.retenidos: dict[str, Rejection] = {}
@@ -148,15 +153,57 @@ class PlanificadorLote:
         self.retenidos.setdefault(objeto, Rejection(object_id=objeto, code=str(motivo[0]), message_es=motivo[1]))
         self.no_confirmados |= {self.evs[i].chunk_id for i in evidencias if i in self.evs}
 
-    def _nivel_fragmento(self, chunk_id: str) -> N:
-        """Nivel declarado, nunca más permisivo que el ya publicado para ese fragmento."""
+    def _nivel_declarado(self, chunk_id: str) -> N:
         ch = self.chunks.get(chunk_id)
-        declarado = N.pendiente_clasificacion if ch is None or self.cuarentena else \
-            (ch.visibilidad_documental or N.pendiente_clasificacion)
+        return N.pendiente_clasificacion if ch is None or self.cuarentena else (ch.visibilidad_documental or N.pendiente_clasificacion)
+
+    def _nivel_documento(self, chunk_id: str) -> N:
+        """Lo que un fragmento dice del documento entero: lo que declara, aunque una persona haya ocultado ese texto."""
+        r = self.b.nodo(M.FRAGMENTO, chunk_id)
+        return self._nivel_declarado(chunk_id) if r is None or r["nivel_humano"] else self._nivel_fragmento(chunk_id)
+
+    def _nivel_fragmento(self, chunk_id: str) -> N:
+        """Nivel declarado, nunca más permisivo que el ya publicado para ese fragmento ni que lo que se ocultó de su texto."""
+        declarado = self._nivel_declarado(chunk_id)
         r = self.b.nodo(M.FRAGMENTO, chunk_id)
         if r is None:
-            return declarado
+            return combinar_restrictivo(declarado, *self._herencia(chunk_id).niveles)
         return N(r["nivel"]) if r["nivel_humano"] else combinar_restrictivo(N(r["nivel"]), declarado)
+
+    def _seguimiento(self, chunk_id: str) -> Seguimiento | None:
+        """Lo ocultado en versiones anteriores del documento de ese fragmento. Se calcula una vez por lote."""
+        ch = self.chunks.get(chunk_id)
+        if ch is None:
+            return None
+        clave = ch.document_id, ch.document_revision, ch.source_hash
+        if clave not in self._seguimientos:
+            textos = {c.chunk_id: c for c in [*self.version, *self.chunks.values()]
+                      if (c.document_id, c.document_revision, c.source_hash) == clave}
+            self._seguimientos[clave] = Seguimiento(self.b, ch.document_id, ch.document_revision, textos.values())
+        return self._seguimientos[clave]
+
+    def _herencia(self, chunk_id: str) -> Herencia:
+        """Lo que un fragmento nuevo hereda de lo que una persona ocultó en otra versión."""
+        if chunk_id not in self._herencias:
+            s = self._seguimiento(chunk_id)
+            self._herencias[chunk_id] = s.fragmento(self.chunks[chunk_id], self._nivel_declarado(chunk_id)) if s else Herencia()
+        return self._herencias[chunk_id]
+
+    def _herencia_cita(self, e: Evidence) -> Herencia:
+        if e.evidence_id not in self._herencias:
+            s = self._seguimiento(e.chunk_id)
+            self._herencias[e.evidence_id] = s.cita(e, self._nivel_declarado(e.chunk_id)) if s else Herencia()
+        return self._herencias[e.evidence_id]
+
+    def _herencia_afirmacion(self, c: Claim, nivel: N) -> Herencia:
+        """Lo que hereda una afirmación nueva de otra que una persona ocultó y que decía el mismo texto."""
+        h = Herencia()
+        for i in c.evidence_ids:
+            if (s := self._seguimiento(self.evs[i].chunk_id)) is not None:
+                suya = s.afirmacion(self.evs[i], nivel)
+                h.niveles += suya.niveles
+                h.hereda_de |= suya.hereda_de
+        return h
 
     def _nivel_evidencia(self, evidence_id: str) -> N:
         e = self.evs[evidence_id]
@@ -165,8 +212,13 @@ class PlanificadorLote:
             return N(r["nivel"])
         ch = self.chunks.get(e.chunk_id)
         region = next((x for x in ch.visual_regions if x.region_id == e.region_id), None) if ch and e.region_id else None
-        niveles = [self._nivel_fragmento(e.chunk_id), *([region.visibilidad] if region and region.visibilidad else []),
-                   *([N(r["nivel"])] if r is not None else [])]
+        h = self._herencia_cita(e) if r is None else None
+        f = self.b.nodo(M.FRAGMENTO, e.chunk_id)
+        # Idéntica y a la vista en la versión anterior: sigue a la vista aunque el resto de su fragmento quede restringido
+        # por lo que se ocultó entonces. No si una persona ocultó ESTE fragmento.
+        aparte = (h.ya_visible if h is not None else bool(r.get("ya_visible"))) and (f is None or heredado(f))
+        niveles = [self._nivel_declarado(e.chunk_id) if aparte else self._nivel_fragmento(e.chunk_id),
+                   *([region.visibilidad] if region and region.visibilidad else []), *(h.niveles if h is not None else [N(r["nivel"])])]
         return combinar_restrictivo(*niveles)
 
     def _niveles(self, ids: Iterable[str]) -> list[N]:
@@ -179,7 +231,7 @@ class PlanificadorLote:
         """Otra aparición de algo que ya existe. Si nace en este mismo lote, lo más restrictivo; si ya estaba
         publicado, su nivel está fijado: la cita conserva el suyo y la diferencia queda como aviso."""
         if (etiqueta, ident) in self.nacidas:
-            self.cx.restringir(etiqueta, ident, origenes)
+            self.cx.restringir(etiqueta, ident, origenes, aunque_humano=True)   # aquí, lo que heredó de otra versión
         elif nuevas := [i for i in ids if i in self.citas_nuevas or i not in previas]:
             self.cx.otra_fuente(etiqueta, ident, nivel, nuevas)
 
@@ -325,7 +377,7 @@ class PlanificadorLote:
 
     def _impedimento_fusion(self, ruta: str, o: IdentityOperation, ids: list[str]) -> Motivo | None:
         resultado = o.result_entity_ids[0]
-        publicadas = {i: r for i in ids if (r := self.b.nodo(M.ENTIDAD, self.cx.resolver(i))) is not None}
+        publicadas = {i: r for i in ids if (r := resolucion.publicado(self.b, M.ENTIDAD, self.cx.resolver(i))) is not None}
         for i, r in publicadas.items():
             if r["ambito_id"] not in self.cadena:
                 return C.AISLAMIENTO_AMBITO.value, f"la entidad {i} pertenece a otro ámbito"
@@ -363,7 +415,7 @@ class PlanificadorLote:
 
     def _comprobar_entidades(self) -> None:
         for i in [*self.entidades, *self.lote.referenced_entity_ids]:
-            if i in self.bloqueadas or (i in self.entidades and self.b.nodo(M.ENTIDAD, i) is None):
+            if i in self.bloqueadas or (i in self.entidades and resolucion.publicado(self.b, M.ENTIDAD, i) is None):
                 continue
             motivo = self.cx.disponible(i, self.cadena)
             if motivo:
@@ -374,7 +426,7 @@ class PlanificadorLote:
         self.nivel_version: dict[str, N] = {}
         for cid in self.lote.chunk_ids_processed:
             if cid in self.chunks:
-                doc, nivel = self.chunks[cid].document_id, self._nivel_fragmento(cid)
+                doc, nivel = self.chunks[cid].document_id, self._nivel_documento(cid)
                 self.nivel_version[doc] = combinar_restrictivo(self.nivel_version.get(doc, nivel), nivel)
         for cid in self.lote.chunk_ids_processed:
             if cid in self.chunks:                          # un lote 1.1.0 puede llegar sin fragmentos: `_origen`
@@ -390,15 +442,25 @@ class PlanificadorLote:
                                    ambito_id, nivel, [nivel], **version)
             self.nacidos.add(ch.document_id)
         else:
-            self._version(ch, d, version, nivel)
+            self._version(ch, d, version, self._nivel_documento(cid))
         contexto = combinar_restrictivo(nivel, *[r.visibilidad for r in ch.visual_regions if r.visibilidad])
         if self.b.nodo(M.FRAGMENTO, cid) is None:
+            h = self._herencia(cid)
             self.cx.crear_elemento(M.FRAGMENTO, cid, ElementoRef(tipo=T.fragmento, id=cid), ambito_id, nivel, [nivel],
+                                   revision_documento=ch.document_revision, inicio=ch.char_start, fin=ch.char_end,
                                    nivel_contexto=contexto.value, document_id=ch.document_id, source_hash=ch.source_hash,
                                    secuencia=ch.sequence, session_id=ch.session_id, session_order=ch.session_order,
-                                   privacidad=ch.privacy.value, confirmado=False)
+                                   privacidad=ch.privacy.value, confirmado=False, texto_huella=huella_de(ch))
+            if (texto := texto_de(ch)) is not None:
+                self.b.crear(M.TEXTO, cid, document_id=ch.document_id, **texto)
+            if h:
+                self.b.cambiar(M.FRAGMENTO, cid, **h.marcas())
+            if h.con_aviso:
+                self.cx.avisar(M.FRAGMENTO, cid, self._nivel_declarado(cid))
         else:
             r = self.cx.restringir(M.FRAGMENTO, cid, [nivel])
+            if ch.document_revision > (r.get("revision_documento") or 0):      # el mismo id en una versión posterior
+                self.b.cambiar(M.FRAGMENTO, cid, revision_documento=ch.document_revision, confirmado=False)
             self.b.cambiar(M.FRAGMENTO, cid, privacidad=mas_reservada(r.get("privacidad"), ch.privacy).value, nivel_contexto=combinar_restrictivo(N(r["nivel_contexto"]), contexto).value)
 
     def _version(self, ch: SourceChunk, d: dict, version: dict, nivel: N) -> None:
@@ -463,12 +525,14 @@ class PlanificadorLote:
             ch = self.chunks.get(e.chunk_id)
             privacidad = mas_reservada(ch.privacy if ch else None)
             if self.b.nodo(M.EVIDENCIA, ident) is None:
+                h = self._herencia_cita(e)
                 self._origen(e)
                 self.cx.crear_elemento(
                     M.EVIDENCIA, ident, ElementoRef(tipo=T.evidencia, id=ident), self.ambito_id, nivel, [nivel],
                     clave_cita=self._clave_cita(e), document_id=e.document_id, source_hash=e.source_hash, chunk_id=e.chunk_id,
                     cita=e.quote, inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
                     caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value)
+                self.b.cambiar(M.EVIDENCIA, ident, **(h.marcas() if h else {"ya_visible": h.ya_visible or None}))
                 self.citas_nuevas.add(ident)
             else:
                 antes = self.b.nodo(M.EVIDENCIA, ident)["nivel"]
@@ -489,10 +553,21 @@ class PlanificadorLote:
             if motivo is None and len(limpias) < len(e.evidence_ids) and not self._pruebas_del_nombre(e, limpias):
                 motivo = self._contaminada(e.evidence_ids)   # su nombre solo consta en lo no comprobado
             if motivo:
+                r = self.b.nodo(M.ENTIDAD, self.cx.resolver(e.entity_id))
+                if r is not None and r["estado"] == "retractada" and r["ambito_id"] == self.ambito_id:
+                    self._espera(M.ENTIDAD, r["id"], e.evidence_ids, r.get("evidencias") or [])
                 self.bloqueadas.setdefault(e.entity_id, motivo)
                 self.retener(e.entity_id, motivo, e.evidence_ids)
                 continue
             self._entidad(e, limpias)
+
+    def _espera(self, etiqueta: str, ident: str, citas: Iterable[str], ya: Iterable[str]) -> None:
+        """Una persona lo había retirado o corregido cuando llegó esta fuente: no se publica, pero queda anotada para
+        que, si se deshace la corrección, quede como habría quedado sin ella (`reclasificacion.reproyectar`)."""
+        docs = {self.evs[i].document_id for i in citas if self._id_cita(self.evs[i]) not in set(ya)}
+        antes = self.b.nodo(etiqueta, ident).get("en_espera") or []
+        if docs - set(antes):
+            self.b.cambiar(etiqueta, ident, en_espera=sorted({*antes, *docs}))
 
     def _pruebas_del_nombre(self, e: Entity, evidencias: list[str]) -> list[str]:
         """Evidencias cuya cita contiene el nombre preferido."""
@@ -508,7 +583,7 @@ class PlanificadorLote:
             # La cita es de la absorbida: anotarla en la superviviente delataría la fusión y no se podría deshacer.
             if absorbida["ambito_id"] == self.ambito_id:
                 self.b.cambiar(M.ENTIDAD, e.entity_id, evidencias=sorted({*(absorbida.get("evidencias") or []), *ids}))
-        elif self.b.nodo(M.ENTIDAD, ident) is None:
+        elif resolucion.publicado(self.b, M.ENTIDAD, ident) is None:  # nueva, o se fue con un documento reclasificado
             nivel, origenes, origen = self._con_restriccion(mas_permisivo(niveles), niveles, e.restriccion_propuesta)
             self.cx.crear_elemento(M.ENTIDAD, ident, ElementoRef(tipo=T.entidad, id=ident), self.ambito_id, nivel, origenes,
                                    origen=origen, tipo_codigo=e.entity_type.code, tipo_es=e.entity_type.label_es,
@@ -577,9 +652,16 @@ class PlanificadorLote:
         nivel, origenes, origen = self._con_restriccion(combinar_restrictivo(*niveles), niveles, e.restriccion_propuesta)
         ref = ElementoRef(tipo=T.descripcion, id=e.entity_id, subclave=nivel.value)
         ident = id_elemento("descripcion", ref, self.ambito_id)
-        if resolucion.descripcion(self.b, ref, self.ambito_id) is None:
+        citas = self._evidencias(usadas)
+        # La misma frase, aunque una persona haya cambiado después el nivel de su cita (el nivel es parte del id).
+        ya = resolucion.descripcion(self.b, ref, self.ambito_id) or next(
+            (r for r in self.b.buscar(M.DESCRIPCION, "titular_id", [titular]) if ref_de(r).id == e.entity_id and
+             (r["ambito_id"], r["texto"], r["evidencias"]) == (self.ambito_id, e.description_es, citas) and r["estado"] != resolucion.ANULADA), None)
+        if ya is not None:
+            ident = ya["id"]
+        else:
             self.cx.crear_elemento(M.DESCRIPCION, ident, ref, self.ambito_id, nivel, origenes, origen=origen,
-                                   por_fusion=self.cx.absorbidas([e.entity_id]), titular_id=titular, texto=e.description_es, evidencias=self._evidencias(usadas),
+                                   por_fusion=self.cx.absorbidas([e.entity_id]), titular_id=titular, texto=e.description_es, evidencias=citas,
                                    lote_id=self.lote.batch_id)
         self._contar(M.DESCRIPCION, ident)
 
@@ -589,7 +671,7 @@ class PlanificadorLote:
             superviviente = self.cx.resolver(o.result_entity_ids[0])
             for i in o.entity_ids:
                 absorbida = self.cx.resolver(i)
-                if absorbida == superviviente or self.b.nodo(M.ENTIDAD, absorbida) is None:
+                if absorbida == superviviente or resolucion.publicado(self.b, M.ENTIDAD, absorbida) is None:
                     continue                                 # ya fusionada, o nunca publicada: nada que absorber
                 try:
                     comprobar_fusion(self.cx, absorbida, superviviente)
@@ -623,6 +705,7 @@ class PlanificadorLote:
             ids, clave = self._evidencias(o.evidence_ids), clave_par(a, b, self.ambito_id)
             ya = [r for r in self.b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if r["estado"] != resolucion.ANULADA]
             if ya and ya[0]["estado"] != "vigente":           # una persona la retiró: ni reaparece ni acumula citas
+                self._espera(M.EQUIVALENCIA, ya[0]["id"], o.evidence_ids, ya[0].get("evidencias") or [])
                 continue
             if ya:
                 ident = ya[0]["id"]
@@ -701,6 +784,8 @@ class PlanificadorLote:
             return
         if h is not None and (h.sustituida or h.vigente["estado"] == "retractada"):
             self.n.afirmaciones_iguales += 1                  # una persona la editó o retiró: no reaparece
+            self._espera(M.AFIRMACION, h.vigente["id"], c.evidence_ids,
+                         [a["evidencia_id"] for a in self.b.buscar(M.APOYO, "afirmacion_id", [h.vigente["id"]])])
             self.retiradas[c.claim_id] = (CORRECCION_HUMANA, f"una persona retiró o editó la afirmación {c.claim_id}")
             return
         niveles = self._niveles(c.evidence_ids)
@@ -711,6 +796,8 @@ class PlanificadorLote:
             self._consolidar(M.AFIRMACION, ident, nivel, origenes, self._evidencias(c.evidence_ids), previas)
             self.n.afirmaciones_iguales += 1
         else:
+            oculto = self._herencia_afirmacion(c, nivel)
+            nivel, origenes = combinar_restrictivo(nivel, *oculto.niveles), [*origenes, *oculto.niveles]
             # El id canónico es el del primer lote que la publicó; si ese id ya es de otra afirmación
             # (p. ej. la misma cita procesada en otra partida), uno determinista derivado de la clave.
             clave = props_afirmacion(canon, self.ambito_id)["clave_logica"]
@@ -724,6 +811,9 @@ class PlanificadorLote:
                                    instrucciones_version=self.lote.engine.instructions_version, claves_anteriores=[],
                                    decidida_por=c.decision.decided_by.value, auto_aceptada=c.decision.auto_accepted,
                                    corregida=False, lote_id=self.lote.batch_id, revision=self.cx.revision + 1)
+            if oculto:
+                self.b.cambiar(M.AFIRMACION, ident, **oculto.marcas())
+                self.cx.avisar(M.AFIRMACION, ident, combinar_restrictivo(*niveles), self._evidencias(c.evidence_ids))
             self.nacidas.add((M.AFIRMACION, ident))
             enlazar_precision(self.b, ident)
             self.n.afirmaciones_nuevas += 1

@@ -81,7 +81,8 @@ def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
     estado = next(e for e in ("retractada", "vigente", "reemplazada") if e in estados)   # lo humano prevalece
     cx.b.cambiar(M.AFIRMACION, perdedora, estado="unida", unida_a=ganadora, clave_logica=None,
                  claves_anteriores=sorted({*(p.get("claves_anteriores") or []), clave}))
-    cx.b.cambiar(M.AFIRMACION, ganadora, clave_logica=clave, estado=estado)
+    espera = {*(g.get("en_espera") or []), *(p.get("en_espera") or [])}
+    cx.b.cambiar(M.AFIRMACION, ganadora, clave_logica=clave, estado=estado, **({"en_espera": sorted(espera)} if espera else {}))
     cx.restringir(M.AFIRMACION, ganadora, [N(p["nivel"])], aunque_humano=True)
     # Lo que se situaba en el tiempo respecto a la perdedora pasa a referirse a la que queda: si no, su
     # reingesta calcularía otra clave y lo duplicaría.
@@ -111,6 +112,8 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
     """Sustituye entidades en afirmaciones publicadas y recalcula su clave (con unión si coincide con otra)."""
     for r in list(afirmaciones):
         r = cx.b.nodo(M.AFIRMACION, r["id"])
+        if r["estado"] == resolucion.ANULADA:            # se fue con su documento: ni tiene clave ni vuelve
+            continue
         contenido = Claim.model_validate_json(r["contenido"])
         if r["estado"] == "unida":                       # ya no tiene clave: solo sigue a sus entidades
             try:

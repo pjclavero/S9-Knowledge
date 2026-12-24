@@ -105,8 +105,9 @@ class CandidatasPublicadas:
 # ----------------------------------------------------------------- del estado publicado a las candidatas
 def _cadena(b: Borrador, alcance: AlcanceConsulta | None) -> list[str]:
     """Ámbitos consultables, del más general al del lote, según el catálogo."""
-    if alcance is None:
-        return [ambito_raiz(b.vault_id)]
+    raiz = ambito_raiz(b.vault_id)
+    if alcance is None or (alcance.ambito_id == raiz and not alcance.cadena):
+        return [raiz]                                        # existe siempre: también antes de la primera publicación
     a = ambito_ref(b, alcance.ambito_id)
     if a is None or list(a.cadena) != list(alcance.cadena):
         raise NoAplicable(C.AISLAMIENTO_AMBITO, "el ámbito del alcance o su cadena no son los del catálogo", alcance.ambito_id)
@@ -115,6 +116,7 @@ def _cadena(b: Borrador, alcance: AlcanceConsulta | None) -> list[str]:
 
 def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[EntityCandidate], dict[str, PrivacyClass]]:
     cadena = _cadena(b, alcance)
+    cercania = {a: n for n, a in enumerate(cadena)}
 
     def ve(r: Registro | None) -> bool:
         return r is not None and r["estado"] == "vigente" and \
@@ -140,7 +142,7 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
             ids = dict.fromkeys(x for y in rs for x in y.get("evidencias") or [])
             return [e for x in ids if ve(e := b.nodo(M.EVIDENCIA, x)) and ve(b.nodo(M.FRAGMENTO, e["chunk_id"]))]
         # El nombre preferido es el del ámbito más cercano al lote; los demás visibles, si tienen cita visible, alias.
-        suyos = sorted(nombres[i], key=lambda n: (not n.get("preferido"), -cadena.index(n["ambito_id"]), n["texto"]))
+        suyos = sorted(nombres[i], key=lambda n: (not n.get("preferido"), -cercania.get(n["ambito_id"], -1), n["texto"]))
         principal, textos, alias = suyos[0], {suyos[0]["texto"]}, []
         for n in suyos[1:]:
             pruebas = [e["id"] for e in citas([n])]

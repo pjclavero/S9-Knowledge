@@ -26,6 +26,7 @@ from .resolucion import ANULADA, sustituir_ids
 
 N = NivelVisibilidad
 ESCRITOR = "escritor"
+AVISO_NO_APLICABLE = "AVISO_NO_APLICABLE"
 
 
 class NoAplicable(Exception):
@@ -201,6 +202,21 @@ class Contexto:
                          estado="pendiente", clase="contradiccion", campo=campo, propuesto=valor, ambito_fuente=fuente,
                          registrado_en=self.instante)
 
+    def resolver_contradiccion(self, aviso_id: str, autor: str, motivo: str) -> None:
+        """Una persona mira el aviso y deja lo publicado como está (cambiarlo es una corrección). El mismo dato de la
+        misma fuente no vuelve a avisar. Repetir la orden no hace nada."""
+        a = self.b.nodo(M.AVISO, aviso_id)
+        if not autor.strip() or not motivo.strip():
+            raise NoAplicable(AVISO_NO_APLICABLE, "resolver un aviso se firma: faltan autor o motivo")
+        if a is None or a["clase"] != "contradiccion":
+            raise NoAplicable(AVISO_NO_APLICABLE, "no consta ese aviso de contradicción; uno de nivel se resuelve cambiando "
+                                                  "la visibilidad")
+        if a["estado"] != "pendiente":
+            return
+        self.b.cambiar(M.AVISO, aviso_id, estado="resuelto")
+        self.b.crear(M.MIGRACION, M.huella("aviso_resuelto", aviso_id, str(self.revision + 1)), clase="aviso_resuelto",
+                     aviso_id=aviso_id, autor=autor, motivo_es=motivo, revision=self.revision + 1, registrado_en=self.instante)
+
     def absorbidas(self, ids: Iterable[str | None]) -> list[NivelVisibilidad]:
         """Niveles de las entidades fusionadas por las que hay que pasar desde los ids de ingesta."""
         res = []
@@ -211,7 +227,11 @@ class Contexto:
         return res
 
     def clasificar_humano(self, etiqueta: str, ident: str, nivel: NivelVisibilidad, por: str) -> None:
-        r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True)
+        r = self.b.nodo(etiqueta, ident)
+        # Si lo heredaba del texto de otra versión (`ocultacion`), ya está decidido sobre este.
+        decidido = {d: sorted({*(r.get(d) or []), *r[h]}) for h, d in (("hereda_de", "decidido_de"), ("cautela_de", "decidido_cautela"))
+                    if r.get(h)}
+        r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None)
         self._registrar(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
             if a["ambito_id"] == r["ambito_id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":
@@ -242,7 +262,7 @@ class Contexto:
     def disponible(self, entity_id: str, cadena: Iterable[str]) -> tuple[str, str] | None:
         """None si la entidad está publicada y pertenece a la cadena de ámbitos; si no, (código, motivo)."""
         r = self.b.nodo(M.ENTIDAD, self.resolver(entity_id))
-        if r is None:
+        if r is None or r["estado"] == ANULADA:
             return C.EXTREMO_NO_PUBLICABLE.value, f"la entidad {entity_id} no está publicada"
         if r["ambito_id"] not in cadena:
             return C.AISLAMIENTO_AMBITO.value, f"la entidad {entity_id} pertenece a otro ámbito"

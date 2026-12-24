@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Mapping, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, TypeVar
 
-from s9k_contrato.comun import AmbitoRef, NivelVisibilidad
+from s9k_contrato.comun import AmbitoRef, NivelAmbito, NivelVisibilidad, subclave_texto
 from s9k_contrato.conocimiento import KnowledgeBatch
 from s9k_contrato.errores import CodigoError
 from s9k_contrato.fuente import SourceChunk
-from s9k_contrato.ids import derive_id, vault_de
+from s9k_contrato.ids import ambito_raiz, derive_id, vault_de
 from s9k_contrato.publicacion import (
     Correction,
+    CorrectionOp,
     Grupo,
     Membresia,
     PublicationReceipt,
@@ -27,15 +28,17 @@ from s9k_contrato.publicacion import (
 )
 
 from . import catalogo, fuentes, modelo as M, reclasificacion, resolucion
-from .contexto import Contexto, NoAplicable
+from .contexto import Contexto, NoAplicable, ambito_ref
 from .correcciones import aplicar_correccion
 from .estado import Borrador, LecturaEstado, Plan
 from .lote import PlanificadorLote, motivos_de_rechazo, rechazado, recibo
 from .migracion import NO_VERIFICADA, InformeMigracion, planificar_migracion
-from .reclasificacion import NO_RECLASIFICABLE, InformeReclasificacion, guardar_lote
+from .reclasificacion import NO_RECLASIFICABLE, InformeReclasificacion, guardar_lote, reproyectar
 from .revelaciones import Efecto, aplicar
 
 if TYPE_CHECKING:
+    from s9k_contrato.motor import CandidateLookup
+
     from ..lector_bovedas import DocumentoPublicado
 
 T = TypeVar("T")
@@ -66,24 +69,38 @@ class EscritorCanonico:
         self._almacen, self._reloj = almacen, reloj
 
     # ------------------------------------------------------------- KnowledgeWriter
-    def publish(self, batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
+    #: `publish` acepta el texto de toda la versión. Quien publica un documento por partes debe pasarlo.
+    admite_version = True
+
+    def publish(self, batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None = None, *,
+                version: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
+        """`version`: todos los fragmentos de la versión a la que pertenece el lote. Solo se lee su texto, para saber si lo
+        que una persona ocultó en la versión anterior sigue en la nueva; sin él, lo que no venga en `chunks` cuenta como
+        retocado y lo nuevo queda restringido (`ocultacion`)."""
         rechazos = motivos_de_rechazo(batch, chunks)
         if rechazos:                                         # sin tocar el grafo
             return rechazado(Contexto(Borrador(_Vacio(batch.vault_id)), self._reloj()), batch.batch_id, rechazos)
-        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks))
+        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks, version))
 
     @staticmethod
-    def _lote(cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None) -> PublicationReceipt:
+    def _lote(cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None,
+              version: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
         traducido = resolucion.traducir(cx.b, lote, [*lote.ambito.cadena, lote.ambito.ambito_id])[0] if lote.ambito else lote
-        fuentes.reponer_por_ingesta(cx, (c.document_id for i, c in (chunks or {}).items() if i in lote.chunk_ids_processed), lote.run_id)
-        r = PlanificadorLote(cx, traducido, chunks).ejecutar()
+        revisiones = [(c.document_id, c.document_revision) for i, c in (chunks or {}).items() if i in lote.chunk_ids_processed]
+        citados = {e.document_id for e in lote.evidences} - {i for i, _ in revisiones}      # solo citado: no trae versión nueva
+        fuentes.reponer_por_ingesta(cx, [*revisiones, *((i, 0) for i in citados)])
+        r = PlanificadorLote(cx, traducido, chunks, (version or {}).values()).ejecutar()
         if chunks is not None and r.state != PublicationState.rechazado and not cx.b.plan().vacio:
             guardar_lote(cx, lote, dict(chunks))              # el original, por si su documento cambia de ámbito
         return r
 
     def apply_correction(self, correction: Correction) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:
-            return self._recibo_efecto(cx, correction.correction_id, aplicar_correccion(cx, correction))
+            nueva = cx.b.nodo(M.CORRECCION, correction.correction_id) is None
+            efecto = aplicar_correccion(cx, correction)
+            if nueva and correction.op == CorrectionOp.deshacer:
+                reproyectar(cx, correction.undo_of)
+            return self._recibo_efecto(cx, correction.correction_id, efecto)
         return self._orden(correction.vault_id, correction.correction_id, planificar)
 
     def apply_revelation(self, revelacion: Revelacion) -> PublicationReceipt:
@@ -94,6 +111,21 @@ class EscritorCanonico:
     # ------------------------------------------------------------- catálogo
     def registrar_ambito(self, ambito: AmbitoRef, nombre: str, por: str) -> PublicationReceipt:
         return self._catalogo(ambito.ambito_id, lambda cx: catalogo.registrar_ambito(cx, ambito, nombre, por))
+
+    def crear_ambito(self, vault_id: str, nivel: NivelAmbito, nombre: str, por: str, padre_id: str | None = None) -> AmbitoRef:
+        """Registra una campaña, una partida… dentro de otro ámbito (la raíz, si no se dice) y devuelve su referencia. El id
+        sale del padre y del nombre: repetir la orden no crea otro. Lanza `NoAplicable` si no se puede."""
+        nombre, raiz = " ".join(nombre.split()), ambito_raiz(vault_id)
+        padre_id = padre_id or raiz
+        if not nombre or not por.strip():
+            raise NoAplicable(catalogo.CATALOGO, "registrar un ámbito exige su nombre y quién lo registra")
+        padre = self._almacen.leer_con(vault_id, lambda tx: ambito_ref(Borrador(tx), padre_id))
+        if padre is None and padre_id != raiz:
+            raise NoAplicable(catalogo.CATALOGO, "el ámbito padre no está registrado en el catálogo", padre_id)
+        a = AmbitoRef(ambito_id=derive_id("amb", vault_id, "catalogo", padre_id, subclave_texto(nombre)), nivel=nivel,
+                      cadena=[*(padre.cadena if padre else []), padre_id])
+        self._o_excepcion(self.registrar_ambito(a, nombre, por), a.ambito_id)
+        return a
 
     def registrar_sesion(self, sesion: Sesion) -> PublicationReceipt:
         return self._catalogo(sesion.session_id, lambda cx: catalogo.registrar_sesion(cx, sesion))
@@ -128,15 +160,41 @@ class EscritorCanonico:
     def _fuente(self, vault_id: str, document_id: str, orden: Callable[[Contexto], None]) -> PublicationReceipt:
         if vault_de(document_id) != vault_id:
             raise NoAplicable(CodigoError.AISLAMIENTO_BOVEDA, "el documento es de otra bóveda", document_id)
-        r = self._catalogo(document_id, orden)
-        if r.state == PublicationState.rechazado:            # quien confirma una baja solo entiende excepciones
-            raise NoAplicable(r.rejected[0].code, r.rejected[0].message_es, document_id)
+        return self._o_excepcion(self._catalogo(document_id, orden), document_id)
+
+    @staticmethod
+    def _o_excepcion(r: PublicationReceipt, objeto: str) -> PublicationReceipt:
+        if r.state == PublicationState.rechazado:            # quien da estas órdenes solo entiende excepciones
+            raise NoAplicable(r.rejected[0].code, r.rejected[0].message_es, objeto)
         return r
+
+    def resolver_aviso(self, vault_id: str, aviso_id: str, *, autor: str, motivo: str) -> PublicationReceipt:
+        """Cierra un aviso de clase `contradiccion` dejando lo publicado. Quién puede darla lo decide la web: quien ve
+        el aviso (`lectura.avisos_para`). Lanza `NoAplicable` si no consta, es de otra clase o falta la firma."""
+        raiz = ambito_raiz(vault_id)                         # el recibo exige un id del contrato y un aviso no lo tiene
+
+        def planificar(cx: Contexto) -> PublicationReceipt:
+            cx.resolver_contradiccion(aviso_id, autor, motivo)
+            return self._recibo_efecto(cx, raiz, None)
+        return self._o_excepcion(self._orden(vault_id, raiz, planificar), aviso_id)
+
+    def ambito_y_nivel(self, vault_id: str, document_id: str) -> tuple[AmbitoRef, NivelVisibilidad]:
+        """Ámbito y nivel VIGENTES del documento (los publicados, que una persona pudo cambiar): con ellos se construye
+        cualquier lote suyo, también el de una versión nueva. Uno que no se ha publicado, a la raíz y sin clasificar."""
+        if vault_de(document_id) != vault_id:
+            raise NoAplicable(CodigoError.AISLAMIENTO_BOVEDA, "el documento es de otra bóveda", document_id)
+        return self._almacen.leer_con(vault_id, lambda tx: fuentes.ambito_y_nivel(Borrador(tx), document_id))
 
     def documentos_publicados(self, vault_id: str) -> list[DocumentoPublicado]:
         """`lector_bovedas.LectorPublicado`: permite rehacer el inventario perdido con los mismos ids."""
         from ..lector_bovedas import DocumentoPublicado
         return [DocumentoPublicado(**d) for d in self._almacen.leer_con(vault_id, lambda tx: fuentes.publicados(Borrador(tx)))]
+
+    def crear_lookup(self, proveedores: Any = None) -> CandidateLookup:
+        """La búsqueda del motor sobre lo PUBLICADO, con los proveedores del worker (`ConjuntoProveedores`)."""
+        from .candidatas import CandidatasPublicadas
+        return CandidatasPublicadas(self._almacen, getattr(proveedores, "embeddings", None),
+                                    filtrar_privacidad=bool(getattr(proveedores, "externos_activos", False)))
 
     def cerrar(self) -> None:
         cerrar = getattr(self._almacen, "cerrar", None)

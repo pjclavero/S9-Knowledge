@@ -26,7 +26,7 @@ from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Concesion, OrigenClasificacion, concesion_id
 
 from . import modelo as M, resolucion
-from .contexto import Contexto, NoAplicable, canonica
+from .contexto import Contexto, NoAplicable
 from .estado import Registro
 from .identidad import enlazar_precision, orden_apoyo, props_afirmacion, unir
 from .lectura import efectivas
@@ -66,7 +66,11 @@ def planificar_migracion(cx: Contexto, *, simulada: bool) -> InformeMigracion:
     """Modifica el borrador (o solo lo recorre, si nadie ejecuta su plan)."""
     inf, anteriores = InformeMigracion(simulada), list(range(VERSION_CLAVE_LOGICA))
     b = cx.b
-    pendientes = [r for r in b.buscar(M.AFIRMACION, "clave_logica_version", anteriores) if r["estado"] != "unida"]
+    de_antes = b.buscar(M.AFIRMACION, "clave_logica_version", anteriores)
+    for r in de_antes:
+        if r["estado"] == resolucion.ANULADA:                # no está publicada: sin clave hasta que vuelva a nacer
+            b.cambiar(M.AFIRMACION, r["id"], clave_logica=None, clave_logica_version=VERSION_CLAVE_LOGICA)
+    pendientes = [r for r in de_antes if r["estado"] not in ("unida", resolucion.ANULADA)]
     antes = {a["id"]: a for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"] for r in pendientes])}
     inf.afirmaciones, inf.apoyos = len(pendientes), len(antes)
     # Primero se liberan todas las claves antiguas; después se asignan. Así el resultado no depende del orden.
@@ -85,7 +89,7 @@ def planificar_migracion(cx: Contexto, *, simulada: bool) -> InformeMigracion:
     for ident, _ in partes:
         if b.nodo(M.AFIRMACION, ident)["estado"] != "unida":
             enlazar_precision(b, ident)
-    _historicas(cx, anteriores, inf)
+    _historicas(cx, anteriores, inf, {i for i, _ in partes})
     _verificar(cx, antes, inf)
     return inf
 
@@ -133,19 +137,20 @@ def _contenido(r: Registro, ident: str) -> Claim:
         raise NoAplicable(NO_VERIFICADA, "un contenido persistido no cumple el contrato actual: no se migra nada", r["id"]) from e
 
 
-def _historicas(cx: Contexto, anteriores: list[int], inf: InformeMigracion) -> None:
+def _historicas(cx: Contexto, anteriores: list[int], inf: InformeMigracion, migradas: set[str]) -> None:
     """Las claves por las que la ingesta conoce una afirmación también se recalculan: si no, la reingesta
-    duplicaría lo fusionado o separado y resucitaría lo corregido."""
+    duplicaría lo fusionado o separado y resucitaría lo corregido. Si la afirmación se partió, cada clave sigue a los
+    apoyos que se ingirieron con ella: buscar quién tiene hoy la clave daría con otra afirmación."""
+    de_ingesta: dict[tuple[str, str], str] = {}              # (registro de antes, clave de ingesta) -> su parte
+    for i in sorted(migradas):
+        r = cx.b.nodo(M.AFIRMACION, i)
+        original = r["separada_de"] if r.get("separada_de") in migradas and r["revision"] == cx.revision + 1 else i
+        for a in cx.b.buscar(M.APOYO, "afirmacion_origen_id", [i]):
+            c = _contenido({"id": a["id"], "contenido": a["contenido_ingesta"]}, i)
+            de_ingesta.setdefault((original, props_afirmacion(c, r["ambito_id"])["clave_logica"]), i)
     for h in cx.b.buscar(M.CLAVE_HISTORICA, "clave_logica_version", anteriores):
-        contenido, destino = _contenido(h, h["registro_id"]), h["registro_id"]
-        clave = props_afirmacion(contenido, h["ambito_id"])["clave_logica"]
-        if not h["sustituida"]:                              # si la afirmación se separó, su parte es la de ese contenido
-            mapa = {i: r for i in h["referidos"] if (r := cx.resolver(i)) != i}
-            try:
-                parte = resolucion.afirmacion(cx.b, props_afirmacion(canonica(contenido, mapa), h["ambito_id"])["clave_logica"])
-            except ValidationError:                          # extremos ya fusionados entre sí
-                parte = None
-            destino = parte.vigente["id"] if parte and not parte.sustituida else destino
+        clave = props_afirmacion(_contenido(h, h["registro_id"]), h["ambito_id"])["clave_logica"]
+        destino = h["registro_id"] if h["sustituida"] else de_ingesta.get((h["registro_id"], clave), h["registro_id"])
         if clave == h["id"]:                                 # la fórmula nueva no la cambia: sigue valiendo
             cx.b.cambiar(M.CLAVE_HISTORICA, h["id"], clave_logica_version=VERSION_CLAVE_LOGICA, registro_id=destino)
         else:

@@ -2,8 +2,6 @@
 mismas unicidades que el esquema de Neo4j y que ningún enlace quede sin extremo."""
 from __future__ import annotations
 
-import copy
-
 from s9k_integracion.escritor import modelo as M
 
 
@@ -20,6 +18,15 @@ def _admisible(etiqueta: str, r: dict) -> None:
         assert not isinstance(r.get(k), str) or len(r[k].encode()) < 8000, f"{etiqueta}.{k}: demasiado largo para el índice"
 
 
+def _copia(r: dict) -> dict:
+    """Un registro solo lleva valores simples o listas de ellos (`_admisible`): `deepcopy` era casi todo el tiempo."""
+    return {k: list(v) if isinstance(v, list) else v for k, v in r.items()}
+
+
+def _copia_de(nodos: dict) -> dict:
+    return {clave: _copia(r) for clave, r in nodos.items()}
+
+
 class _Tx:
     def __init__(self, nodos: dict, vault_id: str, fallar: bool) -> None:
         self.nodos, self.vault_id, self.fallar = nodos, vault_id, fallar
@@ -28,16 +35,16 @@ class _Tx:
         return (r for (e, v, _), r in self.nodos.items() if e == etiqueta and v == self.vault_id)
 
     def leer(self, etiqueta, ids):
-        return [copy.deepcopy(r) for r in self._de(etiqueta) if r["id"] in set(ids)]
+        return [_copia(r) for r in self._de(etiqueta) if r["id"] in set(ids)]
 
     def buscar(self, etiqueta, campo, valores):
         es_lista, vs = M.BUSQUEDAS[etiqueta][campo], set(valores)
-        return [copy.deepcopy(r) for r in self._de(etiqueta)
+        return [_copia(r) for r in self._de(etiqueta)
                 if ((set(r.get(campo) or []) & vs) if es_lista else r.get(campo) in vs)]
 
     def listar(self, etiqueta):
         assert etiqueta in M.ETIQUETAS
-        return sorted((copy.deepcopy(r) for r in self._de(etiqueta)), key=lambda r: r["id"])
+        return sorted((_copia(r) for r in self._de(etiqueta)), key=lambda r: r["id"])
 
     def ejecutar(self, plan):
         for etiqueta, filas in plan.cambiar.items():
@@ -50,9 +57,9 @@ class _Tx:
             for r in filas:
                 clave = (etiqueta, self.vault_id, r["id"])
                 assert clave not in self.nodos, f"duplicado {clave}"
-                self.nodos[clave] = copy.deepcopy(r)
-        for (etiqueta, _, _), r in self.nodos.items():
-            _admisible(etiqueta, r)
+                self.nodos[clave] = _copia(r)
+        for etiqueta, ident in [*((e, i) for e, fs in plan.cambiar.items() for i, _ in fs), *((e, r["id"]) for e, fs in plan.crear.items() for r in fs)]:
+            _admisible(etiqueta, self.nodos[(etiqueta, self.vault_id, ident)])
         for etiqueta, grupos in M.UNICAS.items():
             for campos in grupos:
                 vistos = [tuple(r[c] for c in campos) for (e, _, _), r in self.nodos.items()
@@ -72,7 +79,7 @@ class AlmacenMemoria:
         self.escrituras = 0
 
     def en_transaccion(self, vault_id, trabajo):
-        copia = copy.deepcopy(self.nodos)
+        copia = _copia_de(self.nodos)
         tx = _Tx(copia, vault_id, self.fallar)
         ejecutar = tx.ejecutar
 
@@ -85,7 +92,7 @@ class AlmacenMemoria:
         return r
 
     def leer_con(self, vault_id, trabajo):
-        return trabajo(_Tx(copy.deepcopy(self.nodos), vault_id, False))
+        return trabajo(_Tx(_copia_de(self.nodos), vault_id, False))
 
     def volcado(self, vault_id) -> dict:
         return {(e, i): dict(sorted(r.items())) for (e, v, i), r in sorted(self.nodos.items()) if v == vault_id}

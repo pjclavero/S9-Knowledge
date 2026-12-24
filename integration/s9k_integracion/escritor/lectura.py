@@ -123,19 +123,33 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     return res
 
 
+def de_version(fragmento: Registro, source_hash: str, revision: int | None) -> bool:
+    """Una versión es su contenido Y su revisión: un documento que vuelve a un contenido anterior (A→B→A) es otra
+    versión, y lo leído de la primera no la completa. Sin revisión (cita de un lote 1.1.0 sin fragmentos), el contenido."""
+    return fragmento["source_hash"] == source_hash and fragmento.get("revision_documento") in (None, revision)
+
+
 def version_completa(b: Borrador, documento: Registro) -> bool:
     """¿Están confirmados todos los fragmentos de la versión publicada del documento?"""
     total = documento.get("fragmentos_total")
     confirmados = {f.get("secuencia") for f in b.buscar(M.FRAGMENTO, "document_id", [documento["id"]])
-                   if f["source_hash"] == documento["source_hash"] and f["confirmado"]}
+                   if f["confirmado"] and de_version(f, documento["source_hash"], documento["revision"])}
     return bool(total) and len(confirmados) >= total
 
 
 def sostenida(b: Borrador, apoyos: Iterable[Registro]) -> bool:
     """¿Algún apoyo es de la versión publicada de su documento, o de la última si es más restrictiva (que cuenta como
     otra fuente y no retira nada)?"""
-    return any((d := b.nodo(M.DOCUMENTO, a["document_id"])) is None or (
-        d["estado"] != RETIRADA and a["source_hash"] in (d["source_hash"], d.get("ultimo_hash"))) for a in apoyos)
+    def vale(a: Registro) -> bool:
+        d = b.nodo(M.DOCUMENTO, a["document_id"])
+        if d is None:
+            return True
+        if d["estado"] == RETIRADA or a["source_hash"] not in (d["source_hash"], d.get("ultimo_hash")):
+            return False
+        f = b.nodo(M.FRAGMENTO, b.nodo(M.EVIDENCIA, a["evidencia_id"])["chunk_id"])      # type: ignore[index]
+        return de_version(f, d["source_hash"], d["revision"]) or (                        # type: ignore[arg-type]
+            bool(d.get("ultimo_hash")) and de_version(f, d["ultimo_hash"], d["ultima_revision"]))   # type: ignore[arg-type]
+    return any(vale(a) for a in apoyos)
 
 
 def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
@@ -156,6 +170,14 @@ def estado_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
 
 
 def visible(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
+    """¿Se le devuelve ese registro a este lector? Una entidad, solo si ve además alguno de sus nombres: sin él, el
+    registro solo le diría que otra fuente u otra partida habla de algo que no conoce."""
+    return _alcanza(b, etiqueta, ident, ctx) and (
+        etiqueta != M.ENTIDAD or any(_alcanza(b, M.NOMBRE, n["id"], ctx) for n in b.buscar(M.NOMBRE, "titular_id", [ident])))
+
+
+def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
+    """Sin mirar si la entidad tiene nombre: para no quitarle a nadie lo que dicen SUS fuentes de una que ya no lo tiene."""
     r = b.nodo(etiqueta, ident)
     if r is None or r["estado"] not in ("vigente", "reemplazada"):
         return False
@@ -190,7 +212,7 @@ def eventos_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Regi
     """El evento y los datos (lugar, fecha) que otras fuentes añadieron, cada uno con su clasificación y sin lo que
     remita a algo que este lector no ve."""
     def ve(i: str) -> bool:
-        return ver_afirmacion(b, i, ctx).visible if b.nodo(M.AFIRMACION, i) is not None else visible(b, M.ENTIDAD, i, ctx)
+        return ver_afirmacion(b, i, ctx).visible if b.nodo(M.AFIRMACION, i) is not None else _alcanza(b, M.ENTIDAD, i, ctx)
     return [{**r, "evidencias": evidencias_para(b, r, ctx)} for r in b.buscar(M.EVENTO, "entidad_id", [entidad_id])
             if visible(b, M.EVENTO, r["id"], ctx) and all(ve(i) for i in r["referidos"])]
 
@@ -242,7 +264,7 @@ def participantes_para(b: Borrador, evento_id: str, ctx: ContextoLector) -> list
     res: dict[tuple[str, str, str], Registro] = {}
     for p in b.buscar(M.PARTICIPACION, "evento_id", [evento_id]):
         citas, que = evidencias_para(b, p, ctx), afirmacion_para(b, p["afirmacion_id"], ctx)
-        if not citas or que is None or not visible(b, M.ENTIDAD, p["entidad_id"], ctx):
+        if not citas or que is None or not _alcanza(b, M.ENTIDAD, p["entidad_id"], ctx):
             continue
         clave = (p["entidad_id"], p["rol_codigo"], que)
         previas = res[clave]["evidencias"] if clave in res else []

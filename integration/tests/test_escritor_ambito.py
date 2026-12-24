@@ -2,17 +2,20 @@
 el de haberlo ingerido solo en el nuevo. También combinado con cada corrección, antes y después."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from escritor_almacen_memoria import AlmacenMemoria
-from escritor_fabrica import CAMPANA, P1, P2, RAIZ, V, Lote, Reloj, elemento, ent, revelacion
+from escritor_fabrica import CAMPANA, P1, P2, R, RAIZ, V, Lote, Reloj, elemento, ent, revelacion
 from s9k_contrato.comun import NivelVisibilidad as N
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
-from s9k_integracion.escritor import EscritorCanonico, modelo as M
+from s9k_integracion.escritor import EscritorCanonico, modelo as M, registrar_ambito
 from s9k_integracion.escritor.contexto import NoAplicable, sustituir_ids
-from test_escritor import corregir, esc, jugador, nodos, publicar  # noqa: F401
-from test_escritor_reingesta import CUERVO, OPERACIONES, clasificador, en_palabras, lote_cuervo, mundo, poblar, reingerir  # noqa: F401
+from test_escritor import corregir, esc, jugador, nodo, nodos, publicar  # noqa: F401
+from test_escritor_reingesta import (  # noqa: F401
+    CUERVO, DORA, OPERACIONES, clasificador, en_palabras, foto, lote_cuervo, lote_dora, mundo, poblar, reingerir, vistas)
 
 
 def _escritor_en_memoria():
@@ -63,6 +66,7 @@ def sin_citas_ajenas(esc):  # noqa: F811
 
 
 def lectores(esc):  # noqa: F811
+    esc = foto(esc)
     return {
         "ana P1": en_palabras(esc, lambda b: jugador(b, P1, esc.ana, 99)), "bruno P1": en_palabras(esc, lambda b: jugador(b, P1, esc.bruno, 99)),
         "dirige P1": en_palabras(esc, clasificador), "ana P2": en_palabras(esc, lambda b: jugador(b, P2, esc.ana, 99)),
@@ -203,7 +207,7 @@ def test_todas_las_versiones_y_la_vuelta_atras(mundo):  # noqa: F811
 def test_lo_que_no_se_puede_separar_se_rechaza_sin_escribir(mundo):  # noqa: F811
     personajes = Lote("personajes", doc="personajes")
     volcado = mundo.almacen.volcado(V)
-    for l, destino, motivo in ((personajes, P2, "personaje registrado"), (traspapelado(), P2, "no están registrados")):
+    for l, destino, motivo in ((personajes, P2, "personaje registrado"), (traspapelado(), P2, "regístralo antes")):
         with pytest.raises(NoAplicable, match=motivo):
             mover(mundo, l, destino)
     publicar(mundo, l)
@@ -235,3 +239,196 @@ def test_un_lote_de_dos_documentos_no_se_puede_separar(esc):  # noqa: F811
     assert esc.publish(lote, {**chunks, **a.lote()[1]}).state != "rechazado"
     with pytest.raises(NoAplicable, match="cita también otros"):
         mover(esc, a, P2)
+
+
+# ----------------------------------------------------------------- lo que restringió una persona
+def wanda(nombre="wanda"):
+    l = Lote(nombre, ambito=P1, nivel="partida", doc=nombre)
+    e = l.frase("Wanda, la Bruja, canta de noche")
+    w = l.entidad("Wanda", e, alias=[("la Bruja", [e])])
+    return l, w, l.afirma(w, "canta", "de noche", e), e
+
+
+def _ocultar(objetivos, **payload):
+    return lambda esc, ids: corregir(esc, "cambiar_visibilidad", [ids[o] for o in objetivos], {"nivel": "secreto", **{
+        k: v(ids) for k, v in payload.items()}})
+
+
+def _fundir(x, y):
+    return lambda esc, ids: corregir(esc, "fusionar", [ids[x]], {"superviviente": ids[y]})
+
+
+ALIAS = _ocultar(["wanda"], elementos=lambda ids: [elemento("alias", ids["wanda"], "la Bruja").model_dump(mode="json")], ambito_id=lambda ids: P1.ambito_id)
+#: pieza oculta -> (órdenes, lo que en el destino no puede ver quien no clasifica: afirmaciones, citas o textos).
+OCULTO = {
+    "afirmación": ([_ocultar(["canta"])], "canta"), "afirmación unida después": ([_ocultar(["canta"]), _fundir("wanda", "dora")], "canta"),
+    "afirmación ya unida": ([_fundir("wanda", "dora"), _ocultar(["unida"])], "canta"), "cita": ([_ocultar(["cita"])], "cita"),
+    "fragmento": ([_ocultar(["fragmento"])], "fragmento"), "alias unido después": ([ALIAS, _fundir("wanda", "dora")], "la Bruja"),
+    "entidad unida después": ([_ocultar(["wanda"]), _fundir("wanda", "dora")], "Wanda"),
+    "la entidad en que se fundió": ([_fundir("wanda", "dora"), _ocultar(["dora"])], "Wanda")}
+
+
+@pytest.mark.parametrize("caso", OCULTO)
+def test_reclasificar_traslada_todo_lo_que_oculto_una_persona(mundo, caso):  # noqa: F811
+    ordenes, que = OCULTO[caso]
+    l, w, c, e = wanda()
+    publicar(mundo, l)
+    ids = {"wanda": w, "canta": c, "cita": e, "fragmento": l.frases[0]["id"], "dora": DORA}
+    for orden in ordenes:
+        ids["unida"] = resolucion_hoy(mundo, c)
+        orden(mundo, ids)
+
+    def ve(quien):
+        v = lectores(mundo)[quien]
+        visibles = {x[0] for q in ("ana", "hermana") for x in vistas(mundo)[q][M.EVIDENCIA]}
+        return {"canta": "canta" in {a[1] for a in v["afirmaciones"] if a[0] in ("Wanda", "la Bruja", "Dora")} and
+                any("Wanda" in str(a) for a in v["afirmaciones"]), "cita": e in visibles,
+                "fragmento": nodo(mundo, M.FRAGMENTO, ids["fragmento"])["nivel"] != "secreto" or e in visibles,
+                **{t: t in {n[1] for n in v["nombres"]} for t in ("la Bruja", "Wanda")}}[que]
+    inf = mover(mundo, l, P2)
+    assert inf.decisiones_trasladadas and not ve("ana P2")
+    vuelta = mover(mundo, en(l, P2), P1)                     # sigue siendo una decisión humana; aquí, quizá, sobre algo ya compartido
+    assert (vuelta.decisiones_trasladadas or vuelta.decisiones_en_aviso) and not ve("ana P1")
+    reingerir(mundo)
+    estable(mundo, en(l, P1))
+    assert not ve("ana P1")
+
+
+def resolucion_hoy(esc, afirmacion):  # noqa: F811
+    r = nodo(esc, M.AFIRMACION, afirmacion)
+    return r["unida_a"] if r["estado"] == "unida" else r["id"]
+
+
+def test_lo_que_ya_decia_otra_fuente_en_el_destino_no_se_cierra_y_queda_aviso(mundo):  # noqa: F811
+    uno, _, _, _ = wanda("uno")
+    dos, w, c, e = wanda("dos")
+    publicar(mundo, uno)
+    mover(mundo, uno, P2)
+    publicar(mundo, dos)
+    canta, = [r["id"] for r in nodos(mundo, M.AFIRMACION, predicado_codigo="canta", estado="vigente", ambito_id=P1.ambito_id)
+              if any(a["document_id"] == dos.doc for a in nodos(mundo, M.APOYO, afirmacion_id=r["id"]))]
+    corregir(mundo, "cambiar_visibilidad", [canta], {"nivel": "secreto"})
+    antes = len(nodos(mundo, M.AVISO, estado="pendiente"))
+    inf = mover(mundo, dos, P2)
+    v = lectores(mundo)["ana P2"]
+    assert "Wanda" in str(v["afirmaciones"]) and len(inf.decisiones_en_aviso) == 1
+    assert nodo(mundo, M.EVIDENCIA, e)["nivel"] == "secreto" and len(nodos(mundo, M.AVISO, estado="pendiente")) > antes
+
+
+@pytest.mark.parametrize("nombre", ["fusionar", "separar", "renombrar"])
+def test_se_enumera_lo_que_hay_que_decidir_de_nuevo(mundo, nombre):  # noqa: F811
+    l = traspapelado() if nombre == "fusionar" else lote_dora("traspapelado")
+    publicar(mundo, l)
+    OPERACIONES[nombre](mundo, "1")
+    suya, = [c["id"] for c in nodos(mundo, M.CORRECCION, estado="vigente")]
+    corregir(mundo, "editar", [ent("Zoe")], {"nombre": "Zoe la Seria"}, n="ajena")
+    assert mover(mundo, l, P2).correcciones_sin_trasladar == [suya]
+
+
+def test_migrar_claves_tras_reclasificar(mundo):  # noqa: F811
+    """Lo anulado ya no tiene clave: no se migra y no impide migrar."""
+    publicar(mundo, l := traspapelado())
+    mover(mundo, l, P2)
+    antes = lectores(mundo)
+    OPERACIONES["migrar_claves"](mundo, "1")
+    assert lectores(mundo) == antes
+    reingerir(mundo)
+
+
+def test_fusionar_no_tropieza_con_lo_que_se_fue(mundo):  # noqa: F811
+    l = Lote("miedo", ambito=P1, nivel="partida", doc="miedo")
+    e = l.frase("Dora teme al mar")
+    l.afirma(l.entidad("Dora", e), "teme", "al mar", e)
+    publicar(mundo, l)
+    mover(mundo, l, P2)
+    _fundir("dora", "cuervo")(mundo, {"dora": DORA, "cuervo": CUERVO})
+
+
+def test_deshacer_una_fusion_no_deja_una_entidad_sin_nada(mundo):  # noqa: F811
+    l, w, _, _ = wanda()
+    publicar(mundo, l)
+    _fundir("w", "dora")(mundo, {"w": w, "dora": DORA})
+    mover(mundo, l, P2)
+    corregir(mundo, "deshacer", [w], undo_of=derive_id("cor", V, "fusionar", "1"))
+    assert nodo(mundo, M.ENTIDAD, w)["estado"] == "anulada"
+
+
+def _de_la_boveda(esc, *frases_p2):  # noqa: F811
+    """Un documento de la bóveda nombra un lugar y dice algo de él; P2 solo lo cita."""
+    l = Lote("puerto", ambito=RAIZ, nivel="general", doc="puerto")
+    e = l.frase("Puerto Gris huele a sal")
+    b = l.entidad("Puerto Gris", e)
+    l.afirma(b, "huele", "a sal", e)
+    publicar(esc, l)
+    k = Lote("p2", ambito=P2, nivel="partida", doc="p2")
+    ana, alli = k.referir(esc.ana), k.referir(b)
+    ids = [k.afirma(ana, f"vive_{n}", alli, k.frase(f)) for n, f in enumerate(frases_p2)]
+    publicar(esc, k)
+    return l, k, b, ids
+
+
+def test_otra_partida_no_pierde_lo_suyo_al_reclasificar_un_documento_de_la_boveda(mundo):  # noqa: F811
+    l, k, _, _ = _de_la_boveda(mundo, "Ana vive en Puerto Gris")
+    antes = lectores(mundo)["ana P2"]["afirmaciones"]
+    inf = mover(mundo, l, P1)
+    v = lectores(mundo)
+    assert [a for a in antes if a[1] == "vive_0"] == [a for a in v["ana P2"]["afirmaciones"] if a[1] == "vive_0"] != []
+    assert ("Puerto Gris", ["Ana vive en Puerto Gris"]) in [(n[1], n[3]) for n in v["ana P2"]["nombres"]]     # con su propia cita
+    assert "huele a sal" not in str(v["ana P2"]) and "Puerto Gris huele a sal" in str(v["ana P1"])
+    assert not inf.afectadas and not inf.entidades_sin_nombre and sin_citas_ajenas(mundo)
+    estable(mundo, k)
+    estable(mundo, en(l, P1))
+
+
+def test_lo_que_otra_partida_pierde_se_enumera_antes_de_ejecutar(mundo):  # noqa: F811
+    """El nombre que solo daba el documento que se va no se le deja a P2, que conserva lo que dijo."""
+    l, _, b, suyas = _de_la_boveda(mundo, "Ana vive allí", "Ana vive en Puerto Grisáceo")
+    s = mundo.reclasificar_ambito(V, l.doc, P1.ambito_id, "dirección", "m")
+    assert s.simulada and s.entidades_sin_nombre == [b] and s.afectadas == sorted([P2.ambito_id, i] for i in suyas)
+    mover(mundo, l, P1)
+    v = str(lectores(mundo)["ana P2"])
+    assert "Ana vive allí" in v and "huele" not in v
+    ve = {q: {x[0] for x in filas[M.ENTIDAD]} for q, filas in vistas(mundo).items()}
+    assert b not in ve["hermana"] and b in ve["ana"]         # a P2 no se le devuelve un registro sin nombre; a P1 sí, con él
+    assert not nodos(mundo, M.NOMBRE, titular_id=b, ambito_id=P2.ambito_id, estado="vigente")
+
+
+@pytest.mark.parametrize("oculta", [False, True])
+def test_la_descripcion_que_tambien_da_otro_documento_se_conserva_con_su_cita(mundo, oculta):  # noqa: F811
+    uno, otro = wanda("uno")[0], wanda("otro")[0]
+    for l in (uno, otro):
+        w, = l.ents
+        l.ents[w] |= {"description_es": "Una bruja", "description_evidence_ids": l.ents[w]["evidence_ids"]}
+        publicar(mundo, l)
+    suya, = nodos(mundo, M.DESCRIPCION, titular_id=w)
+    if oculta:
+        ref = suya["elemento_clave"].split("|")
+        corregir(mundo, "cambiar_visibilidad", [w], {"nivel": "secreto", "ambito_id": P1.ambito_id, "elementos": [
+            {"tipo": ref[0], "id": ref[1], "subclave": ref[2]}]})
+    mover(mundo, uno, P2)
+    queda, = nodos(mundo, M.DESCRIPCION, titular_id=w, estado="vigente")
+    assert [nodo(mundo, M.EVIDENCIA, i)["document_id"] for i in queda["evidencias"]] == [otro.doc]
+    assert ("Una bruja" in str(lectores(mundo)["ana P1"]["descripciones"])) is not oculta
+    estable(mundo, otro)
+
+
+def test_registrar_una_partida_y_pasarle_un_documento(almacen, capsys):
+    """En una bóveda sin catálogo: el error dice qué falta, y la orden que lo registra da el id que se necesita."""
+    esc = EscritorCanonico(almacen, Reloj())
+    l = Lote("suelto", nivel="general", doc="suelto")
+    l.entidad("Dora", l.frase("Dora canta"))
+    assert esc.publish(*l.lote()).state == "publicado"
+    with pytest.raises(NoAplicable, match="regístralo antes"):
+        esc.reclasificar_ambito(V, l.doc, P1.ambito_id, "a", "m")
+
+    def registrar(*args):
+        rc = registrar_ambito.ejecutar(esc, registrar_ambito.argumentos(["--boveda", V, "--autor", "dirección", *args]))
+        return rc, json.loads(capsys.readouterr().out)
+    _, campana = registrar("--nivel", "campana", "--nombre", "La campaña")
+    orden = ("--nivel", "partida", "--nombre", "Los martes", "--padre", campana["ambito_id"])
+    rc, partida = registrar(*orden)
+    assert (rc, partida["cadena"]) == (0, [R, campana["ambito_id"]]) and registrar(*orden) == (0, partida)
+    assert registrar("--nivel", "partida", "--nombre", "x", "--padre", P1.ambito_id)[0] == 1
+    s = esc.reclasificar_ambito(V, l.doc, partida["ambito_id"], "a", "m")
+    esc.reclasificar_ambito(V, l.doc, partida["ambito_id"], "a", "m", simular=False, huella_simulada=s.huella)
+    assert esc.ambito_y_nivel(V, l.doc)[0].ambito_id == partida["ambito_id"]

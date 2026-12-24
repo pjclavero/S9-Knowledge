@@ -1,6 +1,8 @@
 """Cola y worker de ingesta con dobles de motor y escritor (sin modelos ni Neo4j), sobre árboles temporales."""
 from __future__ import annotations
 
+import json
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
@@ -30,10 +32,11 @@ class MotorDoble:
     name, version = "doble-cola", "0"
 
     def __init__(self, al_llamar=None):
-        self.llamadas, self.al_llamar = [], al_llamar
+        self.llamadas, self.al_llamar, self.contextos = [], al_llamar, []
 
     def process(self, chunks, ctx):
         self.llamadas.append([c.chunk_id for c in chunks])
+        self.contextos.append(ctx)
         if self.al_llamar:
             self.al_llamar(len(self.llamadas))
         ids = [c.chunk_id for c in chunks]
@@ -47,14 +50,30 @@ class MotorDoble:
 
 
 class EscritorDoble:
-    """Idempotente por fragmento, como exige el contrato. `morir`: (n.º de publicación, "antes"|"despues")."""
+    """Idempotente por fragmento, como exige el contrato. `morir`: (n.º de publicación, "antes"|"despues").
+    Ofrece la búsqueda sobre lo publicado (`crear_lookup`), el ámbito vigente (`ambitos`) y `cerrar`."""
 
-    def __init__(self, morir=None):
+    def __init__(self, morir=None, falla=None):
         self.publicados: dict[str, int] = {}
-        self.llamadas, self.morir = 0, morir
+        self.llamadas, self.morir, self.falla = 0, morir, falla
+        self.ambitos: dict[tuple[str, str], tuple] = {}
+        self.lookups, self.cerrado, self.lotes = [], 0, []
+
+    def crear_lookup(self, proveedores):
+        self.lookups.append(lk := object())
+        return lk
+
+    def ambito_y_nivel(self, vault_id, document_id):
+        return self.ambitos.get((vault_id, document_id), (None, None))
+
+    def cerrar(self):
+        self.cerrado += 1
 
     def publish(self, batch, chunks=None):
         self.llamadas += 1
+        self.lotes.append(batch)
+        if self.falla is not None:
+            raise self.falla
         assert chunks is not None and set(chunks) == set(batch.chunk_ids_processed)
         if self.morir == (self.llamadas, "antes"):
             raise Muerte
@@ -134,25 +153,41 @@ def test_parada_de_emergencia_deja_el_trabajo_reanudable_y_no_se_relanza_sola(en
     assert p.state == JobState.parcial and t["requiere_decision"] == 1 and p.chunks_processed == 1
     assert [i.code for i in p.issues] == ["parada_emergencia"]
     assert cola.trabajo(otro)["estado"] == "pendiente"         # el worker paró: no reclamó nada más
-    assert cola.reclamar("w9")["job_id"] == otro               # nadie vuelve a reclamar el parado
-    recursos.reiniciar_proceso()                               # relanzado con decisión expresa, otro proceso
-    cont = cola.reanudar(job)
+    # Revisión de ad2066d9 (3): la parada es GLOBAL y persistente. Ningún worker reclama nada, ni otro trabajo,
+    # ni tras relanzar el proceso, hasta que una persona la levante con autor y motivo.
+    assert cola.reclamar("w9") is None and cola.parada()["job_id"] == job
+    recursos.reiniciar_proceso()                               # proceso relanzado SIN decisión
+    motor_sin_decision = MotorDoble()
+    assert _worker(raiz, cola, motor_sin_decision, escritor).ejecutar(espera_s=0) == SALIDA_PARADA
+    assert motor_sin_decision.llamadas == [] and cola.trabajo(otro)["estado"] == "pendiente"
+    assert cola.trabajo(otro)["reintentos"] == 0 and cola.trabajo(otro)["iniciado"] is None   # nadie lo tocó
+    with pytest.raises(ValueError, match="autor y motivo"):
+        cola.levantar_parada(autor="", motivo="x")
+    assert cola.levantar_parada(autor="operador", motivo="guarda revisada")["job_id"] == job
+    cont = cola.reanudar(job, autor="operador", motivo="guarda revisada")
     motor2 = MotorDoble()
-    _worker(raiz, cola, motor2, escritor).ejecutar(max_vueltas=1, espera_s=0)
+    _worker(raiz, cola, motor2, escritor).ejecutar(max_vueltas=2, espera_s=0)
     assert cola.progreso(cont).state == JobState.completo_sin_hechos
     assert len(motor2.llamadas) == cola.progreso(cont).chunks_total - 1        # solo lo que faltaba
+    # La cola volvió a funcionar: `otro` se reclamó. Su fichero no existe, así que desde la tanda 2 es un fallo
+    # PASAJERO (origen no disponible) y vuelve a la cola con espera: se comprueba que se reclamó, no su estado.
+    assert cola.trabajo(otro)["iniciado"] is not None and cola.trabajo(otro)["reintentos"] == 1
+    assert cola.progreso(otro).issues[-1].code == "origen_no_disponible"
     assert cola.progreso(cont).continuation_of == job
 
 
 def test_cancelacion_plazo_huerfanos_sin_intentos_y_documento_cambiado(entorno):
     raiz, cola, job, reloj, doc = entorno
-    motor = MotorDoble(lambda n: cola.pedir_cancelacion(job) if n == 1 else None)
-    _worker(raiz, cola, motor, EscritorDoble()).una_vuelta()
+    motor = MotorDoble(lambda n: cola.pedir_cancelacion(job) if n == 2 else None)
+    esc = EscritorDoble()
+    _worker(raiz, cola, motor, esc).una_vuelta()
     p = cola.progreso(job)
     assert p.state == JobState.cancelado and p.chunks_processed == 1 and p.chunks_pending == p.chunks_total - 1
+    # Pedida mientras trabajaba el motor: ese lote ya no se publica (una baja no se deshace por detrás).
+    assert len(motor.llamadas) == 2 and esc.llamadas == 1
     # Plazo agotado: lo pendiente queda en una continuación encolada sola (no es una parada de emergencia).
     j2 = cola.encolar("boveda-a", "BovedaA", "notas/a.txt", hash_fichero(doc), continuacion_de=job)
-    _worker(raiz, cola, MotorDoble(), EscritorDoble(), plazo_s=0).una_vuelta()
+    _worker(raiz, cola, MotorDoble(), EscritorDoble(), plazo_s=0, dir_reanudacion=raiz.parent / "reanudacion").una_vuelta()
     assert cola.progreso(j2).state == JobState.parcial and cola.progreso(j2).issues[0].code == "plazo_agotado"
     cont = cola.reclamar("w")
     assert cont["continuacion_de"] == j2
@@ -161,7 +196,7 @@ def test_cancelacion_plazo_huerfanos_sin_intentos_y_documento_cambiado(entorno):
     assert cola.reclamar("w")["job_id"] == j3
     reloj[0] += 10_000
     assert j3 in cola.liberar_huerfanos(300)
-    assert cola.trabajo(j3)["estado"] == "fallido"
+    assert cola.trabajo(j3)["estado"] == "fallido" and cola.trabajo(j3)["requiere_decision"] == 1
     assert cola.pedir_cancelacion(cont["job_id"]) == "cancelado"   # vuelta a la cola: se cancela antes de empezar
     # Documento cambiado desde que se encoló: no se procesa la versión equivocada.
     j4 = cola.encolar("boveda-a", "BovedaA", "notas/a.txt", "sha256:" + "2" * 64)
@@ -171,12 +206,14 @@ def test_cancelacion_plazo_huerfanos_sin_intentos_y_documento_cambiado(entorno):
 
 def test_un_worker_viejo_no_toca_un_trabajo_reasignado(entorno):
     _, cola, job, reloj, _ = entorno
-    assert cola.reclamar("viejo")["job_id"] == job
+    viejo = cola.reclamar("w")["bloqueado_por"]
     reloj[0] += 10_000
     assert cola.liberar_huerfanos(300) == [job]
-    assert cola.reclamar("nuevo")["job_id"] == job
-    assert not cola.latido(job, "viejo") and not cola.terminar(job, "viejo", JobState.fallido)
-    assert cola.latido(job, "nuevo") and cola.trabajo(job)["bloqueado_por"] == "nuevo"
+    nuevo = cola.reclamar("w")["bloqueado_por"]          # (9) el MISMO worker_id tras reiniciar: otra reclamación
+    assert viejo != nuevo and viejo.startswith("w#") and nuevo.startswith("w#")
+    assert not cola.latido(job, viejo) and not cola.terminar(job, viejo, JobState.fallido)
+    assert not cola.latido(job, "w")
+    assert cola.latido(job, nuevo) and cola.trabajo(job)["bloqueado_por"] == nuevo
 
 
 def test_el_worker_declara_la_evaluacion_de_su_configuracion(entorno):
@@ -195,3 +232,235 @@ def test_el_worker_declara_la_evaluacion_de_su_configuracion(entorno):
     adm = Administracion()
     _worker(raiz, cola, MotorDoble(), EscritorDoble(), evaluacion="H1", administracion=adm).ejecutar(espera_s=0)
     assert adm.pedidas == ["H1"] and cola.progreso(job).state == JobState.completo_sin_hechos
+
+
+def _leer_con_paginas_sin_leer(monkeypatch, sin_texto=(), ocr_fallidas=None, ilegibles=(), vaciar=False,
+                               parada=False):
+    """Sustituye la lectura: el texto del fichero con páginas que no se pudieron leer (sin OCR real)."""
+    from s9k_integracion import documentos
+
+    real = documentos.leer_fuente
+
+    def leer(ruta, *, nombre, **kw):
+        if parada:
+            raise recursos.parada_definitiva("guarda_emergencia: durante el OCR")
+        d = real(ruta, nombre=nombre, **kw)
+        if vaciar:
+            d.texto, d.tramos = "", []
+        d.paginas = 5
+        d.paginas_sin_texto, d.paginas_ilegibles = list(sin_texto), list(ilegibles)
+        d.paginas_ocr_fallidas = dict(ocr_fallidas or {})
+        return d
+    monkeypatch.setattr(documentos, "leer_fuente", leer)
+
+
+def test_paginas_sin_leer_dejan_el_trabajo_parcial_con_una_incidencia_por_pagina(entorno, monkeypatch):
+    """Revisión de ad2066d9 (1): páginas sin texto, con OCR fallido o ilegibles nunca dan un trabajo completo."""
+    raiz, cola, job, _, _ = entorno
+    _leer_con_paginas_sin_leer(monkeypatch, sin_texto=[2, 4], ocr_fallidas={4: "OCR_FUERA_DE_PLAZO"}, ilegibles=[5])
+    motor = MotorDoble()
+    _worker(raiz, cola, motor, EscritorDoble()).una_vuelta()
+    p = cola.progreso(job)
+    assert p.state == JobState.parcial and p.chunks_failed == 3 and p.percent < 100
+    paginas = [i for i in p.issues if i.code.startswith("pagina_")]
+    assert [(i.code, i.message_es) for i in paginas] == [
+        ("pagina_sin_texto", "página 2: sin texto leído"),
+        ("pagina_ocr_fallido", "página 4: OCR fallido (OCR_FUERA_DE_PLAZO)"),
+        ("pagina_ilegible", "página 5: ilegible")]
+    assert motor.llamadas                                     # lo legible sí se procesó
+
+
+def test_sin_ningun_texto_legible_el_trabajo_falla(entorno, monkeypatch):
+    raiz, cola, job, _, _ = entorno
+    _leer_con_paginas_sin_leer(monkeypatch, sin_texto=[1, 2, 3, 4, 5], vaciar=True)
+    motor = MotorDoble()
+    _worker(raiz, cola, motor, EscritorDoble()).una_vuelta()
+    p = cola.progreso(job)
+    assert p.state == JobState.fallido and p.issues[0].code == "sin_texto_legible" and motor.llamadas == []
+    assert len([i for i in p.issues if i.code == "pagina_sin_texto"]) == 5
+
+
+def test_parada_durante_la_lectura_cierra_el_trabajo_y_detiene_la_cola(entorno, monkeypatch):
+    """Revisión de ad2066d9 (2): una ParadaFinal en la lectura o el OCR cierra el trabajo como la del motor."""
+    raiz, cola, job, _, _ = entorno
+    _leer_con_paginas_sin_leer(monkeypatch, parada=True)
+    motor = MotorDoble()
+    assert _worker(raiz, cola, motor, EscritorDoble()).ejecutar(espera_s=0) == SALIDA_PARADA
+    t = cola.trabajo(job)
+    assert t["estado"] == "parcial" and t["requiere_decision"] == 1 and t["bloqueado_por"] is None
+    assert cola.progreso(job).issues[-1].code == "parada_emergencia" and cola.parada() is not None
+    assert motor.llamadas == [] and cola.reclamar("otro") is None
+
+
+
+# ------------------------------------------------------------------ revisión de ad2066d9 (tanda 2)
+def test_un_fallo_pasajero_del_escritor_aplaza_sin_gastar_intentos_y_tiene_tope(entorno, monkeypatch):
+    """(10) Escritor caído: el trabajo vuelve a la cola tras una espera creciente; agotado el tope, decisión."""
+    from s9k_integracion import cola as mod_cola
+    raiz, cola, job, reloj, _ = entorno
+    monkeypatch.setattr(mod_cola, "MAX_REINTENTOS_PASAJEROS", 2)
+    esc = EscritorDoble(falla=ConnectionError("grafo inaccesible"))
+    w = _worker(raiz, cola, MotorDoble(), esc)
+    esperas = []
+    for _ in range(2):
+        assert w.una_vuelta()
+        t = cola.trabajo(job)
+        assert (t["estado"], t["intentos"], t["requiere_decision"]) == ("pendiente", 0, 0)
+        esperas.append(t["no_antes"] - reloj[0])
+        assert cola.reclamar("otro") is None                   # aún no: respeta la espera
+        reloj[0] = t["no_antes"]
+    assert esperas[1] > esperas[0] > 0
+    w.una_vuelta()
+    t = cola.trabajo(job)
+    assert (t["estado"], t["requiere_decision"]) == ("fallido", 1)
+    assert cola.progreso(job).issues[-1].code == "reintentos_agotados"
+
+
+def test_una_boveda_desmontada_aplaza_y_no_falla_el_trabajo(entorno):
+    """(10, 16) Bóveda o documento ausentes: pasajero; no se marca fallido ni se gasta el trabajo."""
+    raiz, cola, job, reloj, _ = entorno
+    (raiz / "BovedaA").rename(raiz.parent / "fuera")
+    _worker(raiz, cola, MotorDoble(), EscritorDoble()).una_vuelta()
+    t = cola.trabajo(job)
+    assert t["estado"] == "pendiente" and t["reintentos"] == 1
+    assert cola.progreso(job).issues[-1].code == "origen_no_disponible"
+    assert str(raiz) not in json.dumps([i.message_es for i in cola.progreso(job).issues])
+    (raiz.parent / "fuera").rename(raiz / "BovedaA")
+    reloj[0] = t["no_antes"]
+    _worker(raiz, cola, MotorDoble(), EscritorDoble()).una_vuelta()
+    assert cola.progreso(job).state == JobState.completo_sin_hechos
+
+
+@pytest.mark.parametrize("caso", ["sin_progreso", "sin_reanudacion", "tope_de_continuaciones"])
+def test_una_continuacion_sin_garantias_pide_decision_en_vez_de_encadenarse(entorno, monkeypatch, caso):
+    """(11) Plazo agotado: solo se continúa si hubo progreso, queda tope y la lectura se conserva."""
+    from s9k_integracion import worker as mod_worker
+    raiz, cola, job, _, _ = entorno
+    kw = {"plazo_s": 0, "dir_reanudacion": raiz.parent / "reanudacion"}
+    if caso == "sin_reanudacion":
+        kw.pop("dir_reanudacion")
+    if caso == "tope_de_continuaciones":
+        monkeypatch.setattr(mod_worker, "MAX_CONTINUACIONES", 0)
+    escritor = EscritorDoble()
+    if caso == "sin_progreso":
+        escritor.publish = lambda batch, chunks=None: EscritorDoble.publish(escritor, batch, chunks).model_copy(
+            update={"confirmed_chunk_ids": []})
+    _worker(raiz, cola, MotorDoble(), escritor, **kw).una_vuelta()
+    t = cola.trabajo(job)
+    assert (t["estado"], t["requiere_decision"]) == ("parcial", 1)
+    assert cola.progreso(job).issues[-1].code == caso
+    assert len(cola.trabajos()) == 1                             # ninguna continuación encolada sola
+
+
+def test_el_motor_recibe_el_ambito_publicado_y_la_busqueda_del_escritor(entorno):
+    """(A2-1, A2-2) Ámbito y nivel vigentes = los publicados; nuevo = raíz y pendiente; lookup del escritor."""
+    from s9k_contrato.comun import AmbitoRef
+    from s9k_contrato.ids import ambito_raiz
+    raiz, cola, job, _, doc = entorno
+    esc, motor = EscritorDoble(), MotorDoble()
+    w = _worker(raiz, cola, motor, esc, crear_lookup=esc.crear_lookup)
+    w.una_vuelta()
+    ctx = motor.contextos[0]
+    assert ctx.ambito.ambito_id == ambito_raiz("boveda-a") and ctx.nivel_lote == "pendiente_clasificacion"
+    assert ctx.lookup is esc.lookups[0] and len(esc.lookups) == 1
+    document_id = cola.trabajo(job)["document_id"]
+    partida = AmbitoRef(ambito_id=derive_id("amb", "boveda-a", "p"), nivel="partida",
+                        cadena=[ambito_raiz("boveda-a"), derive_id("amb", "boveda-a", "c")])
+    esc.ambitos[("boveda-a", document_id)] = (partida, "general")
+    doc.write_text(TEXTO + "\n\nY vuelven en primavera.", encoding="utf-8")
+    j2 = cola.encolar("boveda-a", "BovedaA", "notas/a.txt", hash_fichero(doc), document_id=document_id, revision=2)
+    motor.contextos.clear()
+    w.una_vuelta()
+    assert cola.progreso(j2).state == JobState.completo_sin_hechos
+    assert {(c.ambito.ambito_id, tuple(c.ambito.cadena), c.nivel_lote) for c in motor.contextos} == {
+        (partida.ambito_id, tuple(partida.cadena), "general")}
+
+
+def test_la_revision_entra_en_los_fragmentos_y_en_su_version(entorno):
+    """(4) La misma versión del fichero en otra revisión no reutiliza lo hecho: se reprocesa entera."""
+    raiz, cola, job, _, doc = entorno
+    motor = MotorDoble()
+    _worker(raiz, cola, motor, EscritorDoble()).una_vuelta()
+    document_id, n = cola.trabajo(job)["document_id"], len(motor.llamadas)
+    j3 = cola.encolar("boveda-a", "BovedaA", "notas/a.txt", hash_fichero(doc), document_id=document_id, revision=3)
+    assert j3 != job
+    esc = EscritorDoble()
+    _worker(raiz, cola, motor, esc).una_vuelta()
+    assert len(motor.llamadas) == 2 * n and cola.trabajo(j3)["chunking_version"].endswith("@r3")
+    assert {c for lote in esc.lotes for c in lote.chunk_ids_processed}.isdisjoint(
+        {c for lote in motor.llamadas[:n] for c in lote})
+
+
+def test_un_latido_que_falla_suelta_el_trabajo_sin_cerrarlo(entorno, monkeypatch):
+    """(12) Si el latido no puede escribirse, el worker deja de tratar el trabajo como suyo."""
+    _, cola, job, _, _ = entorno
+    from s9k_integracion import worker as mod_worker
+    llamadas = []
+
+    def latido(job_id, reclamacion):
+        llamadas.append(job_id)
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(cola, "latido", latido)
+    lt = mod_worker._Latido(cola, job, "w#x", 0.01)
+    lt.start()
+    lt.join(1)
+    assert lt.perdido and llamadas and not lt.is_alive()
+
+
+def test_un_huerfano_con_cancelacion_pedida_queda_cancelado(entorno):
+    """(13) La cancelación pedida no se pierde cuando su worker muere."""
+    _, cola, job, reloj, _ = entorno
+    assert cola.reclamar("w")["job_id"] == job
+    assert cola.pedir_cancelacion(job) == "ejecutando"
+    reloj[0] += 10_000
+    cola.liberar_huerfanos(300)
+    assert cola.trabajo(job)["estado"] == "cancelado" and cola.reclamar("w") is None
+
+
+def test_las_regiones_de_imagen_sin_leer_se_avisan(entorno, monkeypatch):
+    """(menor) Las regiones por encima del tope por página no se callan: aviso con su página."""
+    from s9k_integracion import documentos
+    raiz, cola, job, _, _ = entorno
+    real = documentos.leer_fuente
+
+    def leer(ruta, *, nombre, **kw):
+        d = real(ruta, nombre=nombre, **kw)
+        d.informe_paginas = {3: {"regiones_sin_leer": 2}}
+        return d
+    monkeypatch.setattr(documentos, "leer_fuente", leer)
+    _worker(raiz, cola, MotorDoble(), EscritorDoble()).una_vuelta()
+    p = cola.progreso(job)
+    (i,) = [x for x in p.issues if x.code == "regiones_sin_leer"]
+    assert p.state == JobState.completo_sin_hechos and i.severity == "aviso" and "página 3" in i.message_es
+
+
+def test_un_error_interno_del_escritor_se_dice_como_tal_y_pide_decision(entorno, caplog):
+    """Un fallo del código (aquí un AttributeError del escritor) no se disfraza de fallo de contenido: código
+    `error_interno`, la clase y el punto (módulo:línea), nunca el mensaje ni texto del documento; el detalle va al
+    registro del operador; y el trabajo queda pendiente de decisión. Un rechazo DECLARADO sigue siendo un lote
+    fallido sin decisión."""
+    raiz, cola, job, _, _ = entorno
+
+    class Roto(EscritorDoble):
+        def publish(self, batch, chunks=None):
+            return getattr(object(), "ATRIBUTO-INEXISTENTE " + next(iter(chunks.values())).text)
+    with caplog.at_level("ERROR", logger="s9k_integracion.worker"):
+        _worker(raiz, cola, MotorDoble(), Roto()).una_vuelta()
+    t = cola.trabajo(job)
+    (inc,) = [x for x in json.loads(t["incidencias_json"]) if x["code"] == "error_interno"]
+    assert (t["estado"], t["requiere_decision"], inc["clase"]) == ("fallido", 1, "AttributeError")
+    assert inc["punto"].startswith("test_cola_worker:") and "/" not in inc["punto"]
+    assert "ATRIBUTO" not in t["incidencias_json"] and "Ana vive" not in t["incidencias_json"]
+    assert "AttributeError" in caplog.text and "ATRIBUTO-INEXISTENTE" in caplog.text     # el detalle, al registro
+
+    class Rechaza(EscritorDoble):
+        def publish(self, batch, chunks=None):
+            e = RuntimeError("rechazado")
+            e.codigo = "fuente_retirada"
+            raise e
+    j2 = cola.encolar("boveda-a", "BovedaA", "notas/a.txt", t["source_hash"], document_id=t["document_id"],
+                      revision=2)
+    _worker(raiz, cola, MotorDoble(), Rechaza()).una_vuelta()
+    t2 = cola.trabajo(j2)
+    assert (t2["estado"], t2["requiere_decision"]) == ("fallido", 0)
+    assert cola.progreso(j2).issues[-1].code == "ningun_fragmento_confirmado"

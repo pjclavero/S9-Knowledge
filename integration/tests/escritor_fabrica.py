@@ -40,13 +40,15 @@ def decision(auto=True, status="sustentado", por="motor") -> dict:
 
 
 class Lote:
-    def __init__(self, nombre="l1", ambito=RAIZ, nivel="general", sesion=None, doc="d1", revision=1, version="1.2.0"):
+    def __init__(self, nombre="l1", ambito=RAIZ, nivel="general", sesion=None, doc="d1", revision=1, version="1.2.0", contenido=None):
         self.nombre, self.ambito, self.nivel, self.sesion = nombre, ambito, nivel, sesion
         self.doc, self.revision, self.version = derive_id("doc", V, doc), revision, version
+        self.contenido = contenido                                # el mismo en dos revisiones: el documento vuelve a él
         self.frases: list[dict] = []
         self.ents, self.claims, self.evs, self.eventos, self.ops, self.props, self.contras = {}, [], {}, [], [], [], []
         self.referidas: list[str] = []
         self.pos = 0
+        self.tramos: dict[str, tuple[int, int]] = {}         # cita -> su parte de la frase, si no es entera
 
     # ------------------------------------------------- fuente
     def frase(self, texto, nivel=None, previo=None, citada=True) -> str:
@@ -57,6 +59,14 @@ class Lote:
         evid = derive_id("evd", V, cid)
         if citada:
             self.evs[evid] = n
+        return evid
+
+    def cita(self, texto) -> str:
+        """Una cita de solo una parte de la última frase."""
+        n = len(self.frases) - 1
+        ini = self.frases[n]["texto"].index(texto)
+        evid = derive_id("evd", V, self.frases[n]["id"], str(ini))
+        self.evs[evid], self.tramos[evid] = n, (ini, ini + len(texto))
         return evid
 
     # ------------------------------------------------- conocimiento
@@ -95,7 +105,7 @@ class Lote:
     # ------------------------------------------------- resultado
     def lote(self, validar=True) -> tuple[KnowledgeBatch, dict[str, SourceChunk]]:
         run, job, cfg = derive_id("run", V, self.nombre), derive_id("job", V, self.nombre), config_id("prueba")
-        fuente = sha256_de(f"{self.doc}{self.revision}".encode())
+        fuente = sha256_de((self.contenido or f"{self.doc}{self.revision}").encode())
         amb = self.ambito.model_dump(mode="json") if self.ambito else None
         chunks = {}
         for n, f in enumerate(self.frases):
@@ -108,9 +118,10 @@ class Lote:
                 "job_id": job, "config_snapshot_id": cfg, "created_at": T0, "ambito": amb, "visibilidad_documental": f["nivel"],
                 "session_id": sesion_id(V, self.ambito.ambito_id, self.sesion) if self.sesion is not None else None,
                 "session_order": self.sesion, "prior_context": {"previous_chunk_ids": f["previo"]} if f["previo"] else None})
+        tramos = {e: self.tramos.get(e, (0, len(self.frases[n]["texto"]))) for e, n in self.evs.items()}
         evidencias = [{"evidence_id": e, "document_id": self.doc, "source_hash": fuente, "chunk_id": self.frases[n]["id"],
-                       "quote": self.frases[n]["texto"], "char_start": self.frases[n]["ini"],
-                       "char_end": self.frases[n]["ini"] + len(self.frases[n]["texto"]), "anchor_verified": True}
+                       "quote": self.frases[n]["texto"][slice(*tramos[e])], "char_start": self.frases[n]["ini"] + tramos[e][0],
+                       "char_end": self.frases[n]["ini"] + tramos[e][1], "anchor_verified": True}
                       for e, n in self.evs.items()]
         k = len(self.frases)
         datos = {"schema_version": self.version, "batch_id": derive_id("bat", V, self.nombre), "vault_id": V, "run_id": run,

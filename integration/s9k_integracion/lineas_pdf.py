@@ -17,7 +17,9 @@ from .paginas_pdf import Caja
 
 LOTE = 16
 _PAGINA = re.compile(r'<page width="([\d.]+)" height="([\d.]+)">(.*?)</page>', re.S)
-_LINEA = re.compile(r'<line xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</line>', re.S)
+#: Coordenadas con signo: una línea que asoma por el borde (x o y negativas) se recorta, no se pierde.
+_NUM = r"(-?[\d.]+(?:[eE][-+]?\d+)?)"
+_LINEA = re.compile(rf'<line xMin="{_NUM}" yMin="{_NUM}" xMax="{_NUM}" yMax="{_NUM}">(.*?)</line>', re.S)
 _PALABRA = re.compile(r"<word [^>]*>(.*?)</word>", re.S)
 
 

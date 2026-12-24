@@ -149,15 +149,16 @@ def seguir(b: Borrador, r: Registro) -> Registro:
 
 
 def afirmacion(b: Borrador, *claves: str) -> Hallazgo | None:
-    """Claves de la más antigua (la de ingesta) a la actual."""
+    """Claves de la más antigua (la de ingesta) a la actual. Lo que una clave FUE manda sobre lo que hoy la tiene: tras
+    corregir una afirmación, una fusión puede dar su clave antigua a otra, y su fuente no debe acabar sosteniéndola."""
     for clave in dict.fromkeys(claves):
-        actual = b.buscar(M.AFIRMACION, "clave_logica", [clave])
-        if actual:
-            return Hallazgo(actual[0], actual[0])
         h = b.nodo(M.CLAVE_HISTORICA, clave)
         if h is not None and h["estado"] == "vigente":
             r = b.nodo(M.AFIRMACION, h["registro_id"])
             return Hallazgo(r, seguir(b, r), h["sustituida"])  # type: ignore[arg-type]
+        actual = b.buscar(M.AFIRMACION, "clave_logica", [clave])
+        if actual:
+            return Hallazgo(actual[0], actual[0])
     return None
 
 
