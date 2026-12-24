@@ -15,6 +15,11 @@ from s9k_integracion.errores import (ConfiguracionInvalida, CosteAgotado, Creden
                                      ErrorIntegracion)
 from s9k_integracion.politica import VARIABLE_EVALUACION
 
+from boveda_prueba import BOVEDA, en_boveda  # noqa: F401
+
+#: Los envíos a externos de este módulo llevan material de una bóveda declarada y autorizada.
+pytestmark = pytest.mark.usefixtures("en_boveda")
+
 U, P, R = PrivacyClass.publico, PrivacyClass.privado, PrivacyClass.reservado
 CLAVE = "clave-falsa-de-prueba-wxyz"
 PRECIOS = {"coste_max_eur": 1.0, "precio_entrada_eur_mtok": 1.0, "precio_salida_eur_mtok": 2.0}
@@ -46,6 +51,7 @@ def _listo(adm, url):
     adm.guardar_credencial(YO, "ext", CLAVE)
     adm.permitir_externos(YO, True)
     adm.activar(YO, "ext", True)
+    adm.autorizar_boveda(YO, "ext", BOVEDA)
 
 
 def _chat():
@@ -67,6 +73,7 @@ def test_todo_desactivado_y_cada_paso_es_expreso(adm, ollama):
         adm.activar(YO, "ext", True)
     adm.guardar_credencial(YO, "ext", CLAVE)
     adm.activar(YO, "ext", True)
+    adm.autorizar_boveda(YO, "ext", BOVEDA)
     _local(adm, ollama.url)
     # Activo, con más prioridad y sin seleccionar: no se usa.
     assert [o.cfg.provider_id for o in adm.construir(evaluacion=NO).generation.opciones] == ["loc"]

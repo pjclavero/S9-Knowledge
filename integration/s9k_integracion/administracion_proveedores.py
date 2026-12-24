@@ -18,15 +18,21 @@ Reglas que impone el código, no la pantalla:
 - quien construye un conjunto dice para qué evaluación es o, expresamente, que no es para ninguna;
 - la prueba de conexión solo se lanza a petición, con un texto fijo propio, y exige haber aceptado un
   importe que cubra el coste máximo declarado;
-- cada cambio queda en el registro (quién, cuándo, qué), sin secretos. Si no se puede anotar, no se hace.
+- cada cambio queda en el registro (quién, cuándo, qué), sin secretos. Si no se puede anotar, no se hace;
+- un externo recibe material de una bóveda solo si está autorizado para ella (`autorizar_boveda`); cambiar su
+  destino anula también estas autorizaciones. «Solo local» es `permitir_externos(actor, False)`: ningún externo
+  recibe nada, y la caída de un local no abre la puerta a ninguno (el relevo es solo hacia locales);
+- historial de uso (`uso`, `resumen_uso`): cada llamada de un conjunto construido aquí, y cada prueba de
+  conexión, deja quién, bóveda, tarea, modelo, tokens y coste; nunca textos.
 
 Directorio (del despliegue, fuera del repositorio, 0700): `proveedores.json`, `credenciales.json`,
-`auditoria.jsonl` y un libro de coste por proveedor. La baja conserva el libro: dar de alta otra vez el
+`auditoria.jsonl`, `uso.db` (historial de uso) y un libro de coste por proveedor. La baja conserva el libro: dar de alta otra vez el
 mismo identificador no pone el gasto a cero.
 """
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import http.client
 import json
 import math
@@ -43,6 +49,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 from pydantic import ValidationError
 
 from s9k_contrato.comun import PrivacyClass
+from s9k_contrato.ids import VAULT_ID_PATTERN
 from s9k_contrato.proveedores import Capability, FinishReason, GenerationRequest, ProviderConfig, ProviderKind
 
 from . import http_seguro
@@ -54,6 +61,8 @@ from .nativos import GENERATIVOS, protocolo_de
 from .politica import EVALUACIONES, PoliticaSalida
 from .proveedores import CAPACIDAD, FUNCIONES_GENERATIVAS, ConjuntoProveedores, Funcion, construir_proveedores
 from .seguridad import buscar_secretos
+from .trazas import Traza
+from .uso import HistorialUso
 
 #: Ajustes de partida por servicio para el formulario: solo protocolo y forma de la petición (según la
 #: documentación oficial consultada el 23-12-2026). Modelo y precios los pone siempre el administrador.
@@ -146,6 +155,14 @@ class AdministracionProveedores:
         self._estado = self.directorio / "proveedores.json"
         self._auditoria = self.directorio / "auditoria.jsonl"
         self._efectos: list[Callable[[], Any]] = []
+        self._historial: HistorialUso | None = None
+
+    @property
+    def historial(self) -> HistorialUso:
+        """Se crea al usarlo por primera vez (0600, en el directorio de proveedores)."""
+        if self._historial is None:
+            self._historial = HistorialUso(self.directorio / "uso.db")
+        return self._historial
 
     # ------------------------------------------------------------------ estado y registro
     def _leer(self) -> dict[str, Any]:
@@ -276,7 +293,8 @@ class AdministracionProveedores:
         existe = self.credenciales.existe(cfg.secret_ref)
         v = {**cfg.model_dump(mode="json", exclude={"secret_ref"}), "base_url": f["base_url"],
              "credencial": {"existe": existe, "pista": self.credenciales.pista(cfg.secret_ref, f["base_url"]) if existe else None},
-             "privado": f["privado"], "evaluaciones": f["evaluaciones"], "coste": None,
+             "privado": f["privado"], "evaluaciones": f["evaluaciones"], "bovedas": sorted(f.get("bovedas", [])),
+             "coste": None,
              "avisos": [AVISO_PASARELA] if cfg.local and cfg.kind == ProviderKind.openai_compatible else [],
              "funciones": sorted(k for k, ids in d["seleccion"].items() if pid in ids)}
         if not cfg.local:
@@ -294,7 +312,8 @@ class AdministracionProveedores:
 
     def ajustes(self) -> dict[str, Any]:
         d = self._leer()
-        return {"externos_permitidos": d["externos_permitidos"], "seleccion": d["seleccion"]}
+        return {"externos_permitidos": d["externos_permitidos"], "solo_local": d["externos_permitidos"] is not True,
+                "seleccion": d["seleccion"]}
 
     # ------------------------------------------------------------------ cambios
     def alta(self, actor: str, datos: Mapping[str, Any], *, base_url: str = "") -> dict[str, Any]:
@@ -311,7 +330,7 @@ class AdministracionProveedores:
                 raise ConfiguracionInvalida("ya existe un proveedor con ese identificador")
             self._efectos.append(lambda: self.credenciales.borrar(_ref(pid)))     # restos de una baja interrumpida
             d["proveedores"][pid] = {"config": cfg.model_dump(mode="json"), "base_url": url, "privado": None,
-                                     "evaluaciones": {}}
+                                     "evaluaciones": {}, "bovedas": []}
             detalle.update(config=cfg.model_dump(mode="json", exclude={"secret_ref"}), base_url=url)
         return self._con_aviso(pid, comprobado)
 
@@ -342,7 +361,7 @@ class AdministracionProveedores:
 
     def _anular_concesiones(self, f: dict, pid: str) -> None:
         self._efectos.append(lambda: self.credenciales.borrar(_ref(pid)))
-        f.update(privado=None, evaluaciones={})
+        f.update(privado=None, evaluaciones={}, bovedas=[])
 
     def baja(self, actor: str, pid: str) -> None:
         with self._cambio(actor, "baja", pid) as (d, detalle):
@@ -426,6 +445,24 @@ class AdministracionProveedores:
             self._ficha(d, pid)["evaluaciones"].pop(evaluacion, None)
             detalle["evaluacion"] = evaluacion
 
+    def autorizar_boveda(self, actor: str, pid: str, vault_id: str) -> None:
+        """Este externo puede recibir material de ESA bóveda (con las demás reglas: privado, evaluación, coste)."""
+        self._bovedas(actor, pid, vault_id, poner=True)
+
+    def retirar_boveda(self, actor: str, pid: str, vault_id: str) -> None:
+        self._bovedas(actor, pid, vault_id, poner=False)
+
+    def _bovedas(self, actor: str, pid: str, vault_id: str, *, poner: bool) -> None:
+        if not isinstance(vault_id, str) or not re.fullmatch(VAULT_ID_PATTERN, vault_id):
+            raise ConfiguracionInvalida("identificador de bóveda no válido")
+        with self._cambio(actor, "boveda_autorizada" if poner else "boveda_retirada", pid) as (d, detalle):
+            f = self._ficha(d, pid)
+            if poner and self._cfg(f).local:
+                raise ConfiguracionInvalida("solo procede para proveedores externos: un local recibe todo")
+            actuales = set(f.get("bovedas", []))
+            f["bovedas"] = sorted(actuales | {vault_id} if poner else actuales - {vault_id})
+            detalle["vault_id"] = vault_id
+
     def seleccionar(self, actor: str, seleccion: Mapping[str, Sequence[str]]) -> None:
         """Proveedores por función, en orden (lista vacía = quitar la selección). Las funciones no citadas
         no cambian. El contrato tiene un solo puerto de generación: sus cuatro funciones van juntas."""
@@ -472,11 +509,32 @@ class AdministracionProveedores:
             externos_permitidos=d["externos_permitidos"] is True,
             privado_autorizado=frozenset(p for p, f in fichas.items() if f["privado"]),
             modo_evaluacion=es_evaluacion, evaluacion=evaluacion if es_evaluacion else "",
-            autorizados_en_evaluacion=frozenset(p for p, f in fichas.items() if evaluacion in f["evaluaciones"]))
+            autorizados_en_evaluacion=frozenset(p for p, f in fichas.items() if evaluacion in f["evaluaciones"]),
+            bovedas_autorizadas={p: frozenset(f.get("bovedas", [])) for p, f in fichas.items()})
+
+    def huella_configuracion(self) -> str:
+        """Cambia con cualquier cambio guardado de la configuración: quien tiene un conjunto construido sabe así que
+        debe construirlo otra vez (el worker, entre trabajos)."""
+        try:
+            return hashlib.sha256(self._estado.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            return ""
+
+    def _seleccion(self, d: dict) -> dict[str, list[str]]:
+        """Selección efectiva por función: la explícita o, si no la hay, los locales activos por prioridad."""
+        cfgs = [self._cfg(f) for f in d["proveedores"].values()]
+        locales = sorted((c for c in cfgs if c.local and c.enabled), key=lambda c: (c.priority, c.provider_id))
+        return {f.value: d["seleccion"].get(f.value) or [c.provider_id for c in locales if CAPACIDAD[f] in c.capabilities]
+                for f in Funcion}
 
     def _revalidador(self, d: dict, evaluacion: str) -> Callable[[PrivacyClass, ProviderConfig], str | None]:
-        """Para cada envío de un conjunto ya construido: ¿sigue siendo el mismo proveedor y está permitido?"""
+        """Para cada envío de un conjunto ya construido: ¿sigue siendo el mismo proveedor, sigue elegido (un externo
+        quitado de una función que tenía no recibe nada más, ni en el trabajo en curso) y está permitido?"""
         construido = {p: _huella(f) for p, f in d["proveedores"].items()}
+        elegido = self._seleccion(d)
+
+        def funciones(sel: dict[str, list[str]], pid: str) -> set[str]:
+            return {k for k, ids in sel.items() if pid in ids}
 
         def revalidar(privacy: PrivacyClass, cfg: ProviderConfig) -> str | None:
             try:
@@ -484,6 +542,9 @@ class AdministracionProveedores:
                 ficha = actual["proveedores"].get(cfg.provider_id)
                 if ficha is None or _huella(ficha) != construido.get(cfg.provider_id):
                     return "proveedor_cambiado_hay_que_volver_a_construir"
+                if not cfg.local and funciones(elegido, cfg.provider_id) - funciones(self._seleccion(actual),
+                                                                                     cfg.provider_id):
+                    return "proveedor_quitado_de_la_seleccion"
                 return self._politica(actual, evaluacion).motivo_rechazo(privacy, self._cfg(ficha))
             except (ConfiguracionInvalida, ValidationError, KeyError, TypeError):
                 return "configuracion_ilegible"
@@ -492,21 +553,22 @@ class AdministracionProveedores:
     def construir(self, *, evaluacion: str, **opciones: Any) -> ConjuntoProveedores:
         """El `ProviderSet` de la configuración guardada, para `evaluacion` (B02.4, H1, H2) o
         `NO_ES_EVALUACION`. `opciones`: las de `construir_proveedores` que son
-        de la ejecución (embeddings, traza, presupuesto, respuestas…)."""
+        de la ejecución (embeddings, traza, presupuesto, respuestas…). Cada llamada queda en el historial de uso."""
         d = self._leer()
+        traza = opciones.pop("traza", None) or Traza()
+        if traza.historial is None:
+            traza.historial = self.historial
         politica = replace(self._politica(d, evaluacion), revalidar=self._revalidador(d, evaluacion))
         cfgs = [self._cfg(f) for f in d["proveedores"].values()]
         for c in cfgs:
             if c.enabled:
                 self._exigir_modelo_propio(c, d["proveedores"][c.provider_id]["base_url"])
-        locales = sorted((c for c in cfgs if c.local and c.enabled), key=lambda c: (c.priority, c.provider_id))
         # Selección explícita para todas las funciones: un externo activo pero no elegido nunca entra por prioridad.
-        seleccion = {f.value: d["seleccion"].get(f.value) or [c.provider_id for c in locales if CAPACIDAD[f] in c.capabilities]
-                     for f in Funcion}
+        seleccion = self._seleccion(d)
         return construir_proveedores(
             cfgs, endpoints={p: f["base_url"] for p, f in d["proveedores"].items() if f["base_url"]},
             politica=politica, seleccion=seleccion, credenciales=self.credenciales,
-            libros_coste=self.directorio, **opciones)
+            libros_coste=self.directorio, traza=traza, **opciones)
 
     # ------------------------------------------------------------------ prueba de conexión
     def coste_maximo_prueba(self, pid: str) -> dict[str, Any]:
@@ -524,7 +586,8 @@ class AdministracionProveedores:
         previsto = self.coste_maximo_prueba(pid)
         if not _numero(0, 1e6)(coste_aceptado_eur) or coste_aceptado_eur < previsto["coste_max_eur"]:
             raise ConfiguracionInvalida("el importe aceptado no cubre el coste máximo de la prueba")
-        politica = self.politica(NO_ES_EVALUACION)
+        # La única petición sin bóveda que admite la política: la de esta prueba, con su texto fijo propio.
+        politica = replace(self.politica(NO_ES_EVALUACION), prueba_de_conexion=True)
         with self._cambio(actor, "prueba_de_conexion", pid) as (d, detalle):
             f = self._ficha(d, pid)
             cfg = self._cfg(f).model_copy(update={"enabled": True})
@@ -540,7 +603,21 @@ class AdministracionProveedores:
         r = self._llamar_prueba(cfg, f["base_url"], politica, coste, previsto)
         with self._cambio(actor, "resultado_de_prueba", pid) as (_, detalle):
             detalle.update(ok=r["ok"], error=r["error"], coste_eur=r["coste_eur"])
+        self.historial.anotar(momento=_ahora(), quien=actor.strip(), funcion="prueba_de_conexion",
+                              tarea="prueba_de_conexion", proveedor_id=pid, local=cfg.local, modelo=cfg.model,
+                              privacidad=PrivacyClass.publico.value, estado="enviada" if r["ok"] else "error",
+                              codigo=r["error"], tokens_entrada=r["tokens_entrada"], tokens_salida=r["tokens_salida"],
+                              coste_eur=r["coste_eur"], pared_s=0.0)
         return r
+
+    # ------------------------------------------------------------------ historial de uso
+    def uso(self, **filtros: Any) -> list[dict[str, Any]]:
+        """Últimas llamadas (`HistorialUso.consultar`: vault_id, proveedor_id, quien, desde, hasta, limite)."""
+        return self.historial.consultar(**filtros)
+
+    def resumen_uso(self, **filtros: Any) -> dict[str, dict[str, Any]]:
+        """Totales agrupados (`HistorialUso.resumen`: por, vault_id, proveedor_id, desde, hasta)."""
+        return self.historial.resumen(**filtros)
 
     def _llamar_prueba(self, cfg: ProviderConfig, url: str, politica: PoliticaSalida, coste, previsto) -> dict[str, Any]:
         out = {"ok": False, "salida_completa": False, "error": None, "modelo": None, "tokens_entrada": 0,

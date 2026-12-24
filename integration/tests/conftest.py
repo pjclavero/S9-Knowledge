@@ -8,7 +8,9 @@ Punto único que desactiva por defecto el OCR real y los modelos reales en `pyte
   querer (p. ej. por `ocr="auto"`).
 - `modelos_reales`: Stanza, E5, el motor de A o el servidor de modelos de verdad. Solo con
   `S9K_PRUEBAS_MODELOS_REALES=1`. Sin la marca se retiran `S9K_E5_DIR`, `S9K_ENGINE_SRC` y `S9K_OLLAMA_URL` del
-  entorno heredado y no se pueden importar `stanza` ni `s9k_engine`.
+  entorno heredado y no se pueden importar `stanza` ni `s9k_engine`, salvo en las pruebas cuyo nombre empieza por
+  `test_motor_real_`: el código del motor de A con analizador y proveedores simulados (ni modelos ni descargas), que se omiten
+  donde el motor no está instalado y se ejecutan en el trabajo «conjunta».
 """
 from __future__ import annotations
 
@@ -63,8 +65,12 @@ def _sin_ocr_ni_modelos_reales(request, monkeypatch, _sustitutos_ocr):
     if not request.node.get_closest_marker("modelos_reales"):
         for v in ("S9K_E5_DIR", "S9K_ENGINE_SRC", "S9K_OLLAMA_URL"):
             monkeypatch.delenv(v, raising=False)
-        for m in ("stanza", "s9k_engine"):
-            monkeypatch.setitem(sys.modules, m, None)
+        # `motor_real` en el nombre: el código del motor de A con analizador y proveedores simulados (sin modelos de
+        # Stanza ni descargas). Solo se ejecutan donde el motor está instalado (trabajo «conjunta»).
+        # Por prefijo, no por contener la palabra: `test_sin_marca_no_hay_…_motor_real` debe seguir sin poder importarlo.
+        if not request.node.name.startswith("test_motor_real_"):
+            for m in ("stanza", "s9k_engine"):
+                monkeypatch.setitem(sys.modules, m, None)
 
 
 @pytest.fixture(scope="session")
@@ -110,6 +116,9 @@ class ServidorOllamaSimulado:
         #: Estados HTTP (o None = corte) de las próximas consultas a `/api/tags`, antes de responder bien.
         self.fallos_tags: list[int | None] = []
         self.consultas_tags = 0
+        #: Estados HTTP de las próximas consultas GET a otras rutas (p. ej. `/v1/models`) y sus cabeceras.
+        self.fallos_get: list[int] = []
+        self.cabeceras_get: list[dict] = []
         self.cabeceras: list[dict] = []
         padre = self
 
@@ -129,6 +138,10 @@ class ServidorOllamaSimulado:
                         return
                     datos = json.dumps(padre.tags).encode()
                 else:
+                    padre.cabeceras_get.append(dict(self.headers))
+                    if self.path != "/api/ps" and padre.fallos_get:
+                        self.send_error(padre.fallos_get.pop(0))
+                        return
                     padre.consultas_ps += 1
                     datos = json.dumps(padre.ps).encode()
                 self.send_response(200)

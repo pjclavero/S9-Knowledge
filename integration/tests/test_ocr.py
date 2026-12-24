@@ -255,6 +255,18 @@ def test_tesseract_real_reanudacion_por_pagina(tmp_path):
 
 
 # ------------------------------------------------------------------ revisión de ad2066d9 (tanda 2, menores)
+def test_reanudacion_devuelve_la_pagina_guardada_y_solo_la_definitiva(tmp_path):
+    """Sin Tesseract: lo que se guardó de una página se recupera marcado como reanudado; un fallo no se guarda."""
+    from s9k_integracion.ocr import Reanudacion
+    r = Reanudacion(tmp_path, "h" * 64, "spa|150")
+    r.guardar(PaginaOcr(pagina=3, segundos=1.5, dpi=150))
+    r.guardar(PaginaOcr(pagina=4, diagnostico="tiempo_agotado"))
+    p = r.cargar(3)
+    assert p is not None and p.reanudada and (p.pagina, p.dpi) == (3, 150)
+    assert r.cargar(4) is None and Reanudacion(None, "h" * 64, "spa|150").cargar(3) is None
+    assert Reanudacion(tmp_path, "h" * 64, "eng|150").cargar(3) is None        # otra configuración, otra lectura
+
+
 def test_regiones_por_encima_del_tope_se_cuentan_como_no_leidas():
     from s9k_integracion.paginas_pdf import MAX_REGIONES_POR_PAGINA
     rejilla = [Caja(0.25 * x, 0.3 * y, 0.24, 0.25) for y in range(3) for x in range(4)]

@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -36,6 +37,7 @@ from s9k_contrato.proveedores import FinishReason, GenerationRequest, Generation
 
 from .errores import EnvioNoPermitido, ErrorIntegracion, PresupuestoAgotado
 from .politica import PoliticaSalida
+from .uso import respuestas_en_curso
 
 #: Parámetros de configuración que se registran (nunca secretos ni direcciones).
 PARAMS_TRAZABLES = ("num_ctx", "keep_alive", "timeout_s", "temperature", "seed", "concurrency", "max_retries",
@@ -106,14 +108,22 @@ class RegistroLlamada:
 class Traza:
     """Registro en memoria; `volcar` lo escribe como JSONL fuera del repositorio."""
 
-    def __init__(self, *, guardar_salidas: bool = False, diario: Path | None = None) -> None:
+    def __init__(self, *, guardar_salidas: bool = False, diario: Path | None = None, historial: Any = None) -> None:
         self.llamadas: list[RegistroLlamada] = []
+        #: `uso.HistorialUso`: cada llamada deja además su fila de uso (sin textos), con la bóveda y quién.
+        self.historial = historial
         self.guardar_salidas = guardar_salidas
         self._lock = threading.Lock()
         #: JSONL que se escribe llamada a llamada (sobrevive a un proceso interrumpido).
         self.diario = diario
 
-    def anotar(self, **kw: Any) -> RegistroLlamada:
+    def anotar(self, *, cfg: ProviderConfig | None = None, **kw: Any) -> RegistroLlamada:
+        r = self._anotar(**kw)
+        if self.historial is not None and cfg is not None:
+            self.historial.registrar(r, cfg)
+        return r
+
+    def _anotar(self, **kw: Any) -> RegistroLlamada:
         with self._lock:
             r = RegistroLlamada(n=len(self.llamadas) + 1, momento=datetime.now(timezone.utc).isoformat(), **kw)
             self.llamadas.append(r)
@@ -258,7 +268,8 @@ class RespuestasPersistentes:
         respuesta obtenida con otro ámbito o clasificación nunca se reutiliza."""
         self.raiz = raiz
         self.contexto = [list(x) if isinstance(x, (list, tuple)) else x for x in contexto]
-        raiz.mkdir(parents=True, exist_ok=True)
+        raiz.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(raiz, 0o700)
         self.aciertos = 0
         self.guardadas = 0
 
@@ -288,7 +299,8 @@ class RespuestasPersistentes:
         if destino.exists():
             self.sobrescritas = getattr(self, "sobrescritas", 0) + 1     # una respuesta ya obtenida, pedida otra vez
         tmp = self.raiz / f"{clave}.tmp"
-        tmp.write_text(res.model_dump_json(), encoding="utf-8")
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write(res.model_dump_json())
         tmp.replace(destino)
         self.guardadas += 1
 
@@ -328,7 +340,7 @@ class ProveedorTrazado:
     def _anotar(self, o: Opcion, req: GenerationRequest, entrada: str, **kw: Any):
         tarea = getattr(req, "task", None) or TAREA.get() or self.funcion
         return self.traza.anotar(
-            funcion=self.funcion, tarea=str(tarea), sistema_caracteres=len(req.system or ""), proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
+            cfg=o.cfg, funcion=self.funcion, tarea=str(tarea), sistema_caracteres=len(req.system or ""), proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
             modelo=o.cfg.model, version=o.cfg.params.get("version") or o.cfg.params.get("digest"),
             configuracion=configuracion_efectiva(o.cfg), privacidad=PrivacyClass(req.privacy).value,
             entrada_caracteres=len(entrada), entrada_sha256=hashlib.sha256(entrada.encode("utf-8")).hexdigest(),
@@ -339,6 +351,7 @@ class ProveedorTrazado:
         ultimo: GenerationResult | None = None
         rechazos: list[str] = []
         anterior: str | None = None
+        caido: ErrorIntegracion | None = None
         for o in self.opciones:
             motivo = self.politica.motivo_rechazo(request.privacy, o.cfg)
             if motivo:
@@ -348,22 +361,36 @@ class ProveedorTrazado:
             cambio = f"{anterior}->{o.cfg.provider_id}" if anterior else None
             reintentos = int(o.cfg.params.get("max_retries", 0))
             for intento in range(1, reintentos + 2):
-                ultimo = self._una(o, request, entrada, intento, cambio)
+                try:
+                    ultimo = self._una(o, request, entrada, intento, cambio)
+                except ErrorIntegracion as exc:
+                    # Un local caído (se declara pasajero, tras sus propios reintentos): relevo al siguiente local; si
+                    # no queda ninguno que responda, sale la excepción y el trabajo espera en la cola.
+                    if not (o.cfg.local and getattr(exc, "pasajero", False)):
+                        raise
+                    caido = exc
+                    break
                 err = getattr(o.modelo, "ultimo_error", None) or ""
                 if (ultimo.finish_reason != FinishReason.error or not err.startswith(_TRANSPORTE)
                         or "autenticacion_rechazada" in err):
                     break
-            if ultimo.finish_reason != FinishReason.error:
+            if ultimo is not None and ultimo.finish_reason != FinishReason.error:
                 return ultimo
             anterior = o.cfg.provider_id
+        if caido is not None:
+            # Ningún local respondió bien y alguno está caído: se espera (el trabajo vuelve a la cola) en vez de dar
+            # por fallida la petición con el error del otro.
+            raise caido
         if ultimo is None:
             raise EnvioNoPermitido("ningún proveedor admite esta petición: " + "; ".join(rechazos))
         return ultimo
 
     def _una(self, o: Opcion, req: GenerationRequest, entrada: str, intento: int, cambio: str | None) -> GenerationResult:
-        clave = self.respuestas.clave(o.cfg, req) if self.respuestas is not None else None
+        # Las del conjunto o, si no tiene, las del trabajo en curso (el worker: una por trabajo y bóveda).
+        respuestas = self.respuestas if self.respuestas is not None else respuestas_en_curso()
+        clave = respuestas.clave(o.cfg, req) if respuestas is not None else None
         if clave is not None:
-            previa = self.respuestas.obtener(clave)
+            previa = respuestas.obtener(clave)
             if previa is not None:   # continuación: ni llamada ni presupuesto
                 self._anotar(o, req, entrada, tokens_entrada=previa.usage.prompt_tokens,
                              tokens_salida=previa.usage.completion_tokens, finish_reason=previa.finish_reason.value,
@@ -405,7 +432,7 @@ class ProveedorTrazado:
                      cambio_de_proveedor=cambio, ollama=m.get("ollama"),
                      salida=res.text if self.traza.guardar_salidas else None)
         if clave is not None:
-            self.respuestas.guardar(clave, res)
+            respuestas.guardar(clave, res)
         return res
 
 
@@ -427,7 +454,7 @@ class EmbeddingsTrazados:
     def embed(self, texts: list[str], privacy: PrivacyClass):
         o = self.opcion
         entrada = "\n".join(texts)
-        base = dict(funcion="embeddings", tarea=TAREA.get() or "embeddings", proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
+        base = dict(cfg=o.cfg, funcion="embeddings", tarea=TAREA.get() or "embeddings", proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
                     modelo=o.cfg.model, version=o.cfg.params.get("version"), configuracion=configuracion_efectiva(o.cfg),
                     privacidad=PrivacyClass(privacy).value, entrada_caracteres=len(entrada),
                     entrada_sha256=hashlib.sha256(entrada.encode("utf-8")).hexdigest())

@@ -230,6 +230,9 @@ def test_el_worker_declara_la_evaluacion_de_su_configuracion(entorno):
         def construir(self, *, evaluacion):
             self.pedidas.append(evaluacion)
             return object()
+
+        def huella_configuracion(self):             # como `AdministracionProveedores`: sin cambios en la web
+            return "sin-cambios"
     adm = Administracion()
     _worker(raiz, cola, MotorDoble(), EscritorDoble(), evaluacion="H1", administracion=adm).ejecutar(espera_s=0)
     assert adm.pedidas == ["H1"] and cola.progreso(job).state == JobState.completo_sin_hechos
@@ -435,6 +438,51 @@ def test_las_regiones_de_imagen_sin_leer_se_avisan(entorno, monkeypatch):
     assert p.state == JobState.completo_sin_hechos and i.severity == "aviso" and "página 3" in i.message_es
 
 
+def test_los_avisos_de_lectura_van_al_trabajo_una_sola_vez_aunque_se_reanude(entorno, monkeypatch):
+    """Los avisos por página de la lectura (OCR) llegan a las incidencias del trabajo del documento, como avisos y una
+    sola vez en toda la cadena: la continuación vuelve a leer el documento y no los repite. Lo mal formado no entra."""
+    from s9k_integracion import documentos
+    raiz, cola, job, _, _ = entorno
+    real = documentos.leer_fuente
+    avisos = [{"code": "pagina_confianza_baja", "message_es": "página 2: confianza baja", "pagina": 2},
+              {"code": "casillas_no_buscadas", "message_es": "página 2: casillas sin buscar", "pagina": 2},
+              {"code": None, "message_es": "sin código"}]
+
+    def leer(ruta, *, nombre, **kw):
+        d = real(ruta, nombre=nombre, **kw)
+        d.avisos_paginas = avisos
+        return d
+    monkeypatch.setattr(documentos, "leer_fuente", leer)
+    tic = iter(range(10**6))
+    _worker(raiz, cola, MotorDoble(), EscritorDoble(), plazo_s=0.5, reloj=lambda: float(next(tic))).una_vuelta()
+    t = cola.trabajo(job)
+    assert (t["estado"], t["requiere_decision"]) == ("parcial", 1)          # plazo agotado, sin reanudación
+    codigos = [x["code"] for x in json.loads(t["incidencias_json"])]
+    assert codigos.count("pagina_confianza_baja") == codigos.count("casillas_no_buscadas") == 1 and None not in codigos
+    (i,) = [x for x in cola.progreso(job).issues if x.code == "pagina_confianza_baja"]
+    assert i.severity == "aviso" and "página 2" in i.message_es
+    cont = cola.reanudar(job, autor="operador", motivo="seguir")
+    _worker(raiz, cola, MotorDoble(), EscritorDoble()).ejecutar(espera_s=0)
+    assert cola.trabajo(cont)["estado"] == "completo_sin_hechos"
+    cadena = [x["code"] for j in (job, cont) for x in json.loads(cola.trabajo(j)["incidencias_json"])]
+    assert cadena.count("pagina_confianza_baja") == cadena.count("casillas_no_buscadas") == 1
+
+
+def test_cancelar_a_mitad_no_vuelve_a_llamar_al_motor(entorno):
+    """La cancelación se mira antes de cada lote: lo ya publicado se queda y el motor no trabaja para nada más."""
+    raiz, cola, job, _, _ = entorno
+
+    class CancelaAlPublicar(EscritorDoble):
+        def publish(self, batch, chunks=None):
+            r = super().publish(batch, chunks)
+            cola.pedir_cancelacion(job)                 # una persona cancela mientras se publica el primer lote
+            return r
+    motor = MotorDoble()
+    _worker(raiz, cola, motor, CancelaAlPublicar()).una_vuelta()
+    assert cola.trabajo(job)["estado"] == "cancelado" and len(motor.llamadas) == 1
+    assert cola.progreso(job).chunks_processed == 1 and cola.progreso(job).chunks_total >= 3
+
+
 def test_un_error_interno_del_escritor_se_dice_como_tal_y_pide_decision(entorno, caplog):
     """Un fallo del código (aquí un AttributeError del escritor) no se disfraza de fallo de contenido: código
     `error_interno`, la clase y el punto (módulo:línea), nunca el mensaje ni texto del documento; el detalle va al
@@ -572,6 +620,9 @@ def test_todas_las_paradas_se_guardan_y_solo_se_levantan_las_vistas(entorno, tmp
     todas = [p["n"] for p in cola.paradas()]
     assert len(cola.levantar_parada(autor="operador", motivo="revisadas", vistas=todas)) == 2
     assert cola.paradas() == [] and cola.levantar_parada(autor="operador", motivo="otra vez", vistas=todas) == []
+    # Sin autor se niega antes de mirar nada, también con la cola en marcha (no «no había nada que levantar»).
+    with pytest.raises(ValueError, match="levantar la parada exige autor y motivo"):
+        cola.levantar_parada(autor=" ", motivo="revisadas", vistas=todas)
     # Una cola de antes, que solo guardaba una: sigue detenida.
     with sqlite3.connect(tmp_path / "vieja.db") as c:
         c.execute("CREATE TABLE parada (id INTEGER PRIMARY KEY CHECK (id = 1), motivo TEXT NOT NULL, job_id TEXT, momento REAL NOT NULL)")

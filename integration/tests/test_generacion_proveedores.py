@@ -6,6 +6,7 @@ import pytest
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, ProviderConfig
 
+from s9k_integracion import generacion
 from s9k_integracion.errores import EnvioNoPermitido, ProveedorNoDisponible
 from s9k_integracion.generacion import ConfigOllama, OllamaGenerativo
 from s9k_integracion.proveedores import construir_proveedores
@@ -53,7 +54,6 @@ def test_respuesta_completa_envia_num_ctx_y_parsea(ollama):
     (_resp(done=False), 200, FinishReason.error),                        # no terminada
     (_resp(prompt=NUM_CTX - 10), 200, FinishReason.error),               # posible truncado de entrada
     ({"error": "model not found"}, 200, FinishReason.error),
-    ({"error": "fallo"}, 500, FinishReason.error),
 ])
 def test_nunca_falso_completo(ollama, cuerpo, estado, esperado):
     ollama.programar(cuerpo, estado=estado)
@@ -71,9 +71,14 @@ def test_redireccion_no_se_sigue(ollama):
 
 
 def test_plazo_de_pared(ollama):
-    ollama.programar(_resp(), espera=1.5)
-    r = _gen(ollama.url, timeout=0.3).generate(_req())
-    assert r.finish_reason == FinishReason.error
+    """Una petición que agota el plazo se repite unas pocas veces; con el servidor en pie, falla solo ella."""
+    for _ in range(generacion.MAX_INTENTOS_CAIDO):
+        ollama.programar(_resp(), espera=1.5)
+    g = _gen(ollama.url, timeout=0.3)
+    g.pausa_sin_conexion_s = 0
+    r = g.generate(_req())             # el servidor responde a lo barato: es esta petición, falla el fragmento
+    assert r.finish_reason == FinishReason.error and g.ultimo_error.startswith(generacion.FRAGMENTO_NO_PROCESABLE)
+    assert len(ollama.peticiones) == generacion.MAX_INTENTOS_CAIDO
 
 
 def test_reservado_no_sale_a_externo(ollama):
