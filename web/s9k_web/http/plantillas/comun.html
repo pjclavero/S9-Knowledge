@@ -231,20 +231,31 @@
 {% endif %}
 {% endmacro %}
 
-{% macro lo_que_cambia(v) %}
+{# `hecho`: ya se ha confirmado; si no, es lo que pasaría. #}
+{% macro lo_que_cambia(v, hecho=False) %}
 {% if v.aviso_es %}<p>{{ v.aviso_es }}</p>{% endif %}
-{{ grupo("Quedaría más a la vista", v.abre) }}
-{{ grupo("Quedaría más reservado", v.cierra) }}
-{{ grupo("Volvería a estar publicado", v.vuelven) }}
-{{ grupo("Dejaría de estar publicado", v.desaparecen) }}
-{{ grupo("Cambiaría su contenido o sus citas", v.cambian) }}
-{{ grupo("Quedaría por decidir", v.esperan) }}
+{{ grupo("Queda más a la vista" if hecho else "Quedaría más a la vista", v.abre) }}
+{{ grupo("Queda más reservado" if hecho else "Quedaría más reservado", v.cierra) }}
+{{ grupo("Vuelve a estar publicado" if hecho else "Volvería a estar publicado", v.vuelven) }}
+{{ grupo("Deja de estar publicado" if hecho else "Dejaría de estar publicado", v.desaparecen) }}
+{{ grupo("Cambia su contenido o sus citas" if hecho else "Cambiaría su contenido o sus citas", v.cambian) }}
+{{ grupo("Queda por decidir" if hecho else "Quedaría por decidir", v.esperan) }}
 {{ sustituidas(v.sustituidas) }}
 {% if v.arrastra is defined and v.arrastra %}
 <h3>Deja de verse con ella <span class="cuenta">({{ v.arrastra|length }})</span></h3>
 <ul>{% for x in v.arrastra %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
 {% endif %}
-{% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan) %}<p>Nada de lo publicado cambiaría.</p>{% endif %}
+{% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan) %}<p>{{ "No ha cambiado nada de lo publicado." if hecho else "Nada de lo publicado cambiaría." }}</p>{% endif %}
+{% endmacro %}
+
+{# A quién llega una revelación, antes de confirmarla. #}
+{% macro a_quien_llega(v) %}
+<p><strong><bdi>{{ v.destinatario_es }}</bdi></strong>{% if v.sesion %}, en la sesión «<bdi>{{ v.sesion.titulo }}</bdi>»{% endif %}.</p>
+{% if v.ya_revelado %}<p>Ya está revelado: no hay nada que confirmar.</p>
+{% else %}
+<ul>{% for x in v.llega %}<li><bdi>{{ x.nombre }}</bdi>{{ ": lo juega " ~ x.personas[0] if x.personas|length == 1 else ": lo juegan " ~ x.personas|join(", ") if x.personas else ", sin nadie que lo juegue" }}</li>{% endfor %}</ul>
+<p class="ayuda">{{ v.aviso_es }} Se puede anular después.</p>
+{% endif %}
 {% endmacro %}
 
 {# Segundo paso de registrar una sesión o a alguien en un grupo: qué abre y a quién, y la confirmación. `campos`: lo escrito, tal cual. #}
@@ -275,7 +286,7 @@
 
 {# Enlaces a las órdenes de quien dirige. `donde`: el ámbito de lo que se corrige; `None`, si no se corrige desde su página. #}
 {% macro dirigir(boveda, tipo, id, donde) %}
-{% if donde and boveda.dirige(donde) %}<p><a href="{{ boveda.enlace("/corregir/" ~ tipo ~ "/" ~ id, ambito=donde) }}">Qué cambiaría si se corrigiera o se retirara</a></p>{% endif +%}
+{% if donde and boveda.dirige(donde) %}<p><a href="{{ boveda.enlace("/corregir/" ~ tipo ~ "/" ~ id, ambito=donde) }}">Corregir o retirar</a></p>{% endif +%}
 {% if boveda.dirige() and boveda.en_partida() %}<p><a href="{{ boveda.enlace("/revelar/" ~ tipo ~ "/" ~ id) }}">Revelar a alguien</a></p>{% endif %}
 {% endmacro %}
 

@@ -38,20 +38,16 @@
 {% else %}
 <section aria-labelledby="llega">
 <h2 id="llega">A quién llega</h2>
-<p><strong><bdi>{{ r.a_es }}</bdi></strong>{% if r.sesion %}, en la sesión {{ r.sesion.orden }}: <bdi>{{ r.sesion.titulo }}</bdi>. Quien no haya llegado a ella no lo verá todavía{% endif %}.</p>
-{% if r.llegan %}
-<ul>{% for nombre, personas in r.llegan %}<li><bdi>{{ nombre }}</bdi>{{ ": lo juega " ~ personas|join(" y ") if personas|length == 1 else ": lo juegan " ~ personas|join(", ") if personas else ", sin nadie que lo juegue" }}</li>{% endfor %}</ul>
-<p class="ayuda">Solo se nombra a los personajes que ves. Para los demás no cambia nada, y se puede anular después.</p>
+{{ m.a_quien_llega(r) }}
+{% if not r.ya_revelado %}
 <form method="post" action="{{ boveda.enlace(ruta, **propios) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="destinatario" value="{{ elegido }}">
   <input type="hidden" name="en" value="{{ en }}">
-  <input type="hidden" name="vista" value="{{ r.vista }}">
+  <input type="hidden" name="huella" value="{{ r.huella }}">
   {{ m.motivo("motivo", motivo) }}
   <button>Revelar</button>
 </form>
-{% else %}
-<p>A nadie: en esa sesión no había ningún personaje que veas.</p>
 {% endif %}
 <p><a href="{{ boveda.enlace(ruta, **propios) }}">Elegir a otro</a></p>
 </section>

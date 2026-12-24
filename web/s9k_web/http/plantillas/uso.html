@@ -22,7 +22,7 @@
   <tr>
     <th scope="row">{{ k|legible if por == "funcion" else "Ninguna bóveda" if k == "None" else nombres.get(k, k) }}</th>
     {% if por != "vault_id" %}<td data-titulo="Llamadas">{{ x.enviadas|cifra }}</td><td data-titulo="Con error">{{ x.errores|cifra }}</td><td data-titulo="No enviadas">{{ x.no_enviadas|cifra }}</td>{% endif %}
-    {% if por == "vault_id" %}<td data-titulo="Tokens de entrada">{{ x.tokens_entrada|a_ojo("tokens") }}</td><td data-titulo="Tokens de salida">{{ x.tokens_salida|a_ojo("tokens") }}</td><td data-titulo="Coste">{{ x.coste_eur|a_ojo("euros") }}</td><td data-titulo="Tiempo">{{ x.pared_s|a_ojo("tiempo") }}</td>
+    {% if por == "vault_id" %}<td data-titulo="Tokens de entrada">{{ x.tokens_entrada|a_ojo("tokens", "tokens_entrada" in x.menos_de) }}</td><td data-titulo="Tokens de salida">{{ x.tokens_salida|a_ojo("tokens", "tokens_salida" in x.menos_de) }}</td><td data-titulo="Coste">{{ x.coste_eur|a_ojo("euros", "coste_eur" in x.menos_de) }}</td><td data-titulo="Tiempo">{{ x.pared_s|a_ojo("tiempo", "pared_s" in x.menos_de) }}</td>
     {% else %}<td data-titulo="Tokens de entrada">{{ x.tokens_entrada|cifra }}</td><td data-titulo="Tokens de salida">{{ x.tokens_salida|cifra }}</td><td data-titulo="Coste">{{ x.coste_eur|euros }}</td><td data-titulo="Tiempo">{{ x.pared_s|duracion }}</td>{% endif +%}
   </tr>
   {% endfor %}

@@ -7,7 +7,7 @@ import re
 import pytest
 
 from http_cliente import Navegador, a_la_vista, campos, montar
-from mundo import ANA, BRUNO, EVA, P1_, P2_, R, V, Mundo, derive_id
+from mundo import ANA, BRUNO, EVA, P1_, P2_, R, V, Lote, Mundo, derive_id
 from puesto import CLAVE, Puesto
 from s9k_web import textos
 from s9k_web.acceso import Seleccion
@@ -231,7 +231,7 @@ def test_revelar_a_un_personaje_y_anularlo(w):
     segunda = re.search('value="([^"]+)">2: ', d.ver(B + ruta + DE_P1).texto)[1]
     p = d.ver(f"{B}{ruta}{DE_P1}&destinatario={ANA}&en={segunda}").texto
     leido = " ".join(a_la_vista(p).split())
-    assert "Ana : lo juega jugador" in leido and "la verdad" in leido and "en la sesión 2: Sesión 2" in leido
+    assert "Ana : lo juega jugador" in leido and "la verdad" in leido and "en la sesión «Sesión 2»" in leido
     datos = {**campos(p, ruta), "motivo": "se lo cuenta Eva"}
     antes = w.mundo.almacen.escrituras
     for cambio in ({"motivo": ""}, {"destinatario": ""}, {"destinatario": "sesion", "en": ""}, {"destinatario": w["jugador"]}, {"en": "otra"}):
@@ -260,13 +260,14 @@ def test_revelar_a_un_grupo_dice_a_quien_llega_y_no_vale_si_entra_alguien(w):
     datos, antes = {**campos(p, ruta), "motivo": "lo leen en voz alta"}, w.mundo.almacen.escrituras
     w.mundo.ok(w.mundo.esc.registrar_membresia(membresia(grupo(P1), EVA, 1, 9)))
     con_eva = w.mundo.almacen.escrituras
+    assert d.enviar(B + ruta + DE_P1, {**datos, "huella": ""}).estado == 409
     r = d.enviar(B + ruta + DE_P1, datos)
     assert r.estado == 409 and "Eva , sin nadie" in " ".join(a_la_vista(r.texto).split()) and w.mundo.almacen.escrituras == con_eva > antes
     assert d.enviar(B + ruta + DE_P1, {**campos(r.texto, ruta), "motivo": "lo leen en voz alta"}).estado == 303
     assert "Grupo Compañía" in d.ver(f"{B}/revelaciones{DE_P1}").texto
     leido = " ".join(a_la_vista(d.ver(f"{B}{ruta}{DE_P1}&destinatario=sesion&en={segunda}").texto).split())
     llega = leido.split("A quién llega")[1]                    # lo de antes es el dato, que habla de Bruno
-    assert "Quienes participan en la sesión" in llega and "Ana : lo juega jugador" in llega and "Bruno" not in llega
+    assert "Participantes de la sesión" in llega and "Ana : lo juega jugador" in llega and "Bruno" not in llega
 
 
 def test_a_quien_juega_no_se_le_dice_el_numero_de_ninguna_sesion(w):
@@ -286,21 +287,74 @@ def test_a_quien_juega_no_se_le_dice_el_numero_de_ninguna_sesion(w):
     assert "Revelado por la dirección</strong>" in p and "Sesión 5" not in p
 
 
-def test_lo_que_cambiaria_una_correccion_se_ensena_y_no_se_puede_confirmar(w):
-    d = dentro(montar(w), "directora")
-    rumor, antes = f"{B}/corregir/afirmacion/{derive_id('clm', V, 'rumor')}{DE_P1}", w.mundo.almacen.escrituras
-    p = d.ver(f"{rumor}&que=polaridad&valor=negativa").texto
-    assert "Cambiaría su contenido o sus citas" in p and "roba" in p
-    assert "Dejaría de estar publicado" in d.ver(f"{rumor}&que=retirar").texto
-    eva = f"{B}/corregir/entidad/{EVA}{DE_P1}"
-    assert "Eva la Roja" in d.ver(f"{eva}&que=nombre&valor=Eva%20la%20Roja").texto and BRUNO in d.ver(f"{eva}&que=fusion&busca=bru").texto
+def test_una_correccion_se_ensena_y_solo_se_confirma_lo_que_se_vio(w):
+    d, rumor = dentro(montar(w), "directora"), derive_id("clm", V, "rumor")
+    suyo, eva, antes = f"{B}/corregir/afirmacion/{rumor}{DE_P1}", f"{B}/corregir/entidad/{EVA}{DE_P1}", w.mundo.almacen.escrituras
+    q = lambda: w.abrir("directora", ambito_id=P1_)  # noqa: E731
     for malo in ("&que=otra&valor=x", "&que=polaridad&valor=x"):
-        assert d.ver(rumor + malo).estado == 400, malo
+        assert d.ver(suyo + malo).estado == 400, malo
     r = d.ver(f"{B}/corregir/entidad/{ANA}{DE_P1}&que=retirar")            # Ana es de la bóveda, que no dirige
     assert r.estado == 409 and "Lo que cambiaría" not in r.texto
-    for x in (rumor, eva):
-        assert d.enviar(x, {"csrf": d.csrf(), "motivo": "m"}).estado == 405
-    assert w.mundo.almacen.escrituras == antes and not re.search(f'method="post" action="[^"]*/corregir/', p)
+    editar, retirar = (d.ver(f"{suyo}&que={x}").texto for x in ("polaridad&valor=negativa", "retirar"))
+    assert "Cambiaría su contenido o sus citas" in editar and "Dejaría de estar publicado" in retirar and "roba" in retirar
+    editar, retirar = ({**campos(x, "/corregir/"), "motivo": "se leyó mal"} for x in (editar, retirar))
+    for malo, estado in (({"motivo": " "}, 400), ({"huella": ""}, 409), ({"huella": "otra"}, 409), ({"valor": "afirmativa"}, 409)):
+        assert d.enviar(suyo, {**editar, **malo}).estado == estado, malo
+    assert w.mundo.almacen.escrituras == antes and q().afirmacion(rumor).polarity == "afirmativa"
+    r = d.enviar(suyo, editar)
+    assert r.estado == 200 and "Cambia su contenido o sus citas" in r.texto and q().afirmacion(rumor).polarity == "negativa"
+    antes = w.mundo.almacen.escrituras
+    r = d.enviar(suyo, retirar)                                            # lo que se vio al ir a retirarla ya no es lo que hay
+    assert r.estado == 409 and "ha cambiado desde que lo viste" in r.texto and w.mundo.almacen.escrituras == antes
+    r = d.enviar(suyo, {**campos(r.texto, "/corregir/"), "motivo": "era de otra partida"})
+    assert r.estado == 200 and "Deja de estar publicado" in r.texto and d.ver(clm("rumor") + DE_P1).estado == 404
+    assert d.ver(f"{B}/correcciones{DE_P1}").texto.count("era de otra partida") == 1
+    datos = {**campos(d.ver(f"{eva}&que=nombre&valor=Eva%20la%20Roja").texto, "/corregir/"), "motivo": "m"}
+    v = w.ordenes.editar_entidad(w["directora"], V, P1_, EVA, "m", nombre="Eva la Parda")
+    w.ordenes.editar_entidad(w["directora"], V, P1_, EVA, "m", nombre="Eva la Parda", huella=v.huella)        # otra persona, entretanto
+    r = d.enviar(eva, datos)
+    assert r.estado == 409 and "Eva la Parda" in r.texto and q().ficha(EVA).preferred_label == "Eva la Parda"
+    assert d.enviar(eva, {**campos(r.texto, "/corregir/"), "motivo": "m"}).estado == 200 and q().ficha(EVA).preferred_label == "Eva la Roja"
+
+
+def test_unir_dos_entidades_solo_se_puede_mirar(w):
+    d, eva, antes = dentro(montar(w), "directora"), f"{B}/corregir/entidad/{EVA}{DE_P1}", w.mundo.almacen.escrituras
+    assert BRUNO in d.ver(f"{eva}&que=fusion&busca=bru").texto
+    p = d.ver(f"{eva}&que=fusion&valor={BRUNO}").texto
+    assert "todavía no disponible" in p and not re.search('method="post" action="[^"]*/corregir/', p)
+    assert d.enviar(eva, {"csrf": d.csrf(), "que": "fusion", "valor": BRUNO, "motivo": "m", "huella": "x"}).estado == 409
+    assert w.mundo.almacen.escrituras == antes
+
+
+def con_una_propuesta(m) -> None:
+    """El texto dice que quienes estaban en la sesión 2 se enteraron: lo decide la dirección."""
+    l = Lote("dos", ambito=P1, nivel="partida", sesion=2, doc="dos")
+    e, dicho = l.frase("Bruno esconde el mapa roto", nivel="secreto"), l.frase("Todos lo oyen")
+    l.afirma(l.referir(BRUNO), "esconde", "el mapa roto", e, clave="roto")
+    l.propone([{"tipo": "afirmacion", "id": derive_id("clm", V, "roto")}], {"tipo": "participantes_sesion", "resolution": "resuelta"}, dicho)
+    m.lote(l)
+
+
+def test_una_propuesta_se_acepta_viendo_antes_a_quien_llega(w):
+    con_una_propuesta(w.mundo)
+    app = montar(w)
+    d, j, lista = dentro(app, "directora"), dentro(app, "jugador"), f"{B}/revelaciones{DE_P1}"
+    x, = w.abrir("directora", ambito_id=P1_).propuestas()
+    suya, ve = f"{B}/propuestas/{x.propuesta_id}{DE_P1}", lambda: j.ver(f"{clm('roto')}{DE_P1}&personaje={ANA}").estado == 200
+    p = d.ver(lista).texto
+    assert "en la sesión «Sesión 2»" in a_la_vista(p) and 'name="aceptar" value="si"' not in p
+    p = d.ver(f"{lista}&propuesta={x.propuesta_id}").texto
+    assert "Ana : lo juega jugador" in " ".join(a_la_vista(p).split())
+    datos, antes = {**campos(p, "/propuestas/", aceptar="si"), "motivo": "lo oyeron"}, w.mundo.almacen.escrituras
+    for malo, estado in (({"motivo": ""}, 400), ({"aceptar": "x"}, 400), ({"huella": ""}, 409)):
+        assert d.enviar(suya, {**datos, **malo}).estado == estado, malo
+    assert w.mundo.almacen.escrituras == antes
+    w.accesos.vincular(w["directora"], V, w["general"], ANA, P1_, True, "m")                  # ahora también la juega otra persona
+    r = d.enviar(suya, datos)
+    leido = " ".join(a_la_vista(r.texto).split())
+    assert r.estado == 409 and "ha cambiado desde que lo viste" in leido and "lo juegan" in leido and not ve()
+    assert d.enviar(suya, {**campos(r.texto, "/propuestas/", aceptar="si"), "motivo": "lo oyeron"}).estado == 303 and ve()
+    assert not w.abrir("directora", ambito_id=P1_).propuestas()
 
 
 def test_un_documento_se_ensaya_antes_de_pasarlo_a_otro_ambito(w):

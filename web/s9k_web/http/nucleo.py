@@ -88,6 +88,15 @@ class ListaNoDisponible(ErrorLectura):
     mensaje_es = "Ahora mismo no se puede leer la lista de bóvedas. Vuelve a intentarlo en unos segundos."
 
 
+#: Las que pide una página para ponerse al día sola, sin que nadie haga nada: no alargan la sesión. Solo estas, y solo con GET.
+PASIVAS = re.compile("/bovedas/[^/]+/procesamiento/al-dia")
+
+
+def es_pasiva(request: Request) -> bool:
+    """Lo dice la dirección, nunca un dato de la petición."""
+    return request.method == "GET" and PASIVAS.fullmatch(request.scope["path"]) is not None
+
+
 def personajes_de(directorio: DirectorioPersistente) -> Callable[[str, str], list[tuple[str, str]]]:
     """(personaje, ámbito en que se juega) de los que encarna una persona en una bóveda."""
     def suyos(persona: str, vault_id: str) -> list[tuple[str, str]]:
@@ -153,7 +162,7 @@ class Web:
         """`None` si no ha entrado o su sesión ya no vale."""
         if not hasattr(request.state, "persona"):
             try:
-                request.state.persona = self.s.cuentas.persona_de(request.cookies.get(COOKIE))
+                request.state.persona = self.s.cuentas.persona_de(request.cookies.get(COOKIE), pasiva=es_pasiva(request))
             except SesionNoValida:
                 request.state.persona = None
         return request.state.persona

@@ -11,16 +11,32 @@
 <p>El texto dice que alguien se enteró, pero falta que lo confirmes. Hasta entonces no se revela nada.</p>
 {% for x in propuestas %}
 <div class="orden">
-  <p>A <strong><bdi>{{ x.destinatario_es }}</bdi></strong>{% if x.sesion_orden is not none %}, en la sesión {{ x.sesion_orden }}{% endif %}</p>
+  <p>A <strong><bdi>{{ x.destinatario_es }}</bdi></strong>{% if titulos.get((x.ambito_id, x.sesion_orden)) %}, en la sesión «<bdi>{{ titulos[(x.ambito_id, x.sesion_orden)] }}</bdi>»{% endif %}</p>
   {{ elementos(x.elementos) }}
   {% if x.motivo_es %}<p>{{ x.motivo_es }}</p>{% endif %}
   {% if x.ambito_id == boveda.activo %}
+  {% if x.propuesta_id == mirada %}
+  {% if v %}
+  <h3>A quién llega</h3>
+  {{ m.a_quien_llega(v) }}
   <form method="post" action="{{ boveda.enlace("/propuestas/" ~ x.propuesta_id) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    {{ m.motivo("propuesta-" ~ loop.index) }}
-    <button name="aceptar" value="si">Revelárselo</button>
-    <button name="aceptar" value="no" class="discreto">Descartarla</button>
+    <input type="hidden" name="aceptar" value="si">
+    <input type="hidden" name="huella" value="{{ v.huella }}">
+    {{ m.motivo("aceptar", motivo) }}
+    <button>Revelárselo</button>
   </form>
+  {% endif %}
+  {% else %}<p><a href="{{ boveda.enlace("/revelaciones", propuesta=x.propuesta_id) }}">Ver a quién llega y decidir</a></p>{% endif %}
+  <details>
+    <summary>Descartarla</summary>
+    <form method="post" action="{{ boveda.enlace("/propuestas/" ~ x.propuesta_id) }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="aceptar" value="no">
+      {{ m.motivo("propuesta-" ~ loop.index) }}
+      <button>Descartar la propuesta</button>
+    </form>
+  </details>
   {% else %}<p><a href="{{ boveda.enlace("/revelaciones", ambito=x.ambito_id) }}">Decidirla en su ámbito</a></p>{% endif %}
 </div>
 {% endfor %}

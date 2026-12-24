@@ -11,7 +11,7 @@
 {% set aqui = boveda.enlace("/procesamiento") %}
 <p>Solo salen los documentos que podrías leer enteros.</p>
 <p id="frescura" class="ayuda">Es el estado al cargar la página: vuelve a cargarla para actualizarlo.</p>
-<div id="vivo" data-en-marcha="{{ "si" if en_marcha else "no" }}">
+<div id="vivo" data-en-marcha="{{ "si" if en_marcha else "no" }}" data-al-dia="{{ boveda.enlace("/procesamiento/al-dia", estado=cual, desde=desde or none) }}">
 {% if v.en_pausa %}<p class="advertencia" role="status">La cola está en pausa: nada nuevo se procesa hasta que se quite.</p>{% endif %}
 {% if pausas is not none %}
 <section>

@@ -51,6 +51,11 @@ def registrar(app: FastAPI, web: Web) -> None:
     def procesamiento(request: Request, vault_id: str) -> Response:
         return pantalla(request, Boveda(web, request, vault_id))
 
+    @app.get(BASE + "/procesamiento/al-dia", response_model=None)
+    def al_dia(request: Request, vault_id: str) -> Response:
+        """La misma página, para la que ya está abierta: está en `PASIVAS`, así que no cuenta como uso de la sesión."""
+        return pantalla(request, Boveda(web, request, vault_id))
+
     def ordenar(request: Request, b: Boveda, hacer: Any) -> Response:
         """`hacer(motivo)` da la clave del aviso. Lo que no se pueda hacer se dice en la misma página."""
         motivo = formulario(request).texto("motivo")

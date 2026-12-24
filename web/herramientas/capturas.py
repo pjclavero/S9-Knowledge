@@ -38,7 +38,9 @@ from s9k_contrato.comun import subclave_texto  # noqa: E402
 from s9k_web.http import Ajustes, Servicios, crear_aplicacion  # noqa: E402
 from s9k_web.http.nucleo import personajes_de  # noqa: E402
 from s9k_web.http.sesion import COOKIE  # noqa: E402
+from test_direccion import P1  # noqa: E402
 from test_http_administracion import con_la_cola_en_marcha  # noqa: E402
+from test_http_direccion import con_una_propuesta  # noqa: E402
 from test_http_lectura import con, con_lo_del_sistema, rutas  # noqa: E402
 
 B = "/bovedas/{vault_id}"
@@ -78,6 +80,13 @@ def poblar(w: Puesto) -> None:
                                        local=True, modelo="modelo-de-prueba", privacidad="privado", estado=estado, codigo=codigo, tokens_entrada=12345,
                                        tokens_salida=678, coste_eur=0.0, pared_s=95.0)
     w.ordenes.autorizar_externo(w.raiz, V, "externo", True, "prueba")
+    con_una_propuesta(m)
+    l = Lote("por corregir", ambito=P1, nivel="partida", sesion=2, doc="por corregir")
+    for x in MODOS:                                           # una de cada para cada tamaño: la orden la cambia
+        l.afirma(l.referir(BRUNO), "vende", f"un barril ({x})", l.frase(f"Bruno vende un barril ({x})"), clave=f"editar-{x}")
+        l.afirma(l.referir(BRUNO), "pierde", f"un remo ({x})", l.frase(f"Bruno pierde un remo ({x})"), clave=f"retirar-{x}")
+    m.lote(l)
+    w.lectura.publicado(V)
     con_la_cola_en_marcha(w)
 
 
@@ -154,6 +163,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("personaje-nuevo", "directora", B + "/personajes/{entity_id}", DE_P1, {"entity_id": EVA}),
         Pagina("revelar", "directora", B + "/revelar/{tipo}/{elemento_id}", DE_P1, {"elemento_id": clm("conoce-nadie")}),
         Pagina("revelar-a-quien", "directora", B + "/revelar/{tipo}/{elemento_id}", f"{DE_P1}&destinatario={grupo.grupo_id}&en={segunda}", {"elemento_id": clm("conoce-nadie")}),
+        Pagina("propuesta", "directora", B + "/revelaciones", f"{DE_P1}&propuesta={suya.propuestas()[0].propuesta_id}"),
         Pagina("revelaciones", "directora", B + "/revelaciones", DE_P1), Pagina("lo-revelado", "jugador", B + "/revelaciones", f"{DE_P1}&personaje={ANA}"),
         Pagina("corregir", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=polaridad&valor=negativa", {"elemento_id": clm("rumor")}),
         Pagina("fusionar", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=fusion&busca=bru", {"tipo": "entidad", "elemento_id": EVA}),
@@ -192,6 +202,10 @@ def ordenes(modo: str) -> list[Pagina]:
                hacer=enviar("/administracion/cuentas", nombre=f"nueva {modo}", motivo="se incorpora")),
         Pagina("excepcional-leyendo", "administradora", "/administracion/excepcional/{vault_id}/{ambito_id}",
                hacer=enviar(f"/administracion/excepcional/{V}/{P1_}", motivo="se ha roto una ficha", clave=CLAVE)),
+        Pagina("editado", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=polaridad&valor=negativa", {"elemento_id": derive_id("clm", V, f"editar-{modo}")},
+               hacer=enviar(f"/corregir/afirmacion/{derive_id('clm', V, f'editar-{modo}')}", motivo="se leyó mal")),
+        Pagina("retirado", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=retirar", {"elemento_id": derive_id("clm", V, f"retirar-{modo}")},
+               hacer=enviar(f"/corregir/afirmacion/{derive_id('clm', V, f'retirar-{modo}')}", motivo="era de otra partida")),
         Pagina("hecho", "directora", B + "/clasificar/{tipo}/{elemento_id}", DE_P1 + "&nivel=secreto", {"elemento_id": otra},
                hacer=enviar(f"/clasificar/afirmacion/{otra}", motivo="aún no se sabe")),
     ]
@@ -419,8 +433,8 @@ def retratar(chrome: Chrome, direccion: str, p: Pagina, ruta: str, modo: str, os
 
 # ------------------------------------------------------------- principal
 def sin_retratar(app, ps: list[Pagina]) -> set[str]:
-    """Una pantalla nueva sin su imagen es un fallo. La vecindad no es una página: la pide el dibujo del grafo."""
-    return set(rutas(app, "GET")) - {p.ruta for p in ps} - {B + "/entidades/{entity_id}/vecindad"}
+    """Una pantalla nueva sin su imagen es un fallo. La vecindad no es una página: la pide el dibujo del grafo; ni «al día»: la pide el procesamiento."""
+    return set(rutas(app, "GET")) - {p.ruta for p in ps} - {B + "/entidades/{entity_id}/vecindad", B + "/procesamiento/al-dia"}
 
 
 def main(carpeta: str) -> int:

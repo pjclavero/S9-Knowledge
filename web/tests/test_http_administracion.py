@@ -64,6 +64,18 @@ def test_el_procesamiento_ensena_el_avance_y_dice_si_algo_se_mueve(w):
     assert vivo() == "si"
 
 
+def test_la_pagina_que_se_actualiza_sola_no_alarga_la_sesion(w):
+    app = montar(w)
+    con_la_cola_en_marcha(w)
+    sola, usada = dentro(app, "general"), dentro(app, "general")
+    ruta = re.search('data-al-dia="([^"]+)"', sola.ver(f"{B}/procesamiento").texto)[1]
+    for _ in range(3):
+        w.ahora += 1100
+        assert sola.ver(ruta).estado == 200 and usada.ver(f"{B}/procesamiento?pasiva=1").estado == 200    # no se elige en la petición
+    w.ahora += 1100
+    assert sola.ver(ruta).estado == 303 and usada.ver(f"{B}/procesamiento").estado == 200
+
+
 def test_el_consumo_de_una_boveda_no_dice_que_llamadas_son_suyas(w):
     for i in (1, 2):
         w.proveedores.historial.anotar(momento=(T - timedelta(days=i)).isoformat(timespec="seconds"), quien="worker", vault_id=V, funcion="entidades",
@@ -71,7 +83,7 @@ def test_el_consumo_de_una_boveda_no_dice_que_llamadas_son_suyas(w):
                                        tokens_entrada=1234, tokens_salida=56, coste_eur=0.004, pared_s=95.0)
     raiz = dentro(montar(w), "raíz")
     p = " ".join(a_la_vista(raiz.ver("/administracion/uso?dias=&por=vault_id").texto).split())
-    assert "Bóveda de prueba unos 2.000 menos de 1.000" in p and "3 min" in p and "Últimas llamadas" not in p and "extraer" not in p.lower()
+    assert "Bóveda de prueba unos 2.000 menos de 1.000" in p and "menos de 0,01 € 3 min" in p and "Últimas llamadas" not in p and "extraer" not in p.lower()
     assert "2.468" not in p and "2.468" in raiz.ver("/administracion/uso?dias=").texto
     assert [etiquetas.cuantos(n, "llamada", "llamadas") for n in (1, 2, None)] == ["1 llamada", "2 llamadas", "sin dato"]
 

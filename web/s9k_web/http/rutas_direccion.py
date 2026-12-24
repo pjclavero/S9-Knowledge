@@ -3,9 +3,6 @@
 Campañas, partidas, sesiones, personajes y grupos son optativos: el menú solo enseña esto donde los hay."""
 from __future__ import annotations
 
-import hashlib
-from dataclasses import dataclass
-
 from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import Response
@@ -27,22 +24,6 @@ SE_REVELA = (T.afirmacion, T.entidad, T.evento, T.equivalencia_identidad, T.nomb
 A_LA_SESION = "sesion"
 #: Que un personaje no alcance ninguna sesión se elige; dejarlo en blanco no lo hace.
 SIN_SESION = "ninguna"
-
-
-@dataclass(frozen=True)
-class Reparto:
-    """A quién llegaría una revelación, tal como se enseña antes de confirmarla."""
-
-    destinatario: Destinatario
-    a_es: str
-    sesion: SesionView | None
-    #: (personaje, quién lo juega).
-    llegan: tuple[tuple[str, tuple[str, ...]], ...]
-
-    @property
-    def vista(self) -> str:
-        """Cambia si cambia a quién llega. La comprobación que vale es la del escritor; esta evita confirmar lo que ya no es."""
-        return hashlib.sha256(repr((self.destinatario.canonico(), self.sesion and self.sesion.session_id, self.llegan)).encode("utf-8")).hexdigest()
 
 
 def sesiones(b: Boveda) -> list[SesionView]:
@@ -116,29 +97,16 @@ def registrar(app: FastAPI, web: Web) -> None:
         return ir(b.enlace(f"/personajes/{entity_id}", aviso="tope_cambiado" if que == "tope" else "personaje_cambiado"))
 
     # ------------------------------------------------------------- revelar
-    def reparto(b: Boveda, elegido: str, en: str) -> Reparto:
-        """Solo lo que se ofreció: cualquier otra cosa es una petición mal hecha. De un grupo, quienes estaban en él en esa sesión."""
-        s = next((s for s in sesiones(b) if s.session_id == en), None)
-        if en and s is None:
+    def a_quien(b: Boveda, elegido: str, en: str) -> Destinatario:
+        """Solo lo que se ofreció: cualquier otra cosa es una petición mal hecha."""
+        if en and en not in {s.session_id for s in sesiones(b)}:
             raise PeticionInvalida
-        vs = quienes(b)
-        ms = b.accesos().miembros(b.exigir_ordenes(), b.id, b.activo)
-
-        def con_quien(nombre: str, ids: set[str]) -> tuple[str, tuple[str, ...]]:
-            return nombre, tuple(sorted(x["nombre"] for x in ms if ids & set(x["personajes"] or ())))
-        if elegido == A_LA_SESION:                            # de los participantes solo llega el nombre
-            suyos = [(n, {v.id for v in vs if v.clase == "personaje" and v.nombre == n}) for n in (s.participantes or ()) if n] if s else []
-            return Reparto(Destinatario(tipo=TipoDestinatario.participantes_sesion), "Quienes participan en la sesión", s, tuple(con_quien(*x) for x in suyos))
-        v = next((v for v in vs if v.clase != "persona" and v.id == elegido), None)
+        if elegido == A_LA_SESION:
+            return Destinatario(tipo=TipoDestinatario.participantes_sesion)
+        v = next((v for v in quienes(b) if v.clase != "persona" and v.id == elegido), None)
         if v is None:
             raise PeticionInvalida
-        d = Destinatario(tipo=TipoDestinatario(v.clase), id=v.id)
-        if v.clase == "personaje":
-            return Reparto(d, v.nombre, s, (con_quien(v.nombre, {v.id}),))
-        g = next(g for g in b.q.grupos() if g.grupo_id == v.id)
-        miembros = {x.personaje_id: x.nombre for x in g.miembros if s is not None and x.desde_sesion_orden <= s.orden
-                    and (x.hasta_sesion_orden is None or s.orden < x.hasta_sesion_orden)}
-        return Reparto(d, f"El grupo {v.nombre}", s, tuple(con_quien(n, {i}) for i, n in miembros.items()))
+        return Destinatario(tipo=TipoDestinatario(v.clase), id=v.id)
 
     def revelando(request: Request, b: Boveda, e: ElementoRef, elegido: str, en: str, estado: int = 200, errores: list[str] | None = None,
                   motivo: str = "") -> Response:
@@ -149,7 +117,11 @@ def registrar(app: FastAPI, web: Web) -> None:
         if elegido and not en and (elegido == A_LA_SESION or any(g.grupo_id == elegido for g in grupos)):
             estado, avisos = PeticionInvalida.estado, ["Para un grupo o para quienes participan en una sesión hay que decir en cuál: de ella depende a quién llega."]
         elif elegido:
-            r = reparto(b, elegido, en)
+            d = a_quien(b, elegido, en)
+            try:
+                r = b.ordenar("que_revela", [e], d, en or None)
+            except OrdenNoAplicable as x:
+                estado, avisos = x.estado, [*avisos, *({x.mensaje_es} - {*avisos})]
         return web.pagina(request, "revelar.html", estado, boveda=b, e=e, texto=texto, volver=volver, errores=avisos, r=r,
                           ruta=f"/revelar/{e.tipo.value}/{e.id}", propios={"sub": e.subclave} if e.subclave else {}, a_la_sesion=A_LA_SESION,
                           personajes=[v for v in vs if v.clase == "personaje"], grupos=grupos, sesiones=sesiones(b), elegido=elegido, en=en, motivo=motivo)
@@ -165,8 +137,6 @@ def registrar(app: FastAPI, web: Web) -> None:
     def dar(request: Request, vault_id: str, tipo: str, elemento_id: str) -> Response:
         b, f = Boveda(web, request, vault_id), formulario(request)
         b.exigir_dirigir()
-        b.al_dia()                                            # quién hay en el grupo, ahora
-        b = Boveda(web, request, vault_id)
         e = elemento(request, tipo, elemento_id, SE_REVELA)
         _, _, volver = como_se_lee(request, b, e)
         elegido, en, motivo = (f.texto(k) for k in ("destinatario", "en", "motivo"))
@@ -174,35 +144,43 @@ def registrar(app: FastAPI, web: Web) -> None:
             raise PeticionInvalida
         if errores := falta_motivo(motivo):
             return revelando(request, b, e, elegido, en, PeticionInvalida.estado, errores)
-        r = reparto(b, elegido, en)
-        if r.vista != f.texto("vista") or not r.llegan:
-            return revelando(request, b, e, elegido, en, OrdenNoAplicable.estado,
-                             ["No se ha revelado nada: a quién llega ha cambiado desde que lo miraste. Compruébalo y confírmalo otra vez."], motivo)
+        d = a_quien(b, elegido, en)
+        if not en and d.tipo != TipoDestinatario.personaje:
+            return revelando(request, b, e, elegido, en)      # dice que falta la sesión
         try:
-            b.ordenar("revelar", [e], r.destinatario, r.sesion.session_id if r.sesion else None, motivo)
-        except OrdenNoAplicable as x:
-            return revelando(request, b, e, elegido, en, x.estado, [x.mensaje_es], motivo)
+            b.ordenar("revelar", [e], d, en or None, motivo, huella=f.texto("huella"))
+        except OrdenNoAplicable as x:                         # se vuelve a enseñar, con lo que hay ahora
+            return revelando(request, Boveda(web, request, vault_id), e, elegido, en, x.estado, [x.mensaje_es], motivo)
         b.al_dia()
         return ir(b.enlace(volver, aviso="revelado"))
 
     # ------------------------------------------------------------- lo revelado y lo propuesto
-    def reveladas(request: Request, b: Boveda, estado: int = 200, errores: list[str] | None = None) -> Response:
-        return web.pagina(request, "revelaciones.html", estado, boveda=b, errores=errores or [], propuestas=b.q.propuestas(),
+    def reveladas(request: Request, b: Boveda, estado: int = 200, errores: list[str] | None = None, mirada: str = "", motivo: str = "") -> Response:
+        """`mirada`: la propuesta de la que se enseña a quién llega, para poder aceptarla."""
+        v, avisos = None, errores or []
+        if mirada:
+            try:
+                v = b.ordenar("que_revela_propuesta", mirada)
+            except OrdenNoAplicable as x:
+                estado, avisos = x.estado, [*avisos, *({x.mensaje_es} - {*avisos})]
+        return web.pagina(request, "revelaciones.html", estado, boveda=b, errores=avisos, propuestas=b.q.propuestas(), mirada=mirada, v=v, motivo=motivo,
+                          titulos={(s.ambito_id, s.orden): s.titulo for s in b.q.sesiones()},
                           pagina=paginar(reversed(b.q.revelaciones()), entero(request, "desde"), LIMITE))
 
     @app.get(BASE + "/revelaciones", response_model=None)
     def revelaciones(request: Request, vault_id: str) -> Response:
-        return reveladas(request, Boveda(web, request, vault_id))
+        return reveladas(request, Boveda(web, request, vault_id), mirada=request.query_params.get("propuesta") or "")
 
-    def decidir(request: Request, vault_id: str, orden: str, ident: str, aviso: str, *datos: bool) -> Response:
+    def decidir(request: Request, vault_id: str, orden: str, ident: str, aviso: str, *datos: bool, mirada: str = "", **mas: str) -> Response:
+        """`mirada`: si se rechaza, se vuelve a enseñar esa propuesta como está ahora."""
         b, motivo = Boveda(web, request, vault_id), formulario(request).texto("motivo")
         b.exigir_dirigir()
         if errores := falta_motivo(motivo):
-            return reveladas(request, b, PeticionInvalida.estado, errores)
+            return reveladas(request, b, PeticionInvalida.estado, errores, mirada)
         try:
-            b.ordenar(orden, ident, *datos, motivo)
+            b.ordenar(orden, ident, *datos, motivo, **mas)
         except OrdenNoAplicable as e:
-            return reveladas(request, Boveda(web, request, vault_id), e.estado, [e.mensaje_es])
+            return reveladas(request, Boveda(web, request, vault_id), e.estado, [e.mensaje_es], mirada, motivo)
         b.al_dia()
         return ir(b.enlace("/revelaciones", aviso=aviso))
 
@@ -212,7 +190,9 @@ def registrar(app: FastAPI, web: Web) -> None:
 
     @app.post(BASE + "/propuestas/{propuesta_id}", response_model=None)
     def propuesta(request: Request, vault_id: str, propuesta_id: str) -> Response:
-        aceptar = {"si": True, "no": False}.get(formulario(request).texto("aceptar"))
-        if aceptar is None:
+        f = formulario(request)
+        if f.texto("aceptar") == "si":
+            return decidir(request, vault_id, "resolver_propuesta", propuesta_id, "propuesta_aceptada", True, mirada=propuesta_id, huella=f.texto("huella"))
+        if f.texto("aceptar") != "no":
             raise PeticionInvalida
-        return decidir(request, vault_id, "resolver_propuesta", propuesta_id, "propuesta_aceptada" if aceptar else "propuesta_descartada", aceptar)
+        return decidir(request, vault_id, "resolver_propuesta", propuesta_id, "propuesta_descartada", False)
