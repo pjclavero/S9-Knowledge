@@ -56,7 +56,7 @@ from s9k_contrato.publicacion import (
 from . import equivalencias, modelo as M, resolucion, visto
 from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas
 from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
-from .estado import Plan, Registro
+from .estado import Borrador, Plan, Registro
 from .identidad import (
     absorber,
     apartar,
@@ -103,6 +103,11 @@ class ReciboCorreccion(PublicationReceipt):
     identidad_revelada: bool = False
     #: Lo que veía quien ordena y nadie verá hasta que alguien lo clasifique o deshaga la orden.
     sin_clasificar: list[str] = Field(default_factory=list)
+    #: Al deshacer un cierre o una retirada: las equivalencias que recibieron lo mismo al deshacer una fusión, y siguen así hasta que
+    #: alguien las clasifique o las recupere (deshacer la misma orden con `copias`); y las que la orden nombró, pero ya no dicen nada
+    #: porque lo que las sostenía pasó a otras.
+    copias_cerradas: list[str] = Field(default_factory=list)
+    ya_no_estan: list[str] = Field(default_factory=list)
     #: No se dijo qué ve quien ordena (`lectores`): «lo publicado ha cambiado» puede deberse a algo que no ve.
     sin_lectores: bool = False
 
@@ -141,7 +146,8 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
                autor=c.author, deshace=c.undo_of, estado="vigente", revision=cx.revision + 1, registrado_en=c.created_at.isoformat(),
-               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
+               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, **_calculados(cx.b, plan),
+               identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
                decisiones_sustituidas=sorted(cx.sustituidas) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
@@ -152,6 +158,16 @@ def _nombradas(cx: Contexto, c: Correction) -> list[str]:
     ids = [*c.target_ids, c.payload.get("superviviente"), *(c.payload.get("afirmaciones") or [])]
     suyas = {(e, i) for i in ids if i and (e := POR_PREFIJO.get(prefijo_de(i) or "")) and cx.b.nodo(e, i) is not None}
     return sorted(f"{e} {i}" for e, i in suyas | cx.nombradas)
+
+
+def _calculados(b: Borrador, plan: Plan) -> dict[str, list[str]]:
+    """De lo que cambia la orden, aquello cuyo nivel era antes, o es después, el de sus apoyos: «etiqueta id», como `nombradas`. Ese nivel
+    puede venir de una fuente que no ve quien ordena: con esto se sabe que no lo decidió nadie y no hay que contarlo. Cada lado por
+    separado, porque la orden puede ser justo la que lo decide, o la que deshace esa decisión. Van siempre, aunque estén vacías: sin
+    ellas, no consta."""
+    suyas = [(e, i) for e in M.CON_APOYOS for i, _ in plan.cambiar.get(e, ())]
+    return {"niveles_calculados_antes": sorted(f"{e} {i}" for e, i in suyas if libre(plan.antes[e][i])),
+            "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i)))}      # type: ignore[arg-type]
 
 
 def _leer_de_una_vez(cx: Contexto, c: Correction) -> None:
@@ -261,7 +277,7 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
 def _retractar(cx: Contexto, c: Correction) -> None:
     for i in c.target_ids:
         etiqueta, _ = _vigente(cx, i, M.AFIRMACION, M.ENTIDAD, M.EQUIVALENCIA)
-        cx.b.cambiar(etiqueta, i, estado="retractada", motivo_estado="correccion_humana")
+        cx.ya_no_es_copia(etiqueta, cx.b.cambiar(etiqueta, i, estado="retractada", motivo_estado="correccion_humana"))
 
 
 def _fusionar(cx: Contexto, c: Correction) -> Efecto:
@@ -531,7 +547,18 @@ _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo",
 _EN_OTRA = ("unida", "fusionada", ANULADA)
 
 
-def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
+def _deshacer(cx: Contexto, c: Correction) -> Efecto:
+    """`copias`: de las que siguen cerradas o retiradas por esa orden (`equivalencias.tras_deshacer`), las que se quieren recuperar. Se
+    pueden pedir a la vez o, al ver en el recibo que las hay, con otra orden de deshacer la misma."""
+    pedidas, previa = c.payload.get("copias") or [], cx.b.nodo(M.CORRECCION, c.undo_of)
+    if not isinstance(pedidas, list) or not all(isinstance(i, str) for i in pedidas):
+        raise _no("en «copias» van los ids de las equivalencias que se quieren recuperar", c.undo_of)
+    if previa is None or previa["estado"] != "deshecha" or not pedidas:
+        _deshacer_orden(cx, c)
+    return equivalencias.tras_deshacer(cx, cx.b.nodo(M.CORRECCION, c.undo_of), pedidas, c.author)       # type: ignore[arg-type]
+
+
+def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     previa = cx.b.nodo(M.CORRECCION, c.undo_of)
     if previa is None or previa["estado"] != "vigente":
         raise _no("la corrección que se quiere deshacer no existe o ya está deshecha", c.undo_of)
@@ -550,7 +577,7 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
     esperaban = [x for x in huella["cambios"] if _de_espera(cx, x[0], x[1])]
     huella["altas"] = [x for x in huella["altas"] if not _de_espera(cx, *x)]
     huella["cambios"] = [x for x in huella["cambios"] if x not in esperaban]
-    huella["cambios"], por_sus_apoyos = _sin_lo_de_sus_apoyos(cx, huella["cambios"])
+    huella["cambios"], por_sus_apoyos = _sin_lo_de_sus_apoyos(cx, equivalencias.sin_lo_de_las_vacias(cx, huella["cambios"]))
     desde = previa["revision"]
     quien = quien_ordena(cx)
     if op == CorrectionOp.cambiar_visibilidad and cx.lectores is not None:
@@ -661,7 +688,6 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
                                        cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}, afectadas, desde, quien)
     _apartar_lo_que_no_ve(cx, afectadas, quien)
     cx.b.cambiar(M.CORRECCION, c.undo_of, estado="deshecha")
-    return None
 
 
 def _de_espera(cx: Contexto, etiqueta: str, ident: str) -> bool:

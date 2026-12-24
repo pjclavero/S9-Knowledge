@@ -31,6 +31,7 @@ N = NivelVisibilidad
 ESCRITOR = "escritor"
 AVISO_NO_APLICABLE = "AVISO_NO_APLICABLE"
 FORMATO_ANTERIOR = "FORMATO_ANTERIOR"
+CIERRE_COPIADO = "cierre_copiado"                            # y esta: una pieza quedó cerrada o retirada por lo que alguien decidió sobre otra
 SIN_VERLO = "sin_verlo"                                      # clase de aviso: lo que una orden hizo a algo que quien la dio no ve
 POR_DECIDIR = "por_decidir"                                  # clase de aviso: textos que podrían ser lo que se ocultó
 _LISTA = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}         # dónde los apunta
@@ -383,7 +384,7 @@ class Contexto:
         a = self.b.nodo(M.AVISO, aviso_id)
         if not autor.strip() or not motivo.strip():
             raise NoAplicable(AVISO_NO_APLICABLE, "resolver un aviso se firma: faltan autor o motivo")
-        if a is None or a["clase"] not in ("contradiccion", SIN_VERLO):
+        if a is None or a["clase"] not in ("contradiccion", SIN_VERLO, CIERRE_COPIADO):
             raise NoAplicable(AVISO_NO_APLICABLE, "no consta ese aviso de contradicción o de una orden dada sin ver; uno de nivel se resuelve cambiando "
                                                   "la visibilidad")
         if a["estado"] != "pendiente":
@@ -416,8 +417,17 @@ class Contexto:
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
             if a.get("registro_id") == r["id"] and a["estado"] == "pendiente" and a["clase"] == "nivel":
                 self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
+        self.ya_no_es_copia(etiqueta, r)
         if etiqueta in _LISTA:
             self.ya_no_espera(etiqueta, r)
+
+    def ya_no_es_copia(self, etiqueta: str, r: Registro) -> None:
+        """Alguien ha decidido sobre ella: ya no está cerrada o retirada por lo que se decidió sobre otra (`equivalencias`)."""
+        if r.get("copia_de"):
+            self.b.cambiar(etiqueta, r["id"], copia_de=None, copia_revision=None, antes_de_copiar=None)
+            for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
+                if (a["clase"], a["estado"], a.get("registro_id")) == (CIERRE_COPIADO, "pendiente", r["id"]):
+                    self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
 
     def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
         """Deshacer un cambio de nivel también queda en el historial de clasificación. El aviso de una fuente que

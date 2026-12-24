@@ -25,7 +25,7 @@ descartarlo ni darlo por bueno), tabla con una celda en dos renglones (rejilla d
 celdas) y el formulario como imagen suelta PNG y JPEG (dibujada con `pdftoppm -png/-jpeg`, leída con
 `leer_imagen`). Las tablas pueden llevar una celda vacía, que debe seguir vacía.
 
-Conjuntos (1.3.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
+Conjuntos (1.5.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
 plantilla (B: otros títulos, etiquetas, dos campos por fila con el valor en su recuadro, casillas DESPUÉS de la
 opción, tabla de cuatro columnas) y casos negativos que no tienen ni casillas ni campos: prosa a dos columnas con
 una línea acabada en «:» junto a la otra columna, dígitos en recuadros, viñetas «■» e iconos. Los umbrales solo
@@ -56,7 +56,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.3.0"
+VERSION = "1.5.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -433,9 +433,54 @@ def dibujar_titulo_que_cruza(rng: random.Random, y0: float = 70.0) -> tuple[Lien
     return lz, _verdad_negativa([f"{izq[k]} {der[k]}"], [izq[k], der[k]])
 
 
+def dibujar_recuadro_suelto(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
+    """Un dígito en un recuadro suelto («N.º de hijos [0]»): Tesseract puede leer el 0 como «O» y el 1 como «|»."""
+    lz = Lienzo()
+    obligatorios = []
+    for k, etiqueta in enumerate(("N.º de hijos", "Planta", "Escalera")):
+        y = y0 + 40 * k
+        d = rng.choice("01")
+        lz.texto(60, y, etiqueta, 11)
+        lz.recuadro(200, y - 12, 15, 15, 1.0)
+        lz.texto(204.5, y, d, 11)
+        obligatorios.append(etiqueta)        # el dígito lo vigilan las casillas inventadas (la verdad no tiene)
+    return lz, _verdad_negativa([], obligatorios)
+
+
+def dibujar_recuadros_separados(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
+    """Recuadros con 0 y 1 dentro que no son un peine: sueltos con su etiqueta, y filas de 3 o 4 recuadros seguidos,
+    sin etiqueta en medio, separados 0,6 y 1 lado (9 y 15 pt), justo por encima de `PEINE_HUECO_MAX`. Obligatorias
+    las etiquetas (un «0» suelto daría por buenos todos los dígitos)."""
+    lz = Lienzo()
+    obligatorios = []
+    y = y0
+    for k in range(2):                             # sueltos, con etiqueta entre recuadros
+        x = 60.0
+        for etiqueta, d in zip(("Bloque", "Portal", "Puerta"), ("01" * 2)[k:k + 3]):
+            lz.texto(x, y, etiqueta, 11)
+            lz.recuadro(x + 50, y - 12, 15, 15, 1.0)
+            lz.texto(x + 54.5, y, d, 11)
+            x += 130
+        y += 40
+    obligatorios += ["Bloque", "Portal", "Puerta"]
+    filas = (("Clave de acceso", "0110", 9.0), ("Turno asignado", "101", 15.0), ("Código de mesa", "1001", 15.0),
+             ("Grupo", "010", 9.0))
+    for etiqueta, digitos, hueco in filas:         # seguidos, sin etiqueta en medio
+        lz.texto(60, y, etiqueta, 11)
+        x = 200.0
+        for d in digitos:
+            lz.recuadro(x, y - 12, 15, 15, 1.0)
+            lz.texto(x + 4.5, y, d, 11)
+            x += 15 + hueco
+        obligatorios.append(etiqueta)
+        y += 40
+    return lz, _verdad_negativa([], obligatorios)
+
+
 NEGATIVOS = (("prosa", dibujar_prosa_dos_columnas), ("digitos", dibujar_digitos_en_recuadros),
              ("vinetas", dibujar_vinetas), ("iconos", dibujar_iconos), ("fecha", dibujar_fecha_en_recuadros),
-             ("ficha_prosa", dibujar_ficha_junto_a_prosa), ("titulo", dibujar_titulo_que_cruza))
+             ("ficha_prosa", dibujar_ficha_junto_a_prosa), ("titulo", dibujar_titulo_que_cruza),
+             ("recuadro_suelto", dibujar_recuadro_suelto), ("recuadros_separados", dibujar_recuadros_separados))
 
 
 # ------------------------------------------------------------------ degradaciones (numpy, sin Pillow)
@@ -772,6 +817,11 @@ def puntuar_documento(caso: Caso, doc) -> dict:
                       "releida": any(z.get("elegida") == "relectura" for z in rel.get("zonas", [])),
                       "relectura_omitida": rel.get("omitida")}}
     res["pagina"]["senalada"] = calidad == "revision_humana" or res["pagina"]["sin_texto"] or dudosa
+    # Tablas detectadas por el orden de lectura: cuántas van por celdas y cuántas quedan dudosas (por filas).
+    paginas = (doc.informe_paginas or {}).values()
+    detectadas = sum(f.get("tablas", 0) + f.get("tablas_ocr", 0) for f in paginas)
+    por_celdas = sum(f.get("tablas_por_celdas", 0) + f.get("tablas_por_celdas_ocr", 0) for f in paginas)
+    res["rejillas"] = {"tablas": detectadas, "por_celdas": por_celdas, "dudosas": detectadas - por_celdas}
     if "prohibidos" in v or "obligatorios" in v:
         t = normalizar(doc.texto)
         compacto = "".join(t.split())
@@ -804,7 +854,7 @@ def resumen(resultados: list[dict]) -> dict:
         for clave in ("todas", f"conjunto:{r.get('conjunto', 'ajuste')}", r["degradacion"]):
             t = tot.setdefault(clave, {"paginas": 0, "errores": 0, "campos": {}, "casillas": {}, "tabla": {},
                                        "ganancia_relectura": {}, "paginas_senaladas": 0, "paginas_releidas": 0,
-                                       "paginas_texto_dudoso": 0, "negativo": {}})
+                                       "paginas_texto_dudoso": 0, "negativo": {}, "rejillas": {}})
             if "error" in r:              # un caso con error cuenta como error, no desaparece de los totales
                 t["errores"] += 1
                 continue
@@ -822,7 +872,16 @@ def resumen(resultados: list[dict]) -> dict:
             t["paginas_texto_dudoso"] += con.get("senales", {}).get("texto_dudoso", False)
             for k, n in (con.get("negativo") or {}).items():
                 t["negativo"][k] = t["negativo"].get(k, 0) + n
+            for k, n in (con.get("rejillas") or {}).items():
+                t["rejillas"][k] = t["rejillas"].get(k, 0) + n
     return tot
+
+
+def _rejillas(r: dict | None) -> str:
+    """«por celdas / dudosas» de las tablas detectadas (el precio de exigir una rejilla fiable)."""
+    if not r:
+        return "—"
+    return f"{r.get('por_celdas', 0)} / {r.get('dudosas', 0)}"
 
 
 def markdown(informe: dict) -> str:
@@ -848,7 +907,7 @@ def markdown(informe: dict) -> str:
                  f"{'sí' if p['releida'] else 'no'} | {g['campos_acierto']:+d} | {g['casillas_acierto']:+d} |")
     L += ["", "## Señales y tablas por página", "",
           "| Caso | Esperada | Texto dudoso | Tramos dudosos | Avisos | Casillas no buscadas | Filas por celdas | "
-          "Separador en rejilla dudosa |", "|---|---|---|---:|---|---|---:|---:|"]
+          "Separador en rejilla dudosa | Tablas: por celdas / dudosas |", "|---|---|---|---:|---|---|---:|---:|---:|"]
     for r in informe["casos"]:
         if "error" in r:
             continue
@@ -858,12 +917,13 @@ def markdown(informe: dict) -> str:
                  f"{s.get('casillas_no_buscadas') or '—'} | "
                  f"{t['filas_por_celdas'] if 'filas_por_celdas' in t else '—'}"
                  f"{'/' + str(t['filas']) if 'filas_por_celdas' in t else ''} | "
-                 f"{t.get('separador_en_rejilla_dudosa', '—')} |")
+                 f"{t.get('separador_en_rejilla_dudosa', '—')} | {_rejillas(r['con_relectura'].get('rejillas'))} |")
     L += ["", "## Totales por conjunto y por degradación (con relectura)", "",
           "Los umbrales se miran SOLO con `conjunto:ajuste`; `conjunto:comprobacion` dice si generalizan.", "",
           "| Grupo | Páginas | Errores | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
-          "Estado ✗ | Omisión | Invención | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas |",
-          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+          "Estado ✗ | Omisión | Invención | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas | "
+          "Tablas: por celdas / dudosas |",
+          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for nombre, t in informe["totales"].items():
         c, k, g = t["campos"], t["casillas"], t["ganancia_relectura"]
         L.append(f"| {nombre} | {t['paginas']} | {t.get('errores', 0)} | {c.get('acierto', 0)}/{c.get('n', 0)} | "
@@ -872,7 +932,7 @@ def markdown(informe: dict) -> str:
                  f"{k.get('estado_erroneo', 0)} | {k.get('omision', 0)} | {k.get('invencion', 0)} | "
                  f"{t['tabla'].get('filas_en_orden', 0)}/{t['tabla'].get('filas', 0)} | {t['paginas_senaladas']} | "
                  f"{t['paginas_texto_dudoso']} | {t['paginas_releidas']} | {g.get('campos_acierto', 0):+d} | "
-                 f"{g.get('casillas_acierto', 0):+d} |")
+                 f"{g.get('casillas_acierto', 0):+d} | {_rejillas(t.get('rejillas'))} |")
     negativos = [r for r in informe["casos"] if "error" not in r and r["con_relectura"].get("negativo")]
     if negativos:
         L += ["", "## Casos negativos (comprobación): nada debe inventarse ni borrarse", "",

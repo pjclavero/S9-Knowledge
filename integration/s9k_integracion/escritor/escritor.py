@@ -119,7 +119,8 @@ class EscritorCanonico:
             efecto = alcance.planificar_correccion(cx, correction)
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
             suyo = dict(decisiones_sustituidas=alcance.sustituidas(cx), equivalencias=efecto.equivalencias,
-                        identidad_revelada=efecto.identidad_revelada, sin_clasificar=alcance.quedan_sin_clasificar(cx))
+                        identidad_revelada=efecto.identidad_revelada, sin_clasificar=alcance.quedan_sin_clasificar(cx),
+                        copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan)
             return ReciboCorreccion(**r.model_dump(), **suyo) if any(suyo.values()) else r
         r = self._orden(correction.vault_id, correction.correction_id, planificar, correccion=correction)
         return ReciboCorreccion(**{**r.model_dump(), "sin_lectores": True}) if quien is None else r
@@ -131,10 +132,10 @@ class EscritorCanonico:
         enseñar nada. Con ellos (como en `apply_correction`), solo lo que ve."""
         return self._alcance(correction.vault_id, lambda _: correction, lectores)
 
-    def alcance_de_deshacer(self, vault_id: str, correction_id: str, *,
+    def alcance_de_deshacer(self, vault_id: str, correction_id: str, *, copias: Sequence[str] = (),
                             lectores: Sequence[ContextoLector] | None = None) -> alcance.Alcance:
-        """`alcance_de` la orden de deshacer esa corrección."""
-        return replace(self._alcance(vault_id, lambda hoy: alcance.deshacer_de(hoy, correction_id), lectores), correction_id=correction_id)
+        """`alcance_de` la orden de deshacer esa corrección, recuperando esas `copias`."""
+        return replace(self._alcance(vault_id, lambda hoy: alcance.deshacer_de(hoy, correction_id, copias), lectores), correction_id=correction_id)
 
     def _alcance(self, vault_id: str, orden: Callable[[Contexto], Correction],
                  lectores: Sequence[ContextoLector] | None) -> alcance.Alcance:
