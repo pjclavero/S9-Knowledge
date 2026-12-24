@@ -69,7 +69,8 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
             cambios[etiqueta] = [{**r, "nivel": NivelVisibilidad.denegado.value} if r["id"] in fuera else r for r in todos]
     leidos = {i for r in b.todos(M.AFIRMACION) for i in suya.con_que_lee(r["id"])}
     apoyos = leida.todos(M.APOYO)
-    quedan = [a for a in apoyos if a["id"] in leidos or not _se_lee(leida.nodo(M.AFIRMACION, a["afirmacion_id"]))]
+    retirados: dict[str, bool] = {}
+    quedan = [a for a in apoyos if a["id"] in leidos or not _se_lee(leida, a, otro, retirados)]
     if len(quedan) < len(apoyos):
         cambios[M.APOYO] = quedan
     calladas = {c["id"] for cs in concedidas.values() for c in _que_no_lee(b, leida, suya, cs, mira, otro)}
@@ -87,7 +88,8 @@ def _que_no_lee(b: Instantanea, leida: Instantanea, suya: Proyeccion, concesione
     dichas = [c for c in concesiones if c.get("palabras")]
     ident = ref_de(concesiones[0]).id
     r = leida.nodo(M.AFIRMACION, ident) if dichas else None
-    if r is None or palabras_reveladas(leida, r, [otro]) in (None, texto_para(b, ident, mira)):
+    suyo = texto_para(b, ident, mira) if r is not None and ver_afirmacion(b, ident, mira).visible else None
+    if r is None or palabras_reveladas(leida, r, [otro]) in (None, suyo):
         return []
     leidos = suya.con_que_lee(ident)
     suyas = {con_su_id(b.nodo(M.APOYO, i)["contenido"], ident) for i in leidos}
@@ -102,9 +104,15 @@ def _las_de_antes(b: Instantanea, apoyos: Collection[str]) -> list[str]:
             if etiqueta == M.APOYO and i in apoyos for x in props.get("contenido", ()) if x]
 
 
-def _se_lee(r: dict | None) -> bool:
-    """¿Está publicado ese hecho? De uno retirado no se leen las palabras."""
-    return r is not None and r["estado"] in ("vigente", "reemplazada", "unida")
+def _se_lee(leida: Instantanea, apoyo: dict, otro: ContextoLector, retirados: dict[str, bool]) -> bool:
+    """¿Puede leerse por algún hecho lo que dice ese apoyo: por el suyo, o por el que lo traía y hoy es parte de ese? De los retirados, no.
+    `retirados`: lo ya preguntado, que es lo mismo para cualquiera."""
+    for i in {apoyo["afirmacion_id"], apoyo.get("afirmacion_origen_id")} - {None}:
+        if i not in retirados:
+            retirados[i] = ver_afirmacion(leida, i, otro).motivo == "no_publicada"
+        if not retirados[i]:
+            return True
+    return False
 
 
 def _sin_participante(r: dict, personaje_id: str | None) -> dict:
