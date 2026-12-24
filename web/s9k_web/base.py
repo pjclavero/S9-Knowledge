@@ -87,8 +87,11 @@ class Base:
                 instalada = c.execute("SELECT 1 FROM ajustes WHERE clave='instalada'").fetchone()
         except sqlite3.DatabaseError:
             raise BaseNoUtilizable("la base de cuentas está vacía o dañada: restáurala") from None
-        if version is None or version[0] != ESQUEMA_VERSION or instalada is None:
-            raise BaseNoUtilizable("la base de cuentas es de otra versión o quedó a medias")
+        if version is None or instalada is None:
+            raise BaseNoUtilizable("la base de cuentas quedó a medias: bórrala y créala con s9k_web.primer_administrador")
+        if version[0] != ESQUEMA_VERSION:
+            raise BaseNoUtilizable(f"la base de cuentas tiene el esquema {version[0]} y este programa usa el {ESQUEMA_VERSION}; no se convierte sola: "
+                                   "usa el programa con el que se creó, o guárdala aparte y crea otra con s9k_web.primer_administrador")
 
     @staticmethod
     def conectar(ruta: Path) -> sqlite3.Connection:

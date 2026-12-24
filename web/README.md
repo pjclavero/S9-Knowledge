@@ -40,6 +40,6 @@ Los servicios de `s9k_web/` deciden permisos y datos y no dependen de ningún ma
 
 ## Primer administrador
 
-`python -m s9k_web.primer_administrador RUTA_DE_LA_BASE NOMBRE` crea la base de cuentas (0600) y pide la contraseña por el terminal, o la lee de la entrada estándar. Es la única forma de crearla y no se puede repetir. El servicio no arranca si la base falta, está dañada o la pueden leer otros. No hay cuentas por defecto ni ajuste que desactive la autenticación.
+`python -m s9k_web.primer_administrador RUTA_DE_LA_BASE NOMBRE` crea la base de cuentas (0600) y pide la contraseña por el terminal, o la lee de la entrada estándar. Es la única forma de crearla y no se puede repetir. El servicio no arranca si la base falta, está dañada o la pueden leer otros, ni con una base de otro esquema (`base.ESQUEMA_VERSION`, hoy el 2): lo dice y no la convierte. No hay ninguna instalación con el esquema 1, así que no existe migración; **antes de cambiar el esquema con la web ya desplegada hay que escribirla.** No hay cuentas por defecto ni ajuste que desactive la autenticación.
 
 Pruebas, desde la raíz: `python -m pytest web`. Calibración: `python web/herramientas/calibrar_mutaciones.py`. Rendimiento: `python web/herramientas/medir_proyeccion.py`.

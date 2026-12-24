@@ -16,7 +16,7 @@ from mundo import ANA, BRUNO, EVA, LECTORES, P1_, P2_, R, SOMBRA, V, Mundo, deri
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.web import Permiso
 from s9k_web import Autenticacion, Base, NoEncontrado, PeticionInvalida, SinPermiso, contrasenas, primer_administrador, textos
-from s9k_web.base import BaseNoUtilizable
+from s9k_web.base import ESQUEMA_VERSION, BaseNoUtilizable
 from s9k_web.autenticacion import CODIGO_S
 from s9k_web.directorio import EXCEPCIONAL_S
 from s9k_web.errores import ConcesionPropia, CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, OrdenNoAplicable, SesionNoValida
@@ -59,12 +59,14 @@ def test_una_base_vacia_danada_o_legible_por_otros_no_arranca(tmp_path):
         primer_administrador.crear(vacia, "raíz", CLAVE)
     ruta = tmp_path / "web.db"
     primer_administrador.crear(ruta, "raíz", CLAVE)
+    Base(ruta)
+    for otra in (int(ESQUEMA_VERSION) - 1, int(ESQUEMA_VERSION) + 1):
+        with sqlite3.connect(ruta) as c:
+            c.execute("UPDATE ajustes SET valor=? WHERE clave='esquema'", (str(otra),))
+        with pytest.raises(BaseNoUtilizable, match=f"esquema {otra} .*usa el {ESQUEMA_VERSION}.*crea otra con s9k_web.primer_administrador"):
+            Base(ruta)
     with sqlite3.connect(ruta) as c:
-        c.execute("UPDATE ajustes SET valor='0' WHERE clave='esquema'")
-    with pytest.raises(BaseNoUtilizable):
-        Base(ruta)
-    with sqlite3.connect(ruta) as c:
-        c.execute("UPDATE ajustes SET valor='1' WHERE clave='esquema'")
+        c.execute("UPDATE ajustes SET valor=? WHERE clave='esquema'", (ESQUEMA_VERSION,))
     Base(ruta)
     os.chmod(ruta, 0o644)
     with pytest.raises(BaseNoUtilizable):
