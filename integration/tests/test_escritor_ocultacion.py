@@ -555,8 +555,6 @@ def test_lo_ajeno_y_los_pasos_propios_no_estorban_y_lo_de_otra_persona_si(esc): 
     for mala in ({}, {"revision": revision(esc) + 1}, {"revision": True}, {**visto, "tras": [derive_id("cor", V, "no")]}):
         r = corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "general", "vista": mala}, n="mala", estado="rechazado")
         assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
-    r = corregir(esc, "separar", [ent("Dora")], {"vista": visto}, n="no-aqui", estado="rechazado")
-    assert codigos(r) == {"CORRECCION_NO_APLICABLE"} and "vista" in r.rejected[0].message_es
 
 
 def _dice(doc, quien, que, alias=None):
@@ -565,7 +563,7 @@ def _dice(doc, quien, que, alias=None):
     return l, l.afirma(l.entidad(quien, e, alias=[(alias, [e])] if alias else []), "dice", que, e)
 
 
-@pytest.mark.parametrize("caso", ["editar un hecho", "editar una entidad", "retractar", "fusionar"])
+@pytest.mark.parametrize("caso", ["editar un hecho", "editar una entidad", "retractar", "fusionar", "separar"])
 def test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro(esc, caso):  # noqa: F811
     l, hecho = _dice("una", "Dora", "viene el barco")
     publicar(esc, l)
@@ -574,6 +572,7 @@ def test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro(esc, caso):  # noqa:
         "editar un hecho": ("editar", hecho, {"cambios": {"polarity": "negativa"}}, ("Dora", "viene el barco")),   # otra fuente lo dice
         "editar una entidad": ("editar", ent("Dora"), {"nombre": "Dora la Vieja"}, ("Dora", "viene el barco", "la Vecina")),
         "retractar": ("retractar", ent("Dora"), {}, ("Dora", "llueve")),
+        "separar": ("separar", ent("Dora"), {"nombre": "Dora la menor", "tipo": {"code": "persona", "label_es": "persona"}}, ("Dora", "llueve")),
         "fusionar": ("fusionar", ent("Eva"), {"superviviente": ent("Dora")}, ("Dora", "llueve"))}[caso]
     visto = {"revision": revision(esc)}
     publicar(esc, _dice("tres", *llega)[0])
@@ -583,10 +582,10 @@ def test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro(esc, caso):  # noqa:
     visto = {"revision": revision(esc)}
     publicar(esc, _dice("ajena", "Zoe", "truena")[0])                         # no va con esta orden
     corregir(esc, op, [objetivo], {**payload, "vista": visto}, n="vista")
-    if op != "editar":                                                        # ya lo ha hecho otra persona: tampoco lo había visto
+    if op in ("retractar", "fusionar"):                                       # ya lo ha hecho otra persona: tampoco lo había visto
         r = corregir(esc, op, [objetivo], {**payload, "vista": visto}, n="repetida", estado="rechazado")
         assert codigos(r) == {"VISTA_CAMBIADA"}
-    r = corregir(esc, "deshacer", [objetivo], undo_of=derive_id("cor", V, op, "vista"))
+    corregir(esc, "deshacer", [objetivo], undo_of=derive_id("cor", V, op, "vista"))
     assert nodo(esc, M.ENTIDAD, ent("Eva"))["estado"] == nodo(esc, M.ENTIDAD, ent("Dora"))["estado"] == "vigente"
 
 
