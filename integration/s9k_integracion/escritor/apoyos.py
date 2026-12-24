@@ -1,25 +1,39 @@
 """Lo que se apoya en las citas de un documento, y cómo sigue a esas citas cuando cambian de nivel."""
 from __future__ import annotations
 
-from typing import Iterator
+from typing import Iterator, Sequence
 
 from s9k_contrato.comun import NivelVisibilidad as N, combinar_restrictivo
 
 from . import modelo as M
 from .contexto import Contexto, mas_permisivo
-from .estado import Registro
+from .estado import Borrador, Registro
 from .niveles import el_menos_cerrado
 from .ocultacion import expreso, libre
-from .resolucion import ANULADA
+from .resolucion import ANULADA, nota_de
 
 
 #: Primero aquello de lo que dependen las demás.
 _TURNO = {"fusionada": 0, "unida": 1}
 
 
+def de_nota(b: Borrador, r: Registro) -> bool:
+    """¿Es una cita de una nota personal, o algo que solo dicen notas, y sigue siendo solo de quien la escribió?"""
+    if r["nivel"] != N.usuario.value:
+        return False
+    citas = [r] if r.get("chunk_id") else [e for i in r.get("evidencias") or [] if (e := b.nodo(M.EVIDENCIA, i)) is not None]
+    return bool(r.get("nota_de")) or (bool(citas) and all(nota_de(b, [(e["document_id"], e["chunk_id"])]) for e in citas))
+
+
+def sin_notas(b: Borrador, r: Registro, rs: Sequence[Registro]) -> list[Registro]:
+    """De lo que sostiene a `r`, lo que cuenta para su nivel. Que la nota de alguien hable de ella no se lo cambia a los demás, ni debe
+    notarse. Si ella misma es de una nota, sí: es lo que la sostiene."""
+    return list(rs) if r["nivel"] == N.usuario.value else [x for x in rs if not de_nota(b, x)]
+
+
 def apoyado_en(cx: Contexto, documento_id: str, citas: set[str]) -> list[tuple[str, Registro, list[Registro]]]:
-    """Todo lo publicado que se apoya en alguna de esas citas del documento, con todas las citas que tiene. Las entidades,
-    al final: dependen de lo demás."""
+    """Todo lo publicado que se apoya en alguna de esas citas del documento, con todas las citas que tiene (de una entidad o un nombre,
+    las que cuentan: `sin_notas`). Las entidades, al final: dependen de lo demás."""
     b = cx.b
     res = []
     afirmaciones = {i for a in b.buscar(M.APOYO, "document_id", [documento_id]) if a["evidencia_id"] in citas
@@ -30,7 +44,8 @@ def apoyado_en(cx: Contexto, documento_id: str, citas: set[str]) -> list[tuple[s
         res.append((M.AFIRMACION, r, [a["evidencia_id"] for a in b.buscar(M.APOYO, campo, [i])]))
     for etiqueta in (M.EVENTO, M.EQUIVALENCIA, M.DESCRIPCION, M.NOMBRE, M.ENTIDAD):
         res += [(etiqueta, r, r["evidencias"]) for r in b.listar(etiqueta) if citas & set(r.get("evidencias") or [])]
-    return [(e, r, [b.nodo(M.EVIDENCIA, i) for i in suyas]) for e, r, suyas in res if r["estado"] != ANULADA]   # type: ignore[misc]
+    con_citas = [(e, r, [b.nodo(M.EVIDENCIA, i) for i in suyas]) for e, r, suyas in res if r["estado"] != ANULADA]
+    return [(e, r, sin_notas(b, r, es) if e in (M.ENTIDAD, M.NOMBRE) else es) for e, r, es in con_citas]      # type: ignore[misc,arg-type]
 
 
 def ajeno(r: Registro) -> bool:

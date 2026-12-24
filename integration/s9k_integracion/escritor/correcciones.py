@@ -54,7 +54,7 @@ from s9k_contrato.publicacion import (
 )
 
 from . import equivalencias, modelo as M, resolucion, visto
-from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas
+from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas, sin_notas
 from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Borrador, Plan, Registro
 from .identidad import (
@@ -433,13 +433,13 @@ def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str
     def otras(rs: Iterable[Registro]) -> list[N]:
         return [N(e["nivel"]) for e in rs if e["document_id"] != documento_id and e["estado"] not in (RETIRADA, ANULADA)]
 
-    def usos(entidad: str) -> list[Registro]:
-        return [r for e, campo in ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
-                for r in b.buscar(e, campo, [entidad]) if r["estado"] in ("vigente", "reemplazada")]
+    def usos(entidad: str, de: Registro) -> list[Registro]:
+        return sin_notas(b, de, [r for e, campo in ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
+                                 for r in b.buscar(e, campo, [entidad]) if r["estado"] in ("vigente", "reemplazada")])
 
     def la_nombran(n: Registro) -> list[Registro]:
         """Las citas de lo que se dice de ella que contienen ese nombre, aunque la ingesta no lo apuntara."""
-        suyos = [r for r in usos(n["titular_id"]) if r["ambito_id"] == n["ambito_id"]]
+        suyos = [r for r in usos(n["titular_id"], n) if r["ambito_id"] == n["ambito_id"]]
         ids = {i for r in suyos for i in r.get("evidencias") or []} | {
             a["evidencia_id"] for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"] for r in suyos])}
         return [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])]
@@ -449,7 +449,7 @@ def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str
             continue
         niveles = otras([*suyas, *(la_nombran(r) if etiqueta == M.NOMBRE else [])])
         if etiqueta == M.ENTIDAD:
-            de_ella = usos(r["id"])
+            de_ella = usos(r["id"], r)
             if any(x["ambito_id"] != r["ambito_id"] for x in de_ella):
                 continue                                     # la usa otra partida: con el nivel de esta dejaría de alcanzarla
             niveles += [N(x["nivel"]) for x in de_ella]

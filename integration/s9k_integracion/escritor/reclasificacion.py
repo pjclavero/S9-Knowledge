@@ -37,6 +37,7 @@ from s9k_contrato.ids import ambito_raiz
 from s9k_contrato.publicacion import PublicationState
 
 from . import modelo as M, resolucion
+from .apoyos import sin_notas
 from .contexto import Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
 from .estado import Registro
 from .fuentes import descartada
@@ -391,6 +392,7 @@ def _retirar_afirmacion(cx: Contexto, r: Registro, documento_id: str, anular: An
 
 def _solo_las_que_quedan(cx: Contexto, etiqueta: str, ident: str, soportes: list[Registro], inf: InformeReclasificacion) -> None:
     """Como si el documento no hubiera existido: el elemento no es más visible que la más abierta de sus otras fuentes."""
+    soportes = sin_notas(cx.b, cx.b.nodo(etiqueta, ident), soportes) or soportes                         # type: ignore[arg-type]
     cx.restringir(etiqueta, ident, [mas_permisivo(N(r["nivel"]) for r in soportes)], aunque_humano=True)
     inf.compartidas += 1
 
@@ -410,6 +412,7 @@ def _retirar_entidad(cx: Contexto, ident: str, anular: Any, inf: InformeReclasif
             raise _no("este documento fusionó entidades que otros también nombran: sepáralas antes", ident)
         return
     if soportes:
+        soportes = sin_notas(b, r, soportes) or soportes
         if all(s["ambito_id"] == r["ambito_id"] for s in soportes):
             _solo_las_que_quedan(cx, M.ENTIDAD, ident, soportes, inf)
         else:                                                # la usa otra partida: con el nivel de esta dejaría de alcanzarla

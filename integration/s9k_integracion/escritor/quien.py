@@ -20,6 +20,7 @@ from s9k_contrato.publicacion import Correction, CorrectionOp
 from s9k_contrato.web import ContextoLector, decidir_visibilidad
 
 from . import modelo as M
+from .apoyos import sin_notas
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import concedida, estado_de
@@ -174,7 +175,7 @@ def _reserva(b: Borrador, etiqueta: str, r: Registro) -> N:
         if (x := entidad or b.nodo(M.AFIRMACION, i)) is not None:
             niveles.append(N(x["nivel"]))
         if entidad is not None and (nombres := _nombres(b, entidad)):
-            niveles.append(mas_permisivo(N(n["nivel"]) for n in nombres))
+            niveles.append(mas_permisivo(N(n["nivel"]) for n in sin_notas(b, entidad, nombres) or nombres))
     return combinar_restrictivo(*niveles)
 
 
