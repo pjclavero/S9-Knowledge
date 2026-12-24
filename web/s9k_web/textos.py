@@ -72,7 +72,8 @@ ASIGNAR_DIRECCION = ("Registrarlo no hace miembro a nadie, tampoco a ti. El paso
 
 def _palabras(t: str) -> str:
     plano = "".join(c for c in unicodedata.normalize("NFKD", t).casefold() if not unicodedata.combining(c))
-    return f" {' '.join(re.findall(r'[^\W_]+', plano))} "
+    palabras = " ".join(re.findall(r"[^\W_]+", plano))
+    return f" {palabras} "
 
 
 def nombra(texto_literal: str, nombre: str) -> bool:
