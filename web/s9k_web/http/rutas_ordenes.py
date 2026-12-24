@@ -66,6 +66,7 @@ class Propuesta:
     vista: str = ""
     elegido: dict[str, str] = field(default_factory=dict)     # al volver a enseñarla: lo que se había elegido
     avisa: AbiertasSinCita | None = None                      # lo que no se verá con lo elegido
+    tipo: T | None = None                                     # de lo que se puede unir a otro: hay que decir que valdría para los dos
 
     @property
     def decidibles(self) -> list:
@@ -177,9 +178,9 @@ def registrar(app: FastAPI, web: Web) -> None:
             try:
                 a = b.ordenar("que_abre", e, nivel.value)
             except NoEncontrado:                              # consta en otro ámbito: lo dirá la orden
-                return Propuesta(nivel)
-            return Propuesta(nivel, abre=a, vista=a.huella or "")
-        return Propuesta(nivel)
+                return Propuesta(nivel, tipo=e.tipo)
+            return Propuesta(nivel, abre=a, vista=a.huella or "", tipo=e.tipo)
+        return Propuesta(nivel, tipo=e.tipo)
 
     def argumentos(p: Propuesta, f: Formulario) -> dict[str, Any]:
         """Lo que se ha elegido para lo que se enseñó. Si ya no es lo que hay, no se manda nada."""
@@ -344,8 +345,8 @@ def registrar(app: FastAPI, web: Web) -> None:
                 piezas += [(x, suyo, x.elemento in a.uno_a_uno, dice if x is v.fragmento else []) for x in (v.fragmento, *v.citas) if x.elemento.id in esperan]
         decide_aqui = a.clase == "nivel" and a.elemento.tipo != T.fragmento
         paginas = {x.elemento.id: p for x in a.afectados if (p := su_pagina(request, b, x.elemento))}
-        # Las órdenes por las que sigue así, si puede deshacerlas o ya lo están: con ellas se recupera.
-        por = [x for x in b.q.correcciones() if a.elemento.id in x.copias] if a.clase == "cierre_copiado" else []
+        # Las órdenes por las que sigue así, si puede deshacerlas o, de una identidad, ya lo están: con ellas se recupera.
+        por = [x for x in b.q.correcciones() if a.elemento.id in x.copias or x.correction_id in a.ordenes] if a.clase == "cierre_copiado" else []
         return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui, paginas=paginas, por=por,
                           propuesta=con_lo_elegido(proponer(b, a.elemento, nivel), f, avisa) if nivel and decide_aqui else None, vista=huella(esperados(a)),
                           errores=errores or [], motivo=motivo)

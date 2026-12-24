@@ -59,6 +59,7 @@ from s9k_contrato.web import (
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import Alcance, ElementoAfectado
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
+from s9k_integracion.escritor.fundidas import cierres, sigue_aparte
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     avisos_para,
@@ -184,9 +185,11 @@ def avisos_vivos(b: Instantanea) -> list[Registro]:
         return not citas or any(e is not None and e["estado"] in _PUBLICADO for e in citas)
 
     def sigue(a: Registro) -> bool:
-        """De una identidad que se quedó retirada también hay que decidir: si se recupera."""
+        """De algo que se quedó retirado también hay que decidir: si se recupera. De lo que ha vuelto a ser uno con lo otro, nada."""
         if a["clase"] == CIERRE_COPIADO:
-            return any(r["estado"] != ANULADA for r in _registros_afectados(b, a))
+            return any(r["estado"] not in (ANULADA, "fusionada") and (e != M.EVENTO or any(
+                c.orden == a["correccion_id"] and sigue_aparte(b, r, c) for c in cierres(b, r)))
+                for e, i in _afectadas(a) if (r := b.nodo(e, i)) is not None)
         return bool(registros_del_elemento(b, ref_de(a))) and all(r["estado"] in _PUBLICADO for r in _los_dos(b, a))
     return [a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and a["clase"] != SIN_VERLO and sigue(a) and queda(a)]
 
@@ -949,7 +952,8 @@ class Proyeccion:
         if a["id"] not in self._avisados:
             return False
         if a["clase"] in DE_LO_QUE_PASO:                     # pueden no estar ya publicadas: basta con que las vea
-            return all(self._alcanza(x, None, (), {}) for x in _afectadas(a))
+            return all(self._alcanza(x, None, (), {}) for x in _afectadas(a)) and (a["clase"] == SIN_VERLO or all(
+                self._dato(i) is not None for e, i in _afectadas(a) if e == M.EVENTO))      # de un acontecimiento, con alguna cita que lea
         esperan, dudosas = _en_espera(self._b, a)
         if a["clase"] == POR_DECIDIR and not esperan and not dudosas:
             return False
@@ -986,19 +990,44 @@ class Proyeccion:
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
 
     def _con_sus_nombres(self, x: Clave, r: Registro) -> str:
-        """Como `_texto_tocado`; una identidad, publicada o no, con los de las dos si los ve."""
+        """Como `_texto_tocado`; una identidad, publicada o no, con los de las dos si los ve. Una entidad retirada, con el suyo."""
+        if x[0] == M.ENTIDAD and x[1] not in self.entidades and (suyos := self._nombres(x[1])):
+            return suyos[0]["texto"]
         con_nombre = x[0] == M.EQUIVALENCIA and self.entidades.keys() >= {*r["entidades"]}
         return textos.misma_identidad(self.pareja(r).nombres) if con_nombre else self._texto_tocado(x, r, {})
 
     def _aviso_de_lo_que_paso(self, a: Registro) -> AvisoView:
-        """Qué cambió una orden de alguien que no lo ve, o qué identidad sigue cerrada por lo que se decidió de otra. Solo para quien lo ve."""
+        """Qué cambió una orden de alguien que no lo ve, o qué sigue cerrado por lo que se decidió de otra cosa. Solo para quien lo ve."""
         rs = [(x, self._b.nodo(*x)) for x in _afectadas(a)]
         suyas = {clave_elemento(ref_de(r)): ElementoVisible(elemento=ref_de(r), texto_es=self._con_sus_nombres(x, r)) for x, r in rs}
-        e = ref_de(a)
+        e, copiado = ref_de(a), self._copiado(a, rs[0][1]) if a["clase"] == CIERRE_COPIADO else {"ocultacion_es": textos.ORDEN_SIN_VERLO}
         return AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=suyas[clave_elemento(e)].texto_es,
                          document_id=self._documento_del_aviso(e), nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
-                         clase=a["clase"], afectados=[suyas[k] for k in sorted(suyas)],
-                         ocultacion_es=textos.ORDEN_SIN_VERLO if a["clase"] == SIN_VERLO else textos.SIGUE_COPIADO)
+                         clase=a["clase"], afectados=[suyas[k] for k in sorted(suyas)], **copiado)
+
+    def _copiado(self, a: Registro, r: Registro) -> dict[str, Any]:
+        """Qué es lo que sigue cerrado o retirado, y por qué órdenes. De una identidad las dice `copias_de`: deshacerlas no basta."""
+        tipo, retirada = ref_de(r).tipo, r["estado"] not in _PUBLICADO
+        if tipo == T.equivalencia_identidad:
+            return {"copiado_es": "identidad", "retirada": retirada, "ocultacion_es": textos.SIGUE_COPIADO}
+        que = "entidad" if tipo == T.entidad else "acontecimiento" if not r.get("detalle_de") else "lugar" if r.get("lugar_id") else "fecha"
+        ordenes = [a["correccion_id"]] if tipo == T.evento else [c.orden for c in cierres(self._b, r)]
+        return {"copiado_es": que, "retirada": retirada, "ordenes": sorted({i for i in ordenes if i in self._correcciones}),
+                "ocultacion_es": textos.SIGUE_RETIRADA_SIENDO_UNA if retirada else textos.SIGUE_SIENDO_UNO}
+
+    def tambien(self, a: Alcance, ident: str) -> list[ElementoVisible]:
+        """Lo que esa orden sobre `ident` cierra de otros acontecimientos porque hoy son uno con el suyo. Cuáles, y solo los que ve quien
+        ordena, lo dice el escritor. Mientras son uno se llaman igual: se distinguen por lo que dice su fuente."""
+        def de(i: str) -> str:
+            return self._b.nodo(M.EVENTO, i).get("detalle_de") or i
+        otros = {x.id for x in a.elementos if x.etiqueta == M.EVENTO and x.cambio == "cierra" and de(x.id) != de(ident)}
+        res = []
+        for i in otros:
+            e = ElementoRef(tipo=T.evento, id=i)
+            if (i == de(i) or de(i) not in otros) and (t := self._texto_elemento(e)) is not None:     # con uno van su lugar y su fecha
+                citas = self._citas(d[1]) if (d := self._dato(i)) is not None else []
+                res.append(ElementoVisible(elemento=e, texto_es=f"{t} ({textos.cita(citas[0].quote)})" if citas else t))
+        return sorted(res, key=lambda v: (v.texto_es, v.elemento.id))
 
     def _aviso_de_dos_datos(self, a: Registro) -> AvisoView:
         """Los dos lugares o las dos fechas, cada uno con sus citas. Están publicados los dos: ninguno es «el nuevo»."""

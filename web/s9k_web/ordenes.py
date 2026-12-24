@@ -542,7 +542,7 @@ class ServicioOrdenes(DesdeUnaVista):
             return v
         self._visibilidad(cx, pasos, mirar, motivo)
         return self._alcance(cx, cierre, sin_cita=abre or (suya.sin_cita if suya is not None else ())).model_copy(
-            update={"iguales": suya.iguales if suya is not None else None})
+            update={"iguales": suya.iguales, "tambien": suya.tambien} if suya is not None else {})
 
     # ............................................................. lo que cambia además del elemento
     @staticmethod
@@ -578,8 +578,9 @@ class ServicioOrdenes(DesdeUnaVista):
     @de_una_boveda
     def que_abre(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> AlcanceView:
         """Si con ese nivel una afirmación, un evento (o su lugar, o su fecha) o una identidad quedaría abierta y sin verse (`sin_cita`) y, de
-        una identidad, los otros enlaces que dicen lo mismo (`iguales`): cuáles cambiarían con ella y cuáles seguirían como están. Solo los
-        que ve; que haya más no se nota. Su `huella`, si la hay, es de todo ello y se devuelve en `clasificar`."""
+        una identidad, los otros enlaces que dicen lo mismo (`iguales`): cuáles cambiarían con ella y cuáles seguirían como están. De un evento,
+        lo que se cerraría de otros que hoy son uno con él (`tambien`). Solo lo que ve; que haya más no se nota. Su `huella`, si la hay, es de todo
+        ello y se devuelve en `clasificar`."""
         n = self._nivel(nivel)
         if not isinstance(elemento, ElementoRef) or elemento.tipo not in _POR_SUS_CITAS:
             raise PeticionInvalida
@@ -591,7 +592,9 @@ class ServicioOrdenes(DesdeUnaVista):
     def _al_abrir(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> AlcanceView:
         abre = self._sin_cita(cx, [([e.id], [e.id], self._con_nivel(cx, e, n))])
         if e.tipo != T.equivalencia_identidad:
-            return AlcanceView(huella=_huella_sin_cita(abre) or None, sin_cita=abre)
+            tambien = self._tambien(cx, e, n) if e.tipo == T.evento else []
+            huella = M.huella("también", *(x.model_dump_json() for x in tambien), "sin cita", _huella_sin_cita(abre)) if tambien else _huella_sin_cita(abre)
+            return AlcanceView(huella=huella or None, tambien=tambien, sin_cita=abre)
         with _sin_detalles():
             a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [e.id], {"nivel": n.value})
         if a.codigo is not None:
@@ -599,6 +602,14 @@ class ServicioOrdenes(DesdeUnaVista):
         iguales, hoy = self._iguales(cx, e.id, a), cx.p.nivel_visto(M.EQUIVALENCIA, cx.b.nodo(M.EQUIVALENCIA, e.id))
         return AlcanceView(huella=M.huella("identidad", e.id, n.value, hoy or "", *(x.model_dump_json() for x in iguales), "sin cita", _huella_sin_cita(abre)),
                            sin_cita=abre, iguales=iguales)
+
+    def _tambien(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> list[ElementoVisible]:
+        """Si no se puede dar, nada: lo dirá la orden."""
+        try:
+            a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [e.id], self._con_nivel(cx, e, n))
+        except (NoAplicable, ErrorIntegracion, ValueError):
+            return []
+        return cx.p.tambien(a, e.id) if a.codigo is None else []
 
     def _alcance(self, cx: _Contexto, cierre: AlcanceView | None = None, salvo: Collection[str] = (),
                  sin_cita: Sequence[PiezaSinCitaView] = ()) -> AlcanceView:
@@ -800,7 +811,7 @@ class ServicioOrdenes(DesdeUnaVista):
         """Clasifica lo que está en cuarentena o cambia el nivel de lo ya clasificado. `ambito_id`: el del elemento.
         Un nombre o alias se decide con las `piezas` (clave -> nivel) que enseña `donde_se_lee`; devuelve
         las que quedan abiertas. Un documento más reservado cierra otras cosas: exige en `vista` la huella de `que_cierra`.
-        De una descripción, exige la de `que_cambia_descripcion`: sin ella, o si ya no cambiaría lo mismo, `VistaCambiada`. De una afirmación o
+        De una descripción, exige la de `que_cambia_descripcion`: sin ella, o si ya no cambiaría lo mismo, `VistaCambiada`. De una afirmación, un evento o
         una identidad, la de `que_abre`, vacía si no la hay; de un nombre, la de `AbiertasSinCita`, vacía la primera vez. Sin `vista` (None), no
         se comprueba si lo que se abre se verá, ni qué otros enlaces dicen lo mismo: una pantalla la manda siempre."""
         n, motivo = self._nivel(nivel), motivo_valido(motivo)

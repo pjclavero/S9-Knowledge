@@ -21,7 +21,7 @@
 {% endif %}
 {% for clase, titulo in (("nivel", "Fuentes con otro nivel"), ("contradiccion", "Fuentes que no coinciden"),
                          ("sin_verlo", "Órdenes que cambiaron algo que quien las dio no ve"),
-                         ("cierre_copiado", "Identidades cerradas o retiradas por lo que se decidió de otra")) %}
+                         ("cierre_copiado", "Cerrado o retirado por lo que se decidió de otra cosa")) %}
 {% set suyos = avisos|selectattr("clase", "equalto", clase)|list %}
 {% if suyos %}
 <section>
@@ -29,8 +29,8 @@
 <ul class="afirmaciones">
   {% for a in suyos %}
   <li class="afirmacion">
-    <p>{{ a.elemento.tipo|es }}: <bdi>{{ a.texto_es }}</bdi></p>
-    <p class="datos">{% if clase == "nivel" %}Publicado como «{{ a.nivel_publicado|es }}»; la fuente nueva es «{{ a.nivel_fuente|es }}».{% elif clase == "sin_verlo" %}Cambió {{ a.afectados|length|cuantos("elemento", "elementos") }}. Antes de la orden, «{{ a.nivel_publicado|es }}»; después, «{{ a.nivel_fuente|es }}».{% elif clase == "cierre_copiado" %}Nadie lo decidió de ella: le viene de otra, de cuando dos entidades estaban unidas.{% else %}{% for x in a.fechas %}{{ "Una fuente dice " if loop.first else "; otra, " }}{{ x.tiempo|tiempo(boveda) }}{% endfor %}{% for x in a.lugares %}{{ "Una fuente lo sitúa en " if loop.first else "; otra, en " }}<bdi>{{ x.lugar }}</bdi>{% endfor %}.{% endif %}</p>
+    <p>{{ a.copiado_es|capitalize if a.copiado_es else a.elemento.tipo|es }}: <bdi>{{ a.texto_es }}</bdi></p>
+    <p class="datos">{% if clase == "nivel" %}Publicado como «{{ a.nivel_publicado|es }}»; la fuente nueva es «{{ a.nivel_fuente|es }}».{% elif clase == "sin_verlo" %}Cambió {{ a.afectados|length|cuantos("elemento", "elementos") }}. Antes de la orden, «{{ a.nivel_publicado|es }}»; después, «{{ a.nivel_fuente|es }}».{% elif clase == "cierre_copiado" %}Ninguna orden lo nombró: le viene de otra cosa, de cuando dos entidades estaban unidas.{% else %}{% for x in a.fechas %}{{ "Una fuente dice " if loop.first else "; otra, " }}{{ x.tiempo|tiempo(boveda) }}{% endfor %}{% for x in a.lugares %}{{ "Una fuente lo sitúa en " if loop.first else "; otra, en " }}<bdi>{{ x.lugar }}</bdi>{% endfor %}.{% endif %}</p>
     <p><a href="{{ boveda.enlace("/avisos/" ~ a.aviso_id, ambito=a.ambito_id) }}">{{ "Mirar" if clase in ("sin_verlo", "cierre_copiado") else "Decidir" }}</a></p>
   </li>
   {% endfor %}

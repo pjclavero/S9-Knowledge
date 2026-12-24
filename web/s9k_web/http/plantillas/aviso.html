@@ -62,22 +62,24 @@
 {{ m.errores_de(errores) }}
 {{ por_visto("Todo se queda como está ahora y el aviso se cierra.") }}
 {% elif a.clase == "cierre_copiado" %}
-{% set publicada = a.elemento.id in paginas %}
-<h1>Una identidad quedó {{ "cerrada" if publicada else "retirada" }} por lo que se decidió de otra</h1>
+{% set publicada = not a.retirada %}
+{% set ella = a.copiado_es not in ("acontecimiento", "lugar") %}
+{% set como = ("retirad" if a.retirada else "cerrad") ~ ("a" if ella else "o") %}
+<h1>{{ "Una" if ella else "Un" }} {{ a.copiado_es }} quedó {{ como }} por lo que se decidió de {{ "otra" if ella else "otro" }}</h1>
 {% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
 <p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
-<p>{% if publicada %}Sigue publicada, y tan cerrada como aquella.{% else %}Ahora no está publicada: en las fichas no se dice.{% endif %}</p>
+<p>{% if publicada %}Sigue en las fichas de quien pueda ver lo que está «{{ a.nivel_fuente|es }}».{% else %}Ahora no está publicada: en las fichas no se dice.{% endif %}</p>
 <h2>Por qué</h2>
 <p>{{ a.ocultacion_es }}</p>
-<h2>Si no debería estar {{ "cerrada" if publicada else "retirada" }}</h2>
+<h2>Si no debería estar {{ como }}</h2>
 {% if por or publicada %}<ul>
 {% for x in por %}
-  <li><a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer", copia=a.elemento.id) }}">{{ "Recuperarla" if x.undone else "Deshacer la orden y recuperarla" }}</a>: {{ x.op_es }}, {{ x.author }}, {{ x.created_at|fecha }}{% if x.undone %}, ya deshecha{% endif %}.</li>
+  <li>{% if a.copiado_es == "identidad" %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer", copia=a.elemento.id) }}">{{ "Recuperarla" if x.undone else "Deshacer la orden y recuperarla" }}</a>{% else %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer la orden, para las dos cosas a la vez</a>{% endif %}: {{ x.op_es }}, {{ x.author }}, {{ x.created_at|fecha }}{% if x.undone %}, ya deshecha{% endif %}.</li>
 {% endfor %}
-{% if publicada %}  <li><a href="{{ boveda.enlace("/clasificar/equivalencia_identidad/" ~ a.elemento.id) }}">Cambiar quién puede verla</a></li>{% endif +%}
+{% if publicada %}  <li><a href="{{ boveda.enlace("/clasificar/" ~ a.elemento.tipo.value ~ "/" ~ a.elemento.id) }}">Cambiar quién puede {{ "verla" if ella else "verlo" }}</a></li>{% endif +%}
 </ul>{% else %}<p>La recupera quien pueda deshacer la orden por la que se quedó así.</p>{% endif +%}
 {{ m.errores_de(errores) }}
-{{ por_visto("La identidad se queda como está ahora y el aviso se cierra.") }}
+{{ por_visto("Se queda como está ahora y el aviso se cierra.") }}
 {% elif a.clase == "contradiccion" %}
 <h1>Dos fuentes que no coinciden</h1>
 <p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>

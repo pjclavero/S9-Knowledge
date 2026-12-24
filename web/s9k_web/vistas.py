@@ -347,6 +347,8 @@ class AlcanceView(Modelo):
     siguen: list[ElementoRef] = Field(default_factory=list, description="Al decidir de una vez: lo que hay que abrir uno a uno.")
     iguales: list[IgualView] | None = Field(default=None, description="De una identidad, los otros enlaces que dicen lo mismo. None: no es una, "
                                            "o no se ha mirado.")
+    tambien: list[ElementoVisible] = Field(default_factory=list, description="De un acontecimiento, su lugar o su fecha: lo que se cierra con él "
+                                           "porque hoy son uno, y seguirá cerrado aunque se separen.")
     sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Se abre, y no se verá.")
     aviso_es: str | None = None
 
@@ -471,9 +473,13 @@ class AvisoView(Modelo):
     clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: dos fuentes no coinciden y están publicados los dos datos. "
                                    "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`. "
                                    "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel. "
-                                   "cierre_copiado: una identidad sigue cerrada o retirada por lo que se decidió de otra; igual.")
+                                   "cierre_copiado: algo sigue cerrado o retirado por lo que se decidió de otra cosa cuando eran una; igual.")
     afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo» y «cierre_copiado», de qué habla, publicado o no. "
                                              "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
+    copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad, acontecimiento, lugar o fecha.")
+    retirada: bool = Field(default=False, description="En «cierre_copiado»: no quedó cerrado, sino retirado.")
+    ordenes: list[ObjId] = Field(default_factory=list, description="En «cierre_copiado», salvo de una identidad: las órdenes por las que sigue así, "
+                                 "de las que podría deshacer quien lee. Al deshacerlas se quita de todas las que eran una.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
     uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
     lugares: list[LugarEventoView] = Field(default_factory=list, description="En una contradicción de lugar, los dos.")

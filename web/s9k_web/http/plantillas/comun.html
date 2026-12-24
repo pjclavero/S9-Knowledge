@@ -224,6 +224,15 @@
 <p class="ayuda">{% if not xs %}No ves ningún otro enlace que diga lo mismo. {% endif %}Si lo hay y no lo puedes ver, aquí no se dice.{% if boveda.en_partida() %} En otras partidas puede haber otros iguales; aquí no se miran.{% endif %}</p>
 {% endmacro %}
 
+{# De lo que puede estar unido a otro. Se dice siempre: que haya alguno que no se ve no se nota. #}
+{% macro si_son_uno(xs, hecho=False) %}
+{% if xs %}
+<h3>{{ "También se ha cerrado" if hecho else "También se cerraría" }}, porque hoy son lo mismo</h3>
+<ul>{% for x in xs %}<li>{{ x.texto_es }}</li>{% endfor %}</ul>
+{% endif %}
+{% if not hecho %}<p class="ayuda">Si alguien lo unió a otro, cerrarlo vale para los dos: aunque después se separen, los dos siguen cerrados, y sale un aviso. Volver a abrirlo antes de separarlos vale también para los dos; después, solo para el que se nombre. Si está unido a algo que no puedes ver, aquí no se dice.</p>{% endif +%}
+{% endmacro %}
+
 {# Segundo paso: lo que cambia y, con el motivo, la orden. #}
 {% macro confirmar(boveda, accion, csrf, p, motivo_escrito, boton="Confirmar el cambio") %}
 <section aria-labelledby="cambia">
@@ -250,8 +259,10 @@
   <p>Sus citas y el documento del que sale conservan su nivel.</p>
 {% else %}
   {% set gemelos = p.abre.iguales if p.abre else none %}
-  <p>{% if not (gemelos and gemelos|selectattr("cambia")|list) %}Cambia solo este elemento. {% endif %}Sus citas y el documento del que sale conservan su nivel.</p>
+  {% set unible = p.tipo in ("entidad", "evento") %}
+  <p>{% if not unible and not (gemelos and gemelos|selectattr("cambia")|list) %}Cambia solo este elemento. {% endif %}Sus citas y el documento del que sale conservan su nivel.</p>
   {% if gemelos is not none %}{{ iguales(boveda, gemelos) }}{% endif %}
+  {% if unible %}{{ si_son_uno(p.abre.tambien if p.abre else []) }}{% endif %}
 {% endif %}
 {% set no_se_ve = p.avisa or p.abre or p.descripcion %}
 {% if no_se_ve %}{{ sin_cita(boveda, no_se_ve.sin_cita) }}{% endif %}

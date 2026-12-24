@@ -12,6 +12,7 @@ from escritor_fabrica import decision
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, identidad_copiada, ocultar_pasaje
+from ocultaciones import cerrado_siendo_uno, siendo_uno
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -236,7 +237,7 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_
     assert [x.elemento.id for x in a.afectados] == [copia] and "Gala" in a.texto_es and "son la misma identidad" in a.texto_es
     aviso, lista = f"/avisos/{a.aviso_id}", d.ver(f"{B}/avisos{DE_P1}").texto
     p = d.ver(f"{B}{aviso}{DE_P1}").texto
-    assert aviso in lista and "Identidades cerradas o retiradas" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
+    assert aviso in lista and "Cerrado o retirado por lo que se decidió de otra cosa" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
     assert a.texto_es in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
     abrir = f"/clasificar/equivalencia_identidad/{copia}"                      # retirada no se puede: no se ofrece
     assert (abrir in p, "quedó retirada" in p) == ((False, True) if orden == "retractar" else (True, False))
@@ -244,6 +245,44 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_
     antes = suyas()
     assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
     assert not avisos() and suyas() == antes and d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
+@pytest.mark.parametrize("que, titulo", [("evento", "Un acontecimiento quedó cerrado por lo que se decidió de otro"),
+                                         ("fecha", "Una fecha quedó cerrada por lo que se decidió de otra"),
+                                         ("entidad", "Una entidad quedó cerrada por lo que se decidió de otra"),
+                                         ("retirada", "Una entidad quedó retirada por lo que se decidió de otra")])
+def test_el_aviso_de_lo_que_se_cerro_siendo_uno_dice_que_es_y_lleva_a_su_orden_y_a_lo_suyo(w, que, titulo):
+    copia, _, orden = cerrado_siendo_uno(w.mundo, que)
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    a, = (a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "cierre_copiado")
+    aviso, deshacer = f"/avisos/{a.aviso_id}", f"/correcciones/{orden}/deshacer"
+    clasificar = f"/clasificar/{'evento' if que in ('evento', 'fecha') else 'entidad'}/{copia}"
+    assert a.texto_es in d.ver(f"{B}/avisos{DE_P1}").texto
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    leido, enlaces = " ".join(a_la_vista(p).split()), unquote(html.unescape(p))
+    assert titulo in leido and a.texto_es in leido and deshacer in enlaces and "copia=" not in enlaces
+    assert (clasificar in enlaces) == (que != "retirada")       # retirada no se puede: no se ofrece
+    assert d.ver(f"{B}{deshacer}{DE_P1}").estado == 200 and (que == "retirada" or d.ver(f"{B}{clasificar}{DE_P1}").estado == 200)
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
+    assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
+def test_antes_de_cerrar_o_retirar_lo_que_puede_estar_unido_se_dice_que_vale_para_los_dos(w):
+    fiesta, _, _ = siendo_uno(w.mundo, True)
+    w.lectura.publicado(V)
+    d, solo, los_dos = dentro(montar(w), "directora"), "Cambia solo este elemento", "cerrarlo vale para los dos"
+    leer = lambda r: " ".join(a_la_vista(r.texto).split())  # noqa: E731
+    clasificar = f"/clasificar/evento/{fiesta}"
+    r = d.ver(f"{B}{clasificar}{DE_P1}&nivel=secreto")
+    assert los_dos in leer(r) and solo not in leer(r) and "También se cerraría" in leer(r) and "En 1204 se habló de la verbena" in leer(r)
+    hecho = leer(d.enviar(f"{B}{clasificar}{DE_P1}", {**campos(r.texto, clasificar), "motivo": "m"}))
+    assert "También se ha cerrado" in hecho and "En 1204 se habló de la verbena" in hecho
+    una = leer(d.ver(f"{B}/clasificar/entidad/{EVA}{DE_P1}&nivel=secreto"))      # sin otra a la que esté unida se dice igual: no se nota
+    assert los_dos in una and solo not in una and "También se cerraría" not in una
+    assert "se retiran las dos" in leer(d.ver(f"{B}/corregir/entidad/{EVA}{DE_P1}&que=retirar"))
+    otro = leer(d.ver(f"{B}/clasificar/afirmacion/{derive_id('clm', V, 'rumor')}{DE_P1}&nivel=secreto"))
+    assert solo in otro and los_dos not in otro
 
 
 @pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])

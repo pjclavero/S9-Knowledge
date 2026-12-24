@@ -18,6 +18,7 @@
   {% if r.siguen %}<h2>Sigue oculto</h2><p>{{ r.siguen|length }} {{ "pasaje" if r.siguen|length == 1 else "pasajes" }} por mirar uno a uno.</p>{% endif %}
   {{ m.cierre(boveda, r) }}
   {% if r.iguales is not none %}{{ m.iguales(boveda, r.iguales, True) }}{% endif %}
+  {{ m.si_son_uno(r.tambien, True) }}
 {% endif %}
 {% endif %}
 <p class="acciones"><a href="{{ boveda.enlace(volver) }}">Continuar</a> <a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a></p>
