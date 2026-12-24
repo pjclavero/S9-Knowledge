@@ -272,12 +272,23 @@ def _tocado(cx: Contexto, ajenas: set[int], quien: QuienOrdena) -> tuple[set[str
             ids |= {i for _, i in cambios["altas"]}
             # A quien no lo ve todo no se le cuenta lo que en una pieza suya solo cambió por otra.
             suyas = calculadas[r["revision"]] = {*(r.get("niveles_calculados_antes") or [])} & {*(r.get("niveles_calculados_despues") or [])}
+            if _edita(cx, r):                                # las palabras de una de sus fuentes, si la ve
+                hechos = {a["afirmacion_id"] for e, i, _ in cambios["cambios"] if e == M.APOYO and (a := cx.b.nodo(e, i)) is not None}
+                for h in map(lambda i: cx.b.nodo(M.AFIRMACION, i), sorted(hechos)):
+                    vistos = quien.apoyos_que_ve(h)
+                    ids |= {h["id"]} if vistos is None or vistos & {i for _, i, _ in cambios["cambios"]} else set()
             ids |= {i for e, i, props in cambios["cambios"] if not quien.consta or quien.se_nota(e, i, props, f"{e} {i}" in suyas)}
     for r in cx.b.listar(M.MIGRACION):
         if r.get("revision") in ajenas and r.get("clase") != "aviso_resuelto":
             documentos |= {r["documento_id"]} if r.get("documento_id") else set()
             todo = todo or not r.get("documento_id")
     return ids, documentos, todo, calculadas
+
+
+def _edita(cx: Contexto, r: Registro) -> bool:
+    """¿Es una edición, o lo que la deshace?"""
+    de = cx.b.nodo(M.CORRECCION, r["deshace"]) if r.get("deshace") else r
+    return de is not None and de["op"] == CorrectionOp.editar.value
 
 
 def _documentos(cx: Contexto, etiqueta: str, r: Registro, quien: QuienOrdena) -> set[str]:

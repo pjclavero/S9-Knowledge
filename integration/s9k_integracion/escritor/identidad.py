@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import json
-from typing import Iterable
+from typing import Any, Iterable, Mapping
 
 from pydantic import ValidationError
 
@@ -28,6 +28,11 @@ from .niveles import asentar
 from .ocultacion import libre
 from .quien import quien_ordena
 from .resolucion import referidos_de
+
+
+#: De una afirmación, lo que puede cambiar una persona.
+EDITABLES = frozenset({"subject_id", "predicate", "predicate_original", "object_entity_id", "object_value", "symmetric",
+                       "polarity", "modality", "attribution", "valid_time", "vigencia", "qualifiers"})
 
 
 def props_afirmacion(c: Claim, ambito_id: str, nota: list[str] | None = None) -> Registro:
@@ -267,11 +272,28 @@ def _se_aparta(cx: Contexto, una: Registro, otra: Registro) -> Registro | None:
     return None if ve_una == ve_otra else otra if ve_una else una
 
 
+def a_su_manera(suyo: str, hecho: Mapping[str, Any], ambito_id: str, nota: list[str] | None) -> str:
+    """Lo que dice `hecho` (los campos de una afirmación, o los que cambian), con las palabras de una fuente (`suyo`): solo toma de él lo que
+    hace que sea ese hecho y no otro. Que la expresión original pasara a ser la de otra fuente, o la de quien la edita sin haber visto esta,
+    sería atribuirle lo que no dijo."""
+    propio = json.loads(suyo)
+
+    def clave(campos: Mapping[str, Any]) -> str:
+        return claves_de(Claim.model_validate({**propio, **campos}), ambito_id, nota)[0]
+    cambia = {k: v for k, v in hecho.items() if k in EDITABLES and v != propio.get(k)}
+    es = clave(cambia)
+    for k in sorted(cambia):
+        sin = {x: v for x, v in cambia.items() if x != k}
+        try:
+            cambia = sin if clave(sin) == es else cambia
+        except ValidationError:                          # sin ese campo no diría nada: el objeto y el valor cambian a la vez
+            continue
+    return volcar(Claim.model_validate({**propio, **cambia}))
+
+
 def con_sus_palabras(cx: Contexto, r: Registro, ingesta: Claim) -> str:
-    """Lo que dice hoy la afirmación, con las palabras con que lo dijo esa fuente. Las de la pieza, si alguien la editó o la fuente ya no dice
-    exactamente eso (alguien separó sus entidades)."""
-    if r.get("corregida"):
-        return r["contenido"]
+    """Lo que dice hoy la afirmación, con las palabras con que lo dijo esa fuente, también si alguien la editó o separó sus entidades y ya
+    no es exactamente lo que dijo. Las de la pieza solo si no se puede decir de otro modo."""
     hoy = {i: cx.resolver(i) if cx.b.nodo(M.ENTIDAD, i) is not None else resolucion.seguir(cx.b, cx.b.nodo(M.AFIRMACION, i))["id"]
            for i in referidos_de(ingesta)}
     hoy |= {ingesta.subject_id: r["sujeto_id"], **({ingesta.object_entity_id: r["objeto_id"]} if ingesta.object_entity_id else {})}
@@ -279,7 +301,8 @@ def con_sus_palabras(cx: Contexto, r: Registro, ingesta: Claim) -> str:
         props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"], r.get("nota_de"))
     except ValidationError:                              # sujeto y objeto son hoy la misma entidad
         return r["contenido"]
-    return props["contenido"] if props["clave_logica"] == r["clave_logica"] else r["contenido"]
+    return props["contenido"] if props["clave_logica"] == r["clave_logica"] else a_su_manera(
+        props["contenido"], json.loads(r["contenido"]), r["ambito_id"], r.get("nota_de"))
 
 
 def _marcas(cx: Contexto, afirmacion_id: str, documento_id: str) -> list[str] | None:

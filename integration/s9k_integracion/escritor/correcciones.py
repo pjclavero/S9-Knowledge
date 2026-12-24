@@ -58,6 +58,8 @@ from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas, sin_notas
 from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Borrador, Plan, Registro
 from .identidad import (
+    EDITABLES,
+    a_su_manera,
     absorber,
     apartar,
     comprobar_fusion,
@@ -72,7 +74,7 @@ from .identidad import (
     recordar_clave,
     reemplazar,
 )
-from .niveles import apoyos_en_texto, asentar, de_lectura
+from .niveles import apoyos_en_texto, asentar, de_lectura, poner_palabras
 from .ocultacion import en_otras_versiones, expreso, heredado, libre, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
 from .recalculo import Recalculo, impedimento, tapados
@@ -86,8 +88,6 @@ ANTES_LA_POSTERIOR = "DESHACER_ANTES_LA_POSTERIOR"
 EN_OTRO_AMBITO = "APERTURA_EN_OTRO_AMBITO"
 
 #: Campos identitarios que una persona puede editar en una afirmación.
-EDITABLES = frozenset({"subject_id", "predicate", "predicate_original", "object_entity_id", "object_value", "symmetric",
-                       "polarity", "modality", "attribution", "valid_time", "vigencia", "qualifiers"})
 POR_PREFIJO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn": M.EQUIVALENCIA, "doc": M.DOCUMENTO,
                "chk": M.FRAGMENTO}
 
@@ -252,22 +252,31 @@ def _nombre_preferido(cx: Contexto, titular: str, texto: str, ambito_id: str, po
 
 
 def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
+    """Cambia el hecho para todos, pero a cada fuente le deja sus palabras. Quien ordena parte de las que ve, y las que cambie valen para las
+    fuentes que ve. A las demás solo llega lo que hace que el hecho sea otro (que lo niegue, de quién habla): ni se les atribuyen palabras
+    que no han dicho, ni quien ordena se entera de que están."""
     cambios = c.payload["cambios"]
     ajenos = set(cambios) - EDITABLES
     if ajenos or not cambios:
         raise _no(f"campos no editables: {sorted(ajenos)}" if ajenos else "no hay nada que editar", r["id"])
-    nueva = Claim.model_validate({**json.loads(r["contenido"]), **cambios})
+    quien, nota = quien_ordena(cx), r.get("nota_de")
+    nueva = Claim.model_validate({**json.loads(quien.como_se_le_ensena(M.AFIRMACION, r)["contenido"]), **cambios})   # type: ignore[index]
     cadena = cx.cadena(r["ambito_id"])
     for i in referidos_de(nueva):
         af = cx.b.nodo(M.AFIRMACION, i)
         motivo = None if af is not None and af["ambito_id"] in cadena else cx.disponible(i, cadena)
         if motivo:
             raise NoAplicable(*motivo, i)
+    vistos = quien.apoyos_que_ve(r)
     for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):   # una migración de claves conserva la edición
-        cx.b.cambiar(M.APOYO, a["id"], contenido=volcar(nueva))
-    props = props_afirmacion(nueva, r["ambito_id"], r.get("nota_de"))
+        if vistos is None or a["id"] in vistos:
+            cx.b.cambiar(M.APOYO, a["id"], contenido=volcar(Claim.model_validate({**json.loads(a["contenido"]), **cambios})), editado=True)
+        else:
+            cx.b.cambiar(M.APOYO, a["id"], contenido=a_su_manera(a["contenido"], cambios, r["ambito_id"], nota))
+    props = props_afirmacion(Claim.model_validate_json(a_su_manera(r["contenido"], cambios, r["ambito_id"], nota)), r["ambito_id"], nota)
     if props["clave_logica"] == r["clave_logica"]:
         cx.b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True)
+        poner_palabras(cx, r["id"])
         return
     for identica in cx.b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]]):
         if not _ajena(cx, M.AFIRMACION, identica, N(r["nivel"])):
@@ -280,6 +289,7 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
     recordar_clave(cx, r, sustituida=True)
     cx.b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True, precisa_a=None,
                  claves_anteriores=sorted({*(r.get("claves_anteriores") or []), r["clave_logica"]}))
+    poner_palabras(cx, r["id"])
 
 
 def _retractar(cx: Contexto, c: Correction) -> None:
@@ -701,6 +711,10 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     suyas = afectadas | {r["id"] for s in absorbidas.values() for r in cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}
     suyas |= _recolocar_apoyos(cx, suyas, afectadas, desde, quien)
     suyas |= {i for i in por_sus_apoyos if cx.b.nodo(M.AFIRMACION, i) is not None}
+    for i in sorted(i for e, i in cx.sin_restaurar if e == M.APOYO):       # se queda como lo dejó otra persona, pero dice el hecho de hoy
+        a = cx.b.nodo(M.APOYO, i)
+        r = cx.b.nodo(M.AFIRMACION, a["afirmacion_id"])
+        cx.b.cambiar(M.APOYO, i, contenido=a_su_manera(a["contenido"], json.loads(r["contenido"]), r["ambito_id"], r.get("nota_de")))
     _apartar_lo_que_no_ve(cx, afectadas, quien)
     for i in sorted(suyas):                                  # ya con los apoyos que le tocan a cada una
         if (M.AFIRMACION, i) not in cx.sin_restaurar:
@@ -737,7 +751,7 @@ def _sin_lo_de_sus_apoyos(cx: Contexto, cambios: list[Any], previa: dict[str, An
                 puestos = {*props["aportes"][1]} - {*(props["aportes"][0] or [])}
                 props = {**props, "aportes": [[a for a in r["aportes"] if a not in puestos], r["aportes"]]}
                 suyas.add(ident)
-        if etiqueta == M.AFIRMACION and not r.get("corregida"):       # otra fuente la dice con otras palabras: no es otro hecho
+        if etiqueta == M.AFIRMACION:                         # otra fuente la dice con otras palabras: no es otro hecho
             props = {k: [v[0], r.get(k)] if k in ("contenido", "predicado_es") else v for k, v in props.items()}
         if props:
             res.append([etiqueta, ident, props])
@@ -872,7 +886,8 @@ def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], d
                 destino = _parte(cx, r, a, props)
             libre = libre and destino != i
             destinos.add(destino)
-            b.cambiar(M.APOYO, a["id"], afirmacion_id=destino, contenido=con_sus_palabras(cx, b.nodo(M.AFIRMACION, destino), cruda),
+            b.cambiar(M.APOYO, a["id"], afirmacion_id=destino, contenido=a["contenido"] if a.get("editado") and destino == i else
+                      con_sus_palabras(cx, b.nodo(M.AFIRMACION, destino), cruda),
                       afirmacion_origen_id=destino if a["afirmacion_origen_id"] == i else a["afirmacion_origen_id"])
             for p in b.buscar(M.PARTICIPACION, "afirmacion_id", [i]):
                 if (p["lote_id"], p["afirmacion_lote_id"]) == (a["lote_id"], a["afirmacion_lote_id"]):

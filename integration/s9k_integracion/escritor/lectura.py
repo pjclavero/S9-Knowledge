@@ -29,7 +29,22 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
-from .niveles import Apoyo, apoyos_vistos, como_la_ve, con_el_nivel_de, con_su_id, la_que_se_ensena, palabras, sostenida_para, sus_apoyos
+from .niveles import (
+    SIN_REVELAR,
+    Apoyo,
+    apoyos_de,
+    apoyos_vistos,
+    como_la_ve,
+    con_el_nivel_de,
+    con_su_id,
+    de_lectura,
+    la_que_se_ensena,
+    los_de_su_nivel,
+    palabras,
+    sostenida_para,
+    sus_apoyos,
+)
+from .ocultacion import libre
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
 
@@ -104,7 +119,8 @@ def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
     return EstadoElemento(
         elemento=ref_de(r), vault_id=b.vault_id, ambito_id=r["ambito_id"],
         nivel_ambito=ambito.nivel if ambito else None, nivel=NivelVisibilidad(r["nivel"]),
-        concesiones=efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)]),
+        concesiones=[] if r.get(SIN_REVELAR) else efectivas(
+            b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)]),
         eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
         niveles_origen=r.get("niveles_origen"))
 
@@ -301,8 +317,8 @@ def _vistos(b: Borrador, r: Registro, ctx: ContextoLector) -> list[Apoyo]:
 
 
 def texto_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
-    """El contenido (`Claim`) de una afirmación que ve este lector, con las palabras de una fuente que ve; las que puso una persona, si la
-    editó. La que solo se le reveló, sin ver ninguna de sus citas, con las de la pieza."""
+    """El contenido (`Claim`) de una afirmación que ve este lector, con las palabras de una fuente que ve; primero, las que puso una persona
+    en alguna de esas. La que solo se le reveló, sin ver ninguna de sus citas, con las de la pieza."""
     r = b.nodo(M.AFIRMACION, afirmacion_id)
     return con_su_id(palabras(b, r, _vistos(b, r, ctx)), afirmacion_id)                              # type: ignore[arg-type]
 
@@ -400,7 +416,9 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             r = b.nodo(M.AFIRMACION, e.id)
             if r is None or not all(ve_referido(i) for i in r["referidos"]):
                 return False
-            apoyos = b.buscar(M.APOYO, "afirmacion_id", [e.id])
+            # La cita tiene que ser de lo que se va a abrir: la de una fuente más cerrada que el hecho no se revela con él.
+            suyos = {a.registro for a in los_de_su_nivel(apoyos_de(de_lectura(b), r))} if libre(r) else None
+            apoyos = [a for a in b.buscar(M.APOYO, "afirmacion_id", [e.id]) if suyos is None or a["id"] in suyos]
             if not any(a["anclada"] and a["sustenta"] and all(ve(b.nodo(M.EVIDENCIA, i)) for i in a["evidencias_conjuntas"])
                        for a in apoyos):
                 return False

@@ -47,6 +47,13 @@ class NoAplicable(Exception):
 
 
 # ----------------------------------------------------------------- serialización
+def _sin_los_de_dentro(niveles: Iterable[str]) -> list[str]:
+    """Los que no quedan dentro de otro más cerrado: quien ve ese ya ve estos. Los que había antes de que dos no se pudieran comparar
+    constan o no según en qué orden llegaron, y releer lo mismo los cambiaría."""
+    todos = {NivelVisibilidad(n) for n in niveles}
+    return sorted(n.value for n in todos if not any(comparar_restriccion(otro, n) == "mayor" for otro in todos))
+
+
 def volcar(obj: Any) -> str:
     if hasattr(obj, "model_dump"):
         obj = obj.model_dump(mode="json")
@@ -165,6 +172,8 @@ class Contexto:
         todas = dict(elemento_clave=clave_elemento(ref), ambito_id=ambito_id, nivel=nivel.value,
                      niveles_origen=sorted({n.value for n in [*origenes, *cierran]}), nivel_humano=False,
                      **{"estado": "vigente", "registrado_en": self.instante, **props})
+        if nivel == N.pendiente_clasificacion:
+            todas["niveles_origen"] = _sin_los_de_dentro(todas["niveles_origen"])
         if propio is not None:
             todas["nivel_propio"] = propio.value
         previo = self.b.nodo(etiqueta, ident)
@@ -187,6 +196,8 @@ class Contexto:
             return r
         nuevo = combinar_restrictivo(N(r["nivel"]), *niveles)
         origenes = sorted({*(r.get("niveles_origen") or [r["nivel"]]), *(n.value for n in niveles)})
+        if nuevo == N.pendiente_clasificacion:
+            origenes = _sin_los_de_dentro(origenes)
         if nuevo.value == r["nivel"]:
             # sin cambio de nivel no hay nada que recordar, salvo en cuarentena (quién puede clasificar)
             if nuevo == N.pendiente_clasificacion and origenes != r.get("niveles_origen"):

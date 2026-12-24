@@ -7,12 +7,13 @@ from itertools import permutations
 
 import pytest
 
-from escritor_fabrica import P1, V, Lote
+from escritor_fabrica import P1, P2, V, Lote, elemento
 from s9k_contrato.ids import derive_id
+from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.lectura import texto_para, ver_afirmacion
-from test_escritor import base_partida, corregir, jugador, leer, nodo, nodos, publicar
-from test_escritor_ambito import _escritor_en_memoria
+from test_escritor import _activar, base_partida, corregir, jugador, leer, nodo, nodos, publicar
+from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MOTOR
 from test_escritor_orden import DORA, EVA, GIL, LECTORES, tres
 from test_escritor_quien import orden, quien_dirige_sin_secretos, revision
@@ -87,9 +88,11 @@ def test_un_hecho_no_depende_del_orden_en_que_llegan_sus_fuentes(juntas):
     """Al azar: fuentes de cualquier nivel, con o sin restricción del motor, en cualquier orden, en un lote o en varios, y releídas."""
     for semilla in range(24):
         azar = random.Random(semilla)
-        fuentes = [(f"doc{n}", azar.choice(["partida", "referencia", "personaje", "director", "secreto", "futuro"]),
-                    azar.choice(["guarda", "esconde", "custodia"]), MOTOR if azar.random() < .2 else None,
-                    azar.choice(["la llave", "la llave", "el anillo"])) for n in range(4)]
+        fuentes = []
+        for n in range(4):                                   # el motor solo propone lo que cierra más que su fuente
+            nivel = azar.choice(["partida", "referencia", "personaje", "director", "secreto", "futuro"])
+            fuentes.append((f"doc{n}", nivel, azar.choice(["guarda", "esconde", "custodia"]),
+                            MOTOR if nivel == "partida" and azar.random() < .5 else None, azar.choice(["la llave", "la llave", "el anillo"])))
         quedan = []
         for vez in range(3):
             w = _escritor_en_memoria()
@@ -129,7 +132,124 @@ def test_la_misma_cita_con_lo_que_propone_el_motor_da_lo_mismo_en_cualquier_orde
     assert quedan[0] == quedan[1]
 
 
+def test_releer_un_documento_de_varios_niveles_no_cambia_nada():
+    """Los dos que no se comparan lo dejan sin clasificar; el otro ya quedaba dentro del primero."""
+    w = _escritor_en_memoria()
+    l = Lote("mezcla", ambito=P1, nivel="partida", doc="mezcla")
+    for nivel in ("director", "partida", "referencia"):
+        l.frase(f"Algo de {nivel}", nivel=nivel, citada=False)
+    publicar(w, l)
+    documento = nodo(w, M.DOCUMENTO, l.doc)
+    assert (documento["nivel"], documento["niveles_origen"]) == ("pendiente_clasificacion", ["director", "referencia"])
+    antes = w.almacen.volcado(V)
+    publicar(w, l)
+    assert w.almacen.volcado(V) == antes
+
+
+def test_revelar_un_hecho_no_abre_lo_que_dice_de_el_una_fuente_mas_cerrada():
+    """El hecho es del grupo; que además lo sostenga una cita a la vista es un secreto. La regla no puede apoyarse en ella, y quien lo recibe
+    porque lo revela una persona lo lee sin esa cita."""
+    w = _escritor_en_memoria()
+    ana, bruno = base_partida(w)
+    _activar(w)
+    publicar(w, fuente(ana, "aparte", "partida", "esconde del rey", {**MOTOR, "nivel": "secreto"}))
+    l = Lote("dicho", ambito=P1, nivel="grupo", sesion=3, doc="dicho")
+    c = l.afirma(l.referir(ana), "guarda", "la llave", l.frase("Ana guarda la llave", nivel="grupo"), predicate_original="guarda")
+    l.propone([elemento("afirmacion", c).model_dump(mode="json")], {"tipo": "participantes_sesion", "resolution": "resuelta"},
+              l.frase("Todos lo oyen", nivel="partida"))
+    assert publicar(w, l).revelaciones_aplicadas == 0
+    (hecho,), (propuesta,) = nodos(w, M.AFIRMACION), nodos(w, M.PROPUESTA)
+    assert (hecho["nivel"], propuesta["motivo_no_aplicada"], lo_que_leen(w, bruno)["juega"]) == ("grupo", "cierre_incompleto", [])
+    assert corregir(w, "revelar", [hecho["id"]], {"propuesta_id": propuesta["id"]}).concesiones_creadas == 2
+    assert lo_que_leen(w, bruno)["juega"] == [("la llave", "guarda", [])]
+
+
 # ----------------------------------------------------------------- lo que hace una persona, y deshacerlo
+def palabras_de(esc, bruno):
+    return {quien: [p for _, p, _ in hechos] for quien, hechos in lo_que_leen(esc, bruno).items() if quien in ("secretos", "futuro")}
+
+
+@pytest.mark.parametrize("edita", ["futuro", "secretos", "los dos"])
+def test_editar_un_hecho_deja_a_cada_fuente_sus_palabras(edita):
+    """Dos fuentes que no se comparan. Quien edita solo ve una, o las dos: lo que cambia del hecho vale para todos; las palabras que pone,
+    para las fuentes que ve. Lo que se le responde no depende de la que no ve, y al deshacer cada una vuelve a lo suyo."""
+    respuestas = []
+    for de_ella in (True, False):                            # la que no ve quien edita habla de esto, o de otra cosa
+        w = _escritor_en_memoria()
+        ana, bruno = base_partida(w)
+        for doc, nivel, palabras in (("diario", "futuro", "guardará"), ("aparte", "secreto", "esconde del rey")):
+            otra = not de_ella and nivel != {"futuro": "futuro", "secretos": "secreto"}.get(edita, "futuro")
+            publicar(w, fuente(ana, doc, nivel, palabras, valor="el anillo" if otra else "la llave"))
+        hecho = next(r for r in nodos(w, M.AFIRMACION) if "la llave" in r["contenido"])
+        lectores = quien_dirige_sin_secretos(w, *LECTORES.get(edita, (Permiso.dirigir, Permiso.ver_secreto, Permiso.ver_futuro)))
+        antes, ordenes, dichas = como_queda(w, bruno), [], []
+
+        def da(o):
+            alcance, r = w.alcance_de(o, lectores=lectores), w.apply_correction(o, lectores=lectores)
+            assert r.state == "publicado", r.rejected
+            dichas.append((alcance.codigo, r.model_dump(exclude={"published_at"})))
+        for cambios, leen in (({"polarity": "negativa"}, {"secretos": "esconde del rey", "futuro": "guardará"}),
+                              ({"predicate_original": "vigila"}, {
+                                  "secretos": "esconde del rey" if edita == "futuro" else "vigila",
+                                  "futuro": "guardará" if edita == "secretos" else "vigila"})):
+            ordenes.append(orden("editar", [hecho["id"]], {"cambios": cambios}, n=str(len(ordenes))))
+            da(ordenes[-1])
+            assert nodo(w, M.AFIRMACION, hecho["id"])["polaridad"] == "negativa"
+            if de_ella:
+                assert palabras_de(w, bruno) == {quien: [p] for quien, p in leen.items()}
+        for n, o in enumerate(ordenes[::-1]):
+            da(orden("deshacer", [hecho["id"]], undo_of=o.correction_id, n=str(n)))
+        assert como_queda(w, bruno) == antes
+        respuestas.append(dichas)
+    assert respuestas[0] == respuestas[1]
+
+
+@pytest.mark.parametrize("otra, codigo", [("futuro", "VISTA_CAMBIADA"), ("secretos", None)])
+def test_que_otra_persona_cambie_las_palabras_solo_cuenta_si_son_de_una_fuente_que_se_ve(otra, codigo):
+    """Mira quien ve la fuente del futuro. El hecho ya lo había editado alguien: las palabras son lo único que cambia."""
+    w = _escritor_en_memoria()
+    ana, _ = base_partida(w)
+    publicar(w, fuente(ana, "diario", "futuro", "guardará"))
+    publicar(w, fuente(ana, "aparte", "secreto", "esconde"))
+    hecho, = nodos(w, M.AFIRMACION)
+    corregir(w, "editar", [hecho["id"]], {"cambios": {"polarity": "negativa"}})
+    vista = {"vista": {"revision": revision(w)}}
+    r = w.apply_correction(orden("editar", [hecho["id"]], {"cambios": {"predicate_original": "vigila"}}, n="otra"),
+                           lectores=quien_dirige_sin_secretos(w, *LECTORES[otra]))
+    assert r.state == "publicado"
+    mira = quien_dirige_sin_secretos(w, *LECTORES["futuro"])
+    assert w.alcance_de(orden("cambiar_visibilidad", [hecho["id"]], {"nivel": "secreto", **vista}, n="mia"), lectores=mira).codigo == codigo
+
+
+def test_las_palabras_que_puso_una_persona_no_las_cambia_otra_fuente():
+    """La que llega después conserva las suyas; al deshacer la edición queda lo que dirían las dos."""
+    w, control = _escritor_en_memoria(), _escritor_en_memoria()
+    for x in (w, control):
+        ana, bruno = base_partida(x)
+        publicar(x, fuente(ana, "cuento", "partida", "guarda"))
+        hecho, = nodos(x, M.AFIRMACION)
+        if x is w:
+            corregir(w, "editar", [hecho["id"]], {"cambios": {"predicate_original": "vigila"}})
+        publicar(x, fuente(ana, "otro", "partida", "custodia"))
+    assert [(p, len(citas)) for _, p, citas in lo_que_leen(w, bruno)["juega"]] == [("vigila", 2)]
+    assert sorted(json.loads(a["contenido"])["predicate_original"] for a in nodos(w, M.APOYO, afirmacion_id=hecho["id"])) == ["custodia", "vigila"]
+    corregir(w, "deshacer", [hecho["id"]], undo_of=derive_id("cor", V, "editar", "1"))
+    assert como_queda(w, bruno) == como_queda(control, bruno)
+
+
+def test_un_hecho_editado_no_se_lleva_a_otra_partida_las_palabras_de_lo_que_se_queda():
+    w = _escritor_en_memoria()
+    ana, _ = base_partida(w)
+    publicar(w, fuente(ana, "se queda", "partida", "guarda"))
+    publicar(w, se_va := fuente(ana, "se va", "partida", "vigila"))
+    hecho, = nodos(w, M.AFIRMACION)
+    corregir(w, "editar", [hecho["id"]], {"cambios": {"polarity": "negativa"}})
+    mover(w, se_va, P2)
+    alli, = nodos(w, M.AFIRMACION, ambito_id=P2.ambito_id)
+    assert alli["polaridad"] == "negativa" and json.loads(alli["contenido"])["predicate_original"] == "vigila"
+    assert [json.loads(a["contenido"])["predicate_original"] for a in nodos(w, M.APOYO, afirmacion_id=alli["id"])] == ["vigila"]
+
+
 @pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("cambiar_visibilidad", {"nivel": "partida"})])
 def test_al_deshacer_lo_que_se_decidio_sobre_un_hecho_vuelve_lo_que_sostienen_sus_fuentes(op, payload):
     """Mientras dura, manda; la fuente que llegó entretanto cuenta al deshacerlo. Y si no llegó ninguna pública, sigue siendo un secreto."""

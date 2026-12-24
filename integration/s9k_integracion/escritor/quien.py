@@ -25,7 +25,7 @@ from .apoyos import sin_notas
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import concedida, estado_de
-from .niveles import apoyos_de, apoyos_vistos, como_la_ve, con_el_nivel_de, de_lectura, la_que_se_ensena, palabras, sostenida_para
+from .niveles import apoyos_de, apoyos_vistos, como_la_ve, con_el_nivel_de, de_lectura, el_menos_cerrado, la_que_se_ensena, palabras, sostenida_para
 from .ocultacion import libre
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
@@ -131,8 +131,8 @@ class QuienOrdena:
         """De lo que otra orden le cambió a una pieza (`props`: antes y después), ¿hay algo que vea? `calculada`: el nivel era y es el de sus
         apoyos, y se mira aparte (`le_cambia_el_nivel`); con él pueden cambiar las palabras con que se guarda un hecho."""
         quedan = set(props) - DE_CONTROL - DE_OTRAS - ({"nivel"} if calculada else set())
-        palabras_de_otra = etiqueta == M.AFIRMACION and not (self.registro(etiqueta, ident) or {}).get("corregida")
-        if palabras_de_otra and quedan <= {"contenido", "predicado_es"}:
+        # Las que cambia una persona constan en los apoyos (`visto._tocado`).
+        if etiqueta == M.AFIRMACION and quedan <= {"contenido", "predicado_es"}:
             return False
         for campo in {"evidencias", "tipo_apoyos"} & quedan:
             antes, despues = (set(x or []) for x in props[campo])
@@ -146,6 +146,15 @@ class QuienOrdena:
             return r
         contenido = palabras(self._b, r, apoyos_vistos(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)))
         return {**r, "contenido": contenido, "predicado_es": json.loads(contenido)["predicate"]["label_es"]}
+
+    def apoyos_que_ve(self, r: Registro) -> set[str] | None:
+        """De una afirmación, los `APOYO` cuyas palabras puede haber leído. Si solo se la revelaron, sin ninguna cita, el menos cerrado: son
+        las que se le dan. None: no consta qué ve, y cuentan todos."""
+        if not self.consta:
+            return None
+        vistos = {a.registro for a in apoyos_vistos(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)) if a.registro}
+        menos = el_menos_cerrado(de_lectura(self._b), r) if not vistos else None
+        return vistos or ({menos.registro} if menos is not None and menos.registro else set())
 
     def descripcion(self, rs: Iterable[Registro], cadena: Sequence[str] = ()) -> Registro | None:
         """De esas, que ve, la que se le enseña."""
