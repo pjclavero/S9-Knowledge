@@ -9,11 +9,14 @@ las bóvedas ni las escribe: trabaja sobre el inventario de la última pasada, q
 - el progreso es el del checkpoint de la cola (fragmentos confirmados por el escritor), por documento y por bóveda;
   lo que no se sabe todavía (sin fragmentar) se dice como desconocido (None), nunca como cero;
 - la pausa (global o por bóveda) es de la cola (`Cola.pausar` / `Cola.quitar_pausa`) y es distinta de la parada de
-  emergencia, que sigue igual.
+  emergencia, que sigue igual;
+- métricas (`metricas`): las de la cola (estados, errores y avisos por código, duraciones, fragmentos) y, con el
+  historial de uso de los proveedores, tokens y coste de la misma bóveda y el mismo periodo.
 """
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime, timezone
 from typing import Any
 
 from .cola import Cola
@@ -23,8 +26,23 @@ EN_COLA = {"pendiente", "ejecutando"}
 
 
 class ControlWorker:
-    def __init__(self, lector: LectorBovedas, cola: Cola) -> None:
-        self.lector, self.cola = lector, cola
+    def __init__(self, lector: LectorBovedas, cola: Cola, historial: Any = None) -> None:
+        """`historial`: el de uso de los proveedores (`AdministracionProveedores.historial`), para tokens y coste."""
+        self.lector, self.cola, self.historial = lector, cola, historial
+
+    def metricas(self, vault_id: str | None = None, *, desde: float | None = None,
+                 hasta: float | None = None) -> dict[str, Any]:
+        """`Cola.metricas` y, si hay historial, `uso`: totales y por proveedor (llamadas enviadas, con error y no
+        enviadas, tokens y coste) de la misma bóveda (todas si None) y periodo (segundos desde 1970, UTC)."""
+        m = self.cola.metricas(vault_id=vault_id, desde=desde, hasta=hasta)
+        if self.historial is None:
+            return {**m, "uso": None}
+
+        def iso(t: float | None) -> str | None:
+            return None if t is None else datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds")
+        por = self.historial.resumen(por="proveedor_id", vault_id=vault_id, desde=iso(desde), hasta=iso(hasta))
+        claves = ("enviadas", "errores", "no_enviadas", "tokens_entrada", "tokens_salida", "coste_eur")
+        return {**m, "uso": {"totales": {k: sum(x[k] or 0 for x in por.values()) for k in claves}, "por_proveedor": por}}
 
     def _vigentes(self, vault_id: str) -> dict[str, dict[str, Any]]:
         """{document_id: fila del inventario} de los documentos vigentes de la bóveda."""

@@ -91,3 +91,16 @@ real se hace en B08.
 | `listar_bovedas(nombre) -> dict` | `bovedas` (`vault_id` que les dará el lector y `carpeta`) y `descartadas` (`carpeta`, `motivo`) |
 | `baja(actor, nombre) -> None` | quita la conexión y su credencial; no toca el servidor ni lo ingerido |
 | `auditoria(limite=100) -> list[dict]` | cambios y pruebas, el más reciente primero, sin secretos |
+
+## Incidencias y métricas (`cola.Cola`, `control_worker.ControlWorker`)
+
+Para métricas con tokens y coste, el servicio pasa el historial de proveedores:
+`ControlWorker(lector, cola, historial=AdministracionProveedores(...).historial)`. Los periodos (`desde`, `hasta`) van
+en segundos desde 1970 (UTC).
+
+| Función | Devuelve |
+| --- | --- |
+| `ControlWorker.metricas(vault_id=None, *, desde=None, hasta=None) -> dict` | `trabajos`, `por_estado`, `requieren_decision`, `errores_por_codigo`, `avisos_por_codigo`, `duracion_s` (`terminados`, `media`, `p50`, `p95`, `max`; de la primera reclamación al cierre), `fragmentos_confirmados` y `uso` (`totales` y `por_proveedor`: enviadas, errores, no enviadas, tokens de entrada y salida, coste) |
+| `Cola.metricas(*, vault_id=None, desde=None, hasta=None) -> dict` | lo mismo, sin `uso` |
+| `Cola.incidencias(*, vault_id=None, codigo=None, desde=None, hasta=None, limite=100) -> list[dict]` | una fila por incidencia, la más reciente primero: `job_id`, `vault_id`, `document_id`, `ruta`, `estado`, `requiere_decision`, `code`, `severidad` (`error` o `aviso`), `message_es`, `actualizado` |
+| `AdministracionProveedores.resumen_uso(...)` / `uso(...)` | uso de proveedores con más detalle (ver arriba) |

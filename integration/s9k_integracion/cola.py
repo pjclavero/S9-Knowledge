@@ -629,6 +629,74 @@ class Cola:
                           "fragmentos_fallidos": fallidos, "fragmentos_pendientes": pendientes}
         return out
 
+    # ------------------------------------------------------------------ incidencias y métricas (solo lectura)
+    @staticmethod
+    def _ambito(vault_id: str | None, desde: float | None, hasta: float | None, col: str = "actualizado"
+                ) -> tuple[str, list[Any]]:
+        sql, params = " WHERE 1=1", []
+        if vault_id is not None:
+            sql, params = sql + " AND t.vault_id=?", [*params, vault_id]
+        if desde is not None:
+            sql, params = sql + f" AND t.{col}>=?", [*params, float(desde)]
+        if hasta is not None:
+            sql, params = sql + f" AND t.{col}<?", [*params, float(hasta)]
+        return sql, params
+
+    def incidencias(self, *, vault_id: str | None = None, codigo: str | None = None, desde: float | None = None,
+                    hasta: float | None = None, limite: int = 100) -> list[dict[str, Any]]:
+        """Cada incidencia de cada trabajo (la más reciente primero): trabajo, bóveda, documento, ruta, estado del
+        trabajo, si pide decisión, código, severidad (`error` o `aviso`), mensaje y momento del trabajo."""
+        sql, params = self._ambito(vault_id, desde, hasta)
+        if codigo is not None:
+            sql, params = sql + " AND json_extract(i.value, '$.code')=?", [*params, codigo]
+        with self._con() as c:
+            filas = c.execute(
+                "SELECT t.job_id, t.vault_id, t.document_id, t.ruta, t.estado, t.requiere_decision, t.actualizado,"
+                " json_extract(i.value, '$.code') AS code, COALESCE(json_extract(i.value, '$.severidad'), 'error')"
+                " AS severidad, json_extract(i.value, '$.message_es') AS message_es"
+                " FROM trabajos t, json_each(t.incidencias_json) i" + sql +
+                " ORDER BY t.actualizado DESC, t.job_id, i.key DESC LIMIT ?", [*params, max(1, int(limite))]).fetchall()
+        return [{**dict(f), "requiere_decision": bool(f["requiere_decision"])} for f in filas]
+
+    def metricas(self, *, vault_id: str | None = None, desde: float | None = None,
+                 hasta: float | None = None) -> dict[str, Any]:
+        """Agregados de la cola (trabajos actualizados en [desde, hasta)): trabajos por estado, pendientes de
+        decisión, errores y avisos por código, duraciones de los terminados (s) y fragmentos confirmados."""
+        sql, params = self._ambito(vault_id, desde, hasta)
+        with self._con() as c:
+            por_estado = {f[0]: f[1] for f in c.execute(
+                "SELECT t.estado, COUNT(*) FROM trabajos t" + sql + " GROUP BY t.estado", params)}
+            decision = c.execute("SELECT COUNT(*) FROM trabajos t" + sql + " AND t.requiere_decision=1", params).fetchone()[0]
+            por_codigo: dict[str, dict[str, int]] = {"error": {}, "aviso": {}}
+            for f in c.execute(
+                    "SELECT COALESCE(json_extract(i.value, '$.severidad'), 'error') AS sev, json_extract(i.value, '$.code'),"
+                    " COUNT(*) FROM trabajos t, json_each(t.incidencias_json) i" + sql + " GROUP BY 1, 2", params):
+                por_codigo.setdefault(f[0], {})[str(f[1])] = f[2]
+            duraciones = sorted(f[0] for f in c.execute(
+                "SELECT t.terminado - t.iniciado FROM trabajos t" + sql +
+                " AND t.terminado IS NOT NULL AND t.iniciado IS NOT NULL", params))
+            fsql, fparams = " WHERE 1=1", []
+            if vault_id is not None:
+                fsql, fparams = " WHERE vault_id=?", [vault_id]
+            if desde is not None:
+                fsql, fparams = fsql + " AND confirmado>=?", [*fparams, float(desde)]
+            if hasta is not None:
+                fsql, fparams = fsql + " AND confirmado<?", [*fparams, float(hasta)]
+            confirmados = c.execute("SELECT COUNT(*) FROM fragmentos_hechos" + fsql, fparams).fetchone()[0]
+
+        def percentil(q: float) -> float | None:
+            if not duraciones:
+                return None
+            return round(duraciones[min(len(duraciones) - 1, int(q * (len(duraciones) - 1) + 0.5))], 3)
+        return {"vault_id": vault_id, "trabajos": sum(por_estado.values()), "por_estado": por_estado,
+                "requieren_decision": decision, "errores_por_codigo": por_codigo.get("error", {}),
+                "avisos_por_codigo": por_codigo.get("aviso", {}),
+                "duracion_s": {"terminados": len(duraciones),
+                               "media": round(sum(duraciones) / len(duraciones), 3) if duraciones else None,
+                               "p50": percentil(0.5), "p95": percentil(0.95),
+                               "max": round(duraciones[-1], 3) if duraciones else None},
+                "fragmentos_confirmados": confirmados}
+
     # ------------------------------------------------------------------ decisiones (atómicas, con autor)
     def _registrar(self, c, autor: str, accion: str, objeto: str, motivo: str, **detalle: Any) -> None:
         autor, motivo = (autor or "").strip(), (motivo or "").strip()

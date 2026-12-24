@@ -867,6 +867,11 @@ MUTACIONES = [
      '"Depth": "1"', '"Depth": "infinity"', 'tests/test_conexion_nextcloud.py::test_alta_credencial_prueba_y_listado_de_bovedas_en_solo_lectura'),
     ('NC2', 'una respuesta con declaraciones XML se procesa', 'origenes.py',
      'if b"<!DOCTYPE" in crudo.upper() or b"<!ENTITY" in crudo.upper():', 'if False:', 'tests/test_conexion_nextcloud.py::test_alta_credencial_prueba_y_listado_de_bovedas_en_solo_lectura'),
+    # Incidencias y métricas.
+    ('MET1', 'los avisos cuentan como errores', 'cola.py',
+     "\"SELECT COALESCE(json_extract(i.value, '$.severidad'), 'error') AS sev,", "\"SELECT 'error' AS sev,", 'tests/test_metricas.py::test_metricas_por_boveda_separan_errores_de_avisos_y_suman_el_uso'),
+    ('MET2', 'el uso de otras bóvedas entra en las métricas de una', 'control_worker.py',
+     'por = self.historial.resumen(por="proveedor_id", vault_id=vault_id,', 'por = self.historial.resumen(por="proveedor_id",', 'tests/test_metricas.py::test_metricas_por_boveda_separan_errores_de_avisos_y_suman_el_uso'),
 ]
 
 
