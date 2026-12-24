@@ -1,0 +1,110 @@
+"""Lo publicado, tal como hay que leerlo al adoptar la perspectiva de otro («ver como»).
+
+No decide qué se ve: solo cambia concesiones, participantes y niveles (a «denegado») de la copia que se lee, y la regla única decide después. Lo que se quita
+no deja rastro, porque la proyección no llega a saber que estaba."""
+from __future__ import annotations
+
+import json
+from typing import Collection, Iterable, Sequence
+
+from s9k_contrato.comun import NivelVisibilidad
+from s9k_contrato.ids import derive_id
+from s9k_contrato.publicacion import Beneficiario, Concesion, TipoBeneficiario, concesion_id
+from s9k_contrato.web import ContextoLector, decidir_visibilidad
+from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, clave_elemento, ref_de
+from s9k_integracion.escritor.lectura import efectivas, estado_de, registros_del_elemento, visible
+
+from .instantanea import Instantanea
+from .proyeccion import Proyeccion
+
+
+def sin_notas(b: Instantanea, usuario_id: str) -> Instantanea:
+    """Sin las notas personales de esa persona: lo de nivel «usuario» solo se le abre a ella. La misma `b` si no tiene ninguna."""
+    def nota(r: dict) -> bool:
+        return r["beneficiario_id"] == usuario_id and any(
+            x["nivel"] == NivelVisibilidad.usuario.value for x in registros_del_elemento(b, ref_de(r)))
+    todas = b.todos(M.CONCESION)
+    quedan = [r for r in todas if not nota(r)]
+    return b if len(quedan) == len(todas) else b.con({M.CONCESION: quedan})
+
+
+def clave_lector(ctx: ContextoLector) -> str:
+    """Todo lo que decide lo que ve un lector, siempre en el mismo orden."""
+    permisos = sorted((a, sorted(p.value for p in ps)) for a, ps in ctx.permisos_por_ambito.items())
+    return f"{ctx.model_dump_json(exclude={'permisos_por_ambito'})}{permisos}"
+
+
+def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro: ContextoLector, dirigidos: Collection[str]) -> Instantanea:
+    """`leida`, con «denegado» en lo que vería `otro` y a quien mira no se le muestra (en `b`, lo publicado): para la proyección es como si
+    no estuviera. A lo concedido no le hace falta una cita a la vista: por eso se pregunta si se le muestra, no si lo alcanza.
+    `dirigidos`: ámbitos que dirige quien mira; en los demás no se le dice en qué sesiones no compartidas estuvo. La misma si no hay nada."""
+    concedidas = {r["elemento_clave"] for r in leida.todos(M.CONCESION)}
+    por_nivel: dict[tuple, bool] = {}
+    suya = Proyeccion(b, mira)                                # solo calcula lo que se le pregunta
+
+    def ve(ctx: ContextoLector, r: dict) -> bool:
+        """Sin concesiones, depende solo del ámbito y del nivel."""
+        origen = r.get("niveles_origen")
+        k = (ctx is mira, r["ambito_id"], r["nivel"], None if origen is None else tuple(origen))
+        if k not in por_nivel:
+            por_nivel[k] = decidir_visibilidad(estado_de(b, r).model_copy(update={"concesiones": []}), ctx).visible
+        return por_nivel[k]
+
+    def ajeno(etiqueta: str, r: dict) -> bool:
+        if r["elemento_clave"] in concedidas:
+            return visible(leida, etiqueta, r["id"], otro) and not suya.muestra(etiqueta, b.nodo(etiqueta, r["id"]))
+        return ve(otro, r) and not ve(mira, r)
+    cambios: dict[str, list[dict]] = {}
+    for etiqueta in set(ETIQUETA_DE.values()):
+        todos = leida.todos(etiqueta)
+        fuera = {r["id"] for r in todos if ajeno(etiqueta, r)}
+        if fuera:
+            cambios[etiqueta] = [{**r, "nivel": NivelVisibilidad.denegado.value} if r["id"] in fuera else r for r in todos]
+    sesiones = [_sin_participante(r, otro.personaje_activo_id) if r["ambito_id"] not in dirigidos else r for r in leida.todos(M.SESION)]
+    if sesiones != leida.todos(M.SESION):
+        cambios[M.SESION] = sesiones
+    return leida.con(cambios) if cambios else leida
+
+
+def _sin_participante(r: dict, personaje_id: str | None) -> dict:
+    s = json.loads(r["contenido"])
+    van = s.get("participantes_autorizados") or []
+    return {**r, "contenido": json.dumps({**s, "participantes_autorizados": [i for i in van if i != personaje_id]}, ensure_ascii=False)} \
+        if personaje_id in van else r
+
+
+def _orden(c: Concesion) -> int:
+    return -1 if c.desde_sesion_orden is None else c.desde_sesion_orden
+
+
+def de_grupo(b: Instantanea, grupo_id: str, miembros: Iterable[str]) -> tuple[Instantanea, str]:
+    """Un grupo no sabe nada por sí mismo: lo que sabe es lo que saben TODOS esos miembros, desde que lo supo el último. Devuelve
+    también el id del lector con el que se mira, que no es ninguno de ellos: lo propio de uno solo no sale."""
+    quienes, sujeto = set(miembros), derive_id("ent", b.vault_id, "ver-como-grupo", grupo_id)
+    beneficiario = Beneficiario(tipo=TipoBeneficiario.personaje, id=sujeto)
+    concedido: dict[tuple[str, str], dict[str, list[Concesion]]] = {}
+    for c in efectivas(b, [r for r in b.todos(M.CONCESION) if r["beneficiario_id"] in quienes]):
+        concedido.setdefault((clave_elemento(c.elemento), c.ambito_id), {}).setdefault(c.beneficiario.id, []).append(c)
+    comunes = []
+    for suyas in concedido.values():
+        if set(suyas) != quienes:
+            continue
+        desde = max(min(map(_orden, cs)) for cs in suyas.values())
+        a_la_vez = {c.revelacion_id: c for cs in suyas.values() for c in cs if _orden(c) == desde}
+        de_todos = [i for i in sorted(a_la_vez) if all(any(c.revelacion_id == i for c in cs) for cs in suyas.values())]
+        for i in de_todos or sorted(a_la_vez)[:1]:
+            c = a_la_vez[i]
+            nueva = c.model_copy(update={"beneficiario": beneficiario, "concesion_id": concesion_id(i, c.elemento, beneficiario)})
+            comunes.append({**b.nodo(M.CONCESION, c.concesion_id), "id": nueva.concesion_id, "beneficiario_id": sujeto,
+                            "contenido": nueva.model_dump_json()})
+    return b.con({M.CONCESION: comunes, M.SESION: [_con_participante(r, quienes, sujeto) for r in b.todos(M.SESION)]}), sujeto
+
+
+def _con_participante(r: dict, quienes: set[str], sujeto: str) -> dict:
+    """El grupo estuvo en una sesión si estuvieron todos."""
+    s = json.loads(r["contenido"])
+    van: Sequence[str] = s.get("participantes_autorizados") or []
+    if not quienes or not quienes <= set(van):
+        return r
+    return {**r, "contenido": json.dumps({**s, "participantes_autorizados": [*van, sujeto]}, ensure_ascii=False)}

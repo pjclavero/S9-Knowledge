@@ -103,3 +103,13 @@ Si los equipos llegan a trabajar con otra cuenta, el número de aprobaciones exi
 ## 5. Dependabot
 
 El nuevo `.github/dependabot.yml` solo vigila `github-actions`. Cada equipo añade su directorio (`engine/`, `integration/`, `web/`) cuando declare dependencias. Los PR de Dependabot abiertos sobre la V3 (#156, #188, #190, #191, #201, #202 y #209) quedan obsoletos (DP-06).
+
+## 6. Comprobaciones largas, aparte del CI (DO-17)
+
+[`.github/workflows/comprobaciones.yml`](../.github/workflows/comprobaciones.yml) descarga de VM110 las comprobaciones que no necesitan modelos ni documentos reales: mutaciones, rendimiento del escritor y OCR con formularios inventados.
+
+- **No es obligatorio.** No forma parte de `Control obligatorio` ni cambia las protecciones de `main`. Un rojo aquí se corrige, pero no lo sustituye.
+- **Condiciones:** ejecutores estándar de GitHub, sin coste en un repositorio público; solo datos sintéticos; sin secretos, documentos reales, corpus, direcciones ni conexión a máquinas del proyecto.
+- **Cómo se lanza:** subiendo el commit que se quiere comprobar a una rama temporal `comprobaciones/<asunto>`. El asunto elige qué corre: `escritor`, `web`, `motor`, `rendimiento`, `ocr` o `todo`. La rama se borra al terminar: su contenido ya está en la rama del equipo. También se puede lanzar a mano desde Actions cuando el flujo esté en `main`.
+- **Reparto:** [`repartir_mutaciones.py`](../.github/scripts/repartir_mutaciones.py) divide la lista de un calibrador entre varios trabajos, sin repetir ni dejar ninguna.
+- **Cuándo:** al cerrar una entrega o cambiar una garantía, no en cada commit.

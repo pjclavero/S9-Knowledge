@@ -1,0 +1,167 @@
+"""Textos visibles en castellano. Los nombres propios, las citas y las etiquetas publicadas no se tocan."""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from collections.abc import Sized
+from enum import StrEnum
+
+from s9k_contrato.comun import NivelAmbito, NivelVisibilidad, Postura, TipoElemento
+from s9k_contrato.conocimiento import AliasKind, AttributionKind, Modality, Polarity
+from s9k_contrato.publicacion import CorrectionOp, EstadoRevelacion, MotivoNoAplicada, PublishedState
+from s9k_contrato.web import ClaimView, DimensionTemporal
+
+_TEXTOS: dict[type[StrEnum], dict[str, str]] = {
+    NivelAmbito: {"boveda": "Bóveda", "mundo": "Mundo", "sistema": "Sistema", "obra": "Obra",
+                  "ambientacion": "Ambientación", "campana": "Campaña", "partida": "Partida"},
+    NivelVisibilidad: {"general": "General", "referencia": "Referencia", "campana": "Campaña", "partida": "Partida",
+                       "grupo": "Grupo", "personaje": "Personaje", "usuario": "Usuario", "director": "Dirección",
+                       "secreto": "Secreto", "futuro": "Futuro", "pendiente_clasificacion": "Pendiente de clasificar",
+                       "denegado": "Denegado"},
+    Postura: {"afirma": "afirma", "cree": "cree", "sospecha": "sospecha", "rumorea": "rumorea", "supone": "supone"},
+    TipoElemento: {"entidad": "Entidad", "nombre": "Nombre", "alias": "Alias", "atributo": "Atributo", "relacion": "Relación",
+                   "evento": "Evento", "participante": "Participante", "equivalencia_identidad": "Identidad compartida",
+                   "afirmacion": "Afirmación", "descripcion": "Descripción", "evidencia": "Cita", "documento": "Documento",
+                   "fragmento": "Fragmento", "imagen": "Imagen", "region": "Región"},
+    AliasKind: {"nombre": "Nombre", "alias": "Alias", "titulo": "Título", "apodo": "Apodo", "grafia": "Grafía",
+                "traduccion": "Traducción"},
+    AttributionKind: {"narrador": "Narrador", "personaje": "Personaje", "fuente": "Fuente citada", "documento": "Documento",
+                      "rumor": "Rumor"},
+    Modality: {"hecho": "hecho", "posible": "posible", "hipotetico": "hipotético", "condicional": "condicional",
+               "deseo": "deseo", "pregunta": "pregunta", "prediccion": "predicción"},
+    Polarity: {"afirmativa": "afirmativa", "negativa": "negativa"},
+    PublishedState: {"vigente": "Vigente", "reemplazada": "De una versión anterior del documento", "retractada": "Retirada"},
+    EstadoRevelacion: {"vigente": "Vigente", "corregida": "Corregida", "revocada": "Revocada"},
+    DimensionTemporal: {"mundo": "Tiempo del mundo", "vigencia": "Vigencia", "sesion_origen": "Sesión de origen",
+                        "revelacion": "Sesión en que se reveló", "registro": "Fecha de registro"},
+    CorrectionOp: {"editar": "Edición", "retractar": "Retirada", "fusionar": "Fusión", "separar": "Separación",
+                   "cambiar_visibilidad": "Cambio de visibilidad", "deshacer": "Deshacer", "revelar": "Revelación",
+                   "revocar_revelacion": "Revocación de una revelación"},
+    MotivoNoAplicada: {
+        "regla_no_activada": "La revelación automática no está activada en este ámbito.",
+        "sesion_no_compartida": "La sesión no está marcada como compartida o no tiene participantes.",
+        "destinatarios_no_autorizados": "Algún destinatario no participa en la sesión.",
+        "destinatario_no_resuelto": "No se sabe a quién se refiere el texto.",
+        "comunicacion_ambigua": "El texto no deja claro que se haya comunicado.",
+        "evidencia_insuficiente": "La cita no basta para sostenerlo.",
+        "nivel_no_admisible": "Contiene algo que solo puede revelar una persona.",
+        "cierre_incompleto": "Falta algo que los destinatarios necesitan ver para entenderlo.",
+        "elemento_no_publicado": "Algún elemento no está publicado.",
+        "sin_destinatarios": "No hay nadie a quien revelárselo."},
+}
+
+
+#: Para una entidad de la que este lector no ve ningún nombre. Nunca su id, ni si tiene nombre.
+SIN_NOMBRE = "Sin nombre a la vista"
+OCULTACION_SEGUIDA = "Contiene un texto que alguien ocultó en otra versión del documento."
+OCULTACION_DUDOSA = ("En esta versión se ha retocado o borrado algo que alguien ocultó, y podría seguir aquí con otras palabras. Queda "
+                     "oculto hasta que lo decidas.")
+TEXTO_NUEVO_ESPERA = ("Hay texto nuevo en un documento en el que falta algo que alguien ocultó: podría ser eso mismo con otras palabras. Queda "
+                      "oculto hasta que lo decidas; puedes hacerlo de una vez.")
+DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Solo se abren uno a uno, después de mirarlos."
+SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
+SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
+             "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")
+SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo abre, así que nadie puede decidirlo ni deshacerlo desde la web."
+SIN_NADIE_CONCESION = "Alguno no lo abre ningún permiso, así que nadie puede decidirlo desde la web."
+#: Siempre la misma, haya o no algo que no salga: así no engaña y no delata nada.
+VER_COMO = "Estás viendo la bóveda como otro. Puede haber cosas que ve y tú no: aquí no salen, y no se dice si las hay."
+EXCEPCIONAL = ("Estás usando un acceso excepcional: es de solo lectura, caduca y cada consulta queda en el registro. Enseña lo de este ámbito y "
+               "lo general de la bóveda y del mundo; de la campaña que lo contiene, nada.")
+#: Para la pantalla que lo abre.
+ABRIR_EXCEPCIONAL = ("Vas a leer, sin poder cambiar nada, lo de este ámbito, también lo secreto, y lo general de la bóveda y del mundo. No verás lo de "
+                     "la campaña que lo contiene ni lo de otras partidas. Caduca, cada consulta queda en el registro y lo ven quienes dirigen o "
+                     "administran el ámbito, que pueden revocarlo.")
+#: Para la pantalla que concede `dirigir`.
+CONCEDER_DIRIGIR = ("Quien dirige ve todo lo de ese ámbito y de lo que cuelga de él: secretos, futuro y lo que sabe cada personaje. Dirigir la "
+                    "bóveda entera abre todas sus campañas y partidas, y dirigir una campaña, todas sus partidas. Si además "
+                    "juega en una de esas partidas, verá lo de los demás personajes salvo que mire con el suyo o use «ver como».")
+#: Para la pantalla que hace pública una bóveda.
+PUBLICAR_BOVEDA = ("Cualquiera podrá leer lo general y la referencia de esta bóveda, también sin cuenta y también quien solo administra; no lo de "
+                   "campañas y partidas ni lo reservado. Queda en el registro y se avisa a quienes dirigen algo en ella.")
+AVISOS_DE_BOVEDA = {
+    "publicar_boveda": "Una bóveda en la que diriges se ha hecho pública: cualquiera puede leer lo general y la referencia, también sin cuenta.",
+    "dejar_de_publicar_boveda": "Una bóveda en la que diriges ha dejado de ser pública."}
+AVISOS_DE_CUENTA = {
+    "crear_cuenta": "Se creó tu cuenta, con un código para poner la contraseña.",
+    "restablecer_contrasena": "Se restableció el acceso a tu cuenta: la contraseña anterior dejó de valer y se generó un código para poner otra.",
+    "canjear_codigo": "Se usó el código y se puso una contraseña nueva. Si no fuiste tú, dilo: quien lo generó también podía usarlo."}
+DESHACE_ABRE = "Al deshacerla, vuelve a estar más a la vista lo que se indica, también lo que llegó después."
+DESHACE_CIERRA = "Al deshacerla, queda más reservado lo que se indica, también lo que llegó después."
+DESHACE_ESPERA = "Lo que no se puede saber queda oculto, a la espera de que alguien lo decida."
+LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo avanza. Al levantar la parada, la cola vuelve a "
+                   "procesar enseguida los documentos pendientes de TODAS las bóvedas. Hazlo solo si la causa está resuelta. El "
+                   "trabajo que se interrumpió no continúa solo: hay que reanudarlo aparte.")
+
+
+CIERRE_DOCUMENTO = ("Al hacer más reservado un documento se cierran también sus fragmentos, sus citas y lo que solo se apoya en él. Lo que tiene "
+                    "además otra fuente se queda con el nivel de esa. La lista enseña lo que ves tú: puede haber más.")
+REVELADO_SIGUE = "Lo ya revelado sigue concedido a quien se le reveló hasta que se revoque."
+NOTAS_AJENAS = "Las notas personales de otras personas no se ven aquí: puede haberlas. No se pierden; cada una sigue viendo las suyas."
+NOTA_SUELTA = "Lo que anotaste se conserva, aunque ya no está publicado aquello de lo que habla."
+AL_REGISTRAR_SESION = "Su título lo ven los personajes que participan y, si es compartida, todo el que llegue a ella; lo que la cite, también. " \
+    "Lo ya revelado no cambia. Si está activada la regla de las sesiones compartidas, puede revelar además algo que aquí no se ve."
+PRIMERA_SESION = "Es la primera de este ámbito: desde ahora cada persona ve solo hasta la sesión que tenga fijada, y nada si no tiene ninguna; " \
+    "lo que se reveló sin sesión deja de verse."
+AL_REGISTRAR_MIEMBRO = "Lo que ya se reveló al grupo no se le abre ni se le quita. Desde ahora recibe lo que se revele al grupo en esas sesiones."
+SUSTITUYE_DECISIONES = "Cambia también lo que alguien había decidido antes sobre lo que se indica."
+REGRESO_IGUAL = "Ha vuelto con el mismo contenido. Si lo readmites, lo que se publicó de él vuelve a verse enseguida, y se procesa otra vez."
+REGRESO_DISTINTO = ("Ha vuelto con otro contenido. Si lo readmites, se procesa y solo se verá lo de la versión nueva: lo anterior sigue "
+                    "retirado.")
+
+
+NOMBRE_SE_LEE = "El nombre se sigue leyendo en lo que quede abierto de esta lista."
+NOMBRE_EN_TITULOS = "También se lee en el título o la ruta de los documentos que se indican: esta orden no los cambia."
+NOMBRE_SIN_COMPROBAR = ("La orden se ha aplicado, pero no se ha podido mirar si entretanto se publicó algo más con ese nombre. Vuelve a "
+                        "comprobarlo.")
+NOMBRE_LIMITES = ("Puede haber más en ámbitos que no alcanzas. Solo se reconoce el nombre escrito igual, por palabras enteras y sin mirar mayúsculas "
+                  "ni tildes: no se detectan otras formas, como un diminutivo, solo una parte del nombre o una errata. Tampoco se miran otros "
+                  "nombres o alias que lo contengan, las fechas de los eventos ni las notas y motivos escritos a mano, ni lo que se "
+                  "publique después.")
+ASIGNAR_DIRECCION = ("Registrarlo no hace miembro a nadie, tampoco a ti. El paso siguiente es asignar quién lo "
+                     "dirige: su pertenencia y sus permisos.")
+
+
+def _palabras(t: str) -> str:
+    plano = "".join(c for c in unicodedata.normalize("NFKD", t).casefold() if not unicodedata.combining(c))
+    palabras = " ".join(re.findall(r"[^\W_]+", plano))
+    return f" {palabras} "
+
+
+def nombra(texto_literal: str, nombre: str) -> bool:
+    """¿Se lee el nombre, por palabras enteras, sin mirar mayúsculas, tildes ni puntuación?"""
+    n = _palabras(nombre)
+    return n in _palabras(texto_literal) if n.strip() else nombre in texto_literal
+
+
+def cita(texto_literal: str) -> str:
+    return f"«{texto_literal}»"
+
+
+def texto(valor: StrEnum) -> str:
+    return _TEXTOS[type(valor)][valor.value]
+
+
+def revelado(orden: int | None = None, titulo: str | None = None) -> str:
+    """El número, solo para quien dirige: los que faltan dirían cuántas sesiones no ve."""
+    return "Revelado por la dirección" + (f" en la sesión {orden}" if orden is not None else f" en la sesión «{titulo}»" if titulo else "")
+
+
+def frase(c: ClaimView, hablante: str | None) -> str:
+    """La afirmación en una línea, sin presentar como hecho lo que es rumor, creencia o hipótesis."""
+    objeto = c.object_label or ""
+    t = f"{c.subject_label} — {'no ' if c.polarity == Polarity.negativa else ''}{c.predicate.label_es} — {objeto}"
+    if c.modality != Modality.hecho:
+        t += f" ({texto(c.modality)})"
+    a = c.attribution
+    if a is None or (a.kind in (AttributionKind.narrador, AttributionKind.documento) and a.stance in (None, Postura.afirma)):
+        return t
+    quien = hablante or {"rumor": "Rumor", "fuente": "Una fuente citada", "personaje": "Un personaje"}.get(
+        a.kind.value, texto(a.kind))
+    return f"{quien}{f' ({texto(a.stance)})' if a.stance else ''}: {t}"
+
+
+def espera(nuevos: Sized, dicen: Sized) -> str:
+    """Por qué espera decisión algo de un documento."""
+    return " ".join([*([TEXTO_NUEVO_ESPERA] if nuevos else []), *([DICE_OCULTADO] if dicen else [])])
