@@ -33,6 +33,7 @@ class Cuenta:
         self.retirados: set[str] = set()
         self.idos: set[str] = set()                          # a la otra partida
         self.decidido: dict[str, tuple[int, int] | None] = {}      # pieza -> (nivel que le puso alguien, lo más cerrado que abrió)
+        self.conocidas: set[str] = set()                     # las concesiones ya apuntadas
         self.revelado: dict[str, int] = {}                   # pieza -> lo más cerrado que se le reveló a quien juega
 
     def niveles(self, f: dict) -> tuple[int, int]:
@@ -56,6 +57,22 @@ class Cuenta:
             abierto |= quien == "juega" and dicho <= self.revelado.get(de, -1)
         return f["doc"] not in self.idos and (por == "alcance" or f["doc"] not in self.retirados) and nivel <= LLEGA[quien] and (
             dicho <= LLEGA[quien] or abierto)
+
+    def lo_revelado(self, w, piezas: dict, por_la_regla: bool, donde: tuple) -> int:
+        """Apunta lo que se ha revelado desde la última vez, tal como están ahora las fuentes. Devuelve cuánto reveló la regla."""
+        cuantas = 0
+        for c in nodos(w, M.CONCESION):
+            de = next((p for p, r in piezas.items() if r["elemento_clave"] == c["elemento_clave"]), None)
+            if c["id"] in self.conocidas or de is None:
+                continue
+            self.conocidas.add(c["id"])
+            hoy = self.menos_cerrado(de)
+            self.revelado[de] = max(self.revelado.get(de, -1), hoy)
+            if por_la_regla:                                 # se apoya en una cita que ya ve quien juega, y que no es más cerrada
+                cuantas += 1
+                suyas = [self.niveles(f) for (p, _), f in self.fuentes.items() if p == de and f["doc"] not in self.retirados | self.idos]
+                assert any(cita == 0 and dicho <= hoy for cita, dicho in suyas), donde
+        return cuantas
 
 
 def piezas_de(w, ambito=P1):
@@ -125,7 +142,7 @@ def recibidas(w, bruno, piezas):
 def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
     dadas, abiertas, por_la_regla, hechas = set(), 0, 0, set()
     for semilla in range(24):
-        azar, cuenta, historia, ordenes, conocidas = random.Random(semilla), Cuenta(), [], [], set()
+        azar, cuenta, historia, ordenes = random.Random(semilla), Cuenta(), [], []
         w = _escritor_en_memoria()
         bruno = tres(w)
         l = Lote("fiestas", ambito=P1, nivel="partida", doc="fiestas")
@@ -137,6 +154,7 @@ def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
             llega(w, cuenta, "hecho", "a", azar, "partida", azar.choice([None, "director"]))
             llega(w, cuenta, "hecho", "b", azar, "grupo", None)
         se_ira = llega(w, cuenta, "fecha", "c", azar, "partida", None) if semilla % 5 == 0 else None
+        por_la_regla += cuenta.lo_revelado(w, piezas_de(w), True, (semilla, "antes de empezar"))
         for n in range(14):
             piezas = piezas_de(w)
             paso = azar.choice(["llega"] * 6 + ["clasifica"] * 3 + ["revela", "cierra", "retira", "funde", "traslada", "deshace", "deshace"])
@@ -188,17 +206,7 @@ def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
                         ordenes.append((hace, antes))
             historia.append((paso, pieza, hace and hace.payload.get("nivel")))
             piezas = piezas_de(w)
-            for c in nodos(w, M.CONCESION):
-                de = next((p for p, r in piezas.items() if r["elemento_clave"] == c["elemento_clave"]), None)
-                if c["id"] in conocidas or de is None:
-                    continue
-                conocidas.add(c["id"])
-                hoy = cuenta.menos_cerrado(de)
-                cuenta.revelado[de] = max(cuenta.revelado.get(de, -1), hoy)
-                if paso != "revela":                         # la regla se apoya en una cita que ya ve quien juega, y que no es más cerrada
-                    por_la_regla += 1
-                    suyas = [cuenta.niveles(f) for (p, _), f in cuenta.fuentes.items() if p == de and f["doc"] not in cuenta.retirados | cuenta.idos]
-                    assert any(cita == 0 and dicho <= hoy for cita, dicho in suyas), (semilla, historia)
+            por_la_regla += cuenta.lo_revelado(w, piezas, paso != "revela", (semilla, historia))
             for quien, por, de, cita in sorted(recibidas(w, bruno, piezas)):
                 f = cuenta.fuentes.get((de, cita))
                 assert f is not None and cuenta.puede(quien, por, de, cita), (semilla, historia, quien, por, de, f)
