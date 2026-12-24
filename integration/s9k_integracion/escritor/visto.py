@@ -21,13 +21,13 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, TipoElemento as T, comparar_restriccion
 from s9k_contrato.ids import derive_id, prefijo_de
-from s9k_contrato.publicacion import Correction, CorrectionOp, Revelacion
+from s9k_contrato.publicacion import Correction, CorrectionOp, OrigenClasificacion, Revelacion
 
 from . import modelo as M
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, clave_elemento
 from .estado import Borrador, Registro
-from .ocultacion import nombra
-from .quien import DE_CONTROL, DE_ELLA, DE_OTRAS, QuienOrdena, quien_ordena
+from .ocultacion import libre, nombra
+from .quien import DE_ELLA, QuienOrdena, quien_ordena
 from .resolucion import ANULADA
 from .revelaciones import las_suyas
 
@@ -71,7 +71,7 @@ def comprobar_corregido(cx: Contexto, c: Correction) -> None:
 
     def ids(etiqueta: str) -> list[str]:
         return [i for e, i in piezas if e == etiqueta]
-    citas = {x for (e, _), r in piezas.items() if e == M.EQUIVALENCIA for x in r.get("evidencias") or []}
+    citas = {x for (e, _), r in piezas.items() if e == M.EQUIVALENCIA for x in quien.sus_citas(r)}
     piezas |= {(M.EVIDENCIA, x): r for x in sorted(citas) if (r := b.nodo(M.EVIDENCIA, x)) is not None}
     llegados = [x for e, campo, de in ((M.APOYO, "afirmacion_id", M.AFIRMACION), (M.PARTICIPACION, "evento_id", M.EVENTO))
                 for x in b.buscar(e, campo, ids(de)) if quien.ve(e, x["id"])]
@@ -210,18 +210,33 @@ def _han_cambiado(cx: Contexto, ajenas: set[int], piezas: list[Pieza], quien: Qu
     """`suyas`: ids de registros que no son elementos y también cuentan (apoyos, participaciones…)."""
     b = cx.b
     piezas = [(e, r, cita) for e, r, cita in piezas if quien.ve(e, r["id"]) and (cita is None or quien.ve(M.EVIDENCIA, cita["id"]))]
-    ids, documentos, todo = _tocado(cx, ajenas, quien)
+    ids, documentos, todo, calculadas = _tocado(cx, ajenas, quien)
     claves = {(x["elemento_clave"], x["ambito_id"]) for _, r, cita in piezas for x in (r, cita) if x is not None}
     suyos = {x["id"] for _, r, cita in piezas for x in (r, cita) if x is not None}
 
     def cuenta(x: Registro) -> bool:
-        """El mismo nombre puede estar en dos registros: de uno que no ve no se le dice que ha cambiado."""
-        return x["registro_id"] in suyos or quien.ve(ETIQUETA_DE[T(x["elemento_clave"].split("|")[0])], x["registro_id"])
+        """El mismo nombre puede estar en dos registros: de uno que no ve no se le dice que ha cambiado. Tampoco que ha cambiado el nivel
+        que a una pieza le dan sus apoyos, si no cambia el que ve: solo cuenta si lo decidió alguien."""
+        etiqueta, i = ETIQUETA_DE[T(x["elemento_clave"].split("|")[0])], x["registro_id"]
+        if not (i in suyos or quien.ve(etiqueta, i)):
+            return False
+        if not _de_sus_apoyos(etiqueta, i, quien):
+            return True
+        calculados.add((etiqueta, i))
+        return x["origen"] == OrigenClasificacion.humano.value and f"{etiqueta} {i}" not in calculadas.get(x["revision"], ())
+    calculados = {(e, r["id"]) for e, r, _ in piezas if _de_sus_apoyos(e, r["id"], quien)}
     nuevas = any(x["revision"] in ajenas and (x["elemento_clave"], x["ambito_id"]) in claves and cuenta(x)
                  for x in b.buscar(M.CLASIFICACION, "elemento_clave", {k for k, _ in claves}))
+    hoy = quien_ordena(cx)                                   # sin lo que veía entonces: se compara con lo que ve ahora
     return (nuevas or bool(piezas and todo) or not ids.isdisjoint(suyas)
+            or any(hoy.le_cambia_el_nivel(e, hoy.registro(e, i), ajenas) for e, i in sorted(calculados))       # type: ignore[arg-type]
             or any(r["id"] in ids or documentos & _documentos(cx, e, r, quien) or _la_dice_otro(r, ajenas, _documentos(cx, e, r, quien))
                    for e, r, _ in piezas))
+
+
+def _de_sus_apoyos(etiqueta: str, ident: str, quien: QuienOrdena) -> bool:
+    """¿Tiene hoy el nivel de sus apoyos, y puede haber alguno que no vea quien ordena?"""
+    return quien.consta and etiqueta in M.CON_APOYOS and (r := quien.registro(etiqueta, ident)) is not None and libre(r)
 
 
 def _la_dice_otro(r: Registro, ajenas: set[int], documentos: set[str]) -> bool:
@@ -244,23 +259,36 @@ def _ajenas(cx: Contexto, c: Correction) -> set[int]:
     return set(range(vio + 1, cx.revision + 1)) - propias
 
 
-def _tocado(cx: Contexto, ajenas: set[int], quien: QuienOrdena) -> tuple[set[str], set[str], bool]:
+def _tocado(cx: Contexto, ajenas: set[int], quien: QuienOrdena) -> tuple[set[str], set[str], bool, dict[int, set[str]]]:
     """Lo que cambiaron en esas revisiones las correcciones (ids) y las órdenes sobre documentos enteros; y si alguna fue
-    sobre toda la bóveda. Lo que nació o cambió de nivel consta además en el historial de clasificación."""
+    sobre toda la bóveda. Lo que nació o cambió de nivel consta además en el historial de clasificación. Y, por revisión, las piezas a
+    las que el nivel se lo daban, antes y después, sus apoyos."""
     ids: set[str] = set()
     documentos: set[str] = set()
-    todo = False
+    todo, calculadas = False, {}
     for r in cx.b.listar(M.CORRECCION):
         if r.get("revision") in ajenas:
             cambios = json.loads(r["cambios"])
             ids |= {i for _, i in cambios["altas"]}
             # A quien no lo ve todo no se le cuenta lo que en una pieza suya solo cambió por otra.
-            ids |= {i for _, i, props in cambios["cambios"] if not quien.consta or set(props) - DE_CONTROL - DE_OTRAS}
+            suyas = calculadas[r["revision"]] = {*(r.get("niveles_calculados_antes") or [])} & {*(r.get("niveles_calculados_despues") or [])}
+            if _edita(cx, r):                                # las palabras de una de sus fuentes, si la ve
+                hechos = {a["afirmacion_id"] for e, i, _ in cambios["cambios"] if e == M.APOYO and (a := quien.registro(e, i)) is not None}
+                for i in sorted(hechos):                     # como está publicado: con el nivel que le ponga esta orden vería otros
+                    vistos = quien.apoyos_que_ve(h := quien.registro(M.AFIRMACION, i))
+                    ids |= {h["id"]} if vistos is None or vistos & {i for _, i, _ in cambios["cambios"]} else set()
+            ids |= {i for e, i, props in cambios["cambios"] if not quien.consta or quien.se_nota(e, i, props, f"{e} {i}" in suyas)}
     for r in cx.b.listar(M.MIGRACION):
         if r.get("revision") in ajenas and r.get("clase") != "aviso_resuelto":
             documentos |= {r["documento_id"]} if r.get("documento_id") else set()
             todo = todo or not r.get("documento_id")
-    return ids, documentos, todo
+    return ids, documentos, todo, calculadas
+
+
+def _edita(cx: Contexto, r: Registro) -> bool:
+    """¿Es una edición, o lo que la deshace?"""
+    de = cx.b.nodo(M.CORRECCION, r["deshace"]) if r.get("deshace") else r
+    return de is not None and de["op"] == CorrectionOp.editar.value
 
 
 def _documentos(cx: Contexto, etiqueta: str, r: Registro, quien: QuienOrdena) -> set[str]:
@@ -268,9 +296,11 @@ def _documentos(cx: Contexto, etiqueta: str, r: Registro, quien: QuienOrdena) ->
     if etiqueta == M.DOCUMENTO:
         return {r["id"]}
     if etiqueta == M.AFIRMACION:
-        return {a["document_id"] for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]) if quien.ve(M.EVIDENCIA, a["evidencia_id"])}
+        def ve(a: Registro) -> bool:                         # uno que nace con esta misma orden no está publicado
+            return quien.ve(*((M.APOYO, a["id"]) if quien.registro(M.APOYO, a["id"]) is not None else (M.EVIDENCIA, a["evidencia_id"])))
+        return {a["document_id"] for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]) if ve(a)}
     return {r["document_id"]} if r.get("document_id") else {
-        e["document_id"] for i in r.get("evidencias") or [] if quien.ve(M.EVIDENCIA, i) and (e := cx.b.nodo(M.EVIDENCIA, i)) is not None}
+        e["document_id"] for i in quien.sus_citas(r) if (e := cx.b.nodo(M.EVIDENCIA, i)) is not None}
 
 
 def _abre(antes: N, nivel: N) -> bool:
@@ -290,7 +320,7 @@ def _de_que_trata(cx: Contexto, c: Correction, apoyado_en: Callable[..., list[tu
             textos = {n["texto"] for n in b.buscar(M.NOMBRE, "elemento_clave", [clave_elemento(ref)])
                       if n["ambito_id"] == c.payload["ambito_id"]}
             for t in sorted(textos):
-                yield from _donde_se_lee(cx, t, c.payload["ambito_id"], nivel)
+                yield from _donde_se_lee(cx, t, c.payload["ambito_id"], nivel, _quien(cx, c))
     for i in c.target_ids if not c.payload.get("elementos") else ():
         etiqueta = {"doc": M.DOCUMENTO, "chk": M.FRAGMENTO}.get(prefijo_de(i) or "")
         if etiqueta is None or not _abre(N((plan.antes.get(etiqueta, {}).get(i) or {}).get("nivel") or nivel), nivel):
@@ -302,7 +332,7 @@ def _de_que_trata(cx: Contexto, c: Correction, apoyado_en: Callable[..., list[tu
         yield from ((e, r, None) for e, r, _ in apoyado_en(cx, doc, {x["id"] for x in citas}))
 
 
-def _donde_se_lee(cx: Contexto, nombre: str, ambito: str, nivel: N) -> Iterator[Pieza]:
+def _donde_se_lee(cx: Contexto, nombre: str, ambito: str, nivel: N, quien: QuienOrdena) -> Iterator[Pieza]:
     """En el ámbito del nombre y en los que cuelgan de él; lo que ya es igual de reservado o más no lo delata."""
     b = cx.b
 
@@ -315,7 +345,9 @@ def _donde_se_lee(cx: Contexto, nombre: str, ambito: str, nivel: N) -> Iterator[
         if _dice(r["contenido"], nombre) and abierta(r):
             yield M.AFIRMACION, r, None
     for a in b.listar(M.APOYO):                              # la misma afirmación, con las palabras de otra fuente
-        if _dice(a["contenido"], nombre) and abierta(r := b.nodo(M.AFIRMACION, a["afirmacion_id"])):       # type: ignore[arg-type]
+        if not _dice(a["contenido"], nombre) or not quien.ve(M.APOYO, a["id"]):
+            continue
+        if abierta(r := b.nodo(M.AFIRMACION, a["afirmacion_id"])):                                     # type: ignore[arg-type]
             yield M.AFIRMACION, r, b.nodo(M.EVIDENCIA, a["evidencia_id"])                         # type: ignore[misc]
 
 

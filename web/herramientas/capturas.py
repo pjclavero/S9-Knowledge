@@ -32,7 +32,7 @@ import uvicorn  # noqa: E402
 from escritor_fabrica import decision  # noqa: E402
 from http_cliente import ORIGEN, Navegador  # noqa: E402
 from mundo import ANA, BRUNO, EVA, P1_, P2_, R, T, V, Lote, Mundo, derive_id, ent  # noqa: E402
-from ocultaciones import COMPRA, DAMA, cuaderno, dama, identidad_copiada, ocultar_pasaje  # noqa: E402
+from ocultaciones import COMPRA, DAMA, confesion, cuaderno, dama, identidad_copiada, ocultar_pasaje  # noqa: E402
 from puesto import CASI, CLAVE, Puesto  # noqa: E402
 from s9k_contrato.comun import ElementoRef, subclave_texto  # noqa: E402
 from s9k_web.http import Ajustes, Servicios, crear_aplicacion  # noqa: E402
@@ -85,6 +85,7 @@ def poblar(w: Puesto) -> None:
     dos_que_son_una(m)
     otra_descripcion(m)
     identidad_copiada(m, "cambiar_visibilidad", {"nivel": "secreto"})
+    confesion(m)
     doc, d = orden_a_ciegas(w), w["directora"]
     vista = w.ordenes.que_cierra(d, V, P1_, doc, "partida").huella
     w.ordenes.clasificar(d, V, P1_, ElementoRef(tipo="documento", id=doc), "partida", "es de la partida", vista=vista)
@@ -154,6 +155,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("deshacer", "directora", B + "/correcciones/{correction_id}/deshacer", DE_P1,
                {"correction_id": derive_id("cor", V, "cambiar_visibilidad", "el pasaje")}),
         Pagina("clasificar", "directora", clasificar, DE_P1 + "&nivel=personaje", {"elemento_id": clm("rumor")}),
+        Pagina("clasificar-sin-cita", "directora", clasificar, DE_P1 + "&nivel=partida", {"elemento_id": clm("faro")}),
         Pagina("clasificar-documento", "general", clasificar, "?nivel=secreto", {"tipo": "documento", "elemento_id": derive_id("doc", V, "cronica")}),
         Pagina("clasificar-nombre", "general", clasificar, f"?nivel=secreto&sub={sub}", {"tipo": "nombre", "elemento_id": DAMA}),
         Pagina("clasificar-descripcion", "general", clasificar, "?nivel=referencia&sub=general", {"tipo": "descripcion", "elemento_id": ANA}),

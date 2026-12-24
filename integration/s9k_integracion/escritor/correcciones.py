@@ -53,7 +53,7 @@ from s9k_contrato.publicacion import (
     Revelacion,
 )
 
-from . import equivalencias, modelo as M, resolucion, visto
+from . import equivalencias, fundidas, modelo as M, resolucion, visto
 from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas, sin_notas
 from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Borrador, Plan, Registro
@@ -61,6 +61,7 @@ from .identidad import (
     absorber,
     apartar,
     comprobar_fusion,
+    con_sus_palabras,
     enlazar_precision,
     fusionar,
     llevar,
@@ -71,7 +72,17 @@ from .identidad import (
     recordar_clave,
     reemplazar,
 )
-from .niveles import asentar, elegir_descripcion
+from .niveles import (
+    EDITABLES,
+    a_su_manera,
+    apoyos_en_texto,
+    asentar,
+    de_lectura,
+    nivel_por,
+    partes,
+    poner_palabras,
+    se_dice_con,
+)
 from .ocultacion import en_otras_versiones, expreso, heredado, libre, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
 from .recalculo import Recalculo, impedimento, tapados
@@ -85,8 +96,6 @@ ANTES_LA_POSTERIOR = "DESHACER_ANTES_LA_POSTERIOR"
 EN_OTRO_AMBITO = "APERTURA_EN_OTRO_AMBITO"
 
 #: Campos identitarios que una persona puede editar en una afirmación.
-EDITABLES = frozenset({"subject_id", "predicate", "predicate_original", "object_entity_id", "object_value", "symmetric",
-                       "polarity", "modality", "attribution", "valid_time", "vigencia", "qualifiers"})
 POR_PREFIJO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn": M.EQUIVALENCIA, "doc": M.DOCUMENTO,
                "chk": M.FRAGMENTO}
 
@@ -103,6 +112,12 @@ class ReciboCorreccion(PublicationReceipt):
     identidad_revelada: bool = False
     #: Lo que veía quien ordena y nadie verá hasta que alguien lo clasifique o deshaga la orden.
     sin_clasificar: list[str] = Field(default_factory=list)
+    #: Lo que alguien abre nombrándolo y no se verá, porque su cita sigue cerrada: pieza -> las citas que habría que abrir también, o revelar
+    #: la pieza. Vacío: quien ordena no ve ninguna cita suya.
+    abiertas_sin_cita: dict[str, list[str]] = Field(default_factory=dict)
+    #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: pieza -> a quiénes.
+    #: Un hecho, como se le contó. Para que deje de leerlo hay que revocárselo. También al retirar una fuente.
+    siguen_revelados: dict[str, list[str]] = Field(default_factory=dict)
     #: Al deshacer un cierre o una retirada: las equivalencias que recibieron lo mismo al deshacer una fusión, y siguen así hasta que
     #: alguien las clasifique o las recupere (deshacer la misma orden con `copias`); y las que la orden nombró, pero ya no dicen nada
     #: porque lo que las sostenía pasó a otras.
@@ -146,9 +161,11 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
                autor=c.author, deshace=c.undo_of, estado="vigente", revision=cx.revision + 1, registrado_en=c.created_at.isoformat(),
-               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, **_calculados(cx.b, plan),
+               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, apoyos_sin_ver=_apoyos_sin_ver(cx, c, plan),
+               **_calculados(cx.b, plan),
                identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
                decisiones_sustituidas=sorted(cx.sustituidas) or None,
+               decidido_de=sorted(cx.decidido) or None, vale_para=sorted(cx.vale_para) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
 
@@ -160,15 +177,31 @@ def _nombradas(cx: Contexto, c: Correction) -> list[str]:
     return sorted(f"{e} {i}" for e, i in suyas | cx.nombradas)
 
 
+def _apoyos_sin_ver(cx: Contexto, c: Correction, plan: Plan) -> list[str] | None:
+    """Los `APOYO` que cambia una edición y que no ve quien la da, para que después no se le esconda su propia orden. Es contabilidad con lo
+    que no ve: ni el recibo, ni el alcance, ni un rechazo la llevan. None: ninguno, o no consta qué ve."""
+    if c.op != CorrectionOp.editar or cx.lectores is None:
+        return None
+    quien = quien_ordena(cx)
+    leidos = {a for i in c.target_ids if (r := quien.registro(M.AFIRMACION, i)) is not None for a in quien.apoyos_que_ve(r) or ()}
+    return sorted(i for i, _ in plan.cambiar.get(M.APOYO, ()) if i not in leidos and not quien.ve(M.APOYO, i)) or None
+
+
 def _calculados(b: Borrador, plan: Plan) -> dict[str, list[str]]:
     """De lo que cambia la orden, aquello cuyo nivel era antes, o es después, el de sus apoyos: «etiqueta id», como `nombradas`. Ese nivel
     puede venir de una fuente que no ve quien ordena: con esto se sabe que no lo decidió nadie y no hay que contarlo. Cada lado por
     separado, porque la orden puede ser justo la que lo decide, o la que deshace esa decisión. Van siempre, aunque estén vacías: sin
-    ellas, no consta."""
+    ellas, no consta. Y los apoyos que tenía cada una (`niveles.apoyos_en_texto`), que después no se pueden reconstruir: es contabilidad con
+    niveles ocultos, y no sale en el recibo, el alcance ni un rechazo."""
     antes = b.publicado()                                    # el registro entero: `plan.antes` solo lleva lo que cambia
     suyas = [(e, i) for e in M.CON_APOYOS for i, _ in plan.cambiar.get(e, ())]
+
+    def apoyos(x: Borrador) -> list[str]:
+        cx = de_lectura(x)
+        return sorted(a for e, i in suyas if libre(r := x.nodo(e, i)) for a in apoyos_en_texto(cx, e, r))      # type: ignore[arg-type]
     return {"niveles_calculados_antes": sorted(f"{e} {i}" for e, i in suyas if libre(antes.nodo(e, i))),      # type: ignore[arg-type]
-            "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i)))}      # type: ignore[arg-type]
+            "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i))),      # type: ignore[arg-type]
+            "apoyos_calculados_antes": apoyos(antes), "apoyos_calculados_despues": apoyos(b)}
 
 
 def _leer_de_una_vez(cx: Contexto, c: Correction) -> None:
@@ -245,11 +278,18 @@ def _nombre_preferido(cx: Contexto, titular: str, texto: str, ambito_id: str, po
 
 
 def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
+    """Cambia el hecho para todos, pero a cada fuente le deja sus palabras. Quien ordena parte de las que ve, y las que cambie valen para las
+    fuentes que ve. A las demás solo llega lo que hace que el hecho sea otro (que lo niegue, de quién habla): ni se les atribuyen palabras
+    que no han dicho, ni quien ordena se entera de que están."""
     cambios = c.payload["cambios"]
     ajenos = set(cambios) - EDITABLES
     if ajenos or not cambios:
         raise _no(f"campos no editables: {sorted(ajenos)}" if ajenos else "no hay nada que editar", r["id"])
-    nueva = Claim.model_validate({**json.loads(r["contenido"]), **cambios})
+    quien, nota = quien_ordena(cx), r.get("nota_de")
+    leido, vistos = quien.como_se_le_ensena(M.AFIRMACION, r)["contenido"], quien.apoyos_que_ve(r)      # type: ignore[index]
+    if leido is None or vistos == set():                     # se le reveló, y lo que se le abrió ya no está a su alcance
+        raise _no("no ves ninguna de las fuentes en que se apoya: no puedes editarla", r["id"])
+    nueva = Claim.model_validate({**json.loads(leido), **cambios})
     cadena = cx.cadena(r["ambito_id"])
     for i in referidos_de(nueva):
         af = cx.b.nodo(M.AFIRMACION, i)
@@ -257,10 +297,14 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
         if motivo:
             raise NoAplicable(*motivo, i)
     for a in cx.b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):   # una migración de claves conserva la edición
-        cx.b.cambiar(M.APOYO, a["id"], contenido=volcar(nueva))
-    props = props_afirmacion(nueva, r["ambito_id"], r.get("nota_de"))
+        if vistos is None or a["id"] in vistos:
+            cx.b.cambiar(M.APOYO, a["id"], contenido=volcar(Claim.model_validate({**json.loads(a["contenido"]), **cambios})), editado=True)
+        else:
+            cx.b.cambiar(M.APOYO, a["id"], contenido=a_su_manera(a["contenido"], cambios, r["ambito_id"], nota))
+    props = props_afirmacion(Claim.model_validate_json(a_su_manera(r["contenido"], cambios, r["ambito_id"], nota)), r["ambito_id"], nota)
     if props["clave_logica"] == r["clave_logica"]:
         cx.b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True)
+        poner_palabras(cx, r["id"])
         return
     for identica in cx.b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]]):
         if not _ajena(cx, M.AFIRMACION, identica, N(r["nivel"])):
@@ -273,11 +317,14 @@ def _editar_afirmacion(cx: Contexto, c: Correction, r: dict[str, Any]) -> None:
     recordar_clave(cx, r, sustituida=True)
     cx.b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True, precisa_a=None,
                  claves_anteriores=sorted({*(r.get("claves_anteriores") or []), r["clave_logica"]}))
+    poner_palabras(cx, r["id"])
 
 
 def _retractar(cx: Contexto, c: Correction) -> None:
     for i in c.target_ids:
-        etiqueta, _ = _vigente(cx, i, M.AFIRMACION, M.ENTIDAD, M.EQUIVALENCIA)
+        etiqueta, r = _vigente(cx, i, M.AFIRMACION, M.ENTIDAD, M.EQUIVALENCIA)
+        if etiqueta in (M.ENTIDAD, M.AFIRMACION):
+            fundidas.anotar(cx, r, fundidas.RETIRADA, quien_ordena(cx).ve)
         cx.ya_no_es_copia(etiqueta, cx.b.cambiar(etiqueta, i, estado="retractada", motivo_estado="correccion_humana"))
 
 
@@ -354,6 +401,21 @@ def _separar(cx: Contexto, c: Correction) -> None:
     _bloquear(cx, origen, nueva, "vigente", _nivel_bloqueo(c))
 
 
+def _clasificar(cx: Contexto, etiqueta: str, ident: str, nivel: N, por: str) -> None:
+    """Nombrándola. Si con eso la abre, abre lo que ve quien lo decide: no lo que dice de ella una fuente más cerrada."""
+    r = cx.b.nodo(etiqueta, ident)
+    if etiqueta in (M.ENTIDAD, M.AFIRMACION):
+        fundidas.anotar(cx, r, nivel.value if _cierra(r, nivel) else fundidas.NO_CIERRA, quien_ordena(cx).ve)      # type: ignore[arg-type]
+    abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, r)                                       # type: ignore[arg-type]
+    cx.clasificar_humano(etiqueta, ident, nivel, por, abierto=abierto)
+
+
+def _cierra(r: Registro, nivel: N) -> bool:
+    """¿Es cerrarla ponerle ese nivel? No, si es menos de lo que ya dicen sus fuentes, ni si se le devuelve justo ese tras haberla cerrado."""
+    como = comparar_restriccion(nivel, mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]]))
+    return como != "menor" and not (como == "igual" and comparar_restriccion(nivel, N(r["nivel"])) == "menor")
+
+
 def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
     nivel = N(c.payload["nivel"])
     if nivel == N.pendiente_clasificacion:
@@ -380,16 +442,17 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
             cx.sin_unir |= {(etiqueta, r["id"]) for r in rs if suyos and r not in suyos}
             rs = suyos or [r for r in rs if quien_ordena(cx).ve(etiqueta, r["id"])]      # del que no ve, como si no estuviera
             if etiqueta == M.DESCRIPCION:                    # la que se le enseña; al cerrar, también las otras que ve con ese nivel
-                rs = [r for r in rs if r == elegir_descripcion(rs) or restringe(nivel, N(r["nivel"]))]
+                quien = quien_ordena(cx)                     # siempre con el que tienen para quien ordena
+                rs = [r for r in rs if r is quien.descripcion(rs) or ((n := quien.nivel_visto(etiqueta, r)) and restringe(nivel, N(n)))]
             if not rs:
                 raise _no("el elemento no está publicado en ese ámbito", ref.id)
             for r in rs:
-                cx.clasificar_humano(etiqueta, r["id"], nivel, c.author)
+                _clasificar(cx, etiqueta, r["id"], nivel, c.author)
                 cx.nombradas.add((etiqueta, r["id"]))
         return
     for i in c.target_ids:
         etiqueta, previo = _vigente(cx, i)
-        cx.clasificar_humano(etiqueta, i, nivel, c.author)
+        _clasificar(cx, etiqueta, i, nivel, c.author)
         if etiqueta == M.FRAGMENTO:                          # una cita es parte de él: no puede quedar más a la vista
             for e in cx.b.buscar(M.EVIDENCIA, "document_id", [cx.b.nodo(M.FRAGMENTO, i)["document_id"]]):
                 if e["chunk_id"] == i:
@@ -430,24 +493,28 @@ def _cerrar_con_su_documento(cx: Contexto, documento_id: str, nivel: N, por: str
             if r["estado"] != ANULADA:
                 cx.cerrar(etiqueta, r["id"], nivel, por)
 
-    def otras(rs: Iterable[Registro]) -> list[N]:
-        return [N(e["nivel"]) for e in rs if e["document_id"] != documento_id and e["estado"] not in (RETIRADA, ANULADA)]
+    def otras(de: Registro, rs: Iterable[Registro]) -> list[N]:
+        return [nivel_por(b, de, e) for e in rs if e["document_id"] != documento_id and e["estado"] not in (RETIRADA, ANULADA)]
 
     def usos(entidad: str, de: Registro) -> list[Registro]:
         return sin_notas(b, de, [r for e, campo in ((M.AFIRMACION, "referidos"), (M.EVENTO, "referidos"), (M.EQUIVALENCIA, "entidades"))
                                  for r in b.buscar(e, campo, [entidad]) if r["estado"] in ("vigente", "reemplazada")])
 
-    def la_nombran(n: Registro) -> list[Registro]:
-        """Las citas de lo que se dice de ella que contienen ese nombre, aunque la ingesta no lo apuntara."""
-        suyos = [r for r in usos(n["titular_id"], n) if r["ambito_id"] == n["ambito_id"]]
-        ids = {i for r in suyos for i in r.get("evidencias") or []} | {
-            a["evidencia_id"] for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"] for r in suyos])}
-        return [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])]
+    def la_nombran(n: Registro) -> list[N]:
+        """De las citas de lo que se dice de ella que contienen ese nombre, aunque la ingesta no lo apuntara, el nivel con el que lo dicen: el
+        de lo que se dice con ellas, que puede ser más cerrado que la cita."""
+        res, ya = [], {i for a in n.get("aportes") or [] for i in partes(a)[0]}
+        for r in usos(n["titular_id"], n):
+            if r["ambito_id"] == n["ambito_id"]:
+                for citas_, nivel_ in se_dice_con(cx, r):
+                    es = [e for i in citas_ if i not in ya and (e := b.nodo(M.EVIDENCIA, i)) is not None and nombra(e["cita"], n["texto"])]
+                    res += [nivel_ or n_ for e in sin_notas(b, n, es) for n_ in otras(r, [e])]
+        return res
     for etiqueta, r, suyas in apoyado_en(cx, documento_id, {e["id"] for e in citas}):
         if etiqueta in M.CON_APOYOS and libre(r):            # la sostienen sus apoyos, con el nivel que tienen ahora sus citas
             asentar(cx, etiqueta, r["id"], tambien_cerrar=True)
             continue
-        niveles = otras([*suyas, *(la_nombran(r) if etiqueta == M.NOMBRE else [])])
+        niveles = otras(r, suyas) + (la_nombran(r) if etiqueta == M.NOMBRE else [])
         if etiqueta == M.ENTIDAD:
             de_ella = usos(r["id"], r)
             if any(x["ambito_id"] != r["ambito_id"] for x in de_ella):
@@ -496,6 +563,8 @@ def _decidir_lo_pendiente(cx: Contexto, documento_id: str, nivel: N, por: str) -
             cx.clasificar_humano(M.EVIDENCIA, i, N(b.nodo(M.FRAGMENTO, e["chunk_id"])["nivel"]), por, en_bloque=True)
     for etiqueta, r, nuevo in siguen_a_sus_citas(cx, documento_id, antes):
         cx.clasificar_humano(etiqueta, r["id"], nuevo, por, en_bloque=True)
+        if etiqueta == M.AFIRMACION:
+            asentar(cx, etiqueta, r["id"], tambien_cerrar=True)
 
 
 def _adoptar_version(cx: Contexto, documento_id: str, nivel: N) -> None:
@@ -542,8 +611,8 @@ _DERIVADAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores",
 #: Lo que solo tiene sentido junto: si otra orden cambió después una parte, todo se queda como está.
 _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo", "predicado_es", "polaridad", "modalidad", "referidos",
                       "corregida", "entidad_id", "lugar_id", "tiempo", "entidades"}) | _DERIVADAS,
-           frozenset({"nivel", "niveles_origen", "nivel_humano", "nivel_propio", "en_bloque", "fundida_con", "ya_visible", "hereda_de",
-                      "cautela_de", "decidido_de", "decidido_cautela"}))
+           frozenset({"nivel", "niveles_origen", "nivel_declarado", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque",
+                      "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela"}))
 #: Ha pasado a ser parte de otra: no se le devuelve nada.
 _EN_OTRA = ("unida", "fusionada", ANULADA)
 
@@ -602,7 +671,7 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
             raise NoAplicable(ANTES_LA_POSTERIOR, "una orden posterior también lo oculta, a él o a todo su fragmento o su documento: "
                               "deshazla antes", tapado[0], deshacer_antes=tapado[1])
         recalculo = Recalculo(cx, huella["cambios"], desde, c.author)
-    vuelven: dict[str, str] = {}
+    a_su_entidad: dict[str, str] = {}
     propuestas: list[str] = []
     for etiqueta, ident in huella["altas"]:
         r = cx.b.nodo(etiqueta, ident)
@@ -619,7 +688,7 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
         if etiqueta == M.ENTIDAD and (posterior := _contenido_nuevo(cx, ident, huella, desde)):
             if any(quien.ve(*x) for x in posterior):
                 raise _no("la entidad creada por la corrección ya tiene conocimiento posterior", ident)
-            vuelven[ident] = r["separada_de"]                # no lo ve: vuelve a la entidad de la que se separó, con lo demás
+            a_su_entidad[ident] = r["separada_de"]                # no lo ve: vuelve a la entidad de la que se separó, con lo demás
             continue
         if etiqueta in _HISTORIAL or r is None or "estado" not in r:
             continue
@@ -668,7 +737,7 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
         while (e := cx.b.nodo(M.ENTIDAD, i))["estado"] == "fusionada":
             llevar(cx, i, e["fusionada_en"])
             i = e["fusionada_en"]
-    for nueva, origen in vuelven.items():
+    for nueva, origen in a_su_entidad.items():
         absorber(cx, nueva, cx.resolver(origen))
     absorbidas = {i: props["fusionada_en"][1] for e, i, props in huella["cambios"] if e == M.ENTIDAD and "fusionada_en" in props}
     conocidos = {(e, i) for e, i, _ in huella["cambios"]} | {(e, i) for e, i in huella["altas"]}
@@ -685,13 +754,23 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     if absorbidas:
         equivalencias.recolocar(cx, [*absorbidas, *(cx.resolver(s) for s in absorbidas.values())])
         equivalencias.vuelven(cx, absorbidas)
-    for e, i in sorted(x for x in conocidos if x[0] in M.CON_APOYOS and x not in cx.sin_restaurar):
+    for e, i in sorted(x for x in conocidos if x[0] in M.CON_APOYOS and x[0] != M.AFIRMACION and x not in cx.sin_restaurar):
         asentar(cx, e, i, tambien_cerrar=i in por_sus_apoyos or i in decididas)
     afectadas = {i for e, i in conocidos if e == M.AFIRMACION}
-    _recolocar_apoyos(cx, afectadas | {r["id"] for s in absorbidas.values() for r in
-                                       cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}, afectadas, desde, quien)
+    suyas = afectadas | {r["id"] for s in absorbidas.values() for r in cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}
+    suyas |= _recolocar_apoyos(cx, suyas, afectadas, desde, quien)
+    suyas |= {i for i in por_sus_apoyos if cx.b.nodo(M.AFIRMACION, i) is not None}
+    for i in sorted(i for e, i in cx.sin_restaurar if e == M.APOYO):       # se queda como lo dejó otra persona, pero dice el hecho de hoy
+        a = cx.b.nodo(M.APOYO, i)
+        r = cx.b.nodo(M.AFIRMACION, a["afirmacion_id"])
+        cx.b.cambiar(M.APOYO, i, contenido=a_su_manera(a["contenido"], json.loads(r["contenido"]), r["ambito_id"], r.get("nota_de")))
     _apartar_lo_que_no_ve(cx, afectadas, quien)
+    for i in sorted(suyas):                                  # ya con los apoyos que le tocan a cada una
+        if (M.AFIRMACION, i) not in cx.sin_restaurar:
+            asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)
     cx.b.cambiar(M.CORRECCION, c.undo_of, estado="deshecha")
+    vuelven = {(M.ENTIDAD, i) for i in absorbidas} | {(M.AFIRMACION, i) for i in suyas | afectadas}      # también lo que se dijo después
+    fundidas.tras_deshacer(cx, previa, vuelven, conocidos, c.author)
 
 
 def _de_espera(cx: Contexto, etiqueta: str, ident: str) -> bool:
@@ -723,6 +802,8 @@ def _sin_lo_de_sus_apoyos(cx: Contexto, cambios: list[Any], previa: dict[str, An
                 puestos = {*props["aportes"][1]} - {*(props["aportes"][0] or [])}
                 props = {**props, "aportes": [[a for a in r["aportes"] if a not in puestos], r["aportes"]]}
                 suyas.add(ident)
+        if etiqueta == M.AFIRMACION:                         # otra fuente la dice con otras palabras: no es otro hecho
+            props = {k: [v[0], r.get(k)] if k in ("contenido", "predicado_es") else v for k, v in props.items()}
         if props:
             res.append([etiqueta, ident, props])
     return res, suyas
@@ -822,9 +903,9 @@ def _devolver(cx: Contexto, absorbida: str, superviviente: str, conocidos: set[t
             b.cambiar(M.PARTICIPACION, p["id"], entidad_id=absorbida)
 
 
-def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], desde: int, quien: QuienOrdena) -> None:
-    """Cada apoyo registrado después de la corrección va a la afirmación que dice su fuente, ya sin ella."""
-    b = cx.b
+def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], desde: int, quien: QuienOrdena) -> set[str]:
+    """Cada apoyo registrado después de la corrección va a la afirmación que dice su fuente, ya sin ella. Devuelve a cuáles."""
+    b, destinos = cx.b, set()
     for i in sorted(afirmaciones):
         r = b.nodo(M.AFIRMACION, i)
         nuevos = [a for a in sorted(b.buscar(M.APOYO, "afirmacion_id", [i]), key=orden_apoyo) if a["revision"] > desde]
@@ -855,7 +936,9 @@ def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], d
             else:
                 destino = _parte(cx, r, a, props)
             libre = libre and destino != i
-            b.cambiar(M.APOYO, a["id"], afirmacion_id=destino, contenido=b.nodo(M.AFIRMACION, destino)["contenido"],
+            destinos.add(destino)
+            b.cambiar(M.APOYO, a["id"], afirmacion_id=destino, contenido=a["contenido"] if a.get("editado") and destino == i else
+                      con_sus_palabras(cx, b.nodo(M.AFIRMACION, destino), cruda),
                       afirmacion_origen_id=destino if a["afirmacion_origen_id"] == i else a["afirmacion_origen_id"])
             for p in b.buscar(M.PARTICIPACION, "afirmacion_id", [i]):
                 if (p["lote_id"], p["afirmacion_lote_id"]) == (a["lote_id"], a["afirmacion_lote_id"]):
@@ -869,6 +952,7 @@ def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], d
                                     nota=r.get("nota_de"))
         if not b.buscar(M.APOYO, "afirmacion_id", [i]):
             b.cambiar(M.AFIRMACION, i, estado=ANULADA, clave_logica=None, motivo_estado="correccion_deshecha")
+    return destinos
 
 
 def _sin_correccion(cx: Contexto, a: dict[str, Any]) -> tuple[Claim, dict[str, Any]]:
@@ -883,12 +967,17 @@ def _sin_correccion(cx: Contexto, a: dict[str, Any]) -> tuple[Claim, dict[str, A
 
 def _parte(cx: Contexto, r: dict[str, Any], a: dict[str, Any], props: dict[str, Any]) -> str:
     """Afirmación propia para un apoyo que solo la corrección había juntado. No hereda concesiones; sí lo que la restringe: lo
-    que propuso el motor para ese apoyo y lo que decidió una persona sobre la que se parte."""
+    que decidió una persona sobre la que se parte. Lo que propuso el motor para ese apoyo va en él (`niveles`)."""
     ident = derive_id("clm", cx.vault, "separada", r["id"], props["clave_logica"], str(cx.revision + 1))
     niveles = [N(cx.b.nodo(M.EVIDENCIA, e)["nivel"]) for e in a["evidencias_conjuntas"]]
     propuesta = Claim.model_validate_json(a["afirmacion_lote"]).restriccion_propuesta
-    suyos = [*([propuesta.nivel] if propuesta else []), *([N(r["nivel"])] if expreso(r) else [])]
-    propio = combinar_restrictivo(*suyos) if suyos else None
+    # Si se decidió cuando ya eran uno, vale también para ella, y consta en esa orden: se le copia después, y se le quita si se deshace.
+    suya = {"id": ident, "ambito_id": r["ambito_id"], "sujeto_id": props["sujeto_id"], "clave_logica": props["clave_logica"],
+            "predicado_codigo": props["predicado_codigo"]}
+    propio = N(r["nivel"]) if expreso(r) else None
+    if propio and fundidas.cierres(cx.b, suya):
+        propio = fundidas.lo_de_antes(cx.b, r, suya)
+    suyos = [*([propuesta.nivel] if propuesta else []), *([propio] if propio else [])]
     props = props_afirmacion(Claim.model_validate_json(props["contenido"]).model_copy(update={"claim_id": ident}), r["ambito_id"],
                              r.get("nota_de"))
     cx.crear_elemento(M.AFIRMACION, ident, ElementoRef(tipo=T.afirmacion, id=ident), r["ambito_id"], combinar_restrictivo(*niveles, *suyos),

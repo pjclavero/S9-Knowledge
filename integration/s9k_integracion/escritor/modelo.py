@@ -108,7 +108,8 @@ BUSQUEDAS: dict[str, dict[str, bool]] = {
     EQUIVALENCIA: {"clave_par": False, "entidades": True, "entidades_ingesta": True},
     CONTRADICCION: {"afirmaciones": True},
     CLASIFICACION: {"elemento_clave": False},
-    ENTIDAD: {"ambito_id": False},
+    ENTIDAD: {"ambito_id": False, "fusionada_en": False},
+    CORRECCION: {"vale_para": True},
     BLOQUEO_FUSION: {"entidades": True},
     CLAVE_HISTORICA: {"clave_logica_version": False, "registro_id": False, "referidos": True},
     PROPUESTA: {"session_id": False},
@@ -128,11 +129,25 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 #: Versión de lo que el escritor guarda de cada pieza (`S9KBoveda.formato`, puesta con la primera escritura y nunca después).
 #: Súbela cuando se dependa de un dato que lo ya publicado no tenga: lo escrito con otra versión solo se puede leer. También si cambia
 #: una clave por la que la ingesta reconoce lo publicado. 3: clave propia de las notas, y qué registro se clasificó o se reveló. 4: los
-#: apoyos de cada equivalencia y de cada descripción (`niveles`), y todas las descripciones.
-FORMATO = 4
+#: apoyos de cada equivalencia y de cada descripción (`niveles`), y todas las descripciones. 5: los apoyos que tenía cada pieza antes y
+#: después de cada corrección (`apoyos_calculados_*`), y lo que cada cita de una afirmación sostiene por sí sola, con sus palabras.
+#: 6: qué abrió quien decidió el nivel de una pieza o la reveló (`nivel_abierto`, `CONCESION.niveles`); sin ello, ninguno de sus apoyos.
+#: 7: para qué entidades, de las que entonces eran una, vale lo que alguien decide nombrando a otra (`CORRECCION.vale_para`, `fundidas`).
+#: 8: las palabras con que se reveló un hecho (`CONCESION.palabras`; sin ellas, a quien ya no alcance ninguna de sus fuentes no se le dice
+#: nada), qué fuentes dicen cada papel y cada contradicción (`dicho_por`) y los apoyos de cada nombre. 10 (9 es la de los acontecimientos):
+#: `CORRECCION.vale_para` también dice para qué hechos vale lo que alguien decide sobre otro del que son parte.
+FORMATO = 10
 
-#: Lo que lleva `aportes`: su nivel es el de sus apoyos (`niveles`).
-CON_APOYOS = (EQUIVALENCIA, DESCRIPCION)
+#: Lo que se sostiene en sus apoyos: su nivel es el de ellos (`niveles`). Las afirmaciones los llevan en sus `APOYO`; las demás, en ellas.
+CON_APOYOS = (EQUIVALENCIA, DESCRIPCION, AFIRMACION)
+#: Las clases de las que una pieza puede pasar a ser parte de otra, y dónde consta de cuál. Lo que alguien cierra o retira mientras lo es vale
+#: también para ella cuando vuelve: de entidades y hechos se ocupa `fundidas`; de equivalencias, `equivalencias.cerradas_mientras`.
+#: La prueba que lo comprueba (`test_lo_cerrado_siendo_uno_vale_para_todo_lo_que_era_parte_de_otra_pieza`) solo ve las clases que se unen al
+#: fundir dos entidades que tienen piezas de esa clase, y que dejan de estar vigentes al unirse. No ve una clase nueva sin piezas en ese ejemplo,
+#: ni la que se una por otro camino (al editar, al trasladar) o sin cambiar de estado: esa hay que añadirla aquí a mano.
+SE_UNEN = {ENTIDAD: "fusionada_en", AFIRMACION: "unida_a", EQUIVALENCIA: "absorbida_en"}
+#: Llevan apoyos, y por tanto qué abrió quien decidió su nivel (`nivel_abierto`). El de un nombre no sale aún de ellos: dicen qué citas ve cada uno.
+SE_ABREN = (*CON_APOYOS, NOMBRE)
 
 
 def huella(*partes: str | None) -> str:

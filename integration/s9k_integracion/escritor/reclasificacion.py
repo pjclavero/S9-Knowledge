@@ -41,11 +41,11 @@ from .apoyos import sin_notas
 from .contexto import Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
 from .estado import Registro
 from .fuentes import descartada
-from .identidad import dicha_por, orden_apoyo, props_afirmacion
+from .identidad import orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .niveles import asentar, partes
-from .ocultacion import SIN_TEXTO, libre
+from .niveles import a_su_manera, abre, aporte, asentar, citas_de_lo_dicho, nivel_por, partes, poner_palabras, se_dice_con, sumar
+from .ocultacion import SIN_TEXTO, expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
 
@@ -79,6 +79,8 @@ class InformeReclasificacion:
     decisiones_en_aviso: list[str] = field(default_factory=list)
     #: Fusiones, separaciones, nombres, tipos y ediciones que en el destino hay que decidir de nuevo.
     correcciones_sin_trasladar: list[str] = field(default_factory=list)
+    #: Lo que una persona había abierto por encima de sus fuentes: en el destino llega con el nivel que le dan ellas (ids de allí).
+    aperturas_sin_trasladar: list[str] = field(default_factory=list)
     #: Lo que el lote no pudo publicar en el ámbito nuevo: [objeto, código].
     retenidos: list[list[str]] = field(default_factory=list)
     #: Resumen de todo lo que se escribe. Es lo que se compara entre la simulación y la ejecución.
@@ -119,7 +121,10 @@ def reproyectar(cx: Contexto, correccion_id: str, recuperadas: Iterable[str] = (
     equivalencias que se recuperan con ella."""
     b = cx.b
     documentos: set[str] = set()
-    tocadas = [(etiqueta, i) for etiqueta, i, _ in json.loads(b.nodo(M.CORRECCION, correccion_id)["cambios"])["cambios"]]
+    previa = b.nodo(M.CORRECCION, correccion_id)
+    tocadas = [(etiqueta, i) for etiqueta, i, _ in json.loads(previa["cambios"])["cambios"]]             # type: ignore[index]
+    tocadas += [(e, i) for i in previa.get("vale_para") or [] for e in (M.ENTIDAD, M.AFIRMACION)             # type: ignore[union-attr]
+                if (e, i) not in tocadas and b.nodo(e, i) is not None]
     for etiqueta, i in [*tocadas, *((M.EQUIVALENCIA, i) for i in recuperadas)]:
         espera = (b.nodo(etiqueta, i) or {}).get("en_espera")
         if espera:
@@ -253,10 +258,12 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
             if not set(r.get("evidencias") or []) & citas or r.get("estado") == ANULADA:
                 continue
             quedan = sorted(set(r["evidencias"]) - citas)
-            if etiqueta in M.CON_APOYOS:                     # un apoyo vale con todas sus citas
+            if etiqueta in M.CON_APOYOS or r.get("aportes"):    # un apoyo vale con todas sus citas
                 apoyos_ = [a for a in r.get("aportes") or [] if not set(partes(a)[0]) & citas]
                 quedan = sorted({i for a in apoyos_ for i in partes(a)[0]})
                 b.cambiar(etiqueta, r["id"], aportes=apoyos_)
+            if r.get("dicho_por"):
+                b.cambiar(etiqueta, r["id"], dicho_por=[x for x in r["dicho_por"] if not citas_de_lo_dicho(x) & citas])
             b.cambiar(etiqueta, r["id"], evidencias=quedan)
             if etiqueta == M.ENTIDAD:
                 entidades.add(r["id"])                       # se decide al final, con todo lo que cuelga de ella
@@ -264,7 +271,8 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
                 entidades |= {x for x in (r.get("titular_id"), r.get("entidad_id"), r.get("lugar_id"), *(r.get("entidades") or [])) if x}
                 de_este = r.get("lote_id") in lotes
                 if not (apoyos_ if etiqueta in M.CON_APOYOS else quedan):
-                    anular(etiqueta, r)
+                    # Deja su sitio: si otra fuente dice después, aquí, que esas dos son la misma, es otra equivalencia.
+                    anular(etiqueta, r, **({"clave_par": None} if etiqueta == M.EQUIVALENCIA else {}))
                     continue
                 if etiqueta == M.EVENTO and de_este and not r.get("detalle_de") and (r.get("tiempo") or r.get("lugar_id")):
                     ingesta = {**json.loads(r["ingesta"]), "lugar": None, "tiempo": None}
@@ -345,21 +353,25 @@ def _nombrar(cx: Contexto, entidad: str, perdidos: list[Registro], cadena: list[
     if any(n["ambito_id"] in cadena and n["estado"] == "vigente" and comparar_restriccion(N(n["nivel"]), nivel) in ("menor", "igual")
            for n in b.buscar(M.NOMBRE, "titular_id", [entidad])):
         return True
-    ids = {i for r in usos for i in r.get("evidencias") or []} | {
-        a["evidencia_id"] for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"] for r in usos])}
-    citas = [e for i in sorted(ids) if (e := b.nodo(M.EVIDENCIA, i))["estado"] == "vigente"]
+    con: dict[str, list[N]] = {}                             # cita -> con qué nivel se dice cada cosa con ella, que puede ser más cerrado
+    for ids, suyo in (x for r in usos for x in se_dice_con(cx, r)):
+        for e in (b.nodo(M.EVIDENCIA, i) for i in ids):
+            if e["estado"] == "vigente":
+                con.setdefault(e["id"], []).append(suyo or N(e["nivel"]))
+    citas = [b.nodo(M.EVIDENCIA, i) for i in sorted(con)]
     puesto = False
     for n in sorted(perdidos, key=lambda n: (ref_de(n).tipo != TipoElemento.nombre, n["id"])):
         ref, texto = ref_de(n), re.escape(normalizar_texto(n["texto"]))
         suyas = [e for e in citas if texto and re.search(rf"(?<!\w){texto}(?!\w)", normalizar_texto(e["cita"]))]
         if not suyas or n["nivel_humano"] or resolucion.nombre(b, ref, entidad, ambito) is not None:
             continue
-        niveles = [N(e["nivel"]) for e in suyas]
+        niveles = [mas_permisivo(con[e["id"]]) for e in suyas]
         cx.crear_elemento(M.NOMBRE, resolucion.id_elemento("nombre", ref, ambito), ref, ambito,
                           combinar_restrictivo(mas_permisivo(niveles), N(n["nivel"])), [*niveles, N(n["nivel"])],
                           propio=N(n["nivel_propio"]) if n.get("nivel_propio") else None,
                           por_fusion=cx.absorbidas([ref.id]), titular_id=entidad, texto=n["texto"], clase=n["clase"],
-                          preferido=not puesto and ref.tipo == TipoElemento.nombre, evidencias=[e["id"] for e in suyas])
+                          preferido=not puesto and ref.tipo == TipoElemento.nombre, evidencias=[e["id"] for e in suyas],
+                          aportes=sumar((), (aporte([e["id"]], combinar_restrictivo(x, N(n["nivel"])), [ref.id]) for e, x in zip(suyas, niveles))))
         puesto = True
     return puesto
 
@@ -384,16 +396,21 @@ def _retirar_afirmacion(cx: Contexto, r: Registro, documento_id: str, anular: An
         if a["document_id"] == documento_id:
             b.cambiar(M.APOYO, a["id"], afirmacion_id=resto[1], afirmacion_origen_id=resto[1])
     if not r.get("corregida"):
-        dicha_por(cx, r, quedan)
+        b.cambiar(M.AFIRMACION, i, lote_id=quedan[0]["lote_id"])
     if r["estado"] == "vigente" and not sostenida(b, quedan):
         b.cambiar(M.AFIRMACION, i, estado="reemplazada")
-    _solo_las_que_quedan(cx, M.AFIRMACION, i, [b.nodo(M.EVIDENCIA, a["evidencia_id"]) for a in quedan], inf)
+    asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)        # con las palabras, y el nivel, de las que quedan
+    if libre(r):
+        inf.compartidas += 1
+    else:
+        _solo_las_que_quedan(cx, M.AFIRMACION, i, [b.nodo(M.EVIDENCIA, a["evidencia_id"]) for a in quedan], inf)
 
 
 def _solo_las_que_quedan(cx: Contexto, etiqueta: str, ident: str, soportes: list[Registro], inf: InformeReclasificacion) -> None:
     """Como si el documento no hubiera existido: el elemento no es más visible que la más abierta de sus otras fuentes."""
     soportes = sin_notas(cx.b, cx.b.nodo(etiqueta, ident), soportes) or soportes                         # type: ignore[arg-type]
-    cx.restringir(etiqueta, ident, [mas_permisivo(N(r["nivel"]) for r in soportes)], aunque_humano=True)
+    pieza = cx.b.nodo(etiqueta, ident)                      # con los apoyos que le quedan: lo que dice de ella cada cita, no la cita
+    cx.restringir(etiqueta, ident, [mas_permisivo(nivel_por(cx.b, pieza, r) for r in soportes)], aunque_humano=True)      # type: ignore[arg-type]
     inf.compartidas += 1
 
 
@@ -440,7 +457,8 @@ def _trasladar_fuente(cx: Contexto, d: Registro, destino: AmbitoRef, niveles: di
 
     def nuevo(n: N, *piezas: str) -> dict[str, Any]:
         origen, n = n, combinar_restrictivo(n, *(decididos[i] for i in piezas if i in decididos))
-        return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_humano": bool(piezas) and piezas[0] in decididos,
+        return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_declarado": None,
+                "nivel_humano": bool(piezas) and piezas[0] in decididos,
                 "nivel_propio": decididos[piezas[0]].value if piezas and piezas[0] in decididos else None}
     # Revisión 0: sus lotes vuelven a traer todas las versiones, en su orden.
     cx.b.cambiar(M.DOCUMENTO, d["id"], **nuevo(niveles[primero.chunk_id]), revision=0, source_hash=primero.source_hash,
@@ -475,18 +493,21 @@ class _Humano:
     retractada: bool = False
     niveles: list[N] = field(default_factory=list)
     origenes: set[str] = field(default_factory=set)          # ids del ámbito antiguo
+    abierta: bool = False                                    # con un nivel menos cerrado que el que le dan sus fuentes
 
     def __bool__(self) -> bool:
         return self.corregida or self.retractada or bool(self.niveles)
 
     def con(self, o: _Humano) -> _Humano:
         return _Humano(self.registro if self.corregida or not o.corregida else o.registro, self.corregida or o.corregida,
-                       self.retractada or o.retractada, [*self.niveles, *o.niveles], self.origenes | o.origenes)
+                       self.retractada or o.retractada, [*self.niveles, *o.niveles], self.origenes | o.origenes,
+                       self.abierta or o.abierta)
 
 
 def _decidido(registro: Registro, piezas: list[Registro]) -> _Humano:
     return _Humano(registro, any(bool(p.get("corregida")) for p in piezas), any(p["estado"] == "retractada" for p in piezas),
-                   [N(p["nivel"]) for p in piezas if p["nivel_humano"]], {p["id"] for p in piezas})
+                   [N(p["nivel"]) for p in piezas if p["nivel_humano"]], {p["id"] for p in piezas},
+                   any(p["nivel"] != p.get("nivel_abierto") and abre(p.get("nivel_abierto"), p["nivel"]) for p in piezas if expreso(p)))
 
 
 class _Decisiones:
@@ -509,6 +530,9 @@ class _Decisiones:
             r = _decidido(vigente, [b.nodo(M.AFIRMACION, i) for i in resolucion.con_unidas(b, [vigente["id"]])])   # type: ignore[misc]
             r.corregida |= corregida
             return r
+        #: (lote, afirmación del lote, cita) -> lo que dice esa fuente con lo que cambió una persona. Con los ids que tenía aquí: en el
+        #: destino, y otra vez si después se vuelve a trasladar, la afirmación puede tener otro (`aplicar`).
+        self.editados = {(a["lote_id"], a["afirmacion_lote_id"], a["evidencia_id"]): a["contenido"] for a in apoyos if a.get("editado")}
         #: (lote, afirmación del lote) -> lo decidido sobre ella en el ámbito antiguo.
         self.afirmaciones: dict[tuple[str, str], _Humano] = {
             (a["lote_id"], a["afirmacion_lote_id"]): de_afirmacion(b.nodo(M.AFIRMACION, a["afirmacion_id"])) for a in apoyos}   # type: ignore[arg-type]
@@ -545,6 +569,7 @@ class _Decisiones:
         mapa.update({hoy: mapa.get(i, i) for hoy, i in self.del_lote.items()})
         b, ambito = self.cx.b, destino.ambito_id
         self.documento_id, self.inf, self.aplicadas = documento_id, inf, set()
+        self.editados = {(lote, mapa.get(i, i), cita): x for (lote, i, cita), x in self.editados.items()}
         for etiqueta, i, nivel in self.fuente:
             self._ocultar(etiqueta, i, [nivel])
             inf.decisiones_trasladadas += 1
@@ -559,6 +584,7 @@ class _Decisiones:
                 juntas[i] = juntas[i].con(antes) if i in juntas else antes
         for i, antes in sorted(juntas.items()):
             r = b.nodo(M.AFIRMACION, i)
+            inf.aperturas_sin_trasladar += [i] if antes.abierta else []
             apoyos = b.buscar(M.APOYO, "afirmacion_id", [i])
             if r["ambito_id"] != ambito or self._compartida(M.AFIRMACION, r, antes, [(a["document_id"], a["evidencia_id"]) for a in apoyos]):
                 continue
@@ -573,6 +599,7 @@ class _Decisiones:
                                    *((e, h, r) for e, h in self.elementos for r in self._en_destino(e, h.registro, mapa, ambito))]:
             if r is None or r["ambito_id"] != ambito or r["estado"] not in ("vigente", "reemplazada"):
                 continue
+            inf.aperturas_sin_trasladar += [r["id"]] if antes.abierta else []
             citas = [(b.nodo(M.EVIDENCIA, i)["document_id"], i) for i in r.get("evidencias") or []]
             if self._compartida(etiqueta, r, antes, citas):
                 continue
@@ -586,7 +613,7 @@ class _Decisiones:
         if niveles:
             self.cx.restringir(etiqueta, ident, niveles, aunque_humano=True)
             self.cx.recordar_propio(etiqueta, ident, combinar_restrictivo(*niveles))
-            self.cx.b.cambiar(etiqueta, ident, nivel_humano=True)
+            self.cx.b.cambiar(etiqueta, ident, nivel_humano=True, **({"nivel_abierto": None} if etiqueta in M.SE_ABREN else {}))
 
     def _compartida(self, etiqueta: str, r: Registro, antes: _Humano, citas: list[tuple[str, str]]) -> bool:
         if all(d == self.documento_id for d, _ in citas):
@@ -599,23 +626,30 @@ class _Decisiones:
         return True
 
     def _editar(self, r: Registro, antes: Registro, mapa: dict[str, str], cadena: list[str]) -> bool:
-        """La versión humana, si todo lo que cita está en el destino y nadie la publicó ya."""
+        """La versión humana, si todo lo que cita está en el destino y nadie la publicó ya. Cada fuente, con lo que alguien cambió en ella o con
+        sus palabras: las que se guardaban en la pieza pueden ser de un documento que se queda en el otro ámbito."""
         b = self.cx.b
         contenido = sustituir_ids(json.loads(antes["contenido"]), mapa)
         try:
-            props = props_afirmacion(Claim.model_validate({**contenido, "claim_id": r["id"]}), r["ambito_id"], r.get("nota_de"))
+            suyo = a_su_manera(r["contenido"], contenido, r["ambito_id"], r.get("nota_de"))
+            props = props_afirmacion(Claim.model_validate_json(suyo), r["ambito_id"], r.get("nota_de"))
         except ValidationError:
             return False
         if any(b.nodo(M.AFIRMACION, i) is None and self.cx.disponible(i, cadena) for i in props["referidos"]) or \
-                b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]]):
+                any(x["id"] != r["id"] for x in b.buscar(M.AFIRMACION, "clave_logica", [props["clave_logica"]])):
             return False
-        for h in b.buscar(M.CLAVE_HISTORICA, "registro_id", [r["id"]]):
+        otro = props["clave_logica"] != r["clave_logica"]    # si solo cambiaron las palabras, es el mismo hecho
+        for h in b.buscar(M.CLAVE_HISTORICA, "registro_id", [r["id"]]) if otro else ():
             b.cambiar(M.CLAVE_HISTORICA, h["id"], sustituida=True)
-        resolucion.recordar(b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], self.cx.revision + 1, sustituida=True,
-                            nota=r.get("nota_de"))
+        if otro:
+            resolucion.recordar(b, r["clave_logica"], r["id"], r["contenido"], r["ambito_id"], self.cx.revision + 1, sustituida=True,
+                                nota=r.get("nota_de"))
         for a in b.buscar(M.APOYO, "afirmacion_id", [r["id"]]):
-            b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
-        b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True, precisa_a=None, claves_anteriores=[r["clave_logica"]])
+            editado = self.editados.get((a["lote_id"], a["afirmacion_lote_id"], a["evidencia_id"]))
+            suyo = volcar(sustituir_ids(json.loads(editado), mapa)) if editado else a["contenido"]
+            b.cambiar(M.APOYO, a["id"], contenido=a_su_manera(suyo, contenido, r["ambito_id"], r.get("nota_de")), editado=bool(editado) or None)
+        b.cambiar(M.AFIRMACION, r["id"], **props, corregida=True, **({"precisa_a": None, "claves_anteriores": [r["clave_logica"]]} if otro else {}))
+        poner_palabras(self.cx, r["id"])
         return True
 
     def _en_destino(self, etiqueta: str, antes: Registro, mapa: dict[str, str], ambito: str) -> list[Registro]:

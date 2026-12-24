@@ -15,7 +15,7 @@ from s9k_integracion.escritor.revelaciones import generacion_libre
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_de, estado_para, evidencias_para, ver_afirmacion, visible
 from test_escritor import _activar, _lote_revelado, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar, ve  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria, mover
-from test_escritor_ocultacion import MAR, NUEVA, OTRA, V1, CANTA, avisados, cita_de, revision, version
+from test_escritor_ocultacion import MAR, NUEVA, OTRA, SECRETO, V1, CANTA, avisados, cita_de, deshacer, revision, version
 from test_escritor_reingesta import clasificador
 
 ELEMENTOS = sorted(set(ETIQUETA_DE.values()))
@@ -297,18 +297,25 @@ def test_la_nota_de_otra_persona_no_cambia_una_orden_ni_deshacerla(caso, con_otr
         assert a == b, f"paso {paso}"
 
 
+def celebra(l, quien, fiesta, cita):
+    va = l.afirma(quien, "va_a", l.entidad(fiesta, cita, is_event=True), cita)
+    l.eventos.append({"event_id": ent(fiesta), "evidence_ids": [cita], "claim_ids": [va], "decision": l.claims[-1]["decision"]})
+
+
 def _orden_con_nota(caso, con_otra, cuando, de_quien):
     esc = _escritor_en_memoria()  # noqa: F811
     docs = []
     for doc, hace in (("uno", "canta"), ("dos", "baila"))[:1 + con_otra]:
         docs.append(l := Lote(doc, ambito=P1, nivel="partida", doc=doc))
-        cita = l.frase(f"Eva {hace} de noche con Dora")
-        l.entidad("Dora", cita)
+        cita = l.frase(f"Eva {hace} de noche con Dora, en la boda")
         l.afirma(l.entidad("Eva", cita), hace, "de noche", cita)
+        celebra(l, l.entidad("Dora", cita), "la boda", cita)
         publicar(esc, l)
     n = Lote("nota", ambito=P1, nivel="usuario", doc="nota")
-    e = n.frase(f"{de_quien} me da miedo")
+    fiesta = "la boda" if de_quien == "Eva" else "la feria"
+    e = n.frase(f"{de_quien} me da miedo en {fiesta}")
     n.afirma(n.entidad(de_quien, e), "da", "miedo", e)
+    celebra(n, ent(de_quien), fiesta, e)
     if cuando == "antes":
         publicar(esc, n)
     lectores = quien_dirige_sin_secretos(esc)
@@ -319,12 +326,13 @@ def _orden_con_nota(caso, con_otra, cuando, de_quien):
         a = esc.alcance_de(c, lectores=lectores)
         r = esc.apply_correction(c, lectores=lectores)
         assert r.state == "publicado", r.rejected
-        niveles = sorted((x["id"], x["nivel"], x["estado"]) for e in (M.ENTIDAD, M.NOMBRE) for x in nodos(esc, e) if x["nivel"] != "usuario")
+        niveles = sorted((x["id"], x["nivel"], x["estado"]) for e in (M.ENTIDAD, M.NOMBRE, M.EVENTO)
+                         for x in nodos(esc, e) if x["nivel"] != "usuario")
         return [[(x.etiqueta, x.id, x.niveles, x.cambio) for x in a.elementos], r.model_dump(exclude={"published_at"}),
                 lo_que_se_lee(esc, lectores), niveles]
     al_principio, hechos = lo_que_se_lee(esc, lectores), pasos(o)
     if caso == "cerrar el documento":
-        assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == ("partida" if con_otra else "secreto")
+        assert {nodo(esc, e, ent(x))["nivel"] for e, x in ((M.ENTIDAD, "Eva"), (M.EVENTO, "la boda"))} == {"partida" if con_otra else "secreto"}
     if cuando != "antes":
         esc.publish(*n.lote())
     vuelta = pasos(orden("deshacer", objetivos, undo_of=o.correction_id))
@@ -465,6 +473,8 @@ def test_fusionar_no_cierra_una_equivalencia_por_lo_que_dice_una_nota_personal(e
     publica = iguala(esc, "pares", "partida", "Dora" if de_la_nota == "Eva" else "Eva")
     nota = iguala(esc, "nota", "usuario", de_la_nota)
     corregir(esc, "fusionar", [ent("Eva")], {"superviviente": ent("Dora"), "revela_identidad": True})
+    suya = nodo(esc, M.EQUIVALENCIA, nota)
+    assert (suya["estado"], suya["nivel"], len(suya["aportes"])) == ("vigente", "usuario", 1)          # ni se une a ella: sigue aparte
     r = nodo(esc, M.EQUIVALENCIA, publica)
     assert (r["nivel"], r["estado"], r["entidades"]) == ("partida", "vigente", sorted([ent("Dora"), ent("Gil")]))
     corregir(esc, "deshacer", [ent("Eva")], undo_of=derive_id("cor", V, "fusionar", "1"))
@@ -669,3 +679,25 @@ def test_un_rechazo_por_duplicado_no_nombra_lo_que_no_ve(esc, monkeypatch):  # n
         monkeypatch.setattr(Borrador, "unicidad_violada", lambda self, i=repetida: i)
         r = esc.apply_correction(o, lectores=lectores)
         assert [(x.code, x.object_id) for x in r.rejected] == [("CLAVE_DUPLICADA", dicho)]
+
+
+@pytest.mark.parametrize("nivel", ["secreto", "denegado"])  # con el primero nace sin clasificar; con el otro, denegada
+def test_lo_que_sigue_sin_clasificar_al_deshacer_no_lo_lee_quien_solo_ve_el_nivel_de_su_documento(esc, nivel):  # noqa: F811
+    """Un dibujo reservado en un documento del futuro: dos niveles que no se comparan, los haya cerrado alguien además o no."""
+    l = Lote("v1", ambito=P1, nivel="futuro", doc="cuaderno")
+    l.frase(SECRETO)
+    l.entidad("Dora", *l.evs)
+    publicar(esc, l)
+    corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, SECRETO)["chunk_id"]], {"nivel": nivel})
+    l = Lote("v2", ambito=P1, nivel="futuro", doc="cuaderno", revision=2)
+    e = l.frase(CANTA)
+    l.entidad("Dora", e, l.region(SECRETO, "secreto"))
+    publicar(esc, l)
+    plano = cita_de(esc, 2, SECRETO)["id"]
+    deshacer(esc, l, "1", "d")
+    assert nodo(esc, M.EVIDENCIA, plano)["nivel"] == "pendiente_clasificacion"
+
+    def ve(*permisos):
+        ctx, = quien_dirige_sin_secretos(esc, *permisos)
+        return leer(esc, lambda b: visible(b, M.EVIDENCIA, plano, ctx))
+    assert not ve(Permiso.dirigir, Permiso.clasificar, Permiso.ver_futuro) and ve(*Permiso)

@@ -28,6 +28,7 @@ from s9k_contrato.publicacion import (
     Revelacion,
     RevocacionConcesion,
     Sesion,
+    TipoBeneficiario,
     TipoDestinatario,
     concesion_id,
     evaluar_regla_sesion_compartida,
@@ -42,7 +43,7 @@ from . import modelo as M
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, ambito_ref, clave_elemento, volcar
 from .estado import Borrador, Registro
 from .lectura import cierre_visible, contexto_lector, efectivas, registros_del_elemento, registros_propuestos, revelacion_de
-from .niveles import elegir_descripcion
+from .niveles import los_que_abre, palabras
 from .quien import QuienOrdena, quien_ordena
 
 INDEBIDA = C.REVELACION_INDEBIDA
@@ -90,11 +91,23 @@ def _guardar_revelacion(cx: Contexto, r: Revelacion, ident: str | None = None, s
                registrado_en=r.registrada_en.isoformat())
 
 
-def guardar_concesion(cx: Contexto, c: Concesion, registros: list[str] | None = None) -> None:
-    """`registros`: los que abre, si puede haber varios con esa clave (`lectura.la_abre`)."""
-    cx.b.crear(M.CONCESION, c.concesion_id, elemento_clave=clave_elemento(c.elemento), registros=registros, revelacion_id=c.revelacion_id,
+def guardar_concesion(cx: Contexto, c: Concesion, registros: list[str] | None = None, *, niveles: list[str],
+                      dichas: str | None = None) -> None:
+    """`registros`: los que abre, si puede haber varios con esa clave (`lectura.la_abre`). `niveles`: «id nivel» de cada uno, el que le daban
+    entonces las fuentes que veía quien lo revela: lo más cerrado que abre de él. `dichas`: de un hecho, con qué palabras se reveló. Se
+    conservan aunque la fuente se cierre, se mueva o se retire: lo que se contó, contado está, y nunca se dirá con las de otra."""
+    cx.b.crear(M.CONCESION, c.concesion_id, elemento_clave=clave_elemento(c.elemento), registros=registros, niveles=niveles or None,
+               palabras=dichas,
+               revelacion_id=c.revelacion_id,
                beneficiario_id=c.beneficiario.id, ambito_id=c.ambito_id, desde_sesion_orden=c.desde_sesion_orden,
                contenido=volcar(c), registrado_en=c.registrada_en.isoformat())
+
+
+def al_revelar(b: Borrador, quien: QuienOrdena, r: Registro, hasta: str | None) -> str | None:
+    """Con qué palabras se revela un hecho: las de los apoyos que ve quien lo revela y que se abren; si no se abre ninguno, las que se le
+    enseñan a esa persona. None: no lee ninguna."""
+    suyos = {(a.registro, a.citas) for a in quien.apoyos(r)}
+    return palabras(b, r, [a for a in los_que_abre(b, r, hasta) if (a.registro, a.citas) in suyos]) or quien.sus_palabras(r)
 
 
 def _guardar_revocacion(cx: Contexto, r: RevocacionConcesion) -> None:
@@ -201,7 +214,7 @@ def _comprobar_elementos(cx: Contexto, r: Revelacion, cadena: list[str], quien: 
         if etiqueta == M.DESCRIPCION:                        # la que propone su fuente o, si no, la que se le enseña a quien ordena
             de_la_propuesta = {x["id"] for x in registros_propuestos(cx.b, cx.b.nodo(M.PROPUESTA, r.propuesta_id) or {}, e)}
             propios = [x for x in propios if x["id"] in de_la_propuesta] if r.propuesta_id else [
-                elegir_descripcion(propios, cadena)]                                                  # type: ignore[list-item]
+                quien.descripcion(propios, cadena)]                                                   # type: ignore[list-item]
             if not propios:
                 raise NoAplicable(INDEBIDA, "el elemento no está publicado", e.id)
         if any(x["nivel"] in (NivelVisibilidad.pendiente_clasificacion.value, NivelVisibilidad.denegado.value)
@@ -225,7 +238,7 @@ def _ya_revelada(cx: Contexto, r: Revelacion, vigentes: list[Registro], quien: Q
     def pide(e: ElementoRef) -> list[Registro]:
         etiqueta = ETIQUETA_DE[e.tipo]
         rs = [x for x in registros_del_elemento(cx.b, e) if x["ambito_id"] in cadena and quien.ve(etiqueta, x["id"])]
-        return [x for x in [elegir_descripcion(rs, cadena)] if x is not None] if etiqueta == M.DESCRIPCION and not r.propuesta_id else rs
+        return [x for x in [quien.descripcion(rs, cadena)] if x is not None] if etiqueta == M.DESCRIPCION and not r.propuesta_id else rs
     if any(x["id"] not in concedidos[clave_elemento(e)] for e in r.elementos if clave_elemento(e) in concedidos for x in pide(e)):
         raise NoAplicable(INDEBIDA, "ya se reveló, pero no todo lo que ves con ese mismo nombre: revócala y vuelve a revelarlo", r.revelacion_id)
 
@@ -324,11 +337,19 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
     if res.pendiente:
         raise NoAplicable(INDEBIDA, f"no hay a quién revelar ({res.pendiente})", r.revelacion_id)
     _guardar_revelacion(cx, r.model_copy(update={"miembros_materializados": res.beneficiarios}), ident, serie)
+    abre: dict[str, list[str]] = {}
+    dichas: dict[str, str | None] = {}
+    for e in r.elementos:
+        suyos = [x for i in registros.get(clave_elemento(e)) or [e.id] if (x := cx.b.nodo(ETIQUETA_DE[e.tipo], i)) is not None]
+        abre[clave_elemento(e)] = [f"{x['id']} {n}" for x in suyos if (n := quien.nivel_al_abrir(cx.b, ETIQUETA_DE[e.tipo], x))]
+        if ETIQUETA_DE[e.tipo] == M.AFIRMACION:
+            dichas |= {clave_elemento(e): al_revelar(cx.b, quien, x, quien.nivel_al_abrir(cx.b, M.AFIRMACION, x)) for x in suyos}
     for c in res.concesiones:
         if serie is not None:
             c = Concesion.model_validate({**c.model_dump(), "revelacion_id": ident,
                                           "concesion_id": concesion_id(ident, c.elemento, c.beneficiario)})
-        guardar_concesion(cx, c, registros.get(clave_elemento(c.elemento)))
+        guardar_concesion(cx, c, registros.get(clave_elemento(c.elemento)), niveles=abre[clave_elemento(c.elemento)],
+                          dichas=dichas.get(clave_elemento(c.elemento)))
     if propuesta is not None:
         cx.b.cambiar(M.PROPUESTA, propuesta["id"], estado="aplicada", motivo_no_aplicada=None, revelacion_id=ident)
     return Efecto(aplicadas=1, concesiones=len(res.concesiones), revocadas=revocadas, guardada=ident)
@@ -362,17 +383,23 @@ def _destinatarios(d: Destinatario, sesion: Sesion, membresias: list[Membresia])
     return sorted(sesion.participantes_autorizados)
 
 
+def quien_lo_recibe(cx: Contexto, c: Concesion) -> ContextoLector:
+    """La perspectiva de a quien se le reveló, cuando ya puede leerlo."""
+    tope = TopeSesion(estado="no_aplica") if c.desde_sesion_orden is None else TopeSesion(estado="valor", valor=c.desde_sesion_orden)
+    es_personaje = c.beneficiario.tipo == TipoBeneficiario.personaje
+    return _miembro(cx, c.ambito_id, None if es_personaje else c.beneficiario.id, c.beneficiario.id if es_personaje else None, tope)
+
+
+def _miembro(cx: Contexto, ambito_id: str, usuario: str | None, personaje: str | None, tope: TopeSesion) -> ContextoLector:
+    return contexto_lector(cx.b, ambito_id, usuario_id=usuario or derive_id("usr", cx.vault, "regla", personaje or ""),
+                           acceso_boveda=AccesoBoveda.miembro, personaje_activo_id=personaje, topes={ambito_id: tope},
+                           pertenencias=[i for i in cx.cadena(ambito_id) if ambito_ref(cx.b, i).nivel in AMBITOS_PARTICULARES])
+
+
 def _ven_el_cierre(cx: Contexto, elementos: list[ElementoRef], personajes: list[str], sesion: Sesion) -> bool:
     """Decide con la función única de visibilidad, desde la perspectiva de cada destinatario en esa sesión."""
-    cadena = cx.cadena(sesion.ambito_id)
-    pertenencias = [i for i in cadena if ambito_ref(cx.b, i).nivel in AMBITOS_PARTICULARES]
-    for personaje in personajes:
-        ctx = contexto_lector(cx.b, sesion.ambito_id, usuario_id=derive_id("usr", cx.vault, "regla", personaje),
-                              acceso_boveda=AccesoBoveda.miembro, pertenencias=pertenencias, personaje_activo_id=personaje,
-                              topes={sesion.ambito_id: TopeSesion(estado="valor", valor=sesion.orden)})
-        if not cierre_visible(cx.b, elementos, ctx):
-            return False
-    return True
+    tope = TopeSesion(estado="valor", valor=sesion.orden)
+    return all(cierre_visible(cx.b, elementos, _miembro(cx, sesion.ambito_id, None, personaje, tope)) for personaje in personajes)
 
 
 def evaluar_propuesta(cx: Contexto, propuesta_id: str) -> Efecto:
@@ -450,9 +477,12 @@ def reevaluar_sesion(cx: Contexto, session_id: str) -> Efecto:
 
 def hay_concesiones(cx: Contexto, claves: Iterable[str], quien: QuienOrdena | None = None) -> bool:
     """`quien`: solo las que constan para esa persona; de otra, lo que se le responda la delataría."""
-    b = cx.b
+    return bool(efectivas(cx.b, que_constan(cx.b, claves, quien)))
 
+
+def que_constan(b: Borrador, claves: Iterable[str], quien: QuienOrdena | None = None) -> list[Registro]:
+    """Las concesiones de esos elementos, valgan o no."""
     def consta(c: Registro) -> bool:
         a_quien, r = b.nodo(M.ENTIDAD, c["beneficiario_id"]), b.nodo(M.REVELACION, c["revelacion_id"])
         return quien is None or ((a_quien is None or quien.ve(M.ENTIDAD, a_quien["id"])) and (r is None or _consta(b, r, quien)))
-    return bool(efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", claves) if consta(c)]))
+    return [c for c in b.buscar(M.CONCESION, "elemento_clave", claves) if consta(c)]

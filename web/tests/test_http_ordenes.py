@@ -10,7 +10,7 @@ import pytest
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
-from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, identidad_copiada, ocultar_pasaje
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, hecho_copiado, identidad_copiada, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -113,6 +113,32 @@ def test_lo_que_espera_se_decide_por_documento_o_por_fragmento(w):
     assert "No hay nada que decidir" in d.ver(f"{B}/avisos{DE_P1}").texto
 
 
+def test_lo_que_se_abre_y_no_se_vera_se_ensena_antes_de_confirmar(w):
+    doc, cita, hecho = confesion(w.mundo)
+    w.lectura.publicado(V)
+    d, ruta, suya = dentro(montar(w), "directora"), f"/clasificar/afirmacion/{hecho}", f"/clasificar/evidencia/{cita}"
+    antes, no_se_ve = publicado(w), "Quedaría abierto, pero no se vería"
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=partida").texto
+    enlace = html.unescape(re.search(rf'href="([^"]*{suya}[^"]*)"', p)[1])
+    assert no_se_ve in p and "Eva confiesa que apagó el faro" in d.ver(enlace).texto
+    fragmentos = html.unescape(re.search(rf'href="([^"]*/documentos/{doc}/fragmentos[^"]*)"', p)[1])       # quizá los cierren ellos
+    assert "su fragmento y su documento" in p and "Eva confiesa que apagó el faro" in d.ver(fragmentos).texto
+    assert no_se_ve not in d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
+    datos = {**campos(p, ruta), "motivo": "m"}
+    assert d.enviar(f"{B}{ruta}{DE_P1}", {**datos, "vista": ""}).estado == 409 and publicado(w) == antes
+    assert "Queda abierto, pero no se ve" in d.enviar(f"{B}{ruta}{DE_P1}", datos).texto and publicado(w) > antes
+    corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "secreto"}, "otra vez")
+    w.lectura.publicado(V)
+    trozo = next(v for v in w.ordenes.fragmentos(w["directora"], V, P1_, doc)).fragmento.elemento.id
+    uno, antes = f"/documentos/{doc}/fragmentos/{trozo}", publicado(w)
+    datos = campos(d.ver(f"{B}{uno}{DE_P1}").texto, uno) | {"pieza-2": "partida", "motivo": "m"}       # el hecho sí; su cita, no
+    r = d.enviar(f"{B}{uno}{DE_P1}", datos)
+    assert r.estado == 409 and no_se_ve in r.texto and publicado(w) == antes
+    otra = campos(r.texto, uno)
+    assert otra["pieza-2"] == "partida" and otra["sin_cita"]
+    assert d.enviar(f"{B}{uno}{DE_P1}", otra).estado == 200 and publicado(w) > antes
+
+
 def test_un_aviso_de_nivel_se_resuelve_en_su_ambito(w):
     g = dentro(montar(w), "general")
     a = next(a for a in w.abrir("general").avisos() if a.clase == "nivel" and a.ambito_id == R and a.elemento.tipo == "afirmacion")
@@ -188,7 +214,7 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_
     assert [x.elemento.id for x in a.afectados] == [copia] and "Gala" in a.texto_es and "son la misma identidad" in a.texto_es
     aviso, lista = f"/avisos/{a.aviso_id}", d.ver(f"{B}/avisos{DE_P1}").texto
     p = d.ver(f"{B}{aviso}{DE_P1}").texto
-    assert aviso in lista and "Identidades cerradas o retiradas" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
+    assert aviso in lista and "Cerrado o retirado por lo que se decidió de otra cosa" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
     assert a.texto_es in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
     abrir = f"/clasificar/equivalencia_identidad/{copia}"                      # retirada no se puede: no se ofrece
     assert (abrir in p, "quedó retirada" in p) == ((False, True) if orden == "retractar" else (True, False))
@@ -196,6 +222,19 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_
     antes = suyas()
     assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
     assert not avisos() and suyas() == antes and d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
+def test_un_hecho_que_sigue_cerrado_por_lo_que_se_decidio_de_otro_se_avisa_con_la_orden_de_la_que_le_viene(w):
+    copia, cierre = hecho_copiado(w.mundo, "cambiar_visibilidad", {"nivel": "secreto"})
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    a, = (x for x in w.abrir("directora", ambito_id=P1_).avisos() if x.clase == "cierre_copiado")
+    aviso, deshacer = f"/avisos/{a.aviso_id}", f"/correcciones/{cierre}/deshacer"
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    assert "Un hecho quedó cerrado por lo que se decidió de otro" in p and a.texto_es in p and f"/clasificar/afirmacion/{copia}" in p
+    assert deshacer in p and d.ver(f"{B}{deshacer}{DE_P1}").estado == 200
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
+    assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
 
 
 def test_de_varias_descripciones_iguales_la_ficha_ofrece_la_que_cambiaria(w):

@@ -120,6 +120,8 @@ class EscritorCanonico:
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
             suyo = dict(decisiones_sustituidas=alcance.sustituidas(cx), equivalencias=efecto.equivalencias,
                         identidad_revelada=efecto.identidad_revelada, sin_clasificar=alcance.quedan_sin_clasificar(cx),
+                        abiertas_sin_cita=alcance.abiertas_sin_cita(cx),
+                        siguen_revelados=alcance.siguen_revelados(cx, alcance.las_que_edita(correction)),
                         copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan)
             return ReciboCorreccion(**r.model_dump(), **suyo)
         r = self._orden(correction.vault_id, correction.correction_id, planificar, correccion=correction)
@@ -203,10 +205,20 @@ class EscritorCanonico:
         return self._catalogo(ambito_id, lambda cx: catalogo.activar_regla(cx, ambito_id, activa, por))
 
     # ------------------------------------------------------------- fuentes
-    def retirar_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> PublicationReceipt:
+    def retirar_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str,
+                       lectores: Sequence[ContextoLector] | None = None) -> PublicationReceipt:
         """La fuente deja de verse y de sostener afirmaciones; nada se borra. Repetirla no escribe nada. Estas órdenes
-        lanzan `NoAplicable` si no se pueden ejecutar: nunca devuelven un recibo rechazado."""
-        return self._fuente(vault_id, document_id, lambda cx: fuentes.retirar(cx, document_id, autor, motivo))
+        lanzan `NoAplicable` si no se pueden ejecutar: nunca devuelven un recibo rechazado. `lectores`, como en `apply_correction`: para que
+        `ReciboCorreccion.siguen_revelados` solo diga lo que ve quien la retira."""
+        quien, siguen = _lectores(vault_id, lectores), {}
+
+        def retirar(cx: Contexto) -> None:
+            cx.lectores = quien
+            fuentes.retirar(cx, document_id, autor, motivo)
+            siguen.clear()                                   # el almacén puede repetir la transacción
+            siguen.update(alcance.siguen_revelados(cx))
+        r = self._fuente(vault_id, document_id, retirar)
+        return ReciboCorreccion(**r.model_dump(), siguen_revelados=siguen, sin_lectores=quien is None)
 
     def reponer_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> PublicationReceipt:
         return self._fuente(vault_id, document_id, lambda cx: fuentes.reponer(cx, document_id, autor, motivo))

@@ -8,7 +8,7 @@ import pytest
 
 from escritor_almacen_memoria import AlmacenMemoria
 from escritor_fabrica import CAMPANA, P1, P2, R, RAIZ, V, Lote, Reloj, elemento, ent, revelacion
-from s9k_contrato.comun import NivelVisibilidad as N
+from s9k_contrato.comun import AmbitoRef, NivelVisibilidad as N
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_integracion.escritor import EscritorCanonico, modelo as M, registrar_ambito
@@ -34,6 +34,27 @@ def mover(esc, l, destino, **kw):  # noqa: F811
                                 huella_simulada=s.huella, **kw)
     assert r.huella == s.huella
     return r
+
+
+@pytest.mark.parametrize("cambios, palabras", [
+    ({"polarity": "negativa"}, "vigila"), ({"polarity": "negativa", "predicate_original": "ya no guarda"}, "ya no guarda"),
+    ({"predicate_original": "custodia"}, "custodia")])
+def test_lo_que_una_persona_cambio_de_un_hecho_va_con_el_en_cada_traslado(esc, cambios, palabras):  # noqa: F811
+    """Se lleva lo que cambió una persona, aunque sean solo las palabras; lo demás, como lo dice el documento que se va."""
+    docs = []
+    for doc, dice in (("se queda", "guarda del rey"), ("se va", "vigila")):
+        docs.append(l := Lote(doc, ambito=P1, nivel="partida", doc=doc))
+        l.afirma(l.entidad("Eva", e := l.frase(f"Eva {dice} la llave")), "guarda", "la llave", e, predicate_original=dice)
+        publicar(esc, l)
+    hecho, = nodos(esc, M.AFIRMACION)
+    corregir(esc, "editar", [hecho["id"]], {"cambios": cambios})
+    otra = AmbitoRef(ambito_id=derive_id("amb", V, "p3"), nivel="partida", cadena=[R, CAMPANA.ambito_id])
+    assert esc.registrar_ambito(otra, "x", "d").state == "publicado"
+    for destino in (P2, otra):                               # dos traslados seguidos
+        mover(esc, docs[1], destino)
+        alli, = nodos(esc, M.AFIRMACION, ambito_id=destino.ambito_id, estado="vigente")
+        assert (alli["polaridad"], json.loads(alli["contenido"])["predicate_original"]) == (cambios.get("polarity", "afirmativa"), palabras)
+        assert "del rey" not in json.dumps([alli, *nodos(esc, M.APOYO, afirmacion_id=alli["id"])], default=str)
 
 
 def en(l, ambito, nivel=None):

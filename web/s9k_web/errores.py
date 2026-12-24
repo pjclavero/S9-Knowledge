@@ -2,7 +2,7 @@
 no ve y lo que no existe dan exactamente la misma respuesta."""
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Any, Sequence
 
 
 class ErrorLectura(Exception):
@@ -109,6 +109,16 @@ class CierreSinVer(OrdenNoAplicable):
     """La orden lleva la huella de lo que se enseñó antes; falta, o ya no es eso."""
 
     mensaje_es = "Hacer más reservado este documento cierra también otras cosas. Revisa la lista antes de confirmarlo."
+
+
+class AbiertasSinCita(OrdenNoAplicable):
+    """Algo de lo que se abre no se verá, y no se le había dicho a quien ordena, o ya no es lo que se le dijo. Se repite con su `huella`."""
+
+    mensaje_es = "Parte de lo que abres no se verá, porque sus citas siguen cerradas. Revísalo: puedes abrirlas también o confirmarlo así."
+
+    def __init__(self, sin_cita: Sequence[Any], huella: str) -> None:
+        super().__init__()
+        self.sin_cita, self.huella = list(sin_cita), huella
 
 
 class VistaCambiada(OrdenNoAplicable):

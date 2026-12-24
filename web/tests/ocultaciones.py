@@ -126,3 +126,32 @@ def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:
     corregir(m, orden, [junta], datos, "no lo son")
     corregir(m, "deshacer", [noa], motivo="ni ellas", undo_of=fusion)
     return next(r["id"] for r in suyas() if r["id"] != junta), gala
+
+
+def hecho_copiado(m, orden: str, datos: dict, nivel="partida") -> tuple[str, str]:
+    """Como `identidad_copiada`, con un hecho que se dice de las dos, cada uno en un documento de ese nivel. Da el que no nombró nadie y la
+    orden que lo cerró o lo retiró."""
+    l = Lote("patio", ambito=P1, nivel="partida", doc="patio")
+    suyos = {n: l.entidad(n, l.frase(f"{n} cruza el patio")) for n in ("Nadia", "Noa")}
+    m.lote(l)
+    for n, quien in suyos.items():
+        l = Lote(f"llave-{n}", ambito=P1, nivel=nivel, doc=f"llave-{n}")
+        l.afirma(l.referir(quien), "guarda", "la llave del patio", l.frase(f"{n} guarda la llave del patio"))
+        m.lote(l)
+    hechos = lambda: {r["sujeto_id"]: r["id"] for (e, _, _), r in m.almacen.nodos.items()  # noqa: E731
+                      if e == M.AFIRMACION and r["sujeto_id"] in suyos.values() and r["estado"] != "unida"}
+    fusion = corregir(m, "fusionar", [suyos["Noa"]], {"superviviente": suyos["Nadia"], "revela_identidad": True}, "son la misma")
+    junto, = hechos().values()
+    cierre = corregir(m, orden, [junto], datos, "que no conste")
+    corregir(m, "deshacer", [suyos["Noa"]], motivo="no son la misma", undo_of=fusion)
+    copia, = (i for i in hechos().values() if i != junto)
+    return copia, cierre
+
+
+def confesion(m) -> tuple[str, str, str]:
+    """Un hecho de la partida que solo dice una carta secreta. Da su documento, su cita y él."""
+    l = Lote("confesión", ambito=P1, nivel="secreto", doc="confesión")
+    cita = l.frase("Eva confiesa que apagó el faro")
+    hecho = l.afirma(l.referir(EVA), "apaga", "el faro", cita, clave="faro")
+    m.lote(l)
+    return l.doc, cita, hecho
