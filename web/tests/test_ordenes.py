@@ -6,14 +6,15 @@ import json
 import pytest
 from escritor_fabrica import decision
 
-from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, V, Destinatario, Lote, Mundo, derive_id, elemento
+from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, derive_id, elemento
+from ocultaciones import CANTA, RETOCADO, SECRETO, cuaderno, ocultar_pasaje
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
 from s9k_integracion.errores import ErrorIntegracion
 from s9k_integracion.escritor import modelo as M
-from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso
-from s9k_web.errores import OrdenNoAplicable
+from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
+from s9k_web.errores import AmbitoNoDisponible, ErrorLectura, FaltaDecidir, OrdenNoAplicable
 
 
 @pytest.fixture
@@ -40,7 +41,7 @@ def ve(w, quien, clave, **sel):
 
 
 def error(f, *a):
-    with pytest.raises((NoEncontrado, SinPermiso, PeticionInvalida, OrdenNoAplicable)) as e:
+    with pytest.raises(ErrorLectura) as e:
         f(*a)
     return type(e.value), str(e.value), e.value.args
 
@@ -49,11 +50,13 @@ def test_quien_no_tiene_el_permiso_recibe_lo_mismo_exista_o_no_el_objeto(w):
     """El rol se decide antes de mirar el objeto; en un ámbito ajeno, ni eso."""
     o, no = w.ordenes, derive_id("clm", V, "no existe")
     rev = next(r["id"] for r in w.mundo.almacen.nodos.values() if r["id"].startswith("rev:"))
+    trozo = next(r["id"] for (t, _, _), r in w.mundo.almacen.nodos.items() if t == M.FRAGMENTO)
     casos = [(lambda q, a, i: o.clasificar(q, V, a, elemento("afirmacion", i), "general", "m"), clm("conoce-nadie")),
              (lambda q, a, i: o.revelar(q, V, a, [elemento("afirmacion", i)], A_ANA, None, "m"), clm("conoce-nadie")),
              (lambda q, a, i: o.revocar(q, V, a, i, "m"), rev), (lambda q, a, i: o.resolver_aviso(q, V, a, i, "general", "m"), rev),
              (lambda q, a, i: o.resolver_propuesta(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.reanudar_trabajo(q, V, a, i, "m"), rev),
-             (lambda q, a, i: o.resolver_desaparecido(q, V, a, i, True, "m"), rev)]
+             (lambda q, a, i: o.resolver_desaparecido(q, V, a, i, True, "m"), rev), (lambda q, a, i: o.descartar_trabajo(q, V, a, i, "m"), rev),
+             (lambda q, a, i: o.decidir_fragmento(q, V, a, i, {i: "general"}, "m"), trozo)]
     antes = json.dumps(sorted(map(str, w.mundo.almacen.nodos.items())))
     for f, real in casos:
         for quien, ambito, clase in (("jugador", P1_, SinPermiso), ("administradora", R, SinPermiso), ("directora2", P1_, NoEncontrado),
@@ -97,16 +100,69 @@ def test_resolver_un_aviso_de_clasificacion(w):
     assert error(w.ordenes.resolver_aviso, w["general"], V, a.ambito_id, a.aviso_id, "general", "m")[0] is NoEncontrado
 
 
-def test_un_dato_contradicho_no_se_da_por_resuelto(w):
-    """Otra fuente sitúa la tregua en otro lugar: el escritor avisa y todavía no tiene orden para decidirlo."""
+def test_un_dato_contradicho_se_da_por_visto_sin_cambiar_lo_publicado(w):
+    """Otra fuente sitúa la tregua en otro lugar."""
     l = Lote("otro lugar", doc="otro lugar")
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": decision()})
     assert w.mundo.esc.publish(*l.lote()).state == "parcial"
-    a, = [x for x in w.abrir("general").avisos() if x.clase == "contradiccion"]
-    assert a.campo.startswith("lugar") and error(w.ordenes.resolver_aviso, w["general"], V, R, a.aviso_id, "general", "m")[0] is OrdenNoAplicable
+    pendientes = lambda: [x for x in w.abrir("general").avisos() if x.clase == "contradiccion"]  # noqa: E731
+    a, = pendientes()
+    assert (a.campo, a.propuesto_es, [c.quote for c in a.evidences]) == ("lugar", "el Valle", ["La tregua se firmó en el Valle"])
     assert not w.abrir("directora", ambito_id=P1_).avisos()
+    resolver = lambda q, n: w.ordenes.resolver_aviso(w[q], V, R, a.aviso_id, n, "ya lo decía la crónica")  # noqa: E731
+    assert error(resolver, "general", "general")[0] is PeticionInvalida and pendientes()
+    assert error(resolver, "directora", None)[0] is SinPermiso and pendientes()
+    resolver("general", None)
+    assert not pendientes() and w.abrir("general").evento(TREGUA).lugar == "Puerto"
+
+
+# ------------------------------------------------------------- fragmentos
+def trozo_de(w, quien, doc, frase):
+    return next(v for v in w.ordenes.fragmentos(w[quien], V, P1_, derive_id("doc", V, doc)) if frase in v.citas[0].texto_es)
+
+
+def ids_del(v):
+    return [v.fragmento.elemento.id, *(x.elemento.id for x in v.citas)], [x.elemento.id for x in v.afirmaciones]
+
+
+def test_un_fragmento_se_decide_con_sus_citas_y_afirmaciones(w):
+    o, d = w.ordenes, w["directora"]
+    v = trozo_de(w, "directora", "diario1", "robó el grano")
+    trozo, hechos = ids_del(v)
+    assert hechos == [clm("rumor")] and "roba — el grano" in v.afirmaciones[0].texto_es and v.fragmento.nivel.value == "partida"
+    decidir = lambda **n: o.decidir_fragmento(d, V, P1_, trozo[0], n["niveles"], "m")  # noqa: E731
+    todo = lambda n: dict.fromkeys([*trozo, *hechos], n)  # noqa: E731
+    rumor = lambda: ve(w, "jugador", "rumor", ambito_id=P1_)  # noqa: E731
+    for niveles, clase in (({trozo[0]: "secreto"}, FaltaDecidir), ({trozo[1]: "secreto"}, PeticionInvalida),
+                           ({**todo("secreto"), clm("no existe"): "secreto"}, NoEncontrado), ({**todo("secreto"), clm("ana-sombra"): "secreto"}, NoEncontrado)):
+        assert error(lambda: decidir(niveles=niveles))[0] is clase and rumor()
+    assert error(o.clasificar, d, V, P1_, elemento("fragmento", trozo[0]), "secreto", "m")[0] is PeticionInvalida
+    decidir(niveles=todo("secreto"))
+    assert not rumor() and "robó el grano".encode() not in w.abrir("jugador", ambito_id=P1_).exportar()
+    decidir(niveles={**todo("secreto"), trozo[0]: "partida"})                   # abrir solo el fragmento no abre lo demás
+    assert not rumor() and "robó el grano".encode() not in w.abrir("jugador", ambito_id=P1_).exportar()
+    decidir(niveles=todo("partida"))
+    assert rumor()
+
+
+def test_un_pasaje_ocultado_que_se_edita_espera_a_que_alguien_lo_decida(w):
+    o, d = w.ordenes, w["directora"]
+    cuaderno(w.mundo, 1)
+    ocultar_pasaje(w.mundo)
+    cuaderno(w.mundo, 2)
+    visto = lambda: w.abrir("jugador", ambito_id=P1_).exportar()  # noqa: E731
+    assert CANTA.encode() in visto() and RETOCADO.encode() not in visto() and SECRETO.encode() not in visto()
+    v = trozo_de(w, "directora", "cuaderno", RETOCADO)
+    a = next(a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.elemento == v.fragmento.elemento)
+    assert v.fragmento.por_decidir and a.ocultacion_es == textos.OCULTACION_DUDOSA and not w.abrir("jugador", ambito_id=P1_).avisos()
+    assert error(o.resolver_aviso, d, V, P1_, a.aviso_id, "partida", "m")[0] is FaltaDecidir
+    trozo, hechos = ids_del(v)
+    o.decidir_fragmento(d, V, P1_, trozo[0], dict.fromkeys([*trozo, *hechos], "partida"), "ya no dice lo mismo")
+    assert RETOCADO.encode() in visto() and SECRETO.encode() not in visto()
+    assert a.aviso_id not in {x.aviso_id for x in w.abrir("directora", ambito_id=P1_).avisos()}
+    assert not trozo_de(w, "directora", "cuaderno", RETOCADO).fragmento.por_decidir
 
 
 def test_revelar_revocar_y_volver_a_revelar(w):
@@ -169,8 +225,8 @@ def test_sin_registro_no_hay_orden(w, monkeypatch):
 
 
 # ------------------------------------------------------------- cola y desaparecidos
-def encolar(w, ruta, doc=None, estado=None, decision=False):
-    j = w.cola.encolar(V, "Bóveda", ruta, "sha256:" + "0" * 64)
+def encolar(w, ruta, doc=None, estado=None, decision=False, contenido="0"):
+    j = w.cola.encolar(V, V, ruta, "sha256:" + contenido * 64)
     if estado:
         with w.cola._con() as c:
             c.execute("UPDATE trabajos SET estado=?, etapa=?, requiere_decision=?, document_id=?, chunking_version='1', fragmentos_total=3,"
@@ -211,9 +267,26 @@ def test_reanudar_y_cancelar_un_trabajo(w):
     assert len(vs) == 2 and not vs[j].requiere_decision and vs[nuevo].progreso.continuation_of == j
     o.cancelar_trabajo(g, V, P1_, nuevo)
     assert w.cola.trabajo(nuevo)["estado"] == "cancelado"
+    assert error(o.descartar_trabajo, g, V, P1_, j, "m")[0] is OrdenNoAplicable          # ya no espera ninguna decisión
+    otro = encolar(w, ruta, derive_id("doc", V, "diario1"), JobState.fallido, decision=True, contenido="1")
+    o.descartar_trabajo(g, V, P1_, otro, "no hace falta")
+    assert not w.cola.trabajo(otro)["requiere_decision"] and w.cola.registro_decisiones()[-1]["autor"] == "directora"
     oculto = encolar(w, "secretos/el heredero.md")
     assert error(o.cancelar_trabajo, g, V, P1_, oculto) == error(o.cancelar_trabajo, g, V, P1_, derive_id("job", V, "no existe"))
     assert w.cola.trabajo(oculto)["estado"] == "pendiente"
+
+
+def test_levantar_una_parada_exige_administrar_y_haber_visto_esa_parada(w):
+    o, a = w.ordenes, w["administradora"]
+    assert o.parada(a, V) is None
+    w.cola.detener(None, "w", "guarda_emergencia: prueba")
+    p = o.parada(a, V)
+    assert "TODAS las bóvedas" in p.aviso_es and p.motivo == "guarda_emergencia: prueba"
+    for q, vault, clase in (("general", V, SinPermiso), ("directora", V, SinPermiso), ("ajena", V, SinPermiso), ("administradora", "otra-boveda", SinPermiso)):
+        assert error(o.parada, w[q], vault)[0] is clase and error(o.levantar_parada, w[q], vault, p.desde, "m")[0] is clase
+    assert error(o.levantar_parada, a, V, p.desde - 1, "m")[0] is OrdenNoAplicable and w.cola.parada()
+    o.levantar_parada(a, V, p.desde, "ya hay sitio")
+    assert w.cola.parada() is None and [x["resultado"] for x in w.registro()[-2:]] == ["solicitada", "hecha"]
 
 
 def perder(w, *rutas):
@@ -226,8 +299,7 @@ def perder(w, *rutas):
         (w.origen / r).unlink()
     w.lector.pasada()
     publicados = {r["ruta"]: r["id"] for (t, _, _), r in w.mundo.almacen.nodos.items() if t == M.DOCUMENTO}
-    with w.lector._con() as c:                                # la bóveda del lector se llama como la carpeta
-        c.execute("UPDATE documentos SET vault_id=?", (V,))
+    with w.lector._con() as c:
         for r in rutas:
             if r in publicados:
                 c.execute("UPDATE documentos SET document_id=? WHERE ruta=?", (publicados[r], r))
@@ -258,7 +330,8 @@ def test_pasar_un_documento_a_otro_ambito(w):
     """Exige todos los permisos de contenido en los dos ámbitos, y ejecutar exactamente lo que se simuló."""
     o, doc = w.ordenes, next(r["id"] for (t, _, _), r in w.mundo.almacen.nodos.items() if t == M.DOCUMENTO and "diario2" in r["ruta"])
     pasar = lambda q, de, a, **k: o.reclasificar_documento(w[q], V, de, doc, a, "era de otra partida", **k)  # noqa: E731
-    assert error(pasar, "directora2", P2_, P1_)[0] is NoEncontrado           # no alcanza el destino
+    assert error(pasar, "directora2", P2_, P1_) == error(pasar, "directora2", P2_, derive_id("amb", V, "no existe"))
+    assert error(pasar, "directora2", P2_, P1_)[0] is AmbitoNoDisponible     # no lo alcanza, o no está registrado: lo mismo
     assert error(pasar, "directora", P1_, P1_)[0] is NoEncontrado            # ni la otra el documento
     assert error(pasar, "jugador", P1_, P1_)[0] is SinPermiso
     w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"ver_secreto"}))
@@ -270,6 +343,26 @@ def test_pasar_un_documento_a_otro_ambito(w):
     assert error(lambda: pasar("general", P2_, R, huella_simulada="otra"))[0] is OrdenNoAplicable
     pasar("general", P2_, R, huella_simulada=inf.huella)
     assert w.lectura.publicado(V).nodo(M.DOCUMENTO, doc)["ambito_id"] == R
+
+
+def test_registrar_una_partida_y_ofrecer_solo_los_ambitos_que_alcanza(w):
+    o, g = w.ordenes, w["general"]
+    crear = lambda q, padre=R, nivel="campana", nombre="Las  Marismas": o.crear_ambito(w[q], V, padre, nivel, nombre)  # noqa: E731
+    for q in ("general", "directora", "jugador", "ajena"):
+        assert error(crear, q)[0] is SinPermiso
+    for k in (dict(nivel="boveda"), dict(nivel="nada"), dict(nombre=" "), dict(nombre=None)):
+        assert error(lambda: crear("administradora", **k))[0] is PeticionInvalida
+    assert error(crear, "administradora", derive_id("amb", V, "no existe"))[0] is NoEncontrado
+    a = crear("administradora")
+    assert (a.nombre, a.nivel.value, a.padre_id) == ("Las Marismas", "campana", R) and crear("administradora") == a
+    partida = crear("administradora", a.ambito_id, "partida", "Primera mesa")
+    destinos = lambda q, amb: {x.ambito_id for x in o.destinos(w[q], V, amb)}  # noqa: E731
+    assert destinos("directora2", P2_) == set() and {R, P1_} <= destinos("general", P2_)
+    assert error(o.destinos, w["jugador"], V, P1_)[0] is SinPermiso
+    assert not {a.ambito_id, partida.ambito_id, P2_} & destinos("general", P2_)
+    for x in (a, partida):
+        w.accesos.fijar_pertenencia(w.raiz, V, g, x.ambito_id, True)
+    assert {a.ambito_id, partida.ambito_id} <= destinos("general", P2_)
 
 
 # ------------------------------------------------------------- proveedores

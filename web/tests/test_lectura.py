@@ -11,6 +11,7 @@ import pytest
 from consultar import en_bytes, ids_de
 from mundo import (ANA, BRUNO, CUERVO, EVA, LECTORES, P1, P1_, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Accesos, Lote, Mundo, Seleccion,
                    corregir, derive_id, elemento, revelacion, servicio, usr, Destinatario)
+from ocultaciones import BAILE, BUSCA, DAMA, FUE, sin_nombre, vaiven
 from s9k_contrato.web import DimensionTemporal
 from s9k_integracion.escritor import modelo as M
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
@@ -272,6 +273,34 @@ def test_una_fuente_retirada_y_lo_anulado_no_se_ven():
     assert "Ana la Vieja".encode() in abrir(w, "dirección general").exportar()
     corregir(w, "deshacer", [ANA], motivo="no eran dos", undo_of=nueva)
     assert "Ana la Vieja".encode() not in abrir(w, "dirección general").exportar()
+
+
+def test_sin_ningun_nombre_a_la_vista_se_muestra_la_cita_y_nunca_el_id():
+    w = Mundo()
+    sin_nombre(w)
+    q = abrir(w, "anónimo")
+    c = q.afirmacion(clm("dama"))
+    assert (c.subject_label, c.object_label) == ("Ana", textos.SIN_NOMBRE) and {f"«{BUSCA}»", f"«{FUE}»"} <= set(frases(q))
+    v = next(v for v in q._p.eventos.values() if v.label == f"«{FUE}»")
+    assert (v.lugar, [(p.entity_id, p.label) for p in v.participantes]) == ("Puerto", [(None, textos.SIN_NOMBRE)])
+    assert q.evento(v.event_id) == v and q.vecindad(ANA).nodes and q.buscar("tejados").total == 1
+    assert not any(i.encode() in en_bytes(q, []) for i in (DAMA, BAILE))
+    for i in (DAMA, BAILE, c.object_entity_id):
+        with pytest.raises(NoEncontrado):
+            q.ficha(i)
+    general = abrir(w, "dirección general")
+    assert general.ficha(DAMA).preferred_label == "la Dama Gris" and general.evento(BAILE).label == "el baile"
+
+
+def test_una_frase_que_vuelve_en_otra_version_se_cita_una_vez():
+    w = Mundo()
+    for rev, contenido, objeto in ((1, "uno", "un espejo"), (2, "dos", "un peine"), (3, "uno", "un espejo")):
+        vaiven(w, rev, contenido, objeto)
+    assert len([r for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Ana colecciona un espejo"]) == 2
+    q = abrir(w, "anónimo")
+    c = q.afirmacion(clm("vaiven-1"))
+    assert len(c.evidences) == 1 and c.state == "vigente"
+    assert next(d.fragmentos for d in q.documentos(limite=200).elementos if "vaiven" in d.ruta) == 1
 
 
 def test_correcciones_solo_para_quien_ve_todo_lo_que_tocaron(m):

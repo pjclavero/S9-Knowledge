@@ -1,7 +1,7 @@
 """TODAS las consultas de un lector en unos solos bytes, también las que fallan."""
 from __future__ import annotations
 
-from s9k_contrato.web import DimensionTemporal
+from s9k_contrato.web import DimensionTemporal, Permiso
 from s9k_web.consultas import a_json
 from s9k_web.errores import ErrorLectura
 
@@ -30,6 +30,9 @@ def todo(q, ids) -> dict:
         r[f"tiempo {d.value}"] = [q.linea_temporal(d, desde=i, limite=2) for i in (0, 2)] + [q.linea_temporal(d)]
     for p in PALABRAS:
         r[f"buscar {p}"], r[f"completar {p}"] = [q.buscar(p), q.buscar(p, desde=1, limite=2)], q.autocompletar(p[:3], limite=3)
+    if any(Permiso.clasificar in p for p in q._p._ctx.permisos_por_ambito.values()):      # lo que le ofrecería `ordenes`
+        for i in ids:
+            r[f"fragmentos {i}"] = q._p.fragmentos(i, q._cadena[-1])
     ents = [i for i in ids if i.startswith("ent:")]
     for i in ids:
         r[i] = [_intentar(f, i) for f in (q.ficha, q.afirmacion, q.evento, q.afirmaciones, q.equivalencias, q.vecindad)]

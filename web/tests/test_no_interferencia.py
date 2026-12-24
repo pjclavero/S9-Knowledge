@@ -5,6 +5,7 @@ import pytest
 
 from consultar import en_bytes, ids_de
 from mundo import LECTORES, OBRA, PARTES, T, V, Accesos, Mundo, Seleccion, servicio
+from ocultaciones import cuaderno, ocultar_pasaje, sin_nombre, vaiven
 from podar import podar
 from s9k_web.acceso import resolver
 from s9k_web.instantanea import Instantaneas
@@ -25,8 +26,28 @@ def test_lo_que_nunca_se_publico_y_lo_que_no_se_ve_dan_la_misma_respuesta(comple
     assert con == en_bytes(servicio(Mundo(sin=ocultas).almacen).abrir(V, usuario, sel), ids)
 
 
+def con_ocultaciones():
+    """Un pasaje ocultado que después se edita, una frase que vuelve, y una persona y un evento a los que se les cierra el nombre."""
+    w = Mundo()
+    for rev in (1, 2):
+        cuaderno(w, rev)
+        if rev == 1:
+            ocultar_pasaje(w)
+    for rev, contenido, objeto in ((1, "uno", "un espejo"), (2, "dos", "un peine"), (3, "uno", "un espejo")):
+        vaiven(w, rev, contenido, objeto)
+    sin_nombre(w)
+    return w
+
+
+@pytest.fixture(scope="module")
+def ocultado():
+    return con_ocultaciones()
+
+
 @pytest.mark.parametrize("nombre", LECTORES)
-def test_quitar_del_almacen_lo_que_no_ve_no_cambia_nada(completo, nombre):
+@pytest.mark.parametrize("mundo", ["completo", "ocultado"])
+def test_quitar_del_almacen_lo_que_no_ve_no_cambia_nada(request, mundo, nombre):
+    completo = request.getfixturevalue(mundo)
     usuario, sel, _ = LECTORES[nombre]
     b = Instantaneas(completo.almacen).de(V)
     podado = podar(completo.almacen, resolver(b, Accesos(), usuario, sel, T).ctx)

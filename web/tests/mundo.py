@@ -166,7 +166,6 @@ def _cerrado(e):
     l.entidad("Ana", a, alias=[("la Exiliada", [a])], clave="Ana")
     l.entidad("Bruno", b, description_es="Espía", description_evidence_ids=[b])
     zoe, dora, feria = l.entidad("Zoe", a), l.entidad("Dora", b, c), l.entidad("la feria", d, is_event=True)
-    l.afirma(ANA, "busca", zoe, a)
     l.afirma(BRUNO, "teme_a", dora, b)
     miente = l.afirma(ANA, "miente", "siempre", d, clave="miente")
     l.opera("equivalencia", [ANA, dora], c)
