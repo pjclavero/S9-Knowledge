@@ -18,6 +18,11 @@ from s9k_integracion.politica import PoliticaSalida
 from s9k_integracion.proveedores import construir_proveedores
 from s9k_integracion.trazas import Traza
 
+from boveda_prueba import autorizadas, en_boveda  # noqa: F401
+
+#: Los envíos a externos de este módulo llevan material de una bóveda declarada y autorizada.
+pytestmark = pytest.mark.usefixtures("en_boveda")
+
 R, P, U = PrivacyClass.reservado, PrivacyClass.privado, PrivacyClass.publico
 CLAVE = "nvapi-" + "z" * 40
 ENV = {ENV_CLAVE_MAESTRA: "m" * 40}
@@ -94,7 +99,8 @@ def test_por_defecto_ningun_externo_recibe_nada(importada):
 def test_modo_evaluacion_fuerza_local_aunque_todo_lo_demas_lo_permita(importada):
     imp, almacen, _ = importada
     nv = _habilitar(next(c for c in imp.configs if c.provider_id == ID_NVIDIA))
-    abierta = PoliticaSalida(externos_permitidos=True, privado_autorizado=frozenset({ID_NVIDIA}))
+    abierta = PoliticaSalida(externos_permitidos=True, privado_autorizado=frozenset({ID_NVIDIA}),
+                             bovedas_autorizadas=autorizadas(ID_NVIDIA))
     evaluacion = PoliticaSalida(externos_permitidos=True, privado_autorizado=frozenset({ID_NVIDIA}),
                                 modo_evaluacion=True)
     assert abierta.permite(U, nv) and abierta.permite(P, nv)
@@ -114,7 +120,8 @@ def test_reservado_nunca_sale_aunque_el_externo_sea_preferente(importada):
     nv = _habilitar(next(c for c in imp.configs if c.provider_id == ID_NVIDIA)).model_copy(update={"priority": 0})
     configs = [nv] + [c for c in imp.configs if c.local]
     Contador.llamadas = {}
-    abierta = PoliticaSalida(externos_permitidos=True, privado_autorizado=frozenset({ID_NVIDIA}))
+    abierta = PoliticaSalida(externos_permitidos=True, privado_autorizado=frozenset({ID_NVIDIA}),
+                             bovedas_autorizadas=autorizadas(ID_NVIDIA))
     traza = Traza()
     provs = construir_proveedores(configs, endpoints=imp.endpoints, credenciales=almacen, politica=abierta,
                                   traza=traza, fabricas={c.provider_id: Contador for c in configs})

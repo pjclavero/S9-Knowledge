@@ -26,9 +26,15 @@ latido en un hilo aparte y recuperación de huérfanos antes de cada reclamació
   comprueba al publicarlo y, si una persona los cambió entre medias, el lote se rehace. Un documento nuevo va a la
   raíz y queda pendiente de clasificación;
 - otra parada de emergencia, de cualquier worker, se mira entre fragmentos: el trabajo vuelve a la cola como estaba;
+- la PAUSA (global o de su bóveda, `Cola.pausar`) también se mira entre fragmentos: el trabajo cede y vuelve a la
+  cola sin gastar intento ni pedir decisión; lo confirmado se queda y no se repite al quitar la pausa;
 - un fallo del código (al consultar el escritor, trocear o preparar la búsqueda) es un `error_interno`, nunca un
   documento ilegible, y no deja el trabajo a medias en la cola;
-- contadores acumulados entre ejecuciones y continuaciones: el cierre no depende de lo hecho en la última.
+- contadores acumulados entre ejecuciones y continuaciones: el cierre no depende de lo hecho en la última;
+- el motor trabaja dentro de `uso.con_uso` (quién, bóveda y trabajo): la política exige que un externo esté
+  autorizado para esa bóveda y el historial de uso la anota. Si el proveedor (local) no está disponible, el
+  trabajo ESPERA (`Cola.aplazar`, `proveedor_no_disponible`) y, agotado el tope, falla pendiente de decisión:
+  nunca se pasa a otro proveedor que no estuviera elegido, y menos a uno externo.
 """
 from __future__ import annotations
 
@@ -51,6 +57,7 @@ from .administracion_proveedores import NO_ES_EVALUACION
 from .cola import Cola
 from .errores import ConfiguracionInvalida, ErrorIntegracion, OrigenNoDisponible, ParadaFinal, es_pasajero
 from .politica import EVALUACIONES
+from .uso import con_uso
 
 SALIDA_PARADA = 7
 #: Código con el que el escritor rechaza un lote construido con un ámbito o un nivel que ya no son los del documento.
@@ -124,6 +131,8 @@ class Worker:
     dir_reanudacion: Path | None = None
     reloj: Callable[[], float] = time.monotonic
     _motor: Any = field(default=None, init=False, repr=False)
+    #: Huella de la configuración con la que se construyó el conjunto (None: inyectado, no se reconstruye).
+    _huella_cfg: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.evaluacion != NO_ES_EVALUACION and self.evaluacion not in EVALUACIONES:
@@ -131,8 +140,43 @@ class Worker:
 
     def conjunto(self) -> Any:
         if self.proveedores is None and self.administracion is not None:
+            self._huella_cfg = self.administracion.huella_configuracion()
             self.proveedores = self.administracion.construir(evaluacion=self.evaluacion)
         return self.proveedores
+
+    def refrescar_conjunto(self) -> None:
+        """Entre trabajos: si la configuración guardada (la web) cambió desde que se construyó el conjunto, se
+        construye otra vez, y con él la búsqueda. Un conjunto inyectado no se toca."""
+        if self.administracion is None or self._huella_cfg is None:
+            return
+        if self.administracion.huella_configuracion() != self._huella_cfg:
+            self.proveedores = None
+            if self.crear_lookup is not None:
+                self.lookup = None
+
+    def _dejar_de_esperar(self, job: str, vault: str, latido: Any) -> str | None:
+        """Lo que consulta un proveedor mientras espera a un servidor caído (`uso.interrupcion`)."""
+        if latido is not None and latido.perdido:
+            return "trabajo_perdido"
+        if self.cola.cancelacion_pedida(job):
+            return "cancelacion_pedida"
+        if self.cola.parada() is not None:
+            return "cola_detenida"
+        if self.cola.en_pausa(vault):
+            return "en_pausa"
+        return None
+
+    def _tras_proveedor_caido(self, t: dict, latido: Any) -> JobState:
+        """El proveedor no está (o se dejó de esperarlo): cancelado, cedido por pausa o parada, o aplazado.
+        Lo confirmado se queda; el fragmento en curso sigue pendiente (no se confirmó)."""
+        if latido is not None and latido.perdido:
+            return JobState.ejecutando                   # ya no es nuestro
+        if self.cola.cancelacion_pedida(t["job_id"]):
+            return self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición")
+        if self.cola.parada() is not None or self.cola.en_pausa(t["vault_id"]):
+            self.cola.ceder(t["job_id"], t["bloqueado_por"])
+            return JobState.pendiente
+        return self._aplazar(t, "proveedor_no_disponible", "el proveedor de IA no está disponible")
 
     def busqueda(self) -> Any:
         if self.lookup is None and self.crear_lookup is not None:
@@ -157,6 +201,7 @@ class Worker:
         t = self.cola.reclamar(self.worker_id)
         if t is None:
             return None
+        self.refrescar_conjunto()
         latido = _Latido(self.cola, t["job_id"], t["bloqueado_por"], self.latido_s)
         latido.start()
         try:
@@ -309,6 +354,9 @@ class Worker:
                 if self.cola.parada() is not None:      # otro worker ha parado la cola: no se manda nada más al motor
                     self.cola.ceder(job, t["bloqueado_por"])
                     return JobState.pendiente
+                if self.cola.en_pausa(vault):           # una persona lo ha pausado: cede, lo confirmado se queda
+                    self.cola.ceder(job, t["bloqueado_por"])
+                    return JobState.pendiente
                 if i and self.reloj() - inicio >= self.plazo_s:     # al menos un lote por ejecución
                     return self._continuar(t, document_id, version, n_al_empezar)
                 ids = {c.chunk_id for c in pendientes[i:i + self.lote_fragmentos]}
@@ -331,8 +379,12 @@ class Worker:
                         return self._fallo_de_codigo(t, exc, document_id, version, no_leidas + avisos)
                     previo = {k: v for k, v in todos.items() if k not in ids}
                     try:
-                        res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
+                        with con_uso(quien=self.worker_id, vault_id=vault, job_id=job,
+                                     interrumpir=lambda: self._dejar_de_esperar(job, vault, latido)):
+                            res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
                     except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
+                        if es_pasajero(exc):             # proveedor caído: se espera; lo confirmado se queda
+                            return self._tras_proveedor_caido(t, latido)
                         return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
                     batch = res.batch if res.valido else None
                     if batch is None:

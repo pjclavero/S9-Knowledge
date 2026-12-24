@@ -106,14 +106,22 @@ class RegistroLlamada:
 class Traza:
     """Registro en memoria; `volcar` lo escribe como JSONL fuera del repositorio."""
 
-    def __init__(self, *, guardar_salidas: bool = False, diario: Path | None = None) -> None:
+    def __init__(self, *, guardar_salidas: bool = False, diario: Path | None = None, historial: Any = None) -> None:
         self.llamadas: list[RegistroLlamada] = []
+        #: `uso.HistorialUso`: cada llamada deja además su fila de uso (sin textos), con la bóveda y quién.
+        self.historial = historial
         self.guardar_salidas = guardar_salidas
         self._lock = threading.Lock()
         #: JSONL que se escribe llamada a llamada (sobrevive a un proceso interrumpido).
         self.diario = diario
 
-    def anotar(self, **kw: Any) -> RegistroLlamada:
+    def anotar(self, *, cfg: ProviderConfig | None = None, **kw: Any) -> RegistroLlamada:
+        r = self._anotar(**kw)
+        if self.historial is not None and cfg is not None:
+            self.historial.registrar(r, cfg)
+        return r
+
+    def _anotar(self, **kw: Any) -> RegistroLlamada:
         with self._lock:
             r = RegistroLlamada(n=len(self.llamadas) + 1, momento=datetime.now(timezone.utc).isoformat(), **kw)
             self.llamadas.append(r)
@@ -328,7 +336,7 @@ class ProveedorTrazado:
     def _anotar(self, o: Opcion, req: GenerationRequest, entrada: str, **kw: Any):
         tarea = getattr(req, "task", None) or TAREA.get() or self.funcion
         return self.traza.anotar(
-            funcion=self.funcion, tarea=str(tarea), sistema_caracteres=len(req.system or ""), proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
+            cfg=o.cfg, funcion=self.funcion, tarea=str(tarea), sistema_caracteres=len(req.system or ""), proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
             modelo=o.cfg.model, version=o.cfg.params.get("version") or o.cfg.params.get("digest"),
             configuracion=configuracion_efectiva(o.cfg), privacidad=PrivacyClass(req.privacy).value,
             entrada_caracteres=len(entrada), entrada_sha256=hashlib.sha256(entrada.encode("utf-8")).hexdigest(),
@@ -339,6 +347,7 @@ class ProveedorTrazado:
         ultimo: GenerationResult | None = None
         rechazos: list[str] = []
         anterior: str | None = None
+        caido: ErrorIntegracion | None = None
         for o in self.opciones:
             motivo = self.politica.motivo_rechazo(request.privacy, o.cfg)
             if motivo:
@@ -348,14 +357,24 @@ class ProveedorTrazado:
             cambio = f"{anterior}->{o.cfg.provider_id}" if anterior else None
             reintentos = int(o.cfg.params.get("max_retries", 0))
             for intento in range(1, reintentos + 2):
-                ultimo = self._una(o, request, entrada, intento, cambio)
+                try:
+                    ultimo = self._una(o, request, entrada, intento, cambio)
+                except ErrorIntegracion as exc:
+                    # Un local caído (se declara pasajero, tras sus propios reintentos): relevo al siguiente local; si
+                    # no queda ninguno que responda, sale la excepción y el trabajo espera en la cola.
+                    if not (o.cfg.local and getattr(exc, "pasajero", False)):
+                        raise
+                    caido = exc
+                    break
                 err = getattr(o.modelo, "ultimo_error", None) or ""
                 if (ultimo.finish_reason != FinishReason.error or not err.startswith(_TRANSPORTE)
                         or "autenticacion_rechazada" in err):
                     break
-            if ultimo.finish_reason != FinishReason.error:
+            if ultimo is not None and ultimo.finish_reason != FinishReason.error:
                 return ultimo
             anterior = o.cfg.provider_id
+        if ultimo is None and caido is not None:
+            raise caido
         if ultimo is None:
             raise EnvioNoPermitido("ningún proveedor admite esta petición: " + "; ".join(rechazos))
         return ultimo
@@ -427,7 +446,7 @@ class EmbeddingsTrazados:
     def embed(self, texts: list[str], privacy: PrivacyClass):
         o = self.opcion
         entrada = "\n".join(texts)
-        base = dict(funcion="embeddings", tarea=TAREA.get() or "embeddings", proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
+        base = dict(cfg=o.cfg, funcion="embeddings", tarea=TAREA.get() or "embeddings", proveedor_id=o.cfg.provider_id, tipo=o.cfg.kind.value, local=o.cfg.local,
                     modelo=o.cfg.model, version=o.cfg.params.get("version"), configuracion=configuracion_efectiva(o.cfg),
                     privacidad=PrivacyClass(privacy).value, entrada_caracteres=len(entrada),
                     entrada_sha256=hashlib.sha256(entrada.encode("utf-8")).hexdigest())
