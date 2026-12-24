@@ -124,7 +124,7 @@ def test_sigue_a_lo_publicado(mundo):
     n = len(emb.modelo.codificados)
     c.find(V, ["Ana"], alcance=alcance())
     assert len(emb.modelo.codificados) == n + 1                                 # solo la consulta: el índice se conserva
-    corregir(mundo, "fusionar", [ent("p1")], {"superviviente": ent("raiz")})
+    corregir(mundo, "fusionar", [ent("p1")], {"superviviente": ent("raiz"), "revela_identidad": True})
     assert ids(c.find(V, ["Ana"], alcance=alcance())) == {ent("raiz"), ent("Bruma")}
     assert c.get(V, [ent("p1")], alcance=alcance()) == []
     corregir(mundo, "deshacer", [ent("p1")], undo_of=derive_id("cor", V, "fusionar", "1"))
@@ -157,15 +157,17 @@ def test_equivalencia_y_privacidad_solo_las_visibles(mundo):
 
 
 def test_una_equivalencia_no_se_da_a_quien_no_ve_ninguna_de_sus_citas(mundo):
-    """Tampoco cuando la cita se oculta después y la equivalencia se quedó con su nivel."""
+    """Tampoco cuando la cita se oculta después, ni porque alguien abra la equivalencia y no la cita."""
     l = Lote("eq", ambito=P1, nivel="partida", doc="eq")
     e = l.frase("Ana es la de Bruma")
-    l.opera("equivalencia", [l.referir(ent("raiz")), l.referir(ent("p1"))], e)
+    igual = l.opera("equivalencia", [l.referir(ent("raiz")), l.referir(ent("p1"))], e)
     publicar(mundo, l)
     c = CandidatasPublicadas(mundo.almacen)
     assert c.get(V, [ent("raiz")], alcance=alcance())[0].equivalent_entity_ids == [ent("p1")]
     corregir(mundo, "cambiar_visibilidad", [e], {"nivel": "secreto"})
     assert all(c.get(V, [i], alcance=alcance())[0].equivalent_entity_ids == [] for i in (ent("raiz"), ent("p1")))
+    corregir(mundo, "cambiar_visibilidad", [igual], {"nivel": "partida"}, n="abre")
+    assert c.get(V, [ent("raiz")], alcance=alcance())[0].equivalent_entity_ids == []
     assert c.get(V, [ent("raiz")], alcance=alcance(nivel="secreto"))[0].equivalent_entity_ids == [ent("p1")]
 
 

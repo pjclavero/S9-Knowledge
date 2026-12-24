@@ -38,19 +38,29 @@
 </form>
 {% if hallados %}<ul>{% for x in hallados %}<li><a href="{{ boveda.enlace(ruta, que="fusion", valor=x.entity_id) }}">{{ x.etiqueta }}{% if x.texto != x.etiqueta %} ({{ x.texto }}){% endif %}</a></li>{% endfor %}</ul>
 {% elif busca %}<p>No hay ninguna otra que empiece así.</p>{% endif %}
-<p class="pendiente">Unir dos en una: por ahora solo se puede ver qué cambiaría. Confirmarlo, todavía no disponible.</p>
-{% if otra %}<p>Quedaría esta, con los nombres y las afirmaciones de las dos. La otra es <strong><bdi>{{ otra }}</bdi></strong>.</p>{% endif %}
+<p class="pendiente">Es solo una vista previa: enseña qué cambiaría si se unieran, y no cambia nada. Confirmarlo, todavía no disponible.</p>
+{% if otra %}<p>La otra es <strong><bdi>{{ otra }}</bdi></strong>.{% if v and not v.no_se_funden %} Quedaría esta, con los nombres y las afirmaciones de las dos.{% endif %}</p>{% endif +%}
+{% if valor and (revela or (v and v.no_se_funden)) %}
+<form method="get" action="{{ boveda.ruta ~ ruta }}">
+  {% for k, x in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor %}
+  <input type="hidden" name="que" value="fusion">
+  <input type="hidden" name="valor" value="{{ valor }}">
+  <p class="casilla"><input id="revela" type="checkbox" name="revela" value="si"{% if revela %} checked{% endif %}> <label for="revela">Unirlas de todos modos, aunque se revele que son la misma</label></p>
+  <button>Volver a ver qué cambiaría</button>
+</form>
+{% endif %}
 {% endif %}
 {% if v %}
 <section>
 <h2>Lo que cambiaría</h2>
 {{ m.lo_que_cambia(v) }}
-{% if que != "fusion" and (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan) %}
+{% if not solo_se_mira and (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan or v.no_se_funden) %}
 <form method="post" action="{{ boveda.enlace(ruta) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="que" value="{{ que }}">
   <input type="hidden" name="valor" value="{{ valor }}">
   <input type="hidden" name="huella" value="{{ v.huella }}">
+  {% if revela %}<input type="hidden" name="revela" value="si">{% endif +%}
   {{ m.motivo("motivo", motivo) }}
   <button>Confirmar</button>
 </form>

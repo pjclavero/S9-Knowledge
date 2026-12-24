@@ -77,7 +77,6 @@ def test_del_disco_a_lo_que_ve_un_jugador(almacen, tmp_path):
     base, hace_una_hora = tmp_path / "montaje" / V, time.time() - 3600
     base.mkdir(parents=True)
     esc = EscritorCanonico(almacen, Reloj())
-    esc.almacen = almacen
     cola, motor = Cola(tmp_path / "estado" / "cola.db"), MotorPorParrafos()
     lector = LectorBovedas(base.parent, tmp_path / "estado" / "inventario.db", cola, estable_s=60, escritor=esc)
     worker = Worker(cola=cola, raiz=base.parent, escritor=esc, evaluacion=NO_ES_EVALUACION, fabrica_motor=lambda: motor,

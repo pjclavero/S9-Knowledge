@@ -43,7 +43,8 @@ from .fuentes import descartada
 from .identidad import dicha_por, orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .ocultacion import SIN_TEXTO
+from .niveles import asentar, partes
+from .ocultacion import SIN_TEXTO, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
 
@@ -249,13 +250,17 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
             if not set(r.get("evidencias") or []) & citas or r.get("estado") == ANULADA:
                 continue
             quedan = sorted(set(r["evidencias"]) - citas)
+            if etiqueta in M.CON_APOYOS:                     # un apoyo vale con todas sus citas
+                apoyos_ = [a for a in r.get("aportes") or [] if not set(partes(a)[0]) & citas]
+                quedan = sorted({i for a in apoyos_ for i in partes(a)[0]})
+                b.cambiar(etiqueta, r["id"], aportes=apoyos_)
             b.cambiar(etiqueta, r["id"], evidencias=quedan)
             if etiqueta == M.ENTIDAD:
                 entidades.add(r["id"])                       # se decide al final, con todo lo que cuelga de ella
             elif etiqueta not in (M.PARTICIPACION, M.CONTRADICCION):
                 entidades |= {x for x in (r.get("titular_id"), r.get("entidad_id"), r.get("lugar_id"), *(r.get("entidades") or [])) if x}
                 de_este = r.get("lote_id") in lotes
-                if not quedan or (etiqueta == M.DESCRIPCION and de_este):    # el texto es suyo aunque otros lo respalden
+                if not (apoyos_ if etiqueta in M.CON_APOYOS else quedan):
                     anular(etiqueta, r)
                     continue
                 if etiqueta == M.EVENTO and de_este and not r.get("detalle_de") and (r.get("tiempo") or r.get("lugar_id")):
@@ -263,6 +268,10 @@ def _retirar(cx: Contexto, d: Registro, citas: set[str], apoyos: list[Registro],
                     b.cambiar(etiqueta, r["id"], ingesta=volcar(ingesta), lugar_id=None, tiempo=None, referidos=[r["entidad_id"]])
                     inf.eventos_sin_lugar_ni_fecha += 1
                     sin_datos.append(r["id"])
+                if etiqueta in M.CON_APOYOS and libre(r):
+                    asentar(cx, etiqueta, r["id"], tambien_cerrar=True)
+                    inf.compartidas += 1
+                    continue
                 _solo_las_que_quedan(cx, etiqueta, r["id"], [b.nodo(M.EVIDENCIA, i) for i in quedan], inf)
 
     for i in sorted(entidades):
@@ -301,24 +310,10 @@ def _conservar(cx: Contexto, quitados: list[tuple[str, Registro]], sin_datos: li
     def vivos(etiqueta: str, campo: str, valor: str) -> list[Registro]:
         return [r for r in b.buscar(etiqueta, campo, [valor]) if r["estado"] not in (ANULADA, "unida")]
 
-    # 1. Una descripción, un lugar o una fecha se publican una sola vez, con la primera fuente que los da: si era esta,
-    #    se vuelve a leer a las demás que hablan de lo mismo.
-    descripciones = [r for e, r in quitados if e == M.DESCRIPCION]
-    titulares = {cx.resolver(r["titular_id"]) for r in descripciones}
-    testigos = [r for i in titulares for r in [b.nodo(M.ENTIDAD, i), *vivos(M.NOMBRE, "titular_id", i)] if r["estado"] != ANULADA]
-    testigos += [b.nodo(M.EVENTO, i) for i in sin_datos]
-    citas = [b.nodo(M.EVIDENCIA, i) for r in testigos for i in r.get("evidencias") or []]
-    antes = {r["id"] for i in titulares for r in vivos(M.DESCRIPCION, "titular_id", i)}
+    # 1. Un lugar o una fecha se publican una sola vez, con la primera fuente que los da: si era esta, se vuelve a leer a las
+    #    demás que hablan de lo mismo.
+    citas = [b.nodo(M.EVIDENCIA, i) for e in sin_datos for i in b.nodo(M.EVENTO, e).get("evidencias") or []]
     _releer(cx, {e["document_id"] for e in citas if b.nodo(M.DOCUMENTO, e["document_id"])["estado"] == "vigente"})
-    for r in descripciones:                                  # lo que ocultó o retiró una persona no vuelve por otra fuente
-        for n in vivos(M.DESCRIPCION, "titular_id", cx.resolver(r["titular_id"])):
-            if n["id"] in antes or n["ambito_id"] != r["ambito_id"]:
-                continue
-            if r["nivel_humano"]:
-                cx.restringir(M.DESCRIPCION, n["id"], [N(r["nivel"])], aunque_humano=True)
-                b.cambiar(M.DESCRIPCION, n["id"], nivel_humano=True)
-            if r["estado"] == "retractada":
-                b.cambiar(M.DESCRIPCION, n["id"], estado="retractada", motivo_estado="correccion_humana")
 
     # 2. Una entidad que siguen citando otras conserva el nombre que conste en las citas de ELLAS, en su ámbito.
     perdidos: dict[str, list[Registro]] = {}
@@ -629,13 +624,15 @@ class _Decisiones:
             ident = mapa.get(ref.id, ref.id)
             if etiqueta in (M.NOMBRE, M.DESCRIPCION):
                 clase = "nombre" if etiqueta == M.NOMBRE else "descripcion"
-                ident = resolucion.id_elemento(clase, ref.model_copy(update={"id": ident}), ambito)
+                ident = resolucion.id_elemento(clase, ref.model_copy(update={"id": ident}), ambito,
+                                               antes["texto"] if etiqueta == M.DESCRIPCION else None)
             iguales = [r for r in [b.nodo(etiqueta, ident)] if r is not None]
         def aqui(rs: list[Registro]) -> list[Registro]:
             return [r for r in rs if r["ambito_id"] == ambito and r["estado"] != ANULADA]
         citas = set(antes["evidencias"]) & self.citas
         return aqui(iguales) or [r for r in aqui(b.listar(etiqueta)) if citas & set(r.get("evidencias") or []) and
-                                 (etiqueta != M.NOMBRE or ref_de(r).subclave == ref.subclave)]
+                                 (etiqueta != M.NOMBRE or ref_de(r).subclave == ref.subclave) and
+                                 (etiqueta != M.DESCRIPCION or r["texto"] == antes["texto"])]
 
     def sin_trasladar(self, quitados: set[str], mapa: dict[str, str], cadena: list[str]) -> list[str]:
         """Correcciones que en el destino hay que decidir de nuevo: ediciones que no se pudieron llevar y toda fusión,

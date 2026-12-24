@@ -169,6 +169,24 @@ def test_fila_partida_en_dos_renglones_no_es_una_fila_nueva():
     assert _tabla().tablas_por_celdas == 1          # la tabla con su celda vacía, al paso normal, sigue fiable
 
 
+
+def _tabla_paso(paso: float, extra: list[ol.Elemento] = (), filas=FILAS_TABLA) -> ol.PaginaOrdenada:
+    els = [L(c, x, x + 0.06 + 0.01 * len(c) / 3, 0.2 + i * paso)
+           for i, f in enumerate(filas) for c, x in zip(f, (0.1, 0.45, 0.8)) if c]
+    return ol.ordenar_pagina(list(reversed(els + list(extra))))
+
+
+def test_fila_partida_al_70_por_ciento_del_paso_o_sin_primera_celda_es_dudosa():
+    """Una tabla corriente (1 mm de relleno) deja la continuación a ≈0,70 del paso: dudosa. Una fila sin primera
+    celda también. Las filas reales a paso 1, con su celda vacía, siguen fiables."""
+    assert _tabla_paso(0.03).tablas_por_celdas == 1
+    o = _tabla_paso(0.03, [L("larga", 0.1, 0.16, 0.23 + 0.021), L("templado", 0.8, 0.87, 0.23 + 0.021)])
+    assert o.tablas == 1 and o.tablas_por_celdas == 0
+    sin_primera = [*FILAS_TABLA[:3], (None, "7", "9"), *FILAS_TABLA[3:]]
+    o = _tabla_paso(0.03, filas=sin_primera)
+    assert o.tablas == 1 and o.tablas_por_celdas == 0
+
+
 def test_indice_a_tres_columnas_no_es_una_tabla():
     """Un índice: entradas cortas, renglones alineados entre columnas, pero listas largas."""
     cols = [[L(f"{p}entrada {i}, {i + 3}", x, x + 0.12 + 0.01 * (i % 5), 0.1 + i * 0.011, 0.01) for i in range(60)]

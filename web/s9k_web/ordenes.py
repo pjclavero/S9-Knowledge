@@ -15,6 +15,7 @@ import json
 import re
 import sqlite3
 import uuid
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
@@ -75,8 +76,8 @@ from .proyeccion import Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIGNAR_DIRECCION,
-                     CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS,
-                     PRIMERA_SESION, REVELADO_SIGUE,
+                     CIERRE_DOCUMENTO, FUSION_APARTE, FUSION_REVELA, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, NOTAS_AJENAS,
+                     PRIMERA_SESION, QUEDA_SIN_CLASIFICAR, REVELADO_SIGUE,
                      SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DesaparecidoView, DeshacerView, ElementoVisible, FragmentoView, GrupoView,
@@ -234,7 +235,7 @@ class _PorMandar(NamedTuple):
 _PorRegistrar = Callable[[_Contexto, Contexto], tuple[Any, tuple[Any, ...]]]
 _ORDEN_MAXIMO = 1_000_000
 
-#: Hasta que el escritor trate la fusión sobre citas que no ven todos.
+#: Desactivado: se activa quitándolo de aquí, cuando lo aprueben la revisión y la segunda parte de la prueba del Equipo A.
 _SOLO_VISTA_PREVIA = frozenset({CorrectionOp.fusionar})
 
 
@@ -359,16 +360,24 @@ class ServicioOrdenes(DesdeUnaVista):
     def _corregir(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str,
                   deshace: str | None = None) -> None:
         cx.consta = False
-        c, lectores = self._correccion(cx, op, objetivos, payload, motivo, deshace), self._lectura.lectores(cx.b, cx.persona_id)
+        c, lectores = self._correccion(cx, op, objetivos, payload, motivo, deshace), self._lectores(cx)
         cx.solicitar()
         r = self._ejecutar(cx, lambda: self._escritor.apply_correction(c, lectores=lectores), M.CORRECCION, c.correction_id)
         if op == CorrectionOp.cambiar_visibilidad:
             cx.tras.append(c.correction_id)
         cx.sustituidas |= set((r.get("decisiones_sustituidas") if isinstance(r, dict) else getattr(r, "decisiones_sustituidas", None)) or ())
 
+    def _lectores(self, cx: _Contexto) -> list[ContextoLector]:
+        """Con qué ojos mira quien ordena. A quien ya se ha autorizado nunca le falta al menos uno: que no haya es un fallo nuestro, no algo que
+        el escritor rechace, y en el registro consta como «fallida». Por eso no es un `ValueError`, que contaría como rechazo."""
+        res = self._lectura.lectores(cx.b, cx.persona_id)
+        if not res:
+            raise RuntimeError("quien ordena no alcanza ningún ámbito: no se manda la orden")
+        return res
+
     def _alcance_de(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any]) -> Alcance:
         """Qué haría esa corrección, sin escribirla y sin contar nada que quien ordena no vea."""
-        return self._escritor.alcance_de(self._correccion(cx, op, objetivos, payload, "consulta"), lectores=self._lectura.lectores(cx.b, cx.persona_id))
+        return self._escritor.alcance_de(self._correccion(cx, op, objetivos, payload, "consulta"), lectores=self._lectores(cx))
 
     def _correccion(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str,
                     deshace: str | None = None) -> Correction:
@@ -539,6 +548,8 @@ class ServicioOrdenes(DesdeUnaVista):
                 continue
             if not cx.p.ve_registro(x.etiqueta, x.id):       # aunque vea lo mismo en otro ámbito: ni su nivel ni que existe
                 continue
+            if not all(y["nivel"] == n.value or cx.p.ve_su_nivel(x.etiqueta, y) for y in (r, x.despues) if y is not None):
+                continue                                     # la sostiene además algo que no ve: su nivel lo diría
             e = ref_de(r)
             refs.add(clave_elemento(e))
             for v in cx.p.visibles([e]):
@@ -775,7 +786,7 @@ class ServicioOrdenes(DesdeUnaVista):
             if not es_deshacible(r):
                 raise NoSePuedeDeshacer
             with _rechazo_al_deshacer(), _sin_detalles():
-                a = self._escritor.alcance_de_deshacer(cx.vault_id, correction_id, lectores=self._lectura.lectores(cx.b, cx.persona_id))
+                a = self._escritor.alcance_de_deshacer(cx.vault_id, correction_id, lectores=self._lectores(cx))
             if a.revision != cx.b.revision:                  # se ha publicado algo entretanto
                 cx = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, _DE_CORREGIR)
                 continue
@@ -898,12 +909,19 @@ class ServicioOrdenes(DesdeUnaVista):
             a, une = cx.p.sin_notas_ajenas(a)
             if not cx.p.ve_afectados(a, Permiso.dirigir) or a.codigo is not None:
                 raise self._no_se_puede([a.codigo] if a.codigo is not None else [])
+            parejas = [cx.p.pareja(a.registros.get((M.EQUIVALENCIA, i)) or cx.b.nodo(M.EQUIVALENCIA, i)) for i in a.equivalencias]
+            parejas.sort(key=lambda x: (x.nombres, x.entidades))
+            # La que nacería sale ahí y no en las listas: el id que le da el ensayo es otro cada vez.
+            a = replace(a, elementos=[x for x in a.elementos if x.antes is not None or x.id not in a.equivalencias])
             v = cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas))
+            fusion = {"no_se_funden": parejas, "identidad_revelada": a.identidad_revelada, "sin_clasificar": cx.p.quedan_sin_clasificar(a)}
             datos = {k: getattr(v, k) for k in type(v).model_fields} | {
                 "huella": M.huella("corregir", op.value, *objetivos, json.dumps(payload, sort_keys=True, ensure_ascii=False), v.huella,
-                                 *(x.model_dump_json() for x in arrastra)),
-                "arrastra": arrastra,
-                "aviso_es": " ".join([*([SUSTITUYE_DECISIONES] if v.sustituidas else []), NOTAS_AJENAS])}
+                                 *(x.model_dump_json() for x in arrastra), "fusión", str(a.identidad_revelada),
+                                 *(x.model_dump_json() for x in parejas), "sin clasificar", *(x.model_dump_json() for x in fusion["sin_clasificar"])),
+                "arrastra": arrastra, **fusion,
+                "aviso_es": " ".join([*(t for t, hay in ((FUSION_APARTE, parejas), (FUSION_REVELA, a.identidad_revelada), (
+                    QUEDA_SIN_CLASIFICAR, fusion["sin_clasificar"]), (SUSTITUYE_DECISIONES, v.sustituidas)) if hay), NOTAS_AJENAS])}
             return _PorCorregir(objetivos, payload, CambiosView(**datos), a.revision, une)
         raise NoDisponible
 
@@ -959,7 +977,7 @@ class ServicioOrdenes(DesdeUnaVista):
         def preparar(cx: _Contexto) -> _Preparada:
             if cx.p.texto(ElementoRef(tipo=tipo, id=ident)) is None or (tipo == T.afirmacion and cx.p.canonica(ident) != ident):
                 raise NoEncontrado
-            quien = QuienOrdena(cx.b, self._lectura.lectores(cx.b, cx.persona_id))
+            quien = QuienOrdena(cx.b, self._lectores(cx))
             suyos = [(e, r) for e, campo in (_DE_ENTIDAD if tipo == T.entidad else ()) for r in cx.b.buscar(e, campo, [ident])
                      if r["estado"] in ("vigente", "reemplazada") and quien.ve(e, r["id"])]
             if not all(cx.p.ve_registro(e, r["id"]) for e, r in suyos):
@@ -969,8 +987,12 @@ class ServicioOrdenes(DesdeUnaVista):
 
     @de_una_boveda
     def fusionar(self, persona_id: str, vault_id: str, ambito_id: str, superviviente_id: str, absorbidas: Collection[str], motivo: str, *,
-                 huella: str | None = None) -> CambiosView:
-        """Varias entidades son la misma: queda la primera, con los nombres y las afirmaciones de todas. Se puede deshacer."""
+                 revela_identidad: bool = False, huella: str | None = None) -> CambiosView:
+        """Varias entidades son la misma: queda la primera, con los nombres y las afirmaciones de todas. Se puede deshacer. Las que al fundirse
+        revelarían a alguien que son la misma no se funden (`no_se_funden`), salvo con `revela_identidad`, que se confirma aparte: cambia la
+        huella, así que antes hay que volver a mirar."""
+        if type(revela_identidad) is not bool:
+            raise PeticionInvalida
         if not isinstance(absorbidas, (list, tuple, set, frozenset)) or not all(isinstance(i, str) for i in (superviviente_id, *absorbidas)):
             raise PeticionInvalida
         otras = sorted(set(absorbidas) - {superviviente_id})
@@ -980,7 +1002,9 @@ class ServicioOrdenes(DesdeUnaVista):
         def preparar(cx: _Contexto) -> _Preparada:
             if not {superviviente_id, *otras} <= cx.p.entidades.keys():
                 raise NoEncontrado
-            return [superviviente_id, *otras], {"superviviente": superviviente_id}, []
+            if not all(cx.p.dirige(cx.p.entidades[i].ambito_id) for i in otras):      # aunque no se fundan, se diría algo de ellas en su ámbito
+                raise self._no_se_puede([])
+            return [superviviente_id, *otras], {"superviviente": superviviente_id, **({"revela_identidad": True} if revela_identidad else {})}, []
         return self._corrige(persona_id, vault_id, ambito_id, CorrectionOp.fusionar, "fusionar", ",".join([superviviente_id, *otras]), preparar,
                              motivo, huella)
 
@@ -1069,7 +1093,7 @@ class ServicioOrdenes(DesdeUnaVista):
                         TipoDestinatario.participantes_sesion: lambda: True}.get(d.tipo, lambda: False)
             if not conocido():
                 raise NoEncontrado
-            objetivos, lectores = sorted({e.id for e in elementos}), self._lectura.lectores(cx.b, cx.persona_id)
+            objetivos, lectores = sorted({e.id for e in elementos}), self._lectores(cx)
             generacion, cita = generacion_libre(cx.b, cx.ambito_id, elementos, d, session_id, lectores)
             if generacion is None:                           # si no abrió todo lo que ve quien la repite, no está hecha: lo dice el escritor
                 r = self._revelacion(cx, elementos, d, sesion, motivo, *self._la_vigente(cx, elementos, d, session_id, lectores))
@@ -1434,7 +1458,7 @@ class ServicioOrdenes(DesdeUnaVista):
                 nuevo, v = self._al_registrar(cx, preparar, registrar, aviso)
                 if v.huella != huella:
                     raise VistaCambiada
-                lectores = self._lectura.lectores(cx.b, cx.persona_id)
+                lectores = self._lectores(cx)
                 cx.solicitar()
                 try:
                     with _sin_detalles():

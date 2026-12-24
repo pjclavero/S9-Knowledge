@@ -136,6 +136,8 @@ class ResultadoCasillas(list):
         r = cls()
         r.motivo = motivo
         return r
+#: Lo único que cuenta como marca dentro de una pareja de recuadros pegados (lo demás puede ser un dígito).
+MARCAS_DE_PAREJA = frozenset({"X", "x", "×", "☑", "☒", "✓", "✔", "[X]", "[x]"})
 #: Lo que Tesseract suele «leer» en un recuadro vacío o marcado. Otra palabra dentro de la casilla (un dígito, una
 #: letra) la deja dudosa: no se decide si está marcada y no se escribe.
 GLIFOS_DE_CASILLA = frozenset({"D", "O", "o", "Q", "X", "x", "×", "□", "☐", "☑", "☒", "✓", "✔", "[]", "[", "]",
@@ -311,6 +313,8 @@ def _en_original(cs: ResultadoCasillas, img0, dpi0: float, k: int) -> ResultadoC
         for motivo, n in (dentro.descartadas or {}).items():
             res.descartar(motivo, n)
         if not dentro:
+            if not dentro.descartadas:              # no confirmada a la resolución real: se avisa, no se calla
+                res.descartar("no_confirmada")
             continue
         d = max(dentro, key=lambda x: x.caja.w * x.caja.h)
         w, h = x1 - x0, y1 - y0
@@ -378,6 +382,7 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
     if not ancho or not alto:
         return out
     palabras: list[tuple[Caja, bool]] = []          # (caja, es glifo de casilla)
+    marcas: list[tuple[Caja, bool]] = []            # (caja, es una marca leída: X, ✓…)
     for f in filas:
         if f.get("level") != "5" or (pagina_tsv is not None and f.get("page_num") != str(pagina_tsv)):
             continue
@@ -389,14 +394,22 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
             continue
         if texto and conf >= 0:
             palabras.append((Caja(x / ancho, y / alto, w / ancho, h / alto), texto in GLIFOS_DE_CASILLA))
+            marcas.append((palabras[-1][0], texto in MARCAS_DE_PAREJA))
 
     def toca(p: Caja, c: Caja) -> bool:
         return _solape(p, c) >= CASILLA_TOQUE_MIN or _solape(c, p) >= CASILLA_TOQUE_MIN
 
-    def tinta_sin_glifo(c: CasillaDibujada) -> bool:
-        return c.tinta > CASILLA_VACIA_MAX and not any(g and _solape(p, c.caja) >= 0.5 for p, g in palabras)
+    def tinta_sin_marca(c: CasillaDibujada) -> bool:
+        # En una pareja solo vale como marca una X o un visto leído dentro (no «O», «|», «[», que son dígitos).
+        return c.tinta > CASILLA_VACIA_MAX and not any(m and _solape(p, c.caja) >= 0.5 for p, m in marcas)
 
-    peines = {c.pareja for c in casillas if c.pareja and tinta_sin_glifo(c)}
+    peines = {c.pareja for c in casillas if c.pareja and tinta_sin_marca(c)}
+    por_pareja: dict[int, list[CasillaDibujada]] = {}
+    for c in casillas:
+        if c.pareja:
+            por_pareja.setdefault(c.pareja, []).append(c)
+    # Una pareja con las dos marcadas es un campo de dos caracteres, no «Sí/No»: tampoco se escribe.
+    peines |= {n for n, cs in por_pareja.items() if len(cs) == 2 and all(c.marcada for c in cs)}
     quedan = []
     for c in casillas:
         if c.pareja in peines:
@@ -1181,8 +1194,9 @@ class Reanudacion:
     def guardar_relectura(self, pagina: int, clave: str, p: PaginaOcr, informe: dict) -> None:
         """Solo una relectura ejecutada (no una omitida por un tope, que se reintenta en la siguiente pasada) y que no
         dependió del reloj."""
+        # La que agotó su plazo completo de página se guarda (se agotaría siempre); la recortada por el tope total, no.
         if self.dir is None or lectura_provisional(p) or informe.get("omitida") == "tope_de_tiempo_total" \
-                or informe.get("diagnostico_relectura") == OCR_TIEMPO_AGOTADO:
+                or (informe.get("diagnostico_relectura") == OCR_TIEMPO_AGOTADO and informe.get("plazo_recortado")):
             return
         escribir_privado(self._ruta_relectura(pagina, clave),
                          json.dumps({"pagina": p.a_json(), "informe": informe}, ensure_ascii=False))
@@ -1277,6 +1291,7 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
         guardada = reanudacion.cargar_relectura(t.pagina, repr(topes)) if reanudacion else None
         if guardada is not None:
             out[t.pagina], informe[t.pagina] = guardada
+            releidas += 1                          # cuenta para el tope: al continuar no se releen otras
             continue
         zonas = {i: [x for x in previa.lineas if x.parrafo[0] == i] for i in range(len(t.regiones))}
         un_bloque = len(t.regiones) == 1
@@ -1301,8 +1316,8 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
         releidas += 1
         nueva = motor.leer_pagina_pdf(pdf, t.pagina, [t.regiones[i] for i in malas], t.ancho_pt, t.alto_pt,
                                       confianza_minima=t.confianza_minima, dpi=dpi,
-                                      plazo_s=min(topes.plazo_pagina_s, max(1.0, limite - reloj())))
-        fila.update({"dpi_relectura": dpi, "pixeles": (nueva.ancho_px or 0) * (nueva.alto_px or 0),
+                                      plazo_s=(plazo := min(topes.plazo_pagina_s, max(1.0, limite - reloj()))))
+        fila.update({"plazo_recortado": plazo < topes.plazo_pagina_s, "dpi_relectura": dpi, "pixeles": (nueva.ancho_px or 0) * (nueva.alto_px or 0),
                      "segundos": nueva.segundos, "diagnostico_relectura": nueva.diagnostico, "zonas": []})
         original = f"ocr@{previa.dpi}ppp" if previa.dpi else "ocr"
         lineas: list[LineaOcr] = []

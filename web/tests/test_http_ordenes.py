@@ -2,8 +2,9 @@
 se le permite está en `test_ordenes`; aquí, que las pantallas no se lo saltan."""
 from __future__ import annotations
 
+import html
 import re
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import pytest
 
@@ -166,3 +167,16 @@ def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_qui
     assert nivel() == "partida"
     assert d.enviar(f"{B}{deshacer}{DE_P1}", {**campos(p, deshacer), "motivo": "me equivoqué"}).estado == 303 and nivel() == "general"
     assert deshacer not in d.ver(f"{B}/correcciones{DE_P1}").texto
+
+
+def test_de_varias_descripciones_iguales_la_ficha_ofrece_la_que_cambiaria(w):
+    """Dos secretas de Ana en el mismo ámbito se llaman igual: sale una, y su página enseña esa misma."""
+    l = Lote("cripta", nivel="secreto", doc="cripta")
+    l.entidad("Ana", x := l.frase("Ana baja cada noche a la cripta"), description_es="Guardiana de la cripta", description_evidence_ids=[x])
+    w.mundo.lote(l)
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    g = dentro(montar(w), "general")
+    suya, = (v for v in w.abrir("general").nombres_y_descripciones(ANA) if v.elemento.tipo == "descripcion" and v.ambito_id == R)
+    ofrece = [html.unescape(x) for x in re.findall(r'href="([^"]*/clasificar/descripcion/[^"]*)"', g.ver(f"{B}/entidades/{ANA}").texto)]
+    de_la_raiz = [x for x in ofrece if f"ambito={R}" in unquote(x) or "ambito=" not in x]
+    assert len(de_la_raiz) == 1 and suya.texto_es in g.ver(de_la_raiz[0]).texto

@@ -383,6 +383,13 @@ class EquivalenciaView(Modelo):
     nombres: list[str] = Field(min_length=2, max_length=2)
 
 
+class ParejaView(Modelo):
+    """Dos entidades de las que se diría que son la misma, sin fundirlas."""
+
+    entidades: list[ObjId] = Field(min_length=2, max_length=2)
+    nombres: list[str] = Field(min_length=2, max_length=2)
+
+
 class ContradiccionView(Modelo):
     contradiccion_id: ObjId
     clase: str
@@ -484,6 +491,10 @@ class CambiosView(DeshacerView):
     """Lo que cambia al editar, retirar o fusionar. La `huella` vale para esa misma orden."""
 
     arrastra: list[ElementoVisible] = Field(default_factory=list, description="Al retirar una entidad: lo que deja de mostrarse con ella.")
+    no_se_funden: list[ParejaView] = Field(default_factory=list, description="Al fusionar: las que NO se fundirían, porque revelaría que son la "
+                                           "misma. Quedaría dicho que lo son; para fundirlas se confirma aparte (`revela_identidad`).")
+    identidad_revelada: bool = Field(default=False, description="Al fusionar: se ha confirmado que se revela, y se revelaría.")
+    sin_clasificar: list[ElementoVisible] = Field(default_factory=list, description="Dejaría de verse hasta que alguien lo clasifique.")
 
 
 class AristaView(GraphEdge):

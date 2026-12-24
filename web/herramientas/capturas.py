@@ -40,7 +40,7 @@ from s9k_web.http.nucleo import personajes_de  # noqa: E402
 from s9k_web.http.sesion import COOKIE  # noqa: E402
 from test_direccion import P1  # noqa: E402
 from test_http_administracion import con_la_cola_en_marcha  # noqa: E402
-from test_http_direccion import con_una_propuesta  # noqa: E402
+from test_http_direccion import con_una_propuesta, dos_que_son_una  # noqa: E402
 from test_http_lectura import con, con_lo_del_sistema, rutas  # noqa: E402
 from test_http_ordenes import orden_a_ciegas  # noqa: E402
 
@@ -82,6 +82,7 @@ def poblar(w: Puesto) -> None:
                                        tokens_salida=678, coste_eur=0.0, pared_s=95.0)
     w.ordenes.autorizar_externo(w.raiz, V, "externo", True, "prueba")
     con_una_propuesta(m)
+    dos_que_son_una(m)
     doc, d = orden_a_ciegas(w), w["directora"]
     vista = w.ordenes.que_cierra(d, V, P1_, doc, "partida").huella
     w.ordenes.clasificar(d, V, P1_, ElementoRef(tipo="documento", id=doc), "partida", "es de la partida", vista=vista)
@@ -173,6 +174,9 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("revelaciones", "directora", B + "/revelaciones", DE_P1), Pagina("lo-revelado", "jugador", B + "/revelaciones", f"{DE_P1}&personaje={ANA}"),
         Pagina("corregir", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=polaridad&valor=negativa", {"elemento_id": clm("rumor")}),
         Pagina("fusionar", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=fusion&busca=bru", {"tipo": "entidad", "elemento_id": EVA}),
+        Pagina("fusionar-ensayo", "directora", B + "/corregir/{tipo}/{elemento_id}", f"{DE_P1}&que=fusion&valor={ent('Zenobia')}", {"tipo": "entidad", "elemento_id": ent("Telma")}),
+        Pagina("fusionar-revelando", "directora", B + "/corregir/{tipo}/{elemento_id}", f"{DE_P1}&que=fusion&revela=si&valor={ent('Zenobia')}",
+               {"tipo": "entidad", "elemento_id": ent("Telma")}),
         Pagina("mover", "general", B + "/documentos/{document_id}/ambito", f"?ambito={P2_}", doc("diario2")),
         Pagina("crear-ambito", "raíz", "/administracion/ambitos/{vault_id}/{ambito_id}"),
         Pagina("ver-como", "directora", B + "/ver-como", DE_P1),

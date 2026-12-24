@@ -245,7 +245,20 @@
 <h3>Deja de verse con ella <span class="cuenta">({{ v.arrastra|length }})</span></h3>
 <ul>{% for x in v.arrastra %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
 {% endif %}
-{% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan) %}<p>{{ "No ha cambiado nada de lo publicado." if hecho else "Nada de lo publicado cambiaría." }}</p>{% endif %}
+{% if v.no_se_funden is defined and v.no_se_funden %}
+<h3>{{ "No se han unido" if hecho else "No se unirían" }}</h3>
+<ul>{% for x in v.no_se_funden %}<li><bdi>{{ x.nombres[0] }}</bdi> y <bdi>{{ x.nombres[1] }}</bdi></li>{% endfor %}</ul>
+<p>{{ "Siguen" if hecho else "Seguirían" }} siendo dos, con un enlace entre ellas que no ve todo el mundo.</p>
+{% endif %}
+{% if v.identidad_revelada is defined and v.identidad_revelada %}
+<h3>{{ "Se revela" if hecho else "Se revelaría" }}</h3>
+<p>Que son la misma, también a quien hoy solo conoce a una.</p>
+{% endif %}
+{% if v.sin_clasificar is defined and v.sin_clasificar %}
+<h3>{{ "Deja" if hecho else "Dejaría" }} de verse hasta que alguien lo clasifique o deshaga el cambio <span class="cuenta">({{ v.sin_clasificar|length }})</span></h3>
+<ul>{% for x in v.sin_clasificar %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
+{% endif %}
+{% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan or (v.no_se_funden is defined and v.no_se_funden)) %}<p>{{ "No ha cambiado nada de lo publicado." if hecho else "Nada de lo publicado cambiaría." }}</p>{% endif %}
 {% endmacro %}
 
 {# A quién llega una revelación, antes de confirmarla. #}

@@ -35,7 +35,6 @@ from s9k_integracion.escritor.lectura import (
 @pytest.fixture
 def esc(almacen):
     e = EscritorCanonico(almacen, Reloj())
-    e.almacen = almacen
     for a, n in ((RAIZ, "Bóveda"), (CAMPANA, "Campaña"), (P1, "Partida 1"), (P2, "Partida 2")):
         assert e.registrar_ambito(a, n, "direccion").state == "publicado"
     return e
@@ -203,7 +202,7 @@ def test_a_una_entidad_de_la_hermana_no_se_usa_ni_se_fusiona(esc):
     eva = Lote("eva", ambito=P2, nivel="partida", doc="d4")         # tampoco una persona fusiona hermanas
     ident = eva.entidad("Eva", eva.frase("Eva calla"))
     publicar(esc, eva)
-    assert codigos(corregir(esc, "fusionar", [ident], {"superviviente": cuervo}, estado="rechazado")) == {"AISLAMIENTO_AMBITO"}
+    assert codigos(corregir(esc, "fusionar", [ident], {"superviviente": cuervo, "revela_identidad": True}, estado="rechazado")) == {"AISLAMIENTO_AMBITO"}
 
 
 def test_ambito_no_registrado_o_con_otra_cadena_se_rechaza(esc):
@@ -485,7 +484,7 @@ def test_l_una_fusion_no_amplia_afirmaciones_nombres_ni_concesiones(esc):
     r = esc.apply_revelation(revelacion(P1, [elemento("entidad", cuervo)], Destinatario(tipo="personaje", id=ana), 3))
     assert r.concesiones_creadas == 1
     assert not ve(esc, s, bruno)
-    corregir(esc, "fusionar", [cuervo], {"superviviente": akira})
+    corregir(esc, "fusionar", [cuervo], {"superviviente": akira, "revela_identidad": True})
     assert not ve(esc, s, bruno) and nodo(esc, M.AFIRMACION, s)["nivel"] == "secreto"
     assert nodo(esc, M.AFIRMACION, s)["sujeto_id"] == akira and nodo(esc, M.AFIRMACION, s)["claves_anteriores"]
     assert {x["texto"]: x["nivel"] for x in nodos(esc, M.NOMBRE, titular_id=akira)} == {"Akira": "partida", "El Cuervo": "secreto"}

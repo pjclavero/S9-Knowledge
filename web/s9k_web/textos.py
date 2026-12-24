@@ -101,6 +101,10 @@ CIERRE_DOCUMENTO = ("Al hacer más reservado un documento se cierran también su
                     "además otra fuente se queda con el nivel de esa. La lista enseña lo que ves tú: puede haber más.")
 REVELADO_SIGUE = "Lo ya revelado sigue concedido a quien se le reveló hasta que se revoque."
 NOTAS_AJENAS = "Las notas personales de otras personas no se ven aquí: puede haberlas. No se pierden; cada una sigue viendo las suyas."
+FUSION_APARTE = "No se fundirían las entidades que se indican: quien ve solo una sabría que es la otra. Quedaría dicho que son la misma, y lo " \
+    "vería solo quien dirige o ya lo sabe por alguna fuente. Para fundirlas de todos modos hay que confirmar aparte que se revela."
+FUSION_REVELA = "Al fundirlas, cualquiera que vea una de ellas sabrá que son la misma."
+QUEDA_SIN_CLASIFICAR = "Algo de lo que se indica dejaría de verse hasta que alguien lo clasifique."
 NOTA_SUELTA = "Lo que anotaste se conserva, aunque ya no está publicado aquello de lo que habla."
 AL_REGISTRAR_SESION = "Su título lo ven los personajes que participan y, si es compartida, todo el que llegue a ella; lo que la cite, también. " \
     "Lo ya revelado no cambia. Si está activada la regla de las sesiones compartidas, puede revelar además algo que aquí no se ve."
