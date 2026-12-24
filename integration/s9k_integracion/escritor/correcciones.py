@@ -8,7 +8,8 @@ con autor y se deshacen restaurando exactamente lo que cambiaron, si nada poster
 - separar: {"nombre": str, "tipo": {code, label_es}, "afirmaciones": [clm], "nombres": [ElementoRef]};
 - cambiar_visibilidad: {"nivel": str, "elementos": [ElementoRef] (nombres, alias, descripciones), "ambito_id": amb}; con
   {"nivel": str, "por_decidir": true} sobre un documento, resuelve de una vez todo lo suyo que espera decisión (aviso
-  `por_decidir`); no cambia el nivel del documento;
+  `por_decidir`); no cambia el nivel del documento. Con {"vista": {"revision": int, "tras": [cor]}}, solo si nada de lo que
+  trata la orden ha cambiado desde lo que se le enseñó a quien la da (`visto`); si no, `VISTA_CAMBIADA`;
 - revelar: {"revelacion": Revelacion} o {"propuesta_id": rvp, "descartar": bool};
 - revocar_revelacion: `target_ids` son revelaciones (cascada) o concesiones sueltas;
 - deshacer: {} con `undo_of`; al deshacer una fusión o al separar, {"nivel_bloqueo": str} (por defecto, secreto).
@@ -47,7 +48,7 @@ from s9k_contrato.publicacion import (
     Revelacion,
 )
 
-from . import modelo as M, resolucion
+from . import modelo as M, resolucion, visto
 from .contexto import Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Plan, Registro
 from .identidad import (
@@ -98,8 +99,12 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
         raise NoAplicable(C.AISLAMIENTO_BOVEDA, "la corrección es de otra bóveda", c.correction_id)
     if cx.b.nodo(M.CORRECCION, c.correction_id) is not None:
         return Efecto()
+    if "vista" in c.payload and c.op != CorrectionOp.cambiar_visibilidad:
+        raise _no("«vista» solo se comprueba al cambiar la visibilidad", c.correction_id)
     try:
         efecto = _OPERACIONES[c.op](cx, c) or Efecto()
+        if "vista" in c.payload:
+            visto.comprobar(cx, c, _apoyado_en)
     except (ValidationError, KeyError, TypeError) as e:
         raise _no(f"datos de la corrección incompletos o inválidos ({type(e).__name__})", c.correction_id) from e
     plan = cx.b.plan()
