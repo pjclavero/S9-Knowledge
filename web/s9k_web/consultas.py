@@ -45,6 +45,7 @@ from .vistas import (
     EquivalenciaView, EsperaDocumentoView,
     DocumentoView,
     EventoView,
+    NotaSueltaView,
     GrafoView,
     GrupoView,
     Pagina,
@@ -201,6 +202,10 @@ class Consultas:
             self._entidad(entity_id)
         return sorted((q for q in self._p.equivalencias.values() if entity_id is None or entity_id in q.entidades),
                       key=lambda q: (q.nombres, q.equivalencia_id))
+
+    def notas_sueltas(self) -> list[NotaSueltaView]:
+        """Las notas personales de quien lee sobre algo que se ha retirado: no salen en ninguna ficha y no se pierden."""
+        return self._p.notas_sueltas
 
     def contradicciones(self) -> list[ContradiccionView]:
         return self._p.contradicciones
@@ -466,7 +471,8 @@ class Consultas:
             "eventos": [self._p.eventos[i] for i in sorted(self._p.eventos)], "equivalencias": self.equivalencias(),
             "contradicciones": self.contradicciones(), "sesiones": self.sesiones(), "revelaciones": self.revelaciones(),
             "propuestas": self._p.propuestas, "grupos": self.grupos(),
-            "documentos": [self._p.fuentes[i] for i in sorted(self._p.fuentes)], "auditoria": self.auditoria(), "avisos": self._p.avisos}
+            "documentos": [self._p.fuentes[i] for i in sorted(self._p.fuentes)], "auditoria": self.auditoria(), "avisos": self._p.avisos,
+            "notas_sueltas": self.notas_sueltas()}
         return a_json(partes)
 
 

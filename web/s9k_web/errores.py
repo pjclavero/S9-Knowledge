@@ -26,7 +26,7 @@ class SinPermiso(ErrorLectura):
 
 
 class SoloLectura(SinPermiso):
-    """Se está mirando como otro, o con un acceso excepcional."""
+    """Se está mirando como otro, con un personaje o con un acceso excepcional."""
 
     mensaje_es = "Aquí solo se puede leer. Vuelve a tu propia vista para dar una orden."
 
@@ -142,6 +142,12 @@ class NoSePuedeCorregir(OrdenNoAplicable):
     """La misma si toca algo que quien la pide no ve o que no dirige, o si el escritor no la admite."""
 
     mensaje_es = "No se puede hacer ese cambio desde aquí. No ha cambiado nada."
+
+
+class SoloVistaPrevia(OrdenNoAplicable):
+    """El escritor aún no comprueba si algo ha cambiado desde lo que se enseñó: confirmar sería a ciegas."""
+
+    mensaje_es = "Por ahora solo se puede ver qué cambiaría: confirmarlo todavía no está disponible. No ha cambiado nada."
 
 
 class NoSePuedeDeshacer(OrdenNoAplicable):

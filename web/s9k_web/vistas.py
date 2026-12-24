@@ -412,6 +412,15 @@ class CorreccionView(Modelo):
     deshacible: bool = Field(description="Se puede pedir. `que_deshace` dice qué cambiaría, o que no es posible.")
 
 
+class NotaSueltaView(Modelo):
+    """Una nota personal de quien lee sobre una entidad que se ha retirado: ya no sale en ninguna ficha."""
+
+    claim_id: ObjId
+    ambito_id: ObjId
+    texto_es: str
+    aviso_es: str
+
+
 class CambioView(Modelo):
     elemento: ElementoRef
     texto_es: str

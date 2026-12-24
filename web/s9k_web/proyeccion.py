@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
-from typing import Any, Callable, Iterable, Mapping, NamedTuple
+from types import SimpleNamespace
+from typing import Any, Callable, Collection, Iterable, Mapping, NamedTuple
 
 from s9k_contrato.comun import (
     MENOS_RESTRICTIVO,
@@ -55,7 +56,7 @@ from s9k_contrato.web import (
     decidir_visibilidad,
 )
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.alcance import Alcance
+from s9k_integracion.escritor.alcance import _DE_CONTROL, Alcance
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
@@ -89,6 +90,7 @@ from .vistas import (
     EquivalenciaView, EsperaDocumentoView,
     DocumentoView,
     EventoView,
+    NotaSueltaView,
     FragmentoView,
     GrupoView,
     MiembroView,
@@ -111,6 +113,9 @@ _INTERNAS = frozenset({M.CLASIFICACION, M.CORRECCION, M.CLAVE_HISTORICA, M.BLOQU
 #: Lo que no es un elemento, pero cambia lo que se lee de otros.
 _DE_QUIEN = {M.APOYO: ((M.EVIDENCIA, "evidencia_id"), (M.AFIRMACION, "afirmacion_id")), M.CONTRADICCION: ((M.AFIRMACION, "afirmaciones"),),
              M.PARTICIPACION: ((M.AFIRMACION, "afirmacion_id"), (M.EVENTO, "evento_id"), (M.ENTIDAD, "entidad_id"))}
+#: Además, de qué afirmación es una clave: al unirse dos, cambian las de ambas.
+_DE_NOTA = {**_DE_QUIEN, M.CLAVE_HISTORICA: ((M.AFIRMACION, "registro_id"),)}
+_USUARIO = NivelVisibilidad.usuario.value
 #: Cómo se enseña cada `ElementoAfectado.cambio`.
 _LISTA_DE = {"abre": "abre", "cierra": "cierra", "aparece": "vuelven", "desaparece": "desaparecen", "cambia": "cambian"}
 
@@ -1064,6 +1069,103 @@ class Proyeccion:
                      for v in [r.get(campo)] for i in (v if isinstance(v, list) else [v]) if i is not None]
         return suyos or [(etiqueta, ident)]
 
+    # ------------------------------------------------------------- notas personales
+    def nota_ajena(self, etiqueta: str, r: Registro | None) -> bool:
+        """De nivel «usuario» (o por clasificar y salida de ahí) y de otra persona. Ni quien dirige sabe que existe, así que ninguna orden puede
+        negarse, avisar ni cambiar de respuesta por ella."""
+        r = (self._b.nodo(etiqueta, r["id"]) if r is not None and etiqueta in ETIQUETAS else None) or r
+        if r is None or not (etiqueta in _ELEMENTOS or etiqueta == M.AVISO):
+            return False
+        origen = r.get("niveles_origen") or () if r.get("nivel") == NivelVisibilidad.pendiente_clasificacion.value else ()
+        if _USUARIO not in {r.get("nivel"), r.get("nivel_publicado"), r.get("nivel_fuente"), *origen}:
+            return False
+        return r["id"] not in self._avisados if etiqueta == M.AVISO else not self._decidir(etiqueta, r).visible
+
+    @staticmethod
+    def _nombrados(etiqueta: str, r: Registro) -> list[Clave]:
+        return [(e, i) for e, campo in _DE_NOTA.get(etiqueta, ()) for v in [r.get(campo)] for i in (v if isinstance(v, list) else [v]) if i]
+
+    def _de_una_nota(self, etiqueta: str, r: Registro) -> bool:
+        """Un apoyo, un papel, una contradicción o una clave de una nota ajena."""
+        return any(self.nota_ajena(e, self._b.nodo(e, i)) for e, i in self._nombrados(etiqueta, r))
+
+    def sin_notas_ajenas(self, a: Alcance) -> tuple[Alcance, bool]:
+        """Lo mismo que respondería el escritor si no hubiera notas personales de otros. Y si alguna se uniría a algo que ve: hoy el escritor
+        dejaría eso con el nivel de la nota, y nadie más lo vería."""
+        notas = {(x.etiqueta, x.id) for x in a.elementos if self.nota_ajena(x.etiqueta, x.antes or x.despues)}
+        if not notas and not any(_USUARIO in x.niveles for x in a.elementos):
+            return a, False
+        ids: set[str] = {i for _, i in notas}
+        por: dict[Clave, list[bool]] = {}                    # de cada elemento, si lo que lo toca sin ser él es de una nota
+        unidas: dict[str, str] = {}                          # nota -> lo que ve y se le uniría
+        for (e, i), r in a.registros.items():
+            if e in _ELEMENTOS or e == M.AVISO:
+                if r.get("estado") == "unida" and r.get("unida_a") in ids and (e, i) not in notas:
+                    unidas[r["unida_a"]] = i
+                continue
+            hoy = self._b.nodo(e, i) if e in ETIQUETAS else None
+            for q in (hoy, r):
+                for k in self._nombrados(e, q) if q is not None else ():
+                    por.setdefault(k, []).append(self._de_una_nota(e, hoy or r))
+        elementos, registros, une = [], {k: r for k, r in a.registros.items() if k not in notas}, False
+        for x in a.elementos:
+            k, antes, despues = (x.etiqueta, x.id), x.antes, x.despues
+            if k in notas:
+                continue
+            if antes is not None and despues is not None:
+                sin = self._sin_unir(antes, despues, ids, unidas)
+                suyo = any(antes.get(c) != sin.get(c) for c in {*antes, *sin} - _DE_CONTROL)
+                une = une or sin != despues
+                if not suyo and (sin != despues or por.get(k)) and all(por.get(k, ())):
+                    registros.pop(k, None)
+                    continue
+                if sin != despues:
+                    x, registros[k] = replace(x, cambio="cambia", despues=sin), sin
+            if _USUARIO not in {(r or {}).get("nivel") for r in (antes, x.despues)}:
+                x = replace(x, niveles=tuple(n for n in x.niveles if n != _USUARIO))
+            elementos.append(x)
+        return replace(a, elementos=elementos, registros=registros), une
+
+    @staticmethod
+    def _sin_unir(antes: Registro, despues: Registro, notas: Collection[str], unidas: Mapping[str, str]) -> Registro:
+        """Cómo quedaría algo que ve si no se uniera a una nota."""
+        sin = dict(despues)
+        if sin.get("nivel") == _USUARIO != antes.get("nivel"):
+            sin["nivel"] = antes.get("nivel")
+        if sin.get("estado") == "unida" and sin.get("unida_a") in notas:
+            sin |= {c: antes.get(c) for c in ("estado", "unida_a", "clave_logica", "claves_anteriores")}
+        if {*notas} & {*(sin.get("referidos") or ())}:
+            sin["referidos"] = sorted(unidas.get(i, i) for i in sin["referidos"])
+            for nota, suya in unidas.items():
+                sin["contenido"] = (sin.get("contenido") or "").replace(nota, suya)
+        return sin
+
+    @cached_property
+    def notas_sueltas(self) -> list[NotaSueltaView]:
+        """Las suyas sobre algo que alguien ha retirado. Al deshacerlo vuelven a su sitio."""
+        def nombre(i: str | None) -> str | None:
+            return None if i is None else self.entidades[i].label if i in self.entidades else next(
+                (n["texto"] for n in nombres_para(self._b, i, self._ctx)), textos.SIN_NOMBRE)
+
+        def retirada(i: str) -> bool:
+            e = self._b.nodo(M.ENTIDAD, i)
+            return e is not None and e["estado"] == "retractada"
+        res = []
+        for r in self._b.todos(M.AFIRMACION):
+            if r["nivel"] != _USUARIO or not any(map(retirada, r["referidos"])) or not self._ve(M.AFIRMACION, r["id"]):
+                continue
+            c = self._b.claim(r["contenido"])
+            if not self._sesiones_en_tope(c.model_dump(mode="json")):
+                continue
+            citas = self._citas(a["evidencia_id"] for a in self._apoyos(r) if self._citable(a["evidencia_id"]))
+            v = c.object_value
+            objeto = nombre(c.object_entity_id) or (v.text_es or v.original_text if v is not None else "")
+            texto = textos.cita(citas[0].quote) if citas else textos.frase(SimpleNamespace(
+                subject_label=nombre(c.subject_id), object_label=objeto, polarity=c.polarity, predicate=c.predicate, modality=c.modality,
+                attribution=c.attribution), nombre(c.attribution.speaker_entity_id) if c.attribution else None)
+            res.append(NotaSueltaView(claim_id=r["id"], ambito_id=r["ambito_id"], texto_es=texto, aviso_es=textos.NOTA_SUELTA))
+        return sorted(res, key=lambda n: (n.texto_es, n.claim_id))
+
     def _alcanza(self, x: Clave, permiso: Permiso | None, niveles: Iterable[str], nuevos: Mapping[Clave, Registro]) -> bool:
         """Lo ve con esos niveles y con los suyos, hoy y después, y todo lo que nombra; y, si se pide, tiene ese permiso en su ámbito. Lo
         retirado o fusionado, por su nivel. Lo que no se conoce, no."""
@@ -1095,6 +1197,9 @@ class Proyeccion:
             objetivos, propios = set(niveles), set()
             for e, i, props in [*((e, i, {}) for e, i in cambios["altas"]), *cambios["cambios"]]:
                 if e in _INTERNAS or e == M.REVELACION:      # de una revelación hablan sus concesiones
+                    continue
+                hoy = self._b.nodo(e, i) if permiso == Permiso.dirigir and e in ETIQUETAS else None     # editar, retirar, fusionar y separar
+                if hoy is not None and (e, i) not in objetivos and (self.nota_ajena(e, hoy) or self._de_una_nota(e, hoy)):
                     continue
                 propios |= {(e, i)} if e in _ELEMENTOS else set()
                 for x in self._habla_de(e, i):
