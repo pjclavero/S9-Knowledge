@@ -375,14 +375,16 @@ class AdministracionAccesos:
             c.execute("INSERT INTO excepcionales VALUES (?,?,?,?,?,?,?,NULL)",
                       (ident, actor, vault_id, ambito_id, motivo, desde, desde + duracion_s))
             self._anotar(c, actor, "abrir_excepcional", vault_id, ambito_id, ident, caduca=desde + duracion_s, motivo=motivo)
-        return AccesoExcepcionalView(excepcional_id=ident, ambito_id=ambito_id, persona=p["nombre"], desde=desde, caduca=desde + duracion_s, motivo=motivo)
+        return AccesoExcepcionalView(excepcional_id=ident, ambito_id=ambito_id, persona_id=actor, persona=p["nombre"], desde=desde,
+                                     caduca=desde + duracion_s, motivo=motivo)
 
     def excepcionales(self, actor: str, vault_id: str, ambito_id: str) -> list[AccesoExcepcionalView]:
         """Los vigentes en ese ámbito, para quien lo administra o lo dirige."""
         with self._b.leer() as c:
             self._autorizar(c, actor, vault_id, ambito_id, GESTION)
             dirige = self._dirige(c, actor, vault_id, ambito_id)
-            return [AccesoExcepcionalView(excepcional_id=r["excepcional_id"], ambito_id=ambito_id, persona=r["nombre"], desde=r["desde"],
+            return [AccesoExcepcionalView(excepcional_id=r["excepcional_id"], ambito_id=ambito_id, persona_id=r["persona_id"],
+                                          persona=r["nombre"], desde=r["desde"],
                                           caduca=r["caduca"], motivo=r["motivo"] if dirige or r["persona_id"] == actor else None)
                     for r in c.execute(f"SELECT * FROM excepcionales JOIN personas USING (persona_id) WHERE vault_id=? AND ambito_id=? AND {_VIGENTE}"
                                        " ORDER BY desde", (vault_id, ambito_id, self._b.reloj()))]

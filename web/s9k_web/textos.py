@@ -74,7 +74,8 @@ ABRIR_EXCEPCIONAL = ("Vas a leer, sin poder cambiar nada, lo de este ámbito, ta
                      "la campaña que lo contiene ni lo de otras partidas. Caduca, cada consulta queda en el registro y lo ven quienes dirigen o "
                      "administran el ámbito, que pueden revocarlo.")
 #: Para la pantalla que concede `dirigir`.
-CONCEDER_DIRIGIR = ("Quien dirige ve todo lo de ese ámbito y de lo que cuelga de él: secretos, futuro y lo que sabe cada personaje. Si además "
+CONCEDER_DIRIGIR = ("Quien dirige ve todo lo de ese ámbito y de lo que cuelga de él: secretos, futuro y lo que sabe cada personaje. Dirigir la "
+                    "bóveda entera abre todas sus campañas y partidas, y dirigir una campaña, todas sus partidas. Si además "
                     "juega en una de esas partidas, verá lo de los demás personajes salvo que mire con el suyo o use «ver como».")
 #: Para la pantalla que hace pública una bóveda.
 PUBLICAR_BOVEDA = ("Cualquiera podrá leer lo general y la referencia de esta bóveda, también sin cuenta y también quien solo administra; no lo de "

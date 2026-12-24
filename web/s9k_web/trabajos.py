@@ -6,11 +6,13 @@ SIN CLASIFICAR en ese ámbito, según `decidir_visibilidad`, y además ve el doc
 Los demás ven los documentos publicados y sus fragmentos visibles (`Consultas.documentos`)."""
 from __future__ import annotations
 
-from typing import Collection
+from collections import Counter
+from typing import Any, Collection
 
 from s9k_contrato.ejecucion import JobState
 from s9k_contrato.ids import ambito_raiz
 from s9k_integracion.cola import Cola
+from s9k_integracion.control_worker import ControlWorker
 from s9k_integracion.decisiones import Decisiones, RetiradaDeFuentes
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.lector_bovedas import DESPLAZADO, LectorBovedas
@@ -18,12 +20,18 @@ from s9k_integracion.lector_bovedas import DESPLAZADO, LectorBovedas
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion
 from .textos import LEVANTAR_PARADA, REGRESO_DISTINTO, REGRESO_IGUAL
-from .vistas import DesaparecidoView, ParadasView, ParadaView, RegresoView, TrabajoView
+from .vistas import (DesaparecidoView, IncidenciaView, ParadasView, ParadaView, PausaView, ProgresoBovedaView, ProgresoDocumentoView,
+                     RegresoView, TrabajoView)
+
+#: Más de las que caben: se piden todas y se corta después de filtrar, o faltarían tantas como hay ocultas.
+_TODAS = 2**31
 
 
 class Trabajos:
-    def __init__(self, cola: Cola, lector: LectorBovedas, escritor: RetiradaDeFuentes) -> None:
+    def __init__(self, cola: Cola, lector: LectorBovedas, escritor: RetiradaDeFuentes, historial: Any = None) -> None:
+        """`historial`: el de uso de los proveedores, para que `metricas` lleve tokens y coste."""
         self.cola, self.lector, self.decisiones = cola, lector, Decisiones(lector, cola, escritor)
+        self.control = ControlWorker(lector, cola, historial)
 
     # ------------------------------------------------------------- filtro
     @staticmethod
@@ -45,6 +53,52 @@ class Trabajos:
                 res.append(TrabajoView(ruta=f["ruta"], document_id=doc, progreso=self.cola.progreso(f["job_id"]),
                                        requiere_decision=bool(f["requiere_decision"])))
         return res
+
+    def _inventario(self, b: Instantanea, p: Proyeccion) -> dict[str, str]:
+        """{document_id: ruta} de los documentos del origen que puede ver, estén o no publicados."""
+        res = {}
+        for d in self.lector.documentos(b.vault_id).values():
+            ruta = d["ruta_anterior"] if d["ruta"].startswith(DESPLAZADO) else d["ruta"]
+            if self._visible(b, p, ruta, d["document_id"])[0]:
+                res[d["document_id"]] = ruta
+        return res
+
+    @staticmethod
+    def _progreso(d: dict[str, Any], ruta: str, vigente: bool) -> ProgresoDocumentoView:
+        return ProgresoDocumentoView(ruta=ruta, vigente=vigente, **{k: d[k] for k in ProgresoDocumentoView.model_fields if k not in ("ruta", "vigente")})
+
+    def progreso_documento(self, b: Instantanea, p: Proyeccion, document_id: str) -> ProgresoDocumentoView | None:
+        ruta = self._inventario(b, p).get(document_id)
+        d = self.control.progreso_documento(b.vault_id, document_id) if ruta is not None else None
+        return None if d is None else self._progreso(d, ruta, d["inventario"] == "vigente" and not d["ruta"].startswith(DESPLAZADO))
+
+    def progreso_boveda(self, b: Instantanea, p: Proyeccion) -> ProgresoBovedaView:
+        """Los totales se suman aquí: los del control cuentan también lo que este lector no ve."""
+        r, vistos = self.control.progreso_boveda(b.vault_id), self._inventario(b, p)
+        docs = [self._progreso(d, vistos[d["document_id"]], True) for d in r["por_documento"] if d["document_id"] in vistos]
+        hechos = [d for d in docs if d.fragmentos_total is not None]
+        return ProgresoBovedaView(
+            en_pausa=r["en_pausa"], documentos=len(docs), por_estado=dict(Counter(d.estado for d in docs)),
+            requieren_decision=sum(d.requiere_decision for d in docs), documentos_sin_fragmentar=len(docs) - len(hechos),
+            **{k: sum(getattr(d, k) or 0 for d in hechos)
+               for k in ("fragmentos_total", "fragmentos_confirmados", "fragmentos_fallidos", "fragmentos_pendientes")}, por_documento=docs)
+
+    def incidencias(self, b: Instantanea, p: Proyeccion, codigo: str | None, desde: float | None, hasta: float | None,
+                    limite: int) -> list[IncidenciaView]:
+        res = []
+        for x in self.cola.incidencias(vault_id=b.vault_id, codigo=codigo, desde=desde, hasta=hasta, limite=_TODAS):
+            ve, doc = self._visible(b, p, x["ruta"], x["document_id"])
+            if ve:
+                res.append(IncidenciaView(job_id=x["job_id"], document_id=doc, ruta=x["ruta"], estado=x["estado"],
+                                          requiere_decision=x["requiere_decision"], codigo=x["code"], severidad=x["severidad"],
+                                          mensaje_es=x["message_es"], instante=x["actualizado"]))
+        return res[:limite]
+
+    def pausas(self, vault_id: str | None) -> list[PausaView]:
+        """Sin bóveda, todas; con ella, la suya y la de toda la cola, de la que no se dice quién ni por qué."""
+        return [PausaView(vault_id=x["vault_id"], desde=x["momento"],
+                          **({} if vault_id is not None and x["vault_id"] is None else {"autor": x["autor"], "motivo": x["motivo"]}))
+                for x in self.cola.pausas() if vault_id is None or x["vault_id"] in (None, vault_id)]
 
     def desaparecidos(self, b: Instantanea, p: Proyeccion) -> list[DesaparecidoView]:
         """Ausentes del origen sobre los que nadie ha decidido. Su conocimiento sigue publicado."""

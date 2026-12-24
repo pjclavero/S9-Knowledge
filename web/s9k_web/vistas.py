@@ -59,6 +59,7 @@ class AvisoCuentaView(Modelo):
 class AccesoExcepcionalView(Modelo):
     excepcional_id: str
     ambito_id: str
+    persona_id: str
     persona: str
     desde: float
     caduca: float
@@ -87,6 +88,13 @@ class AmbitoCreadoView(AmbitoView):
 class ElementoVisible(Modelo):
     elemento: ElementoRef
     texto_es: str
+
+
+class ElementoPublicadoView(ElementoVisible):
+    """Un elemento en uno de los ámbitos en los que consta. En nombres y descripciones, `texto_es` es el suyo."""
+
+    ambito_id: ObjId
+    nivel: NivelVisibilidad | None = Field(default=None, description="Solo para quien clasifica o dirige en ese ámbito.")
 
 
 class SesionView(Modelo):
@@ -185,6 +193,64 @@ class TrabajoView(Modelo):
     document_id: ObjId | None = None
     progreso: JobProgress
     requiere_decision: bool = Field(description="Parado: no sigue hasta que alguien lo reanude.")
+
+
+class ProgresoDocumentoView(Modelo):
+    """De la revisión vigente. Lo que aún no se sabe (sin fragmentar) es `None`, nunca cero."""
+
+    document_id: ObjId
+    ruta: str
+    vigente: bool = Field(description="False: ha desaparecido del origen o se dio de baja. No se procesa.")
+    revision: int
+    job_id: ObjId | None = None
+    estado: str = Field(description="El del último trabajo, o «sin_trabajo».")
+    etapa: str | None = None
+    requiere_decision: bool = False
+    ultima_incidencia: str | None = Field(default=None, description="Su código.")
+    fragmentos_total: int | None = None
+    fragmentos_confirmados: int = 0
+    fragmentos_fallidos: int | None = None
+    fragmentos_pendientes: int | None = None
+
+
+class ProgresoBovedaView(Modelo):
+    """Solo cuenta los documentos vigentes que este lector puede ver en la cola; no dice que haya más."""
+
+    en_pausa: bool = Field(description="Por la pausa de la bóveda o por la de toda la cola.")
+    documentos: int
+    por_estado: dict[str, int]
+    requieren_decision: int
+    documentos_sin_fragmentar: int
+    fragmentos_total: int = Field(description="De los ya fragmentados.")
+    fragmentos_confirmados: int
+    fragmentos_fallidos: int
+    fragmentos_pendientes: int
+    por_documento: list[ProgresoDocumentoView]
+
+
+class ProcesarView(Modelo):
+    resultado: Literal["encolado", "ya_en_cola", "ya_procesado"]
+    job_id: ObjId
+    en_pausa: bool = Field(description="Con la cola en pausa, espera a que se quite.")
+
+
+class PausaView(Modelo):
+    vault_id: str | None = Field(description="None: de toda la cola.")
+    desde: float
+    autor: str | None = Field(default=None, description="El de la pausa de toda la cola, y su motivo, solo para quien administra el sistema.")
+    motivo: str | None = None
+
+
+class IncidenciaView(Modelo):
+    job_id: ObjId
+    document_id: ObjId | None = None
+    ruta: str
+    estado: str = Field(description="El del trabajo.")
+    requiere_decision: bool
+    codigo: str
+    severidad: str
+    mensaje_es: str | None = None
+    instante: float
 
 
 class DesaparecidoView(Modelo):
@@ -299,6 +365,7 @@ class AvisoView(Modelo):
     texto_es: str
     nivel_publicado: NivelVisibilidad
     nivel_fuente: NivelVisibilidad
+    document_id: ObjId | None = Field(default=None, description="Si el aviso es de un documento, un fragmento o una cita, el suyo.")
     clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
                                    "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
@@ -306,6 +373,7 @@ class AvisoView(Modelo):
     campo: str | None = None
     propuesto_es: str | None = Field(default=None, description="El dato de la fuente nueva, en una contradicción.")
     evidences: list[EvidenceView] = Field(default_factory=list)
+    documentos: dict[str, ObjId] = Field(default_factory=dict, description="De cada cita de `evidences`, el documento.")
     ocultacion_es: str | None = Field(default=None, description="Si está restringido por algo que se ocultó en otra versión.")
 
 
@@ -336,6 +404,7 @@ class CorreccionView(Modelo):
     correction_id: ObjId
     op: str
     op_es: str
+    permiso: str = Field(description="El que hace falta para deshacerla, y que tiene quien la recibe: «dirigir» o «clasificar».")
     author: str
     created_at: str
     motivo_es: str | None = Field(default=None, description="Texto libre: solo para quien dirige.")
@@ -363,6 +432,12 @@ class DeshacerView(Modelo):
     esperan: list[CambioView] = Field(default_factory=list, description="Quedaría por decidir.")
     sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Lo que alguien había decidido antes y esto cambia.")
     aviso_es: str | None = None
+
+
+class CambiosView(DeshacerView):
+    """Lo que cambia al editar, retirar o fusionar. La `huella` vale para esa misma orden."""
+
+    arrastra: list[ElementoVisible] = Field(default_factory=list, description="Al retirar una entidad: lo que deja de mostrarse con ella.")
 
 
 class AristaView(GraphEdge):

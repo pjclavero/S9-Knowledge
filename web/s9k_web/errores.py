@@ -25,6 +25,12 @@ class SinPermiso(ErrorLectura):
     mensaje_es = "Tu cuenta no tiene permiso para usar esta función."
 
 
+class SoloLectura(SinPermiso):
+    """Se está mirando como otro, o con un acceso excepcional."""
+
+    mensaje_es = "Aquí solo se puede leer. Vuelve a tu propia vista para dar una orden."
+
+
 class PeticionInvalida(ErrorLectura):
     """La petición está mal formada, con independencia de lo que haya publicado."""
 
@@ -126,6 +132,12 @@ class AbrirUnoAUno(OrdenNoAplicable):
 
 class DocumentoMasReservado(OrdenNoAplicable):
     mensaje_es = "El documento es más reservado que ese nivel. Cambia antes el del documento, o elige uno tan reservado como el suyo."
+
+
+class NoSePuedeCorregir(OrdenNoAplicable):
+    """La misma si toca algo que quien la pide no ve o que no dirige, o si el escritor no la admite."""
+
+    mensaje_es = "No se puede hacer ese cambio desde aquí. No ha cambiado nada."
 
 
 class NoSePuedeDeshacer(OrdenNoAplicable):
