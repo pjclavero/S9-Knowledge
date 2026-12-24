@@ -859,6 +859,37 @@ def test_abrir_una_pieza_a_proposito_no_dice_que_la_sostiene_una_fuente_mas_cerr
     assert leer(w, mirar) == (hace == "revela", [], True)
 
 
+@pytest.mark.parametrize("nivel", ["secreto", "usuario"])
+@pytest.mark.parametrize("clase", ["equivalencia", "descripción"])
+def test_abrir_lo_que_solo_sostiene_una_cita_cerrada_no_se_lo_ensena_a_nadie_mas(esc, clase, nivel):  # noqa: F811
+    """Ni a quien dirige: de una nota personal, o de un secreto, le llegaría el texto sin su fuente."""
+    bruno = tres(esc)
+    etiqueta, _ = sostiene(esc, clase, "una", nivel, None)
+    r, = nodos(esc, etiqueta)
+    ref = ref_de(r)
+    corregir(esc, "cambiar_visibilidad", [ref.id], {"nivel": "partida", **({} if clase == "equivalencia" else {
+        "ambito_id": P1.ambito_id, "elementos": [ref.model_dump(mode="json")]})})
+    assert nodo(esc, etiqueta, r["id"])["nivel"] == "partida"
+    dirige, = quien_dirige_sin_secretos(esc)
+    assert leer(esc, lambda b: [visible(b, etiqueta, r["id"], c) for c in (jugador(b, P1, bruno, 99), dirige)]) == [False, False]
+
+
+def test_la_equivalencia_que_puso_una_persona_se_ve_por_su_nivel_aunque_no_tenga_citas(esc):  # noqa: F811
+    """Su fuente es la propia orden. Y sigue así aunque después lo diga también una fuente que no ve."""
+    bruno = tres(esc)
+    suya, = corregir(esc, "fusionar", [EVA], {"superviviente": DORA}).equivalencias
+    assert nodo(esc, M.EQUIVALENCIA, suya)["evidencias"] == []
+    dirige, = quien_dirige_sin_secretos(esc)
+
+    def la_ven():
+        return leer(esc, lambda b: [visible(b, M.EQUIVALENCIA, suya, c) for c in (jugador(b, P1, bruno, 99), dirige)])
+    assert la_ven() == [False, True]
+    assert corregir(esc, "cambiar_visibilidad", [suya], {"nivel": "partida"}).abiertas_sin_cita == {}
+    assert la_ven() == [True, True]
+    dice(esc, "uno", "Dora", "Eva", nivel="secreto")
+    assert la_ven() == [True, True] and lo_que_ve(esc, bruno) == set()
+
+
 def test_al_trasladar_se_dice_que_se_queda_lo_que_alguien_habia_abierto(esc):  # noqa: F811
     tres(esc)
     _, l = sostiene(esc, "descripción", "una", "partida", MOTOR)
