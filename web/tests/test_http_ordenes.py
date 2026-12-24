@@ -141,7 +141,9 @@ def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_qui
     p = d.ver(f"{B}{ruta}{DE_P1}&nivel=partida").texto
     hecho = d.enviar(f"{B}{ruta}{DE_P1}", {**campos(p, ruta), "motivo": "es de la partida"})
     suyas = d.ver(f"{B}/correcciones{DE_P1}").texto
-    assert hecho.estado == 200 and "es de la partida" in suyas
+    # Su orden le consta, aunque cambiara algo que no ve. El motivo, texto libre, solo lo lee quien dirige: tampoco ella, que ya no dirige.
+    assert hecho.estado == 200 and "es de la partida" not in suyas
+    assert [(x.op, x.motivo_es) for x in w.abrir("directora", ambito_id=P1_).correcciones() if x.author == "directora"] == [("cambiar_visibilidad", None)]
     for x in (p, hecho.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
         assert not any(y in x for y in ("gremio", "quien la dio", "que no ves"))
     a = next(a for a in w.abrir("general", ambito_id=P1_).avisos() if a.clase == "sin_verlo")

@@ -5,6 +5,7 @@ import copy
 import json
 from collections import Counter
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from escritor_fabrica import decision, grupo, membresia
@@ -657,6 +658,29 @@ def test_una_nota_personal_no_cambia_lo_que_responde_retirar_ni_fusionar(w, dice
     assert con_ellas == sin_ellas and all(textos.NOTAS_AJENAS in v.aviso_es for v in con_ellas)
 
 
+@pytest.mark.parametrize("nacio, la_cierran", [("usuario", False), ("usuario", True), ("partida", True)])
+def test_lo_que_cierra_una_entidad_fusionada_es_lo_que_dice_el_escritor(w, nacio, la_cierran):
+    """La que nació en una nota no cierra lo que dicen de ella los demás, salvo que alguien decidiera después que se quedara así."""
+    if nacio == "usuario":
+        n = Lote("apunte", ambito=P1, nivel="usuario", doc="apunte")
+        n.afirma(n.entidad("Zenobia", e := n.frase("Zenobia teme al mar")), "teme", "al mar", e, clave="apunte")
+        w.mundo.lote(n)
+    l = Lote("cuento", ambito=P1, nivel="partida", doc="cuento")
+    una, otra = l.entidad("Zenobia", e := l.frase("Zenobia ríe de noche")), l.entidad("Telma", l.frase("Telma calla"))
+    l.afirma(una, "rie", "de noche", e, clave="rie")
+    w.mundo.lote(l)
+    if la_cierran:
+        pone(w, una, "usuario", "solo para una persona")
+    p = w.abrir("directora", ambito_id=P1_)._p
+    antes, entidad = p._b.nodo(M.AFIRMACION, clm("rie")), p._b.nodo(M.ENTIDAD, una)
+    assert (antes["nivel"], entidad["nivel"]) == ("partida", "usuario")
+    ensayo = SimpleNamespace(registros={(M.ENTIDAD, una): {**entidad, "estado": "fusionada"}})
+    sin_nota = p._sin_unir(antes, antes, (), {}, p._le_restringe(antes, ensayo, ()))
+    corregir(w.mundo, "fusionar", [una], {"superviviente": otra}, "son la misma")
+    nivel = w.mundo.almacen.nodos[(M.AFIRMACION, V, clm("rie"))]["nivel"]
+    assert sin_nota["nivel"] == nivel == ("pendiente_clasificacion" if la_cierran else "partida")
+
+
 def test_la_nota_sobre_algo_retirado_no_se_pierde(w):
     n, autor = Lote("nota", ambito=P1, nivel="usuario", sesion=1, doc="nota"), usuario_de(V, w["jugador"])
     n.afirma(n.referir(EVA), "ha_visto", "un fantasma", n.frase("Eva ha visto un fantasma"), clave="nota")
@@ -1168,7 +1192,7 @@ def test_al_escritor_se_le_dice_siempre_que_ve_quien_ordena(w, monkeypatch):
         o.clasificar(d, V, P1_, elemento("afirmacion", clm("deseo")), "secreto", "m")
     assert ve(w, "jugador", "deseo", ambito_id=P1_) and w.registro()[-1]["resultado"] == "fallida"
     otra = lambda **kw: o.registrar_sesion(d, V, P1_, 1, "Otra", "m", participantes=[ANA], version=version_de(w, 1), **kw)  # noqa: E731
-    with pytest.raises(ValueError):
+    with pytest.raises(OrdenNoAplicable):                                    # aquí el rechazo del escritor llega ya sin detalles
         otra(huella=otra().huella)
     assert w.registro()[-1]["resultado"] == "fallida" and "Otra" not in [s.titulo for s in w.abrir("directora", ambito_id=P1_).sesiones()]
 
@@ -1202,19 +1226,19 @@ def test_lo_que_una_orden_hace_a_algo_que_no_ve_se_le_dice_a_quien_lo_ve_y_no_a_
 
 def test_lo_que_solo_apunta_el_escritor_de_algo_que_no_ve_no_le_quita_su_orden_de_la_lista(w):
     """El mismo pasaje, en otra versión, ya estaba cerrado a un nivel que nadie ve: al ocultar este, allí solo cambia de quién lo hereda."""
-    o, d, nodos = w.ordenes, w["directora"], w.mundo.almacen.nodos
+    o, d, nodos = w.ordenes, w["directora"], lambda: w.mundo.almacen.nodos.items()           # otro diccionario tras cada escritura
     nuevo = "Nora escondió la llave de plata bajo el altar nuevo de la ermita"
     cuaderno(w.mundo, 1)
     ocultar_pasaje(w.mundo, "denegado")
     cuaderno(w.mundo, 2)
     cuaderno(w.mundo, 3, frases=[CANTA, nuevo])
-    de = lambda texto: next(r for (e, _, _), r in nodos.items() if e == M.EVIDENCIA and r["cita"] == texto)  # noqa: E731
+    de = lambda texto: next(r for (e, _, _), r in nodos() if e == M.EVIDENCIA and r["cita"] == texto)  # noqa: E731
     corregir(w.mundo, "cambiar_visibilidad", [de(nuevo)["chunk_id"], de(nuevo)["id"], clm("cuaderno-3-1")], {"nivel": "partida"}, "lo abre")
     o.clasificar(d, V, P1_, elemento("evidencia", de(nuevo)["id"]), "secreto", "m")
-    suya, = (r for (e, _, _), r in nodos.items() if e == M.CORRECCION and r["autor"] == "directora")
+    suya, = (r for (e, _, _), r in nodos() if e == M.CORRECCION and r["autor"] == "directora")
     apuntes = [set(props) for _, i, props in json.loads(suya["cambios"])["cambios"] if i == de(RETOCADO)["id"]]
     assert de(RETOCADO)["nivel"] == "denegado" and apuntes and apuntes[0] <= DE_CONTROL                # si no, no se prueba nada
-    assert not [r for (e, _, _), r in nodos.items() if e == M.AVISO and r["clase"] == "sin_verlo"]
+    assert not [r for (e, _, _), r in nodos() if e == M.AVISO and r["clase"] == "sin_verlo"]
     q = w.abrir("directora", ambito_id=P1_)
     assert suya["id"] in [x.correction_id for x in q.correcciones()] and RETOCADO.encode() not in q.exportar()
     o.deshacer(d, V, P1_, suya["id"], "m", huella=o.que_deshace(d, V, P1_, suya["id"]).huella)

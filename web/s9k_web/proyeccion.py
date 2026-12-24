@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import cached_property
 from types import SimpleNamespace
 from typing import Any, Callable, Collection, Iterable, Mapping, NamedTuple
@@ -60,7 +61,7 @@ from s9k_contrato.web import (
 )
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import Alcance
-from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, Contexto, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     avisos_para,
@@ -1202,10 +1203,12 @@ class Proyeccion:
         return replace(a, elementos=elementos, registros=registros), une
 
     def _le_restringe(self, antes: Registro, a: Alcance, notas: Collection[Clave]) -> list[str]:
-        """Los niveles que recibe al fusionar una afirmación, sin contar notas: los de las entidades absorbidas de las que habla y los de las
-        demás que se le unen."""
-        return [self._b.nodo(*k)["nivel"] for k, r in a.registros.items()
-                if k[0] == M.ENTIDAD and r.get("estado") == "fusionada" and k[1] in (antes.get("referidos") or ())] + [
+        """Los niveles que recibe al fusionar una afirmación, sin contar notas: los de las entidades absorbidas de las que habla, si la cierran
+        (lo dice el escritor, que solo mira para ello el catálogo de ámbitos), y los de las demás que se le unen."""
+        absorbidas = [self._b.nodo(*k) for k, r in a.registros.items()
+                      if k[0] == M.ENTIDAD and r.get("estado") == "fusionada" and k[1] in (antes.get("referidos") or ())]
+        cierran = Contexto(self._b, datetime.min).que_cierran(NivelVisibilidad(antes["nivel"]), absorbidas)      # type: ignore[arg-type]
+        return [n.value for n in cierran] + [
             r["nivel"] for k, r in a.registros.items() if k not in notas and r.get("estado") == "unida" and r.get("unida_a") == antes["id"]]
 
     @staticmethod
