@@ -683,6 +683,7 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
         equivalencias.quitar(cx, ident)
     if absorbidas:
         equivalencias.recolocar(cx, [*absorbidas, *(cx.resolver(s) for s in absorbidas.values())])
+        equivalencias.vuelven(cx, absorbidas)
     for e, i in sorted(x for x in conocidos if x[0] in M.CON_APOYOS and x not in cx.sin_restaurar):
         asentar(cx, e, i, tambien_cerrar=i in por_sus_apoyos or i in decididas)
     afectadas = {i for e, i in conocidos if e == M.AFIRMACION}

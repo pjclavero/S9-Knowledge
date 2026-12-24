@@ -76,7 +76,7 @@ from .identidad import (
     proyeccion_evento,
 )
 from .lectura import sostenida
-from .niveles import aporte, asentar, sumar
+from .niveles import aporte, sumar_a
 from .ocultacion import Herencia, Seguimiento, SinOcultos, expreso, heredado, libre, huella_de, huella_de_cita, texto_de
 from .repaso import Repaso, marcar_ocultos
 from .resolucion import id_elemento, referidos_de
@@ -779,10 +779,8 @@ class PlanificadorLote:
         suyo = aporte(citas, self._propio(e.restriccion_propuesta), [e.entity_id])
         ya = resolucion.descripcion(self.b, ref, titular, self.ambito_id, e.description_es, citas)       # type: ignore[arg-type]
         if ya is not None:
-            ident, aportes = ya["id"], sumar(ya.get("aportes"), [suyo])
-            if aportes != ya.get("aportes"):
-                self.b.cambiar(M.DESCRIPCION, ident, aportes=aportes, evidencias=sorted({*(ya.get("evidencias") or []), *citas}))
-                asentar(self.cx, M.DESCRIPCION, ident)
+            ident = ya["id"]
+            sumar_a(self.cx, M.DESCRIPCION, ident, [suyo])
         else:
             ident = id_elemento("descripcion", ref, self.ambito_id, e.description_es)
             self.cx.crear_elemento(M.DESCRIPCION, ident, ref, self.ambito_id, nivel, origenes, origen=origen, aportes=[suyo],
@@ -821,8 +819,6 @@ class PlanificadorLote:
             motivo = self._bloqueo(o.entity_ids) or self._contaminada(o.evidence_ids) or next(
                 (m for i in o.entity_ids if (m := self.cx.disponible(i, self.cadena))), None)
             a, b = (self.cx.resolver(i) for i in o.entity_ids)
-            if motivo is None and a == b:
-                motivo = (C.EQUIVALENCIA_EXPUESTA.value, "las dos entidades ya están fusionadas en el grafo")
             if motivo:
                 self.retener(o.op_id, motivo, o.evidence_ids)
                 continue
@@ -830,25 +826,26 @@ class PlanificadorLote:
             nivel, origenes, origen = self._con_restriccion(combinar_restrictivo(*ns), ns, o.restriccion_propuesta)
             ids, nota = self._evidencias(o.evidence_ids), self._nota(o)
             clave, suyo = clave_par(a, b, self.ambito_id, nota), aporte(ids, self._propio(o.restriccion_propuesta), o.entity_ids)
+            if a == b:
+                equivalencias.guardar_siendo_una(self.cx, o.op_id, self.ambito_id, suyo, nota, nivel, origenes, origen=origen,
+                                                 motivo_es=o.reason_es, lote_id=self.lote.batch_id)
+                continue
             ya = [r for r in self.b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if r["estado"] != resolucion.ANULADA]
             if ya and nota is None and suyo not in (ya[0].get("aportes") or []) and (
                     manda := equivalencias.apartada_que_manda(self.cx, ya[0], list(o.entity_ids))) is not None:
                 ya = [manda]
                 if not manda.get("union_retirada"):          # cerrada: suma allí su apoyo, y sigue cerrada
-                    self.b.cambiar(M.EQUIVALENCIA, manda["id"], aportes=sumar(manda.get("aportes"), [suyo]),
-                                   evidencias=sorted({*(manda.get("evidencias") or []), *ids}))
+                    sumar_a(self.cx, M.EQUIVALENCIA, manda["id"], [suyo])
                     self.id_equivalencia[o.op_id] = manda["id"]
                     continue
             if ya and ya[0]["estado"] != "vigente":           # una persona la retiró: ni reaparece ni acumula citas
                 self._espera(M.EQUIVALENCIA, ya[0]["id"], o.evidence_ids, ya[0].get("evidencias") or [])
                 continue
             if ya:                                           # cada fuente que lo dice es un apoyo: la ve quien ve alguno (`niveles`)
-                ident, aportes = ya[0]["id"], sumar(ya[0].get("aportes"), [suyo])
+                ident = ya[0]["id"]
                 if not libre(ya[0]):                         # su nivel lo decidió alguien: solo se avisa
                     self._consolidar(M.EQUIVALENCIA, ident, nivel, origenes, ids, ya[0].get("evidencias") or [])
-                if aportes != ya[0].get("aportes"):
-                    self.b.cambiar(M.EQUIVALENCIA, ident, aportes=aportes, evidencias=sorted({*(ya[0].get("evidencias") or []), *ids}))
-                    asentar(self.cx, M.EQUIVALENCIA, ident)
+                sumar_a(self.cx, M.EQUIVALENCIA, ident, [suyo])
             else:
                 ident = o.op_id if self.b.nodo(M.EQUIVALENCIA, o.op_id) is None else derive_id("idn", self.cx.vault, clave)
                 self.cx.crear_elemento(M.EQUIVALENCIA, ident, ElementoRef(tipo=T.equivalencia_identidad, id=ident),

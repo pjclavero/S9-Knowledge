@@ -17,6 +17,7 @@ from s9k_integracion.escritor.contexto import CIERRE_COPIADO
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, descripciones_para, evidencias_para, visible
 from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
+from test_escritor_ocultacion import MOTOR
 from test_escritor_reingesta import clasificador
 from test_escritor_quien import iguala, orden, quien_dirige_sin_secretos
 
@@ -210,6 +211,64 @@ def test_lo_que_alguien_cerro_sigue_cerrado_aunque_acabe_dentro_de_otra_que_acab
     assert nodo(esc, M.EQUIVALENCIA, vieja["id"])["absorbida_en"] == suya and nodo(esc, M.EQUIVALENCIA, queda)["estado"] == "vigente"
     dice(esc, "tres", "Dora", "Eva")
     assert lo_que_ve(esc, bruno) == set()
+
+
+@pytest.mark.parametrize("alguien", [None, "cambiar_visibilidad", "retractar"])
+def test_lo_que_se_dice_mientras_son_una_queda_como_si_se_hubiera_dicho_antes(alguien):
+    res = []
+    for antes in (True, False):
+        w = _escritor_en_memoria()
+        bruno = tres(w)
+        dice(w, "uno", "Dora", "Eva")
+        if antes:
+            dice(w, "dos", "Eva", "Dora")
+        igual, = nodos(w, M.EQUIVALENCIA)
+        if alguien:
+            corregir(w, alguien, [igual["id"]], {"nivel": "secreto"} if alguien != "retractar" else {})
+        corregir(w, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+        dice(w, "dos", "Eva", "Dora")
+        copia = w.almacen.volcado(V)
+        assert dice(w, "dos", "Eva", "Dora").rejected == [] and w.almacen.volcado(V) == copia and lo_que_ve(w, bruno) == set()
+        pasos = []
+        for n, op in enumerate(["fusionar", *([alguien] if alguien else [])]):
+            corregir(w, "deshacer", [EVA], undo_of=derive_id("cor", V, op, "1"), n=str(n))
+            vigentes = nodos(w, M.EQUIVALENCIA, estado="vigente")
+            pasos.append((lo_que_ve(w, bruno), [(q["nivel"], q["entidades"]) for q in vigentes]))
+        res.append(pasos)
+    assert res[0] == res[1] and res[0][-1][0] == {"Dora es Eva, según uno", "Eva es Dora, según dos"}
+    assert not alguien or res[0][0][0] == set()
+
+
+def test_lo_dicho_de_dos_que_llegaron_a_ser_una_por_otras_vuelve_a_la_pareja_que_toca(esc):  # noqa: F811
+    """Dora y Eva se funden en Gil: al salir una, lo que se dijo de las dos es de ella y de Gil; al salir la otra, de las dos."""
+    bruno = tres(esc)
+    for n, quien in enumerate((DORA, EVA)):
+        corregir(esc, "fusionar", [quien], {"superviviente": GIL, "revela_identidad": True}, n=str(n))
+    dice(esc, "uno", "Dora", "Eva")
+    for n, par in (("1", (EVA, GIL)), ("0", (DORA, EVA))):
+        corregir(esc, "deshacer", [GIL], undo_of=derive_id("cor", V, "fusionar", n), n=n)
+        igual, = nodos(esc, M.EQUIVALENCIA, estado="vigente")
+        assert igual["entidades"] == sorted(par) and lo_que_ve(esc, bruno) == {"Dora es Eva, según uno"}
+
+
+@pytest.mark.parametrize("clase", ["equivalencia", "descripción"])
+def test_las_mismas_citas_con_lo_que_propone_el_motor_dan_lo_mismo_en_cualquier_orden(clase):
+    res = []
+    for orden_ in ((None, MOTOR), (MOTOR, None)):
+        w = _escritor_en_memoria()
+        bruno = tres(w)
+        for n, restriccion in enumerate(orden_):
+            l = Lote(f"pasada {n}", ambito=P1, nivel="partida", doc="uno")
+            e = l.frase("Dora es Eva, y canta")
+            if clase == "equivalencia":
+                l.opera("equivalencia", [l.referir(DORA), l.referir(EVA)], e)
+                l.ops[-1]["restriccion_propuesta"] = restriccion
+            else:
+                l.entidad("Dora", e, description_es="Canta", description_evidence_ids=[e], restriccion_propuesta=restriccion)
+            publicar(w, l)
+        r, = nodos(w, M.EQUIVALENCIA if clase == "equivalencia" else M.DESCRIPCION)
+        res.append((r["nivel"], r["niveles_origen"], r["aportes"], lo_que_ve(w, bruno), se_lee(w, DORA, bruno)))
+    assert res[0] == res[1] and res[0][0] == MOTOR["nivel"] and res[0][3:] == (set(), [])
 
 
 # ----------------------------------------------------------------- lo que se cerró siendo una, y se copia al separarlas
