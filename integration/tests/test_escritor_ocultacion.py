@@ -7,9 +7,11 @@ import pytest
 
 from escritor_fabrica import P1, P2, V, Lote, elemento, ent
 from s9k_contrato.ids import derive_id
+from s9k_contrato.publicacion import Correction
 from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.contexto import ETIQUETA_DE
 from s9k_integracion.escritor.lectura import estado_para, ver_afirmacion, visible
-from test_escritor import _sin_primero, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
+from test_escritor import T0, _sin_primero, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import mover
 
 SECRETO = "Dora guarda la llave de plata bajo el altar"
@@ -554,6 +556,56 @@ def test_lo_ajeno_y_los_pasos_propios_no_estorban_y_lo_de_otra_persona_si(esc): 
         assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
     r = corregir(esc, "retractar", [ent("Dora")], {"vista": visto}, n="no-aqui", estado="rechazado")
     assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
+
+
+@pytest.mark.parametrize("caso", ["cierra el documento", "cierra un fragmento", "abre uno a uno", "abre de una vez", "deshace",
+                                  "deshace una apertura"])
+def test_la_consulta_dice_lo_mismo_que_luego_hace_la_orden(esc, caso):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    if caso != "cierra un fragmento":
+        ocultar(esc, l, "fragmento")
+    publicar(esc, l2 := version(2, [[CANTA], [RETOCADO], [NUEVA], [MAR]]))
+    if caso == "deshace una apertura":
+        decidir(esc, 2, RETOCADO, "abre")
+        publicar(esc, version(3, [[MAR], [CANTA], [RETOCADO]]))
+    primera, abre = (derive_id("cor", V, "cambiar_visibilidad", n) for n in ("1", "abre"))
+    op, objetivo, payload, kw = {
+        "cierra el documento": ("cambiar_visibilidad", l.doc, {"nivel": "secreto"}, {}),
+        "cierra un fragmento": ("cambiar_visibilidad", l2.frases[1]["id"], {"nivel": "secreto"}, {}),
+        "abre uno a uno": ("cambiar_visibilidad", l2.frases[1]["id"], {"nivel": "partida"}, {}),
+        "abre de una vez": ("cambiar_visibilidad", l.doc, {"nivel": "partida", "por_decidir": True}, {}),
+        "deshace": ("deshacer", l.doc, {}, {"undo_of": primera}),
+        "deshace una apertura": ("deshacer", l.doc, {}, {"undo_of": abre})}[caso]
+    orden = Correction(schema_version="1.2.0", correction_id=derive_id("cor", V, op, "orden"), vault_id=V, op=op, target_ids=[objetivo],
+                       payload=payload, reason_es="prueba", author="direccion", created_at=T0, **kw)
+
+    def mirar():
+        """De cada elemento, su nivel y su estado; y los fragmentos y citas que esperan."""
+        return ({(e, i): (r["nivel"], r["estado"]) for (e, i), r in esc.almacen.volcado(V).items() if e in ETIQUETA_DE.values()},
+                {i for a in nodos(esc, M.AVISO, clase="por_decidir", estado="pendiente") for i in [*a["elementos"], *a["evidencias"]]})
+    (antes, esperaban), copia, revisiones = mirar(), esc.almacen.volcado(V), revision(esc)
+    a = esc.alcance_de(orden)
+    assert (a.codigo, a.revision) == (None, revisiones) and esc.almacen.volcado(V) == copia
+    r = esc.apply_correction(orden)
+    despues, esperan = mirar()
+    dichos = {(e.etiqueta, e.id): e for e in a.elementos if e.etiqueta != M.AVISO}
+    cambian = {k for k in antes.keys() | despues.keys() if antes.get(k) != despues.get(k)}
+    assert r.state == "publicado" and cambian and {k for k, e in dichos.items() if e.cambio in ("aparece", "desaparece", "abre", "cierra")} == cambian
+    for k, e in dichos.items():
+        assert ((e.nivel_antes, e.estado_antes), (e.nivel_despues, e.estado_despues)) == (antes.get(k, (None, None)), despues[k])
+        assert (e.por_decidir, e.pasa_a_esperar) == (k[1] in esperan, k[1] in esperan - esperaban)
+        assert k not in cambian or e.cambio == ("abre" if e.nivel_despues == "partida" else "cierra")
+    assert (esperan ^ esperaban) <= {i for _, i in dichos}
+    assert a.decisiones_sustituidas == getattr(r, "decisiones_sustituidas", [])
+
+
+def test_la_consulta_de_una_orden_que_no_se_puede_dar_dice_por_que(esc):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    orden = Correction(schema_version="1.2.0", correction_id=derive_id("cor", V, "orden"), vault_id=V, op="cambiar_visibilidad", target_ids=[l.doc],
+                       payload={"nivel": "partida", "por_decidir": True}, reason_es="prueba", author="direccion", created_at=T0)
+    a = esc.alcance_de(orden)                                                 # no hay nada por decidir
+    assert a.codigo == esc.apply_correction(orden).rejected[0].code == "CORRECCION_NO_APLICABLE" and not a.registros
+    assert [(e.id, e.cambio, e.nivel_antes, e.despues) for e in a.elementos] == [(l.doc, None, "partida", None)]
 
 
 @pytest.mark.parametrize("caso", ["ajena", "version", "posterior"])

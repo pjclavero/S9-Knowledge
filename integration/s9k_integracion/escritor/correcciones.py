@@ -79,8 +79,8 @@ EN_OTRO_AMBITO = "APERTURA_EN_OTRO_AMBITO"
 #: Campos identitarios que una persona puede editar en una afirmación.
 EDITABLES = frozenset({"subject_id", "predicate", "predicate_original", "object_entity_id", "object_value", "symmetric",
                        "polarity", "modality", "attribution", "valid_time", "vigencia", "qualifiers"})
-_POR_PREFIJO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn": M.EQUIVALENCIA, "doc": M.DOCUMENTO,
-                "chk": M.FRAGMENTO}
+POR_PREFIJO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn": M.EQUIVALENCIA, "doc": M.DOCUMENTO,
+               "chk": M.FRAGMENTO}
 
 
 class ReciboCorreccion(PublicationReceipt):
@@ -96,7 +96,7 @@ def _no(mensaje: str, objeto: str | None = None) -> NoAplicable:
 
 
 def _vigente(cx: Contexto, ident: str, *etiquetas: str) -> tuple[str, dict[str, Any]]:
-    etiqueta = _POR_PREFIJO.get(prefijo_de(ident) or "")
+    etiqueta = POR_PREFIJO.get(prefijo_de(ident) or "")
     r = cx.b.nodo(etiqueta, ident) if etiqueta else None
     if r is None or r["estado"] not in ("vigente", "reemplazada") or (etiquetas and etiqueta not in etiquetas):
         raise _no("el objeto no está publicado o no admite esta corrección", ident)
