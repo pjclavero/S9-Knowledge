@@ -5,7 +5,7 @@ Se proponen para el próximo MINOR: `AmbitoView`, `SesionView`, `RevelacionView`
 from __future__ import annotations
 
 from datetime import date
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar
 
 from pydantic import Field
 
@@ -30,6 +30,14 @@ class AmbitoView(Modelo):
     nivel: NivelAmbito
     nombre: str
     padre_id: ObjId | None = None
+
+
+class PerspectivaView(Modelo):
+    """Una opción de «ver como». `id` va en `Seleccion.ver_como`."""
+
+    id: str
+    clase: Literal["personaje", "grupo", "persona"]
+    nombre: str
 
 
 class AmbitoCreadoView(AmbitoView):

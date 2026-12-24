@@ -14,11 +14,11 @@ from s9k_integracion.escritor.estado import Borrador
 
 from .acceso import Auditar, Directorio, Lector, Seleccion, acceso_de, compartidos, resolver
 from .consultas import Consultas, Puntuador
-from .errores import NoEncontrado
+from .errores import NoEncontrado, SinPermiso
 from .instantanea import AlmacenLectura, Instantanea, Instantaneas, Registro
 from .cache import CACHE_BYTES, Proyecciones
 from .proyeccion import Proyeccion, vista_ambito
-from .vistas import AmbitoView
+from .vistas import AmbitoView, PerspectivaView
 
 
 T = TypeVar("T")
@@ -49,6 +49,24 @@ class ServicioLectura:
         def al_dia() -> Proyeccion:
             return self.perspectiva(vault_id, usuario_id, seleccion, respaldo=False)[2]
         return Consultas(vault_id, p, ambitos, lector.ctx.cadena(), self._puntuador, al_dia if _decide(lector) else None)
+
+    def perspectivas(self, vault_id: str, usuario_id: str, ambito_id: str) -> list[PerspectivaView]:
+        """Para elegir en «ver como»: los personajes, grupos y personas de un ámbito que quien pregunta dirige."""
+        b, _, p, _ = self.perspectiva(vault_id, usuario_id, Seleccion(ambito_id=ambito_id), margen_s=Instantaneas.MARGEN_S)
+        if not p.dirige(ambito_id):
+            raise SinPermiso
+        s = self._directorio.sujetos(vault_id, ambito_id)
+
+        def cabe(persona: str) -> bool:
+            try:
+                return bool(resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=ambito_id, ver_como=persona), self._reloj()))
+            except NoEncontrado:
+                return False
+        personajes = sorted((p.entidades[i].label, i) for i in s.personajes if i in p.entidades)
+        personas = sorted((n, i) for i, n in s.personas if i != usuario_id and cabe(i))
+        return [*(PerspectivaView(id=i, clase="personaje", nombre=n) for n, i in personajes),
+                *(PerspectivaView(id=g.grupo_id, clase="grupo", nombre=g.nombre) for g in p.grupos if g.ambito_id == ambito_id),
+                *(PerspectivaView(id=i, clase="persona", nombre=n) for n, i in personas)]
 
     def publicado(self, vault_id: str, *, respaldo: bool = False) -> Instantanea | None:
         """Sin filtrar: solo para que el propio servidor compruebe el catálogo. Sin `respaldo`, lo último o `NoDisponible`: para
@@ -111,14 +129,14 @@ class ServicioLectura:
         # Lo que puede elegir se calcula sin mirar qué pide: un ámbito ajeno, uno compartido en el que no ve nada y uno que
         # no existe cuestan lo mismo.
         lector = resolver(b, self._directorio, usuario_id, Seleccion() if elige else seleccion, self._reloj())
-        ambitos = self._ambitos(b, usuario_id, lector)
+        ambitos = self._ambitos(b, usuario_id, lector, seleccion.ver_como)
         if (seleccion.ambito_id if elige else lector.ctx.ambito_activo_id) not in {a.ambito_id for a in ambitos}:
             raise NoEncontrado
         if elige:
             lector = resolver(b, self._directorio, usuario_id, seleccion, self._reloj())
-        return lector, self._proyecciones.de(b, lector.ctx), ambitos
+        return lector, self._proyecciones.de(b, lector.ctx, lector.leida, lector.variante), ambitos
 
-    def _ambitos(self, b: Instantanea, usuario_id: str | None, lector: Lector) -> list[AmbitoView]:
+    def _ambitos(self, b: Instantanea, usuario_id: str | None, lector: Lector, ver_como: str | None) -> list[AmbitoView]:
         """Los suyos y, sin personaje, los compartidos (mundo, obra…) en los que ve algo: el nombre de uno en
         el que no ve nada delataría que existe."""
         ids = set(lector.propios)
@@ -126,8 +144,11 @@ class ServicioLectura:
             for a in compartidos(b):
                 if a in ids:
                     continue
-                otro = resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=a), self._reloj())
-                if self._proyecciones.con_algo_en(b, otro.ctx, a):
+                try:
+                    otro = resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=a, ver_como=ver_como), self._reloj())
+                except NoEncontrado:                          # al ver como alguien que allí ve más que quien mira
+                    continue
+                if self._proyecciones.con_algo_en(b, otro.ctx, a, otro.leida, otro.variante):
                     ids |= {*otro.ctx.cadena()}
         raiz = ambito_raiz(b.vault_id)
         return sorted((vista_ambito(b, i) for i in ids), key=lambda v: (v.ambito_id != raiz, v.nombre, v.ambito_id))

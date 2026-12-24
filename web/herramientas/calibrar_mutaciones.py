@@ -6,6 +6,7 @@ sola vez. Uso: python web/herramientas/calibrar_mutaciones.py [PREFIJO …]
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[2]
 P, C, A, I, S = "proyeccion.py", "consultas.py", "acceso.py", "instantanea.py", "servicio.py"
 D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_administrador.py", "ordenes.py", "trabajos.py", "cache.py"
-Z = "contrasenas.py"
+Z, W = "contrasenas.py", "perspectivas.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
 DE_GESTION = ("D", "N", "O", "T")
 # (id, fuga, fichero, original, mutado)
@@ -62,7 +63,16 @@ MUTACIONES = [
     ("A2", "personaje no vinculado", A, "or sel.personaje_id not in cuenta.personajes", ""),
     ("A3", "«ver como» sin rol", A, "        raise SinPermiso", "        raise NoEncontrado"),
     ("A4", "«ver como» de un ámbito que no dirige", A,
-     "if not any(PERMISOS_VER_COMO & cuenta.permisos.get(a, frozenset()) for a in [*cadena, p.ambito_id]):", "if False:"),
+     "if p is None or not _dirige(cuenta, _cadena(b, p.ambito_id)):", "if p is None:"),
+    ("A9", "administrar deja ver como otro", A, "not any(Permiso.dirigir in p for p in cuenta.permisos.values())", "not any(cuenta.permisos.values())"),
+    ("A10", "ver como quien puede más", A, "if any(puede(suyo.ctx, n) - puede(mio, n) for n in range(1, len(cadena) + 1)):", "if False:"),
+    ("A11", "notas personales al ver como su dueño", A, "leida = sin_notas(b, otra.usuario_id)", "leida = b"),
+    ("A12", "ámbitos ajenos de la persona como la que se mira", A, "suyo.propios & alcanza", "suyo.propios"),
+    ("A13", "miembro oculto que se nota en el grupo", A, "\n                       and visible(b, M.ENTIDAD, m.personaje_id, quien_mira)", ""),
+    ("A14", "grupo de otra dirección", A, 'or not _dirige(cuenta, _cadena(b, g["ambito_id"])):', "or False:"),
+    ("A15", "quien dirige no ve lo secreto de su partida", A, "        permisos[i] |= PERMISOS_DE_CONTENIDO", "        pass"),
+    ("A16", "el grupo sabe lo de uno solo", W, "if set(suyas) != quienes:", "if False:"),
+    ("A17", "el grupo lo sabe desde el primero", W, "desde = max(min(map(_orden, cs))", "desde = min(min(map(_orden, cs))"),
     ("A5", "«ver como» con permisos de quien mira", A, "    ctx = contexto_lector(\n        b, activo, usuario_id=usuario_id, acceso_boveda=AccesoBoveda.miembro, personaje_activo_id=personaje_id,",
      "    ctx = contexto_lector(\n        b, activo, usuario_id=usuario_id, acceso_boveda=AccesoBoveda.miembro, personaje_activo_id=None if registro else personaje_id,"),
     ("A6", "sin tope fijado se abre", A, 'else TopeSesion(estado="ausente")', 'else TopeSesion(estado="valor", valor=1 << 30)'),
@@ -74,7 +84,7 @@ MUTACIONES = [
     ("I4", "varias cargas a la vez", I, "        with turno:\n", "        if turno:\n"),
     ("K3", "caché sin límite de memoria", K, "sum(x[2] for x in self._hechas.values()) > self._maximo", "False"),
     ("B35", "la posición de una cita mide lo oculto", P, 'if self._mide(e["ambito_id"]) else', "if True else"),
-    ("S2", "nombre de un ámbito en el que no ve nada", S, "if self._proyecciones.con_algo_en(b, otro.ctx, a):", "if True:"),
+    ("S2", "nombre de un ámbito en el que no ve nada", S, "if self._proyecciones.con_algo_en(b, otro.ctx, a, otro.leida, otro.variante):", "if True:"),
     ("I1", "una revocación no se nota", I, "if ya is not None and ya.revision == revision:", "if ya is not None:"),
     ("I2", "mezcla de dos revisiones", I, "if self._revision(tx) != revision:", "if False:"),
     ("B24", "grupo a quien no lo dirige", P, """            if not self._dirige(g["ambito_id"]):
@@ -216,7 +226,7 @@ MUTACIONES = [
     ("O26", "nombre legible en una descripción", P, 'if textos.nombra(r["texto"], nombre) and r["titular_id"]', 'if False and r["titular_id"]'),
     ("O27", "nombre legible en un título sin avisar", O, "([NOMBRE_EN_TITULOS] if titulos else [])", "[]"),
     ("O19", "gestionar sin administrar", O, "        self._accesos.exigir(persona_id, vault_id, ambito_id, {permiso})\n", ""),
-    ("K1", "proyección de otro lector", K, "return b.vault_id, b.revision, ctx.model_dump_json()", "return b.vault_id, b.revision, ctx.usuario_id or ''"),
+    ("K1", "proyección de otro lector", K, "return b.vault_id, b.revision, f\"{ctx.model_dump_json()}{variante}\"", "return b.vault_id, b.revision, ctx.usuario_id or ''"),
     ("K2", "proyección de otra revisión", K, "            if par is None or par[0] is not b:\n                return None", "            if par is None:\n                return None"),
     ("I3", "registros de otra bóveda", I, 'if any(r.get("vault_id") != vault_id for r in rs):', "if False:"),
 ]
@@ -224,7 +234,8 @@ MUTACIONES = [
 
 def ejecutar(raiz: Path, *pruebas: str) -> tuple[int, str]:
     r = subprocess.run([sys.executable, "-m", "pytest", *(f"web/tests/test_{p}.py" for p in pruebas), "-q", "-x", "--tb=line", "-p", "no:cacheprovider"], cwd=raiz,
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, timeout=600,
+                       env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})      # un .pyc del mismo segundo y tamaño taparía la mutación
     fallo = " ".join(x for x in r.stdout.splitlines() if x.startswith(("FAILED", "ERROR", "E  ")) or "Error" in x[:200])
     return r.returncode, fallo
 
@@ -240,7 +251,7 @@ def main() -> int:
         raiz = Path(tmp)
         for d in ("web", "integration", "contracts"):
             shutil.copytree(RAIZ / d, raiz / d, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.egg-info"))
-        rc, fallo = ejecutar(raiz, "cuentas", "ordenes", "no_interferencia", "lectura")
+        rc, fallo = ejecutar(raiz, "cuentas", "ordenes", "no_interferencia", "lectura", "direccion")
         print(f"BASE: rc={rc} {fallo}", flush=True)
         if rc:
             return 2
@@ -249,7 +260,7 @@ def main() -> int:
             f = raiz / "web/s9k_web" / fichero
             limpio = f.read_text(encoding="utf-8")
             f.write_text(limpio.replace(original, mutado), encoding="utf-8")
-            rc, fallo = ejecutar(raiz, *(("cuentas", "ordenes") if ident.startswith(DE_GESTION) else ("no_interferencia", "lectura")))
+            rc, fallo = ejecutar(raiz, *(("cuentas", "ordenes") if ident.startswith(DE_GESTION) else ("no_interferencia", "lectura", "direccion")))
             f.write_text(limpio, encoding="utf-8")
             if rc != 1:
                 vivas.append(ident)

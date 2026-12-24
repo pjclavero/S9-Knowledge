@@ -269,6 +269,9 @@ class Proyeccion:
         return d.visible and con_fuente(self._b, r, lambda e: self._ve(M.EVIDENCIA, e["id"]),
                                         revelado=d.revelada_desde_sesion is not None)
 
+    def dirige(self, ambito_id: str) -> bool:
+        return self._dirige(ambito_id)
+
     def _dirige(self, ambito_id: str) -> bool:
         """¿Dirige este ámbito, en su propia perspectiva? Con un personaje activo, nunca (A3)."""
         return self._tiene(Permiso.dirigir, ambito_id)

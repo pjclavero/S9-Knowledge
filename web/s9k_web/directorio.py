@@ -12,7 +12,7 @@ from s9k_contrato.ids import VAULT_ID_PATTERN, derive_id
 from s9k_contrato.web import AccesoBoveda, Permiso
 from s9k_integracion.escritor import modelo as M
 
-from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion
+from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion, Sujetos
 from .base import Base, motivo_valido
 from .errores import NoEncontrado, PeticionInvalida, SinPermiso
 from .proyeccion import avisos_vivos, sin_permiso_que_los_abra
@@ -41,6 +41,13 @@ class DirectorioPersistente:
             r = c.execute("SELECT ambito_id FROM personajes WHERE vault_id=? AND personaje_id=?", (vault_id, personaje_id)).fetchone()
             return Perspectiva(personaje_id, r["ambito_id"], _topes(c, vault_id, personaje_id)) if r else None
 
+    def sujetos(self, vault_id: str, ambito_id: str) -> Sujetos:
+        with self._b.leer() as c:
+            return Sujetos(
+                tuple(r[0] for r in c.execute("SELECT personaje_id FROM personajes WHERE vault_id=? AND ambito_id=?", (vault_id, ambito_id))),
+                tuple((r[0], r[1]) for r in c.execute("SELECT persona_id, nombre FROM personas JOIN accesos USING (persona_id)"
+                                                      " WHERE vault_id=? AND activa=1", (vault_id,))))
+
     def ver_como(self, r: RegistroVerComo) -> None:
         """`acceso.Auditar`. Si la base no admite la anotación, lanza y la perspectiva no se abre."""
         with self._b.cambiar() as c:
@@ -48,7 +55,8 @@ class DirectorioPersistente:
                             if usuario_de(r.vault_id, p["persona_id"]) == r.usuario_id), None)
             if persona is None:
                 raise SinPermiso
-            self._b.anotar(c, persona, "ver_como", vault_id=r.vault_id, ambito_id=r.ambito_id, objeto=r.personaje_id)
+            self._b.anotar(c, persona, "ver_como", vault_id=r.vault_id, ambito_id=r.ambito_id, objeto=r.personaje_id,
+                           clase=r.clase, sesiones=dict(r.sesiones))
 
 
 def _topes(c: sqlite3.Connection, vault_id: str, sujeto: str) -> dict[str, int]:

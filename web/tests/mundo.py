@@ -13,6 +13,7 @@ from s9k_contrato.web import AccesoBoveda, Permiso
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.contexto import ref_de
 from s9k_web import Cuenta, Perspectiva, Seleccion, ServicioLectura
+from s9k_web.acceso import Sujetos
 
 T = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
 ANA, BRUNO, EVA, PUERTO, TREGUA, SOMBRA = (ent(n) for n in ("Ana", "Bruno", "Eva", "Puerto", "la tregua", "Sombra"))
@@ -300,6 +301,10 @@ class Accesos:
     def perspectiva(self, vault_id, personaje_id):
         return self.perspectivas.get(personaje_id)
 
+    def sujetos(self, vault_id, ambito_id):
+        return Sujetos(tuple(i for i, p in self.perspectivas.items() if p and p.ambito_id == ambito_id),
+                       tuple((i, i) for i, c in self.cuentas.items() if c.acceso == AccesoBoveda.miembro))
+
 
 def servicio(almacen, accesos=None, **kw):
     registro: list = []
@@ -320,7 +325,7 @@ LECTORES = {
     "jugador sin personaje": (usr("jugador"), Seleccion(ambito_id=P1_),
                               _NIVEL | {"futuro", "p2", "personal", "rev_ana", "rev_bruno", "rev_grupo", "sesion9"}),
     "otra partida": (usr("otra"), Seleccion(ambito_id=P2_), _NIVEL | _DE_P1),
-    "directora de P1": (usr("director"), Seleccion(ambito_id=P1_), _NIVEL | {"p2", "rev_ana", "sesion9"}),
+    "directora de P1": (usr("director"), Seleccion(ambito_id=P1_), _NIVEL | {"p2", "rev_ana"}),
     "directora de P2": (usr("director2"), Seleccion(ambito_id=P2_), _NIVEL | _DE_P1),
     "miembro sin partida": (usr("miembro"), Seleccion(), _NIVEL | _DE_P1 | {"p2"}),
     "administradora": (usr("admin"), Seleccion(), _NIVEL | _DE_P1 | {"p2"}),
