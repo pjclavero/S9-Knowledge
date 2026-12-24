@@ -158,11 +158,18 @@ jobs:
           python-version: "3.11"
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends $(grep -v '^#' integration/requisitos-sistema.txt)
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' integration/requisitos-sistema.txt) fonts-dejavu-core
           python -m pip install ./contracts -r integration/requirements.txt pytest
       - run: |
           set -o pipefail
-          python integration/herramientas/medir_ocr_sintetico.py | tee -a "$GITHUB_STEP_SUMMARY"
+          PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --comparar-sin-formularios
+          cat "$RUNNER_TEMP"/ocr/*.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ocr-sintetico
+          path: ${{ runner.temp }}/ocr
+          retention-days: 7
 
   conjunta:
     if: contains(inputs.asunto || github.ref_name, 'conjunta') || contains(inputs.asunto || github.ref_name, 'todo')
