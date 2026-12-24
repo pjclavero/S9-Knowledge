@@ -862,6 +862,11 @@ MUTACIONES = [
     ('PRV5', 'sin bóveda declarada un externo recibe material', 'politica.py',
      '            return "sin_boveda_declarada"',
      '            return None', 'tests/test_proveedores_uso.py::test_un_externo_solo_recibe_material_de_las_bovedas_autorizadas_y_el_uso_queda_sin_textos'),
+    # Conexión a Nextcloud (solo lectura).
+    ('NC1', 'el cliente WebDAV recorre el árbol entero', 'origenes.py',
+     '"Depth": "1"', '"Depth": "infinity"', 'tests/test_conexion_nextcloud.py::test_alta_credencial_prueba_y_listado_de_bovedas_en_solo_lectura'),
+    ('NC2', 'una respuesta con declaraciones XML se procesa', 'origenes.py',
+     'if b"<!DOCTYPE" in crudo.upper() or b"<!ENTITY" in crudo.upper():', 'if False:', 'tests/test_conexion_nextcloud.py::test_alta_credencial_prueba_y_listado_de_bovedas_en_solo_lectura'),
 ]
 
 

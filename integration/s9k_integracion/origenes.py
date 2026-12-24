@@ -16,22 +16,39 @@ como bóveda vacía) y la detección de bóvedas de `bovedas.py`.
   bóveda que sí se ha listado correctamente.
 
 `OrigenLocal` lee un directorio (un montaje de solo lectura o una copia de
-pruebas). El cliente WebDAV directo y la pantalla de conexión son de B06/B07.
+pruebas).
+
+Conexiones para la web (`AdministracionOrigenes`, desarrollo nuevo): alta de una conexión a Nextcloud (WebDAV),
+credencial cifrada que no vuelve a salir, prueba de conexión y listado de bóvedas. SIEMPRE solo lectura: el
+cliente (`ClienteWebDAV`) solo sabe hacer `PROPFIND` con profundidad 1 (ni subir, ni borrar, ni mover, ni crear
+carpetas) y no toca el montaje. Solo red propia (`http_seguro.abrir_local`): la credencial no sale de ella. La
+lectura de documentos sigue siendo la del montaje (`lector_bovedas`); la conexión real es de B08.
 """
 from __future__ import annotations
 
+import base64
+import fcntl
 import hashlib
+import json
 import os
 import re
+import time
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from enum import StrEnum
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Protocol
+from typing import Any, Iterable, Mapping, Protocol
+from urllib.parse import quote, unquote, urlsplit
 
 from s9k_contrato.ids import sha256_de
 
 from .bovedas import Boveda, detectar_bovedas, documentos_de
-from .errores import ConfiguracionInvalida, OrigenNoDisponible
+from . import http_seguro
+from .credenciales import AlmacenCredenciales, validar_credencial
+from .errores import ConfiguracionInvalida, CredencialNoDisponible, ErrorIntegracion, OrigenNoDisponible
 from .externos import validar_url_base
 from .fragmentacion import id_documento
 from .seguridad import buscar_secretos
@@ -225,3 +242,241 @@ def reconciliar(previo: Inventario, origen: OrigenDocumental,
                 cambios.append(Cambio(vault, d, r, EstadoDocumento.borrado, None, h))
                 del nuevo.documentos[d]
     return cambios, nuevo
+
+
+# ===================================================================== conexiones para la web (solo lectura)
+_NOMBRE_CONEXION = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+#: Lo único que hace el cliente: listar una carpeta. Nada que escriba, mueva o borre.
+METODOS_WEBDAV = frozenset({"PROPFIND"})
+_CUERPO_PROPFIND = (b'<?xml version="1.0" encoding="utf-8"?>'
+                    b'<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>')
+MAX_RESPUESTA_WEBDAV = 4 * 1024 * 1024
+AVISO_HTTP = "La conexión no va cifrada (http): la credencial viaja en claro por la red propia."
+
+
+class ClienteWebDAV:
+    """Lista carpetas de un servidor WebDAV (Nextcloud). Solo `PROPFIND` con `Depth: 1`, sin redirecciones ni
+    proxies, a una dirección de la red propia y con la respuesta acotada. Nunca escribe."""
+
+    def __init__(self, conexion: ConexionDocumental, credencial: str) -> None:
+        self.conexion = conexion
+        self._auth = "Basic " + base64.b64encode(f"{conexion.usuario}:{credencial}".encode("utf-8")).decode("ascii")
+
+    def __repr__(self) -> str:   # ni credencial ni dirección
+        return f"ClienteWebDAV(conexion={self.conexion.nombre!r})"
+
+    def _url(self, relativa: str) -> str:
+        partes = [x for x in (self.conexion.raiz, relativa) if x]
+        return self.conexion.url_webdav + "/" + "/".join(quote(x, safe="/") for x in partes) + ("/" if partes else "")
+
+    def carpetas(self, relativa: str = "") -> list[str]:
+        """Nombres de las subcarpetas inmediatas (sin la propia carpeta)."""
+        metodo = "PROPFIND"
+        assert metodo in METODOS_WEBDAV
+        url = self._url(relativa)
+        req = urllib.request.Request(url, data=_CUERPO_PROPFIND, method=metodo, headers={
+            "Depth": "1", "Authorization": self._auth, "Content-Type": "application/xml; charset=utf-8"})
+        limite = time.monotonic() + self.conexion.timeout_s
+        try:
+            with http_seguro.abrir_local(req, timeout=self.conexion.timeout_s) as resp:
+                crudo = http_seguro.leer_acotado(resp, MAX_RESPUESTA_WEBDAV, deadline=limite, que="respuesta WebDAV")
+        except urllib.error.HTTPError as exc:
+            codigo = {401: "autenticacion_rechazada", 403: "sin_permiso", 404: "raiz_no_encontrada"}.get(exc.code)
+            raise OrigenNoDisponible(f"{self.conexion.nombre}: el servidor respondió HTTP {exc.code}",
+                                     codigo=codigo or "origen_no_disponible") from None
+        except ErrorIntegracion:
+            raise
+        except (OSError, ValueError) as exc:
+            raise OrigenNoDisponible(f"{self.conexion.nombre}: no se pudo conectar ({type(exc).__name__})") from None
+        return self._subcarpetas(crudo, urlsplit(url).path)
+
+    def _subcarpetas(self, crudo: bytes, propia: str) -> list[str]:
+        if b"<!DOCTYPE" in crudo.upper() or b"<!ENTITY" in crudo.upper():
+            raise OrigenNoDisponible(f"{self.conexion.nombre}: respuesta WebDAV con declaraciones no admitidas",
+                                     codigo="respuesta_no_valida")
+        try:
+            raiz = ET.fromstring(crudo)
+        except ET.ParseError:
+            raise OrigenNoDisponible(f"{self.conexion.nombre}: respuesta WebDAV ilegible",
+                                     codigo="respuesta_no_valida") from None
+        propia = unquote(propia).rstrip("/")
+        out = []
+        for r in raiz.iter("{DAV:}response"):
+            href = r.findtext("{DAV:}href") or ""
+            ruta = unquote(urlsplit(href).path).rstrip("/")
+            if ruta == propia or r.find(".//{DAV:}resourcetype/{DAV:}collection") is None:
+                continue
+            padre, _, nombre = ruta.rpartition("/")
+            if padre == propia and nombre:
+                out.append(nombre)
+        return sorted(out)
+
+
+def _ahora_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class AdministracionOrigenes:
+    """Conexiones documentales que da de alta la web. Directorio del despliegue (0700, fuera del repositorio):
+    `conexiones.json`, `credenciales.json` (cifradas) y `auditoria.jsonl`. Cada cambio pide `actor` y queda
+    anotado sin secretos; si no se puede anotar, no se hace."""
+
+    def __init__(self, directorio: Path | str, *, env: Mapping[str, str] | None = None) -> None:
+        self.directorio = Path(directorio)
+        self.directorio.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.credenciales = AlmacenCredenciales(self.directorio / "credenciales.json", env=env)
+        self._estado = self.directorio / "conexiones.json"
+        self._auditoria = self.directorio / "auditoria.jsonl"
+
+    # ------------------------------------------------------------------ estado y registro
+    def _leer(self) -> dict[str, dict[str, Any]]:
+        if not self._estado.exists():
+            return {}
+        try:
+            d = json.loads(self._estado.read_text(encoding="utf-8"))
+            if not isinstance(d, dict):
+                raise ValueError
+            return d
+        except (OSError, ValueError):
+            raise ConfiguracionInvalida("la configuración de conexiones no se puede leer") from None
+
+    def _abrir(self, ruta: Path, modo: int):
+        return os.fdopen(os.open(ruta, os.O_WRONLY | os.O_CREAT | modo, 0o600), "w", encoding="utf-8")
+
+    def _cambiar(self, actor: str, accion: str, nombre: str, cambio, detalle: dict | None = None) -> Any:
+        actor = (actor or "").strip()
+        if not actor or len(actor) > 120 or buscar_secretos(actor):
+            raise ConfiguracionInvalida("falta un identificador válido de quien hace el cambio")
+        with self._abrir(self.directorio / ".cerrojo", 0) as cerrojo:
+            fcntl.flock(cerrojo, fcntl.LOCK_EX)
+            d = self._leer()
+            r = cambio(d)                       # valida y modifica; si falla, nada queda anotado ni escrito
+            entrada = {"momento": _ahora_iso(), "actor": actor, "accion": accion, "conexion": nombre,
+                       "detalle": detalle or {}}
+            if buscar_secretos(entrada):
+                entrada["detalle"] = "omitido: contenía algo con forma de credencial"
+            with self._abrir(self._auditoria, os.O_APPEND) as f:
+                f.write(json.dumps(entrada, ensure_ascii=False) + "\n")
+            tmp = self._estado.with_suffix(".tmp")
+            with self._abrir(tmp, os.O_TRUNC) as f:
+                json.dump(d, f, ensure_ascii=False, indent=1)
+            tmp.replace(self._estado)
+        return r
+
+    def auditoria(self, limite: int = 100) -> list[dict[str, Any]]:
+        if not self._auditoria.exists():
+            return []
+        return [json.loads(x) for x in reversed(self._auditoria.read_text(encoding="utf-8").splitlines()[-max(1, limite):])]
+
+    @staticmethod
+    def _ref(nombre: str) -> str:
+        return f"origen-{nombre}"
+
+    @staticmethod
+    def _conexion(datos: dict[str, Any]) -> ConexionDocumental:
+        return ConexionDocumental(**{k: datos[k] for k in ("nombre", "url_webdav", "usuario", "credencial_ref",
+                                                            "raiz", "timeout_s")})
+
+    def _ficha(self, d: dict, nombre: str) -> dict[str, Any]:
+        if nombre not in d:
+            raise ConfiguracionInvalida("no existe esa conexión")
+        return d[nombre]
+
+    # ------------------------------------------------------------------ consulta
+    def listar(self) -> list[dict[str, Any]]:
+        d = self._leer()
+        return [self.ver(n, d) for n in sorted(d)]
+
+    def ver(self, nombre: str, d: dict | None = None) -> dict[str, Any]:
+        f = self._ficha(self._leer() if d is None else d, nombre)
+        c = self._conexion(f)
+        existe = self.credenciales.existe(c.credencial_ref)
+        return {"nombre": c.nombre, "url_webdav": c.url_webdav, "usuario": c.usuario, "raiz": c.raiz,
+                "timeout_s": c.timeout_s, "solo_lectura": True,
+                "credencial": {"existe": existe,
+                               "pista": self.credenciales.pista(c.credencial_ref, c.url_webdav) if existe else None},
+                "ultima_prueba": f.get("ultima_prueba"),
+                "avisos": [AVISO_HTTP] if c.url_webdav.startswith("http:") else []}
+
+    # ------------------------------------------------------------------ cambios
+    def alta(self, actor: str, *, nombre: str, url_webdav: str, usuario: str, raiz: str = "",
+             timeout_s: float = 30.0) -> dict[str, Any]:
+        """Da de alta una conexión, sin credencial (va aparte). La dirección no puede llevar usuario ni clave."""
+        if not _NOMBRE_CONEXION.fullmatch(nombre or ""):
+            raise ConfiguracionInvalida("el nombre de la conexión: minúsculas, cifras, «-» y «_» (≤41)")
+        c = ConexionDocumental(nombre=nombre, url_webdav=url_webdav, usuario=usuario,
+                               credencial_ref=self._ref(nombre), raiz=raiz, timeout_s=timeout_s)
+        http_seguro.comprobar_destino(c.url_webdav, local=True)
+        if buscar_secretos({"url": c.url_webdav, "usuario": c.usuario, "raiz": c.raiz}):
+            raise ConfiguracionInvalida("la configuración contiene algo con forma de credencial: guárdela aparte")
+
+        def cambio(d):
+            if nombre in d:
+                raise ConfiguracionInvalida("ya existe una conexión con ese nombre")
+            d[nombre] = {"nombre": c.nombre, "url_webdav": c.url_webdav, "usuario": c.usuario,
+                         "credencial_ref": c.credencial_ref, "raiz": c.raiz, "timeout_s": float(c.timeout_s)}
+        self._cambiar(actor, "alta", nombre, cambio, {"url_webdav": c.url_webdav, "usuario": c.usuario, "raiz": c.raiz})
+        self.credenciales.borrar(c.credencial_ref)          # restos de una baja interrumpida
+        return self.ver(nombre)
+
+    def guardar_credencial(self, actor: str, nombre: str, valor: str) -> dict[str, Any]:
+        """Cifrada y ligada a la dirección de la conexión. No se devuelve ni se registra, ni entera ni en parte."""
+        validar_credencial(valor)
+        f = self._ficha(self._leer(), nombre)
+        self._cambiar(actor, "credencial_guardada", nombre, lambda d: self._ficha(d, nombre))
+        self.credenciales.guardar(f["credencial_ref"], valor, f["url_webdav"])
+        return self.ver(nombre)["credencial"]
+
+    def borrar_credencial(self, actor: str, nombre: str) -> None:
+        f = self._ficha(self._leer(), nombre)
+        self._cambiar(actor, "credencial_borrada", nombre, lambda d: self._ficha(d, nombre))
+        self.credenciales.borrar(f["credencial_ref"])
+
+    def baja(self, actor: str, nombre: str) -> None:
+        """Quita la conexión y su credencial. No toca el servidor, el montaje ni nada de lo ingerido."""
+        f = self._ficha(self._leer(), nombre)
+        self._cambiar(actor, "baja", nombre, lambda d: d.pop(nombre) if self._ficha(d, nombre) else None)
+        self.credenciales.borrar(f["credencial_ref"])
+
+    # ------------------------------------------------------------------ servidor (solo lectura)
+    def _cliente(self, nombre: str) -> ClienteWebDAV:
+        c = self._conexion(self._ficha(self._leer(), nombre))
+        return ClienteWebDAV(c, self.credenciales.obtener(c.credencial_ref, c.url_webdav))
+
+    def probar(self, actor: str, nombre: str) -> dict[str, Any]:
+        """Lista la raíz una vez (PROPFIND). `ok`, `error` (código, sin la credencial) y cuántas carpetas ve."""
+        out: dict[str, Any] = {"ok": False, "error": None, "carpetas": None, "momento": _ahora_iso()}
+        try:
+            out.update(ok=True, carpetas=len(self._cliente(nombre).carpetas()))
+        except CredencialNoDisponible as exc:
+            out["error"] = f"sin_credencial: {exc}"
+        except ErrorIntegracion as exc:
+            out["error"] = f"{exc.codigo}: {exc}"
+
+        def cambio(d):
+            self._ficha(d, nombre)["ultima_prueba"] = {k: out[k] for k in ("ok", "error", "momento")}
+        self._cambiar(actor, "prueba_de_conexion", nombre, cambio, {"ok": out["ok"], "error": out["error"]})
+        return out
+
+    def listar_bovedas(self, nombre: str) -> dict[str, Any]:
+        """Las bóvedas que hay en la raíz de la conexión, con el `vault_id` que les dará el lector, y las carpetas
+        descartadas con su motivo. Solo lectura."""
+        from .lector_bovedas import excluido, vault_id_de, visible
+
+        vistas: dict[str, list[str]] = {}
+        descartadas = []
+        for carpeta in self._cliente(nombre).carpetas():
+            if excluido(carpeta):
+                continue
+            v = vault_id_de(carpeta)
+            if v is None:
+                descartadas.append({"carpeta": visible(carpeta), "motivo": "nombre_de_boveda_invalido"})
+            else:
+                vistas.setdefault(v, []).append(carpeta)
+        bovedas = []
+        for v, cs in sorted(vistas.items()):
+            if len(cs) > 1:
+                descartadas += [{"carpeta": visible(c), "motivo": "id_de_boveda_repetido"} for c in sorted(cs)]
+            else:
+                bovedas.append({"vault_id": v, "carpeta": visible(cs[0])})
+        return {"conexion": nombre, "bovedas": bovedas, "descartadas": descartadas}

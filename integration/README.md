@@ -74,3 +74,20 @@ El worker llama al motor dentro de `uso.con_uso(quien=…, vault_id=…, job_id=
 externo esté autorizado para esa bóveda y el historial la anota. Si el proveedor local cae, el trabajo espera
 (`proveedor_no_disponible`, con espera creciente y tope) o, agotado el tope, falla pendiente de decisión. Nunca
 pasa a la nube: el relevo es solo hacia locales y, sin selección, cada función usa solo locales.
+
+## Conexión a Nextcloud (`origenes.AdministracionOrigenes`)
+
+`AdministracionOrigenes(directorio)`; el directorio es del despliegue (0700, fuera del repositorio). Todo es **solo
+lectura**: el cliente solo hace `PROPFIND` con profundidad 1, sin redirecciones ni proxies, y solo hacia la red
+propia. No modifica Nextcloud ni el montaje. La ingesta sigue leyendo del montaje (`lector_bovedas`) y la conexión
+real se hace en B08.
+
+| Función | Para qué |
+| --- | --- |
+| `alta(actor, *, nombre, url_webdav, usuario, raiz="", timeout_s=30.0) -> dict` | sin credencial; la dirección no puede llevar usuario ni clave |
+| `guardar_credencial(actor, nombre, valor) -> dict` / `borrar_credencial(actor, nombre)` | cifrada y ligada a la dirección; solo vuelve `existe` y `pista` |
+| `listar() -> list[dict]` / `ver(nombre) -> dict` | `url_webdav`, `usuario`, `raiz`, `solo_lectura`, `credencial`, `ultima_prueba`, `avisos` (p. ej. http sin cifrar) |
+| `probar(actor, nombre) -> dict` | `ok`, `error` (código: `sin_credencial`, `autenticacion_rechazada`, `sin_permiso`, `raiz_no_encontrada`, `origen_no_disponible`, `respuesta_no_valida`…), `carpetas`, `momento` |
+| `listar_bovedas(nombre) -> dict` | `bovedas` (`vault_id` que les dará el lector y `carpeta`) y `descartadas` (`carpeta`, `motivo`) |
+| `baja(actor, nombre) -> None` | quita la conexión y su credencial; no toca el servidor ni lo ingerido |
+| `auditoria(limite=100) -> list[dict]` | cambios y pruebas, el más reciente primero, sin secretos |
