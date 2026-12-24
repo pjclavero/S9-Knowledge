@@ -35,9 +35,10 @@ _LISTA = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}         # dónde 
 class NoAplicable(Exception):
     """Una orden (catálogo, corrección o revelación) que no puede ejecutarse. No escribe nada."""
 
-    def __init__(self, codigo: str, mensaje_es: str, objeto: str | None = None) -> None:
+    def __init__(self, codigo: str, mensaje_es: str, objeto: str | None = None, *, deshacer_antes: Iterable[str] = ()) -> None:
         super().__init__(f"{codigo}: {mensaje_es}")
         self.codigo, self.mensaje_es, self.objeto = str(codigo), mensaje_es, objeto
+        self.deshacer_antes = tuple(deshacer_antes)          # correcciones que hay que deshacer antes, la última primero
 
 
 # ----------------------------------------------------------------- serialización

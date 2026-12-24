@@ -821,6 +821,18 @@ MUTACIONES = [
      'h.ya_visible = bool(ultimos) and not',
      'h.ya_visible = False and not',
      'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+    ('DO107', 'el alcance de deshacer solo dice lo que la orden tocó en su día', 'escritor/alcance.py',
+     '        estados.append(cx.b)', '        tocado, estados = [x for x in tocado if x[2]], [hoy]',
+     'tests/test_escritor_reingesta.py::test_el_alcance_de_deshacer_dice_todo_lo_que_cambia_y_no_escribe'),
+    ('DO108', 'deshacer no comprueba la vista', 'escritor/escritor.py',
+     '            if deshace and "vista" in correction.payload:', '            if False:',
+     'tests/test_escritor_ocultacion.py::test_no_se_deshace_sobre_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO109', 'deshacer dice qué orden posterior lo impide a quien no la ha visto', 'escritor/escritor.py',
+     '                if deshace and correction.vault_id == cx.vault and "vista" in correction.payload:', '                if False:',
+     'tests/test_escritor_ocultacion.py::test_no_se_deshace_sobre_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO110', 'deshacer publica lo que dijo una fuente posterior a la vista', 'escritor/visto.py',
+     '[*b.buscar(M.LOTE, "documentos", esperaban), *(x for x in antes if x is not None)]', '[x for x in antes if x is not None]',
+     'tests/test_escritor.py::test_lo_retirado_no_vuelve_con_otra_fuente_ni_sostiene_nada'),
 ]
 
 

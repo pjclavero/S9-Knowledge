@@ -675,10 +675,12 @@ def test_lo_retirado_no_vuelve_con_otra_fuente_ni_sostiene_nada(esc):
     def hay():
         return {e: [{k: v for k, v in x.items() if k != "en_espera"} for x in nodos(esc, e)]
                 for e in (M.AFIRMACION, M.APOYO, M.PARTICIPACION, M.EQUIVALENCIA)}
-    antes = hay()
+    antes, visto = hay(), {"vista": {"revision": nodo(esc, M.BOVEDA, V)["revision"]}}
     r = publicar(esc, lote("l2")[0], "parcial")
     assert hay() == antes                                            # ni estado, ni apoyos, ni citas nuevas
     assert codigos(r) == {"CORRECCION_HUMANA_PREVALECE"} and len(r.rejected) == 2   # la participación y lo relativo a ella
+    r = corregir(esc, "deshacer", [c], visto, n="tarde", estado="rechazado", undo_of=derive_id("cor", V, "retractar", "1"))
+    assert codigos(r) == {"VISTA_CAMBIADA"}                          # publicaría lo que dice una fuente que no había llegado
     # Al deshacer la retirada, la segunda fuente dice lo que habría dicho: también lo que dependía de ello.
     corregir(esc, "deshacer", [c], undo_of=derive_id("cor", V, "retractar", "1"))
     assert [len(x["evidencias"]) for x in (*nodos(esc, M.EQUIVALENCIA), *nodos(esc, M.PARTICIPACION))] == [2, 2]

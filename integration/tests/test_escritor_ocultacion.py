@@ -389,6 +389,9 @@ def test_deshacer_una_apertura_cierra_tambien_lo_que_se_publico_despues(esc, de_
         decidir(esc, 2, texto, "abre")
     publicar(esc, l3 := version(3, [[MAR], [CANTA], [texto]]))
     assert texto in a_la_vista(esc)[1]
+    a = esc.alcance_de_deshacer(V, derive_id("cor", V, "cambiar_visibilidad", "abre"))      # también lo de la versión posterior
+    de_v3 = {e.id: set(e.niveles) for e in a.elementos}
+    assert a.codigo is None and {"partida", "secreto"} <= de_v3[l3.frases[2]["id"]] and {"partida", "secreto"} <= de_v3[cita_de(esc, 3, texto)["id"]]
     deshacer(esc, l, "abre", "d")
     assert a_la_vista(esc) == (hechos(CANTA, MAR), {CANTA, MAR})
     assert avisados(esc) == {l.frases[1]["id"], l3.frases[2]["id"]}
@@ -440,10 +443,31 @@ def test_no_se_deshace_lo_que_otra_orden_posterior_tambien_oculta(esc):  # noqa:
     publicar(esc, l := version(1, V1))
     ocultar(esc, l, "cita")
     corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="todo")
-    corregir(esc, "deshacer", [l.doc], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"), n="pronto", estado="rechazado")
+    corregir(esc, "cambiar_visibilidad", [l.frases[1]["id"]], {"nivel": "secreto"}, n="fragmento")
+    primera, *despues = (derive_id("cor", V, "cambiar_visibilidad", n) for n in ("1", "todo", "fragmento"))
+    antes = esc.almacen.volcado(V)
+    r = corregir(esc, "deshacer", [l.doc], undo_of=primera, n="pronto", estado="rechazado")
+    assert codigos(r) == {"DESHACER_ANTES_LA_POSTERIOR"} and r.deshacer_antes == despues[::-1]
+    a = esc.alcance_de_deshacer(V, primera)
+    assert (a.codigo, a.deshacer_antes) == ("DESHACER_ANTES_LA_POSTERIOR", despues[::-1])
+    assert cita_de(esc, 1, SECRETO)["id"] in {e.id for e in a.elementos} and {"partida", "secreto"} <= set(a.niveles)
+    assert esc.almacen.volcado(V) == antes
+    deshacer(esc, l, "fragmento", "d0")
     deshacer(esc, l, "todo", "d1")
     deshacer(esc, l, "1", "d2")
     assert a_la_vista(esc)[1] == {CANTA, SECRETO, MAR}
+
+
+def test_lo_que_abrio_una_orden_y_se_fue_a_otra_partida_no_se_cierra_deshaciendola(esc):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    hecho, = [a["afirmacion_id"] for a in nodos(esc, M.APOYO, evidencia_id=cita_de(esc, 1, SECRETO)["id"])]
+    corregir(esc, "cambiar_visibilidad", [hecho], {"nivel": "secreto"}, n="cierra")
+    corregir(esc, "cambiar_visibilidad", [hecho], {"nivel": "partida"}, n="abre")
+    mover(esc, l, P2)
+    abre = derive_id("cor", V, "cambiar_visibilidad", "abre")
+    assert codigos(corregir(esc, "deshacer", [l.doc], undo_of=abre, n="d", estado="rechazado")) == {"APERTURA_EN_OTRO_AMBITO"}
+    a = esc.alcance_de_deshacer(V, abre)
+    assert a.codigo == "APERTURA_EN_OTRO_AMBITO" and hecho in {e.id for e in a.elementos}
 
 
 # ----------------------------------------------------------------- qué palabras son propias de lo ocultado
@@ -530,6 +554,31 @@ def test_lo_ajeno_y_los_pasos_propios_no_estorban_y_lo_de_otra_persona_si(esc): 
         assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
     r = corregir(esc, "retractar", [ent("Dora")], {"vista": visto}, n="no-aqui", estado="rechazado")
     assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
+
+
+@pytest.mark.parametrize("caso", ["ajena", "version", "posterior"])
+def test_no_se_deshace_sobre_lo_que_ha_cambiado_desde_que_se_miro(esc, caso):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "cita")
+    primera = derive_id("cor", V, "cambiar_visibilidad", "1")
+    visto = {"revision": esc.alcance_de_deshacer(V, primera).revision}
+    for mala in ({}, {"revision": revision(esc) + 1}):
+        r = corregir(esc, "deshacer", [l.doc], {"vista": mala}, n="mala", estado="rechazado", undo_of=primera)
+        assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
+    if caso == "ajena":                                                       # otro documento y otra cita del mismo
+        publicar(esc, ajeno())
+        corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, MAR)["id"]], {"nivel": "secreto"}, n="otra")
+    elif caso == "version":                                                   # deshacer abriría también lo que lo heredó
+        publicar(esc, version(2, [[CANTA], [RETOCADO], [MAR]]))
+    else:                                                                     # la impide una orden que quien pide no ha visto
+        corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="todo")
+    if caso != "ajena":
+        antes = esc.almacen.volcado(V)
+        r = corregir(esc, "deshacer", [l.doc], {"vista": visto}, n="tarde", estado="rechazado", undo_of=primera)
+        assert codigos(r) == {"VISTA_CAMBIADA"} and not getattr(r, "deshacer_antes", None) and esc.almacen.volcado(V) == antes
+        visto = {"revision": esc.alcance_de_deshacer(V, primera).revision}
+    r = corregir(esc, "deshacer", [l.doc], {"vista": visto}, n="d", undo_of=primera, estado="rechazado" if caso == "posterior" else "publicado")
+    assert codigos(r) == ({"DESHACER_ANTES_LA_POSTERIOR"} if caso == "posterior" else set())
 
 
 @pytest.mark.parametrize("caso", ["cita", "reponer", "reservada", "ajena"])

@@ -1,4 +1,4 @@
-"""¿Sigue todo como lo vio quien da la orden? `payload["vista"]` de `cambiar_visibilidad` (opcional):
+"""¿Sigue todo como lo vio quien da la orden? `payload["vista"]` de `cambiar_visibilidad` y `deshacer` (opcional):
 
     {"revision": R, "tras": [correction_id, …]}
 
@@ -8,7 +8,8 @@ de lo que trata la orden, no se aplica nada. Se compara dentro de la transacció
 
 Trata de lo que la orden cambia (al resolver «por_decidir», también lo que nació de ahí); al abrir un documento o un
 fragmento, de todo lo que contiene y se apoya en él; al ocultar un nombre, de las citas, afirmaciones y descripciones más
-abiertas en las que se sigue leyendo.
+abiertas en las que se sigue leyendo. Al deshacer, de lo que tocó aquella corrección y de todo lo que cambia al deshacerla
+(`alcance`), también lo que se vuelve a leer de una fuente que llegó mientras valía.
 """
 from __future__ import annotations
 
@@ -21,11 +22,15 @@ from s9k_contrato.publicacion import Correction
 
 from . import modelo as M
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, clave_elemento
-from .estado import Registro
+from .estado import Borrador, Registro
 from .ocultacion import nombra
 from .resolucion import ANULADA
 
 VISTA_CAMBIADA = "VISTA_CAMBIADA"
+#: Lo que no es un elemento, pero cambia lo que se lee de los elementos a los que se refiere.
+DE_QUIEN = {M.APOYO: ("afirmacion_id", M.AFIRMACION), M.PARTICIPACION: ("evento_id", M.EVENTO),
+            M.CLAVE_HISTORICA: ("registro_id", M.AFIRMACION), M.BLOQUEO_FUSION: ("entidades", M.ENTIDAD),
+            M.CONTRADICCION: ("afirmaciones", M.AFIRMACION)}
 #: De qué trata la orden: etiqueta, registro y, si lo dice otra cita, esa cita.
 Pieza = tuple[str, Registro, Registro | None]
 
@@ -35,14 +40,64 @@ def comprobar(cx: Contexto, c: Correction, apoyado_en: Callable[..., list[tuple[
     ajenas = _ajenas(cx, c)
     if not ajenas:
         return
-    b, piezas = cx.b, list(_de_que_trata(cx, c, apoyado_en))
+    if _han_cambiado(cx, ajenas, list(_de_que_trata(cx, c, apoyado_en))):
+        raise _cambiada(c)
+
+
+def comprobar_deshacer(cx: Contexto, c: Correction, motivo: NoAplicable | None = None) -> None:
+    """Con todo planificado, también lo que se vuelve a leer. `motivo`: por qué no se puede deshacer; si es por algo que quien
+    ordena no llegó a ver, tampoco se le dice."""
+    try:
+        ajenas = _ajenas(cx, c)
+    except (KeyError, TypeError) as e:
+        raise NoAplicable("CORRECCION_NO_APLICABLE", "«vista» incompleta o inválida", c.correction_id) from e
+    b = cx.b
+    previa = b.nodo(M.CORRECCION, c.undo_of)
+    if not ajenas or previa is None:
+        return
+    registrado, plan = json.loads(previa["cambios"]), b.plan()
+    tocado = {(e, i) for e, i, *_ in [*registrado["altas"], *registrado["cambios"]]}
+    esperaban: set[str] = set()                              # fuentes que dijeron algo de ello y no se pudo publicar entonces
+    if motivo is None:
+        tocado |= {(e, r["id"]) for e, rs in plan.crear.items() for r in rs} | {(e, i) for e, fs in plan.cambiar.items() for i, _ in fs}
+        esperaban = {d for rs in plan.antes.values() for r in rs.values() for d in r.get("en_espera") or []}
+    suyas = {x for x in tocado if x[0] in DE_QUIEN or x[0] in ETIQUETA_DE.values()}
+    piezas: list[Pieza] = [(e, r, None) for x in sorted(suyas) for (e, _), r, _ in elementos_de(b, *x)]
+    antes = [b.nodo(M.CORRECCION, i) for i in (motivo.deshacer_antes if motivo is not None else ())]
+    if (any(r["revision"] in ajenas for r in [*b.buscar(M.LOTE, "documentos", esperaban), *(x for x in antes if x is not None)])
+            or _han_cambiado(cx, ajenas, piezas, {i for _, i in suyas})):
+        raise _cambiada(c)
+
+
+def _cambiada(c: Correction) -> NoAplicable:
+    return NoAplicable(VISTA_CAMBIADA, "lo publicado ha cambiado desde que se miró: no se ha aplicado nada; vuelve a mirarlo",
+                       c.target_ids[0])
+
+
+def elementos_de(b: Borrador, etiqueta: str, ident: str) -> Iterator[tuple[tuple[str, str], Registro, list[str]]]:
+    """El elemento, o aquellos a los que se refiere con el nivel de lo que se refiere a ellos."""
+    r = b.nodo(etiqueta, ident)
+    if r is None:                                            # aún no existe en este estado
+        return
+    campo, suya = DE_QUIEN.get(etiqueta, (None, None))
+    if campo is None or suya is None:
+        yield (etiqueta, ident), r, []
+        return
+    ids = r.get(campo) or []
+    for i in ids if isinstance(ids, list) else [ids]:
+        if (x := b.nodo(suya, i)) is not None:
+            yield (suya, i), x, [r["nivel"]] if r.get("nivel") else []
+
+
+def _han_cambiado(cx: Contexto, ajenas: set[int], piezas: list[Pieza], suyas: Iterable[str] = ()) -> bool:
+    """`suyas`: ids de registros que no son elementos y también cuentan (apoyos, participaciones…)."""
+    b = cx.b
     ids, documentos, todo = _tocado(cx, ajenas)
     claves = {(x["elemento_clave"], x["ambito_id"]) for _, r, cita in piezas for x in (r, cita) if x is not None}
     nuevas = any(x["revision"] in ajenas and (x["elemento_clave"], x["ambito_id"]) in claves
                  for x in b.buscar(M.CLASIFICACION, "elemento_clave", {k for k, _ in claves}))
-    if nuevas or (piezas and todo) or any(r["id"] in ids or documentos & _documentos(cx, e, r) for e, r, _ in piezas):
-        raise NoAplicable(VISTA_CAMBIADA, "lo publicado ha cambiado desde que se miró: no se ha aplicado nada; vuelve a mirarlo",
-                          c.target_ids[0])
+    return (nuevas or bool(piezas and todo) or not ids.isdisjoint(suyas)
+            or any(r["id"] in ids or documentos & _documentos(cx, e, r) for e, r, _ in piezas))
 
 
 def _ajenas(cx: Contexto, c: Correction) -> set[int]:
@@ -142,4 +197,4 @@ def _dice(contenido: str, nombre: str) -> bool:
     return any(nombra(t, nombre) for t in textos(json.loads(contenido)))
 
 
-__all__ = ["VISTA_CAMBIADA", "comprobar"]
+__all__ = ["DE_QUIEN", "VISTA_CAMBIADA", "comprobar", "comprobar_deshacer", "elementos_de"]
