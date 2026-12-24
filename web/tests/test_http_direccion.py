@@ -284,7 +284,7 @@ def test_por_su_origen_no_se_distingue_una_sesion_que_no_se_ve_de_ninguna(tmp_pa
     oculta, ninguna = paginas(3), paginas(None)
     assert oculta == ninguna
     for p in oculta:
-        assert "un remo" in p.split("<h2>Sin sesión indicada</h2>")[1] and "Revelado por la dirección" not in p
+        assert "un remo" in p.split("<h2>Sin sesión indicada</h2>")[1] and "<h2>Revelado por la dirección" not in p         # la etiqueta de lo que sí se le reveló, sí
 
 
 def test_revelar_a_un_personaje_y_anularlo(w):
@@ -363,10 +363,13 @@ def test_la_cronologia_no_dice_cuantas_sesiones_no_se_ven_ni_donde_caen(tmp_path
         w.accesos.vincular(w["directora"], V, w["jugador"], BRUNO, P1_, True, "prueba")
         j = dentro(montar(w), "jugador")
         return [re.sub('name="csrf" value="[0-9a-f]+"', "", j.ver(f"{B}{r}/cronologia{DE_P1}&personaje={BRUNO}&dimension=revelacion").texto)
-                for r in ("", f"/entidades/{BRUNO}")]
+                for r in ("", f"/entidades/{BRUNO}")] + [re.sub('name="csrf" value="[0-9a-f]+"', "", j.ver(f"{B}/revelaciones{DE_P1}&personaje={BRUNO}").texto)]
     una, dos = paginas(1), paginas(2)
     assert una == dos
-    for p in una:
+    *cronologias, lista = una
+    donde = [lista.index(x) for x in ("«Sesión 4»", "«Sesión 2»", "Revelado por la dirección</strong>")]
+    assert donde == sorted(donde) and "en la sesión" not in lista[donde[2]:].split("</section>")[0]                  # lo que no dice sesión, lo último
+    for p in cronologias:
         assert "que no ves" not in p and p.count("<h2>Revelado por la dirección</h2>") == 1
         antes, despues = p.split("<h2>Revelado por la dirección</h2>")
         assert "<h2>Sesión 2</h2>" in antes and "<h2>Sesión 4</h2>" in antes and "<h2>" not in despues and despues.count("<li>") == 2
