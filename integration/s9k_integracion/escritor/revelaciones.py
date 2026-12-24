@@ -445,5 +445,11 @@ def reevaluar_sesion(cx: Contexto, session_id: str) -> Efecto:
     return total
 
 
-def hay_concesiones(cx: Contexto, claves: Iterable[str]) -> bool:
-    return bool(efectivas(cx.b, cx.b.buscar(M.CONCESION, "elemento_clave", claves)))
+def hay_concesiones(cx: Contexto, claves: Iterable[str], quien: QuienOrdena | None = None) -> bool:
+    """`quien`: solo las que constan para esa persona; de otra, lo que se le responda la delataría."""
+    b = cx.b
+
+    def consta(c: Registro) -> bool:
+        a_quien, r = b.nodo(M.ENTIDAD, c["beneficiario_id"]), b.nodo(M.REVELACION, c["revelacion_id"])
+        return quien is None or ((a_quien is None or quien.ve(M.ENTIDAD, a_quien["id"])) and (r is None or _consta(b, r, quien)))
+    return bool(efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", claves) if consta(c)]))

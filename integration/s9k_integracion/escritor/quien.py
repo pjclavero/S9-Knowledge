@@ -22,7 +22,7 @@ from s9k_contrato.web import ContextoLector, decidir_visibilidad
 from . import modelo as M
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
-from .lectura import estado_de
+from .lectura import concedida, estado_de
 from .niveles import sostenida_para
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
@@ -70,7 +70,9 @@ class QuienOrdena:
         if etiqueta == M.CONTRADICCION:
             return all(self.ve(M.AFIRMACION, i) for i in r["afirmaciones"]) and self._alguna(r)
         if etiqueta in M.CON_APOYOS:                         # por cualquiera de sus apoyos
-            return self._referidos(r.get("entidades") or [r["titular_id"]]) and sostenida_para(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i))
+            return self._referidos(r.get("entidades") or [r["titular_id"]]) and (
+                any(concedida(self._b, r, x) for x in self._lectores or ())
+                or sostenida_para(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)))
         if etiqueta not in _ELEMENTOS or not self._alcanza(r):     # la contabilidad del escritor no se le enseña a nadie
             return False
         if etiqueta == M.ENTIDAD:

@@ -29,7 +29,7 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
-from .niveles import citas_de, elegir_descripcion, sostenida_para
+from .niveles import apoyos_vistos, elegir_descripcion, sostenida_para
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
 
@@ -204,13 +204,20 @@ def visible(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool
         etiqueta != M.ENTIDAD or any(_alcanza(b, M.NOMBRE, n["id"], ctx) for n in b.buscar(M.NOMBRE, "titular_id", [ident])))
 
 
+def concedida(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
+    """¿Se lo reveló alguien? Con sesión o sin ella, y aunque además alcance la pieza por su nivel: lo revelado no exige ver sus citas."""
+    estado = estado_de(b, r)
+    return bool(estado.concesiones) and decidir_visibilidad(estado, ctx).visible and decidir_visibilidad(
+        estado.model_copy(update={"nivel": NivelVisibilidad.usuario}), ctx).visible        # ese solo lo abre una concesión
+
+
 def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> bool:
     """Sin mirar si la entidad tiene nombre: para no quitarle a nadie lo que dicen SUS fuentes de una que ya no lo tiene."""
     r = b.nodo(etiqueta, ident)
     if r is None or r["estado"] not in ("vigente", "reemplazada"):
         return False
     decision = decidir_visibilidad(estado_de(b, r), ctx)
-    revelado = decision.revelada_desde_sesion is not None
+    revelado = concedida(b, r, ctx)
     if etiqueta in M.CON_APOYOS:
         if not all(_alcanza(b, M.ENTIDAD, i, ctx) for i in r.get("entidades") or ()):
             return False
@@ -229,8 +236,10 @@ def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, reve
 
 def evidencias_para(b: Borrador, r: Registro, ctx: ContextoLector) -> list[str]:
     """Citas de un elemento que ve este lector: la lista completa delataría cuántas fuentes no ve."""
-    citas = citas_de(b, r) if r.get("aportes") else r.get("evidencias") or []
-    return [i for i in citas if visible(b, M.EVIDENCIA, i, ctx)]
+    if r.get("aportes"):                                     # ni se le dan las de lo que alguien cerró y hoy es parte de ella
+        vistos = apoyos_vistos(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
+        return sorted({i for a in vistos for i in a.citas})
+    return [i for i in r.get("evidencias") or [] if visible(b, M.EVIDENCIA, i, ctx)]
 
 
 def descripciones_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Registro]:
