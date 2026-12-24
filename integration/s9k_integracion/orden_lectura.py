@@ -143,6 +143,12 @@ class PaginaOrdenada(Generic[T]):
     columnas_max: int = 1
     tablas: int = 0
     bandas: int = 1
+    #: Separador que va ANTES de cada línea (paralelo a `lineas`); None = el de siempre (salto o línea en blanco
+    #: según el párrafo). En una tabla con rejilla fiable cada fila es un párrafo y sus celdas van en la misma
+    #: línea separadas por `SEPARADOR_CELDAS`, en el orden de las columnas de la cabecera.
+    separadores: list[str | None] = field(default_factory=list)
+    #: Tablas leídas por celdas (rejilla fiable); el resto de `tablas` va por filas, sin separar celdas.
+    tablas_por_celdas: int = 0
 
 
 # ------------------------------------------------------------ cabeceras y pies
@@ -404,15 +410,51 @@ def parece_tabla(columnas: Sequence[Sequence[Elemento]],
     return bool(llenados) and min(llenados) < LLENADO_TABLA and cortas
 
 
-def _por_filas(lineas: Sequence[Elemento]) -> list[Elemento]:
-    """Orden de tabla: filas por altura (tolerancia media línea) y, dentro, de izquierda a derecha."""
+def _filas(lineas: Sequence[Elemento]) -> list[list[Elemento]]:
+    """Filas por altura (tolerancia media línea); dentro de cada una, de izquierda a derecha."""
     filas: list[list[Elemento]] = []
     for e in sorted(lineas, key=lambda e: (e.yc, e.x0)):
         if filas and abs(e.yc - median(x.yc for x in filas[-1])) <= max(e.caja.h, filas[-1][0].caja.h) * 0.5:
             filas[-1].append(e)
         else:
             filas.append([e])
-    return [e for fila in filas for e in sorted(fila, key=lambda e: e.x0)]
+    return [sorted(fila, key=lambda e: e.x0) for fila in filas]
+
+
+def _por_filas(lineas: Sequence[Elemento]) -> list[Elemento]:
+    """Orden de tabla: filas por altura (tolerancia media línea) y, dentro, de izquierda a derecha."""
+    return [e for fila in _filas(lineas) for e in fila]
+
+
+def rejilla(lineas: Sequence[Elemento], bordes: Sequence[tuple[float, float]]) -> list[list[tuple[int, Elemento]]] | None:
+    """Celdas de una tabla: por fila, (columna, línea). None si la rejilla es dudosa y no se puede decir qué valor
+    va con qué cabecera: menos de dos filas o columnas, una línea que invade otra columna, dos líneas en la misma
+    celda (texto partido en renglones), una fila con una sola celda o una cabecera (primera fila) incompleta. Las
+    celdas vacías se quedan vacías: no se inventa nada."""
+    if len(bordes) < 2:
+        return None
+    filas = _filas(lineas)
+    if len(filas) < 2:
+        return None
+    out: list[list[tuple[int, Elemento]]] = []
+    for fila in filas:
+        celdas: dict[int, Elemento] = {}
+        for e in fila:
+            centro = (e.x0 + e.x1) / 2
+            k = next((i for i, (a, b) in enumerate(bordes) if a <= centro < b), None)
+            if k is None or e.x0 < bordes[k][0] - 1e-6 or e.x1 > bordes[k][1] + 1e-6 or k in celdas:
+                return None
+            celdas[k] = e
+        if len(celdas) < 2:
+            return None
+        out.append(sorted(celdas.items()))
+    if len(out[0]) != len(bordes):
+        return None
+    return out
+
+
+#: Separador de celdas de una fila de tabla en el texto (una celda vacía deja dos separadores seguidos).
+SEPARADOR_CELDAS = " | "
 
 
 @dataclass
@@ -420,6 +462,9 @@ class _Estado:
     columnas_max: int = 1
     tablas: int = 0
     bandas: int = 0
+    tablas_por_celdas: int = 0
+    #: id de la línea -> (tabla, fila, columna) de las tablas con rejilla fiable.
+    celdas: dict = field(default_factory=dict)
 
 
 def _ordenar(lineas: list[Elemento], est: _Estado, prof: int = 0) -> list[list[Elemento]]:
@@ -483,7 +528,14 @@ def _ordenar(lineas: list[Elemento], est: _Estado, prof: int = 0) -> list[list[E
             bordes.append((limites[k], limites[k + 1]))
     if parece_tabla(columnas, bordes):
         est.tablas += 1
-        return [_por_filas(lineas)]
+        celdas = rejilla(lineas, bordes)
+        if celdas is None:                      # rejilla dudosa: por filas, como siempre
+            return [_por_filas(lineas)]
+        est.tablas_por_celdas += 1
+        for r, fila in enumerate(celdas):
+            for c, e in fila:
+                est.celdas[id(e)] = (est.tablas, r, c)
+        return [[e for fila in celdas for _, e in fila]]
     est.columnas_max = max(est.columnas_max, len(columnas))
     out: list[list[Elemento]] = []
     for col in columnas:
@@ -500,7 +552,7 @@ def ordenar_pagina(lineas: Sequence[Elemento[T]], repetidas: "Repetidas | frozen
     est = _Estado()
     bloques = _ordenar(list(cuerpo), est)
     res = PaginaOrdenada(cabeceras_pies=fuera, columnas_max=est.columnas_max, tablas=est.tablas,
-                         bandas=max(1, est.bandas))
+                         bandas=max(1, est.bandas), tablas_por_celdas=est.tablas_por_celdas)
     alturas = [e.caja.h for e in cuerpo if e.caja.h > 0]
     h = median(alturas) if alturas else 0.0
     res.titulos = titulos_interiores(cuerpo, h)
@@ -511,10 +563,22 @@ def ordenar_pagina(lineas: Sequence[Elemento[T]], repetidas: "Repetidas | frozen
         for e in bloque:
             nuevo = (anterior is None or (e.y0 - anterior.y1) > SALTO_DE_PARRAFO * h or e.y0 < anterior.y0 - h * 0.5
                      or id(e) in ids_titulos or id(anterior) in ids_titulos)
+            celda = est.celdas.get(id(e))
+            previa = est.celdas.get(id(anterior)) if anterior is not None else None
+            sep = None
+            if celda is not None:
+                misma_fila = previa is not None and previa[:2] == celda[:2]
+                nuevo = not misma_fila
+                # Celdas vacías intermedias: un separador por cada columna saltada (no se inventa contenido).
+                sep = (SEPARADOR_CELDAS * (celda[2] - previa[2]) if misma_fila
+                       else "\n\n" + SEPARADOR_CELDAS * celda[2])
+            elif previa is not None:
+                nuevo = True                    # lo que sigue a una tabla no se pega a su última fila
             if nuevo:
                 parrafo += 1
             res.lineas.append(e)
             res.parrafos.append(parrafo)
+            res.separadores.append(sep)
             anterior = e
     return res
 

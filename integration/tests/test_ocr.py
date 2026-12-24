@@ -176,6 +176,23 @@ def test_pdf_escaneado_y_texto_conserva_pagina_bbox_y_no_mezcla():
     assert span.page == 2 and span.region_id == r0.region_id
 
 
+def test_pagina_de_confianza_baja_se_conserva_marcada_y_no_se_mezcla():
+    """Texto OCR dudoso: no se descarta ni se da por bueno en silencio. Aviso con la página, tramos `dudoso` y
+    fragmento propio, cuya confianza media es la de ese texto."""
+    escaneo = {"texto": None, "imagen": (0, 0, 612, 792)}
+    motor = MotorDoble({1: [_l("Acta de la reunion de vecinos", Caja(0.1, 0.2, 0.6, 0.03))],
+                        2: [_l("Se acuerda pintar la fachada", Caja(0.1, 0.2, 0.6, 0.03), conf=0.3)]})
+    doc = leer_pdf(_pdf([escaneo, escaneo]), nombre="b.pdf", ocr=motor, relectura=None)
+    assert doc.paginas_confianza_baja == [2] and "Se acuerda pintar la fachada" in doc.texto
+    (aviso,) = doc.avisos_paginas
+    assert aviso["code"] == "pagina_confianza_baja" and aviso["pagina"] == 2 and "0.3" in aviso["message_es"]
+    assert {t.pagina for t in doc.tramos if t.dudoso} == {2} and doc.informe_paginas[2]["texto_dudoso"]
+    chunks = _chunks(doc)
+    assert [c.source_ref.pages for c in chunks] == [[1], [2]]
+    assert chunks[0].ocr.mean_confidence == pytest.approx(0.9) and chunks[1].ocr.mean_confidence == pytest.approx(0.3)
+    assert all(c.chunking_version.endswith("+calidad-v1") for c in chunks)
+
+
 def test_pdf_mixto_solo_lee_la_lamina_y_no_duplica():
     datos = _pdf([{"texto": NATIVO, "imagen": (72, 100, 300, 250)}])
     nativa = Caja(0.11, 0.08, 0.8, 0.03)

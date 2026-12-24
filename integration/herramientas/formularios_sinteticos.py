@@ -15,8 +15,17 @@ una degradación (ruido, giro, baja resolución, desenfoque, combinada, ilegible
 arriba y el formulario escaneado debajo). Se dibuja con pdftoppm, se degrada, se vuelve a meter como imagen en un
 PDF «escaneado» y se lee con `leer_pdf` del producto dos veces: sin relectura y con relectura a mayor resolución.
 
+Casos añadidos (1.1.0): página de confianza baja (el producto debe conservar el texto y marcarlo dudoso, no
+descartarlo ni darlo por bueno), tabla con una celda en dos renglones (rejilla dudosa: texto por filas, sin separar
+celdas) y el formulario como imagen suelta PNG y JPEG (dibujada con `pdftoppm -png/-jpeg`, leída con
+`leer_imagen`). Las tablas pueden llevar una celda vacía, que debe seguir vacía.
+
+Conjuntos: cada caso es de AJUSTE o de COMPROBACIÓN (fijo, no depende del resultado). Los umbrales solo se miran con
+los de ajuste; los de comprobación dicen si lo ajustado generaliza. Los totales salen por conjunto.
+
 Mide por campo y por página: acierto, omisión, invención, valor erróneo, casillas (estado), filas de tabla en orden
-y la ganancia de la relectura. Escribe `formularios_sinteticos.json` y `formularios_sinteticos.md` en `--salida`.
+(y por celdas), señales de la página y la ganancia de la relectura. Escribe `formularios_sinteticos.json` y
+`formularios_sinteticos.md` en `--salida`.
 """
 from __future__ import annotations
 
@@ -38,7 +47,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -123,9 +132,12 @@ DISPOSICIONES = ("pegado", "separado", "doble_columna")
 CASILLA_PT = 10.0
 
 
-def dibujar_formulario(disposicion: str, rng: random.Random, y0: float = 60.0) -> tuple[Lienzo, dict]:
+def dibujar_formulario(disposicion: str, rng: random.Random, y0: float = 60.0,
+                       celda_partida: bool = False) -> tuple[Lienzo, dict]:
     """Formulario inventado en puntos (origen arriba-izquierda) y su verdad, con posiciones normalizadas sobre la
-    PÁGINA (0-1, origen arriba-izquierda)."""
+    PÁGINA (0-1, origen arriba-izquierda). La tabla puede llevar una celda vacía (la verdad la tiene vacía: no se
+    debe inventar). Con `celda_partida`, una celda ocupa dos renglones: la rejilla es dudosa y la verdad espera
+    texto por filas, sin separar celdas (`verdad["tabla_por_celdas"]` = False)."""
     lz = Lienzo()
     verdad: dict = {"campos": [], "casillas": [], "tabla": []}
     lz.texto(60, y0, "SOLICITUD DE INSCRIPCIÓN", 15)
@@ -180,15 +192,22 @@ def dibujar_formulario(disposicion: str, rng: random.Random, y0: float = 60.0) -
     filas = [["Concepto", "Cantidad", "Importe"]]
     for c in rng.sample(CONCEPTOS, 3):
         filas.append([c, str(rng.randint(1, 9)), f"{rng.randint(5, 300)},{rng.randint(0, 99):02d}"])
-    alto_fila = 22.0
+    if rng.random() < 0.5:
+        filas[rng.randint(1, 3)][1] = ""                     # celda vacía: se queda vacía
+    alto_fila = 30.0 if celda_partida else 22.0
     for i in range(len(filas) + 1):
         lz.linea(cols[0], y + i * alto_fila, cols[-1], y + i * alto_fila, 0.7)
     for c in cols:
         lz.linea(c, y, c, y + len(filas) * alto_fila, 0.7)
     for i, fila in enumerate(filas):
         for j, celda in enumerate(fila):
-            lz.texto(cols[j] + 6, y + i * alto_fila + 15, celda, 10.5)
+            if celda_partida and i == 2 and j == 0:          # dos renglones en una celda
+                lz.texto(cols[j] + 6, y + i * alto_fila + 12, celda, 10.5)
+                lz.texto(cols[j] + 6, y + i * alto_fila + 25, "(primer pago)", 9)
+            elif celda:
+                lz.texto(cols[j] + 6, y + i * alto_fila + 15, celda, 10.5)
     verdad["tabla"] = filas
+    verdad["tabla_por_celdas"] = not celda_partida
     return lz, verdad
 
 
@@ -202,6 +221,7 @@ class Degradacion:
     giro: float = 0.0         # grados
     desenfoque: int = 0       # lado del filtro de caja (0 = no)
     ilegible: bool = False    # se espera que el producto la señale (revisión) y no invente
+    dudosa: bool = False      # se espera texto conservado pero marcado dudoso (confianza baja)
 
 
 DEGRADACIONES = (
@@ -212,7 +232,9 @@ DEGRADACIONES = (
     Degradacion("desenfoque", dpi=200, desenfoque=3),
     Degradacion("combinada", dpi=150, ruido=18.0, giro=1.0, sal_pimienta=0.002),
     Degradacion("ilegible", dpi=60, ruido=95.0, desenfoque=5, sal_pimienta=0.05, ilegible=True),
+    Degradacion("confianza_baja", dpi=150, ruido=60.0, desenfoque=3, sal_pimienta=0.015, dudosa=True),
 )
+CONJUNTOS = ("ajuste", "comprobacion")
 
 
 def girar(img, grados: float):
@@ -287,6 +309,8 @@ class Caso:
     vector: bytes                 # el formulario dibujado (vectorial), antes de escanearlo
     verdad: dict
     texto_nativo: list[str] = field(default_factory=list)   # mixto: líneas nativas de la cabecera
+    conjunto: str = "ajuste"      # «ajuste» o «comprobacion» (fijo por caso)
+    formato: str = "pdf"          # «pdf» (escaneado), «png» o «jpg» (imagen suelta)
 
     @property
     def region(self) -> tuple[float, float, float, float]:
@@ -294,19 +318,39 @@ class Caso:
         return (0.0, 0.22, 1.0, 0.78) if self.mixto else (0.0, 0.0, 1.0, 1.0)
 
 
+def _degradacion(nombre: str) -> Degradacion:
+    return next(d for d in DEGRADACIONES if d.nombre == nombre)
+
+
 def casos(semilla: int = 7) -> list[Caso]:
+    """Todos los casos, deterministas. El conjunto se reparte en damero sobre la rejilla disposición × degradación
+    (cada degradación cae en los dos conjuntos) y alternando en cada grupo de casos añadidos."""
     out = []
     for i, (disp, deg) in enumerate((d, g) for d in DISPOSICIONES for g in DEGRADACIONES):
         rng = random.Random(semilla * 1000 + i)
         lz, verdad = dibujar_formulario(disp, rng)
-        out.append(Caso(f"{disp}-{deg.nombre}", disp, deg, False, pdf_de_paginas([{"ops": lz.ops}]), verdad))
+        out.append(Caso(f"{disp}-{deg.nombre}", disp, deg, False, pdf_de_paginas([{"ops": lz.ops}]), verdad,
+                        conjunto=CONJUNTOS[(i + i // len(DEGRADACIONES)) % 2]))   # en damero
     # Página mixta: cabecera nativa y el formulario (de la parte superior de la página) escaneado debajo.
     for j, deg in enumerate((DEGRADACIONES[0], DEGRADACIONES[5])):
         rng = random.Random(semilla * 1000 + 900 + j)
         lz, verdad = dibujar_formulario("pegado", rng)
         nativo = ["Registro de entrada número " + str(rng.randint(100, 999)),
                   "Documento recibido por la secretaría de la asociación."]
-        out.append(Caso(f"mixto-{deg.nombre}", "pegado", deg, True, pdf_de_paginas([{"ops": lz.ops}]), verdad, nativo))
+        out.append(Caso(f"mixto-{deg.nombre}", "pegado", deg, True, pdf_de_paginas([{"ops": lz.ops}]), verdad, nativo,
+                        conjunto=CONJUNTOS[j % 2]))
+    # Tabla con una celda en dos renglones: la rejilla es dudosa y se espera texto por filas.
+    for j, nombre in enumerate(("limpio", "combinada")):
+        rng = random.Random(semilla * 1000 + 950 + j)
+        lz, verdad = dibujar_formulario("separado", rng, celda_partida=True)
+        out.append(Caso(f"tabla_dudosa-{nombre}", "separado", _degradacion(nombre), False,
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto=CONJUNTOS[j % 2]))
+    # Imagen suelta (PNG y JPEG): casillas buscadas sin bibliotecas nuevas.
+    for j, (formato, nombre) in enumerate((("png", "limpio"), ("png", "giro"), ("jpg", "ruido"), ("jpg", "limpio"))):
+        rng = random.Random(semilla * 1000 + 970 + j)
+        lz, verdad = dibujar_formulario("pegado", rng)
+        out.append(Caso(f"imagen_{formato}-{nombre}", "pegado", _degradacion(nombre), False,
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto=CONJUNTOS[j % 2], formato=formato))
     return out
 
 
@@ -427,12 +471,23 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
     return {"cuenta": cuenta}
 
 
-def puntuar_tabla(filas: list[list[str]], texto: str) -> dict:
-    """Una fila está bien leída si sus celdas aparecen seguidas y en orden en el texto (espacios normalizados)."""
-    t = normalizar(texto)
-    bien = sum(1 for f in filas if normalizar(" ".join(f)) in t)
-    celdas = sum(1 for f in filas for c in f if normalizar(c) in t)
-    return {"filas": len(filas), "filas_en_orden": bien, "celdas": sum(len(f) for f in filas), "celdas_leidas": celdas}
+def puntuar_tabla(filas: list[list[str]], texto: str, por_celdas: bool | None = None) -> dict:
+    """Una fila está bien leída si sus celdas aparecen seguidas y en orden en el texto (espacios normalizados; el
+    separador de celdas no cuenta). Con `por_celdas` (lo que dice la verdad sobre la rejilla) se mide además:
+    rejilla fiable -> filas con cada valor en su columna (`a | b | c`, una celda vacía deja `| |`, nada inventado);
+    rejilla dudosa -> que no aparezca ningún separador de celdas (no se finge una rejilla).
+    Las celdas vacías de la verdad no cuentan como celdas que leer."""
+    t = normalizar(texto.replace("|", " "))
+    bien = sum(1 for f in filas if normalizar(" ".join(c for c in f if c)) in t)
+    celdas = sum(1 for f in filas for c in f if c and normalizar(c) in t)
+    out = {"filas": len(filas), "filas_en_orden": bien, "celdas": sum(1 for f in filas for c in f if c),
+           "celdas_leidas": celdas}
+    if por_celdas is True:
+        tc = normalizar(texto)
+        out["filas_por_celdas"] = sum(1 for f in filas if normalizar(" | ".join(f)) in tc)
+    elif por_celdas is False:
+        out["separador_en_rejilla_dudosa"] = int("|" in texto)
+    return out
 
 
 def puntuar_documento(caso: Caso, doc) -> dict:
@@ -442,13 +497,20 @@ def puntuar_documento(caso: Caso, doc) -> dict:
     extraidos = fila.get("campos_ocr") or []
     calidad = (fila.get("calidad_ocr") or {}).get("decision")
     rel = fila.get("relectura") or {}
+    avisos = sorted({a.get("code") for a in (getattr(doc, "avisos_paginas", None) or []) if a.get("pagina") == 1})
+    dudosa = bool(fila.get("texto_dudoso"))
     res = {"campos": puntuar_campos(v["campos"], extraidos), "casillas": puntuar_casillas(v["casillas"], extraidos),
-           "tabla": puntuar_tabla(v["tabla"], doc.texto),
+           "tabla": puntuar_tabla(v["tabla"], doc.texto, v.get("tabla_por_celdas")),
+           "senales": {"texto_dudoso": dudosa, "avisos": avisos,
+                       "casillas_no_buscadas": fila.get("casillas_no_buscadas"),
+                       "tramos_dudosos": sum(1 for t in getattr(doc, "tramos", []) if getattr(t, "dudoso", False)),
+                       "esperada": "dudosa" if caso.degradacion.dudosa else
+                                   "ilegible" if caso.degradacion.ilegible else "legible"},
            "pagina": {"calidad_ocr": calidad, "dpi": fila.get("dpi"), "confianza_media": fila.get("confianza_media"),
                       "sin_texto": 1 in (getattr(doc, "paginas_sin_texto", None) or []),
                       "releida": any(z.get("elegida") == "relectura" for z in rel.get("zonas", [])),
                       "relectura_omitida": rel.get("omitida")}}
-    res["pagina"]["senalada"] = calidad == "revision_humana" or res["pagina"]["sin_texto"]
+    res["pagina"]["senalada"] = calidad == "revision_humana" or res["pagina"]["sin_texto"] or dudosa
     if caso.mixto:
         t = normalizar(doc.texto)
         res["nativo"] = {"lineas": len(caso.texto_nativo),
@@ -469,9 +531,9 @@ def resumen(resultados: list[dict]) -> dict:
     for r in resultados:
         if "error" in r:
             continue
-        for clave in ("todas", r["degradacion"]):
+        for clave in ("todas", f"conjunto:{r.get('conjunto', 'ajuste')}", r["degradacion"]):
             t = tot.setdefault(clave, {"paginas": 0, "campos": {}, "casillas": {}, "tabla": {}, "ganancia_relectura": {},
-                                       "paginas_senaladas": 0, "paginas_releidas": 0})
+                                       "paginas_senaladas": 0, "paginas_releidas": 0, "paginas_texto_dudoso": 0})
             t["paginas"] += 1
             con = r["con_relectura"]
             for tipo in ("campos", "casillas"):
@@ -483,6 +545,7 @@ def resumen(resultados: list[dict]) -> dict:
                 t["ganancia_relectura"][k] = t["ganancia_relectura"].get(k, 0) + n
             t["paginas_senaladas"] += con["pagina"]["senalada"]
             t["paginas_releidas"] += con["pagina"]["releida"]
+            t["paginas_texto_dudoso"] += con.get("senales", {}).get("texto_dudoso", False)
     return tot
 
 
@@ -491,28 +554,43 @@ def markdown(informe: dict) -> str:
          f"Semilla {informe['semilla']}, Tesseract {informe.get('tesseract')}, idiomas {informe['idiomas']}, "
          f"{informe['dpi_ocr']} ppp de primera lectura.", "",
          "## Por página (con relectura; Δ = ganancia de la relectura)", "",
-         "| Caso | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | Estado ✗ | Omisión | "
+         "| Caso (conjunto) | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | Estado ✗ | Omisión | "
          "Invención | Filas tabla | Señalada | Releída | Δ campos | Δ casillas |",
          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|"]
     for r in informe["casos"]:
         if "error" in r:
-            L.append(f"| {r['caso']} | error: {r['error']} |" + " |" * 15)
+            L.append(f"| {r['caso']} ({r.get('conjunto')}) | error: {r['error']} |" + " |" * 15)
             continue
         c, k, t, p, g = (r["con_relectura"]["campos"]["cuenta"], r["con_relectura"]["casillas"]["cuenta"],
                          r["con_relectura"]["tabla"], r["con_relectura"]["pagina"], r["ganancia_relectura"])
-        L.append(f"| {r['caso']} | {c['acierto']}/{c['n']} | {c['aproximado']} | {c['valor_erroneo']} | {c['sin_valor']} | "
+        L.append(f"| {r['caso']} ({r.get('conjunto')}) | {c['acierto']}/{c['n']} | {c['aproximado']} | {c['valor_erroneo']} | {c['sin_valor']} | "
                  f"{c['omision']} | {c['invencion']} | {k['acierto']}/{k['n']} | {k['estado_erroneo']} | {k['omision']} | "
                  f"{k['invencion']} | {t['filas_en_orden']}/{t['filas']} | {'sí' if p['senalada'] else 'no'} | "
                  f"{'sí' if p['releida'] else 'no'} | {g['campos_acierto']:+d} | {g['casillas_acierto']:+d} |")
-    L += ["", "## Totales por degradación (con relectura)", "",
+    L += ["", "## Señales y tablas por página", "",
+          "| Caso | Esperada | Texto dudoso | Tramos dudosos | Avisos | Casillas no buscadas | Filas por celdas | "
+          "Separador en rejilla dudosa |", "|---|---|---|---:|---|---|---:|---:|"]
+    for r in informe["casos"]:
+        if "error" in r:
+            continue
+        s, t = r["con_relectura"].get("senales", {}), r["con_relectura"]["tabla"]
+        L.append(f"| {r['caso']} | {s.get('esperada')} | {'sí' if s.get('texto_dudoso') else 'no'} | "
+                 f"{s.get('tramos_dudosos', 0)} | {', '.join(s.get('avisos') or []) or '—'} | "
+                 f"{s.get('casillas_no_buscadas') or '—'} | "
+                 f"{t['filas_por_celdas'] if 'filas_por_celdas' in t else '—'}"
+                 f"{'/' + str(t['filas']) if 'filas_por_celdas' in t else ''} | "
+                 f"{t.get('separador_en_rejilla_dudosa', '—')} |")
+    L += ["", "## Totales por conjunto y por degradación (con relectura)", "",
+          "Los umbrales se miran SOLO con `conjunto:ajuste`; `conjunto:comprobacion` dice si generalizan.", "",
           "| Degradación | Páginas | Campos ✓ | Omisión | Invención | Casillas ✓ | Casillas invención | Filas tabla | "
-          "Señaladas | Releídas | Δ campos | Δ casillas |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+          "Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas |",
+          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for nombre, t in informe["totales"].items():
         c, k, g = t["campos"], t["casillas"], t["ganancia_relectura"]
         L.append(f"| {nombre} | {t['paginas']} | {c.get('acierto', 0)}/{c.get('n', 0)} | {c.get('omision', 0)} | "
                  f"{c.get('invencion', 0)} | {k.get('acierto', 0)}/{k.get('n', 0)} | {k.get('invencion', 0)} | "
                  f"{t['tabla'].get('filas_en_orden', 0)}/{t['tabla'].get('filas', 0)} | {t['paginas_senaladas']} | "
-                 f"{t['paginas_releidas']} | {g.get('campos_acierto', 0):+d} | {g.get('casillas_acierto', 0):+d} |")
+                 f"{t['paginas_texto_dudoso']} | {t['paginas_releidas']} | {g.get('campos_acierto', 0):+d} | {g.get('casillas_acierto', 0):+d} |")
     if informe.get("sin_formularios"):
         L += ["", "## Sin el análisis de formularios (casillas dibujadas y unión etiqueta-valor desactivados)", "",
               json.dumps(informe["sin_formularios"], ensure_ascii=False)]
@@ -534,9 +612,23 @@ def dibujar(pdf: bytes, dpi: int, carpeta: Path):
     return leer_pgm(carpeta / "v.pgm")
 
 
+def imagen_suelta(pdf: bytes, formato: str, dpi: int, carpeta: Path) -> bytes:
+    """La página escaneada como imagen suelta PNG o JPEG en gris, con su resolución (pdftoppm, ya declarado)."""
+    import subprocess
+
+    from s9k_integracion.recursos import carga_pesada
+
+    (carpeta / "e.pdf").write_bytes(pdf)
+    opcion, ext = {"png": ("-png", ".png"), "jpg": ("-jpeg", ".jpg")}[formato]
+    with carga_pesada("ocr", "imagen suelta de un formulario sintético", vigente=True):
+        subprocess.run(["pdftoppm", "-gray", opcion, "-r", str(dpi), "-singlefile", str(carpeta / "e.pdf"),
+                        str(carpeta / "e")], check=True, capture_output=True, timeout=120)
+    return (carpeta / "e").with_suffix(ext).read_bytes()
+
+
 def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[str] | None,
              formularios: bool = True) -> list[dict]:
-    from s9k_integracion.documentos import leer_pdf
+    from s9k_integracion.documentos import leer_imagen, leer_pdf
     from s9k_integracion.ocr import ConfigOcr, MotorOcr, TopesRelectura
 
     motor = MotorOcr(ConfigOcr(idiomas=idiomas, procesos=1, dpi=dpi_ocr, formularios=formularios))
@@ -545,16 +637,21 @@ def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[st
         if solo and caso.nombre not in solo:
             continue
         fila: dict = {"caso": caso.nombre, "disposicion": caso.disposicion, "degradacion": caso.degradacion.nombre,
-                      "mixto": caso.mixto}
+                      "mixto": caso.mixto, "conjunto": caso.conjunto, "formato": caso.formato}
         try:
             with tempfile.TemporaryDirectory(prefix="s9k-form-") as d:
                 img = degradar(recortar_region(dibujar(caso.vector, caso.degradacion.dpi, Path(d)), caso),
                                caso.degradacion, semilla)
                 pdf = escanear(caso, img)
                 t0 = time.monotonic()
-                sin = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=None)
-                t1 = time.monotonic()
-                con = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=TopesRelectura())
+                if caso.formato == "pdf":
+                    sin = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=None)
+                    t1 = time.monotonic()
+                    con = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=motor, relectura=TopesRelectura())
+                else:           # imagen suelta: sin relectura (no la hay para imágenes)
+                    datos = imagen_suelta(pdf, caso.formato, caso.degradacion.dpi, Path(d))
+                    sin = con = leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor)
+                    t1 = time.monotonic()
                 t2 = time.monotonic()
             fila["sin_relectura"] = puntuar_documento(caso, sin)
             fila["con_relectura"] = puntuar_documento(caso, con)

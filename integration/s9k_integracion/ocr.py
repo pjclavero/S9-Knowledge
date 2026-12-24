@@ -262,6 +262,104 @@ def unir_etiqueta_valor(lineas: Sequence[LineaOcr]) -> tuple[list[LineaOcr], int
     return out, unidas
 
 
+#: Resolución que se supone a una imagen que no la declara (el tamaño de una casilla se mide en mm).
+DPI_IMAGEN_SUPUESTO = 300
+
+
+def _pdf_una_imagen(dic_imagen: str, datos: bytes, ancho: int, alto: int) -> bytes:
+    """PDF de una página de `ancho`×`alto` puntos con la imagen a página completa (dibujada a 72 ppp, un píxel
+    por punto). Los datos van tal cual, sin decodificar."""
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {ancho} {alto}] /Resources << /XObject << /Im 4 0 R >> >> "
+            f"/Contents 5 0 R >>".encode(),
+            f"<< /Type /XObject /Subtype /Image /Width {ancho} /Height {alto} {dic_imagen} /Length {len(datos)} >>\n"
+            "stream\n".encode() + datos + b"\nendstream"]
+    flujo = f"q {ancho} 0 0 {alto} 0 0 cm /Im Do Q".encode()
+    objs.append(f"<< /Length {len(flujo)} >>\nstream\n".encode() + flujo + b"\nendstream")
+    out, offs = b"%PDF-1.5\n", []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offs)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+def envolver_imagen(datos: bytes) -> tuple[bytes, int, bool]:
+    """PNG o JPEG -> (PDF de una página con la imagen SIN decodificar, ppp, ppp supuesto).
+
+    PDF admite el JPEG tal cual (DCTDecode) y los datos de un PNG tal cual (FlateDecode con predictor PNG). Así
+    pdftoppm, ya declarado, puede dibujarlo en gris sin Pillow. No se admiten (ValueError con el motivo): PNG con
+    transparencia o entrelazado, JPEG CMYK y cualquier otro formato."""
+    import struct
+
+    if datos[:8] == b"\x89PNG\r\n\x1a\n":
+        i, idat, paleta, dpi = 8, [], None, None
+        ancho = alto = prof = tipo = entrelazado = None
+        while i + 8 <= len(datos):
+            largo, clase = struct.unpack(">I4s", datos[i:i + 8])
+            cuerpo = datos[i + 8:i + 8 + largo]
+            if clase == b"IHDR":
+                ancho, alto, prof, tipo, _, _, entrelazado = struct.unpack(">IIBBBBB", cuerpo[:13])
+            elif clase == b"PLTE":
+                paleta = cuerpo
+            elif clase == b"IDAT":
+                idat.append(cuerpo)
+            elif clase == b"pHYs" and len(cuerpo) >= 9 and cuerpo[8] == 1:
+                dpi = round(struct.unpack(">I", cuerpo[:4])[0] * 0.0254) or None
+            elif clase == b"IEND":
+                break
+            i += 12 + largo
+        if not ancho or not alto or not idat:
+            raise ValueError("png_ilegible")
+        if entrelazado:
+            raise ValueError("png_entrelazado")
+        if tipo in (4, 6):
+            raise ValueError("png_con_transparencia")
+        colores = {0: 1, 2: 3, 3: 1}.get(tipo)
+        if colores is None:
+            raise ValueError("png_tipo_desconocido")
+        if tipo == 3:
+            if not paleta:
+                raise ValueError("png_ilegible")
+            espacio = f"/ColorSpace [/Indexed /DeviceRGB {len(paleta) // 3 - 1} <{paleta.hex()}>]"
+        else:
+            espacio = "/ColorSpace /DeviceGray" if tipo == 0 else "/ColorSpace /DeviceRGB"
+        dic = (f"{espacio} /BitsPerComponent {prof} /Filter /FlateDecode "
+               f"/DecodeParms << /Predictor 15 /Colors {colores} /BitsPerComponent {prof} /Columns {ancho} >>")
+        return _pdf_una_imagen(dic, b"".join(idat), ancho, alto), dpi or DPI_IMAGEN_SUPUESTO, dpi is None
+    if datos[:2] == b"\xff\xd8":
+        i, dpi, comp, ancho, alto = 2, None, None, None, None
+        while i + 4 <= len(datos):
+            if datos[i] != 0xFF:
+                raise ValueError("jpeg_ilegible")
+            marca = datos[i + 1]
+            if marca in (0xD8, 0x01) or 0xD0 <= marca <= 0xD7:
+                i += 2
+                continue
+            largo = struct.unpack(">H", datos[i + 2:i + 4])[0]
+            seg = datos[i + 4:i + 2 + largo]
+            if marca == 0xE0 and seg[:5] == b"JFIF\x00" and len(seg) >= 12:
+                unidad, dx = seg[7], struct.unpack(">H", seg[8:10])[0]
+                dpi = dx if unidad == 1 else round(dx * 2.54) if unidad == 2 else None
+            if 0xC0 <= marca <= 0xCF and marca not in (0xC4, 0xC8, 0xCC):
+                alto, ancho = struct.unpack(">HH", seg[1:5])
+                comp = seg[5]
+                break
+            i += 2 + largo
+        if not ancho or not alto:
+            raise ValueError("jpeg_ilegible")
+        espacio = {1: "/DeviceGray", 3: "/DeviceRGB"}.get(comp)
+        if espacio is None:
+            raise ValueError("jpeg_cmyk_o_desconocido")
+        dic = f"/ColorSpace {espacio} /BitsPerComponent 8 /Filter /DCTDecode"
+        return _pdf_una_imagen(dic, datos, ancho, alto), dpi or DPI_IMAGEN_SUPUESTO, not dpi
+    raise ValueError("formato_sin_conversion")
+
+
 # ------------------------------------------------------------- resultado OCR
 @dataclass(frozen=True)
 class LineaOcr:
@@ -291,6 +389,9 @@ class PaginaOcr:
     casillas: int = 0                         # casillas dibujadas detectadas (escritas como [X] / [ ])
     casillas_dudosas: int = 0                 # detectadas sin poder decidir si están marcadas: no se escriben
     uniones_etiqueta_valor: int = 0           # «Etiqueta:» unida con su valor de la misma fila
+    #: Por qué no se pudieron buscar casillas dibujadas (imagen suelta en un formato que no se convierte sin
+    #: dependencias nuevas, sin pdftoppm…); None = se buscaron o no aplica.
+    casillas_no_buscadas: str | None = None
 
     @property
     def palabras(self) -> int:
@@ -518,6 +619,7 @@ class MotorOcr:
         leidas = {n: lineas_de_tsv(tsv, pagina_tsv=n, confianza_minima=suelo) for n in paginas_tsv}
         psm_usado = {n: self.config.psm for n in paginas_tsv}
         pobres = [n for n, (lin, *_) in leidas.items() if sum(x.palabras for x in lin) < PALABRAS_POBRE]
+        tsv2 = None
         if pobres and self.config.psm_disperso and self.config.psm_disperso != self.config.psm:
             # Poco texto con la segmentación de página (mapa, cartel): texto disperso, y se queda
             # la lectura con más palabras fiables.
@@ -532,18 +634,59 @@ class MotorOcr:
                 if sum(x.palabras for x in otra[0]) > sum(x.palabras for x in leidas[n][0]):
                     leidas[n] = otra
                     psm_usado[n] = self.config.psm_disperso
+        # Casillas dibujadas: la imagen (PNG o JPEG) se envuelve en un PDF sin decodificarla y pdftoppm la
+        # dibuja en gris; con las casillas se vuelve a agrupar la lectura (misma imagen, mismas coordenadas).
+        casillas: list[CasillaDibujada] = []
+        no_buscadas = None
+        if self.config.formularios:
+            if paginas_tsv != [1]:
+                no_buscadas = "imagen_multipagina"
+            else:
+                casillas, no_buscadas = self._casillas_de_imagen(imagen)
+        if casillas:
+            for n in paginas_tsv:
+                fuente = tsv2 if psm_usado[n] != self.config.psm else tsv
+                suelo_n = suelo if psm_usado[n] == self.config.psm else max(suelo, self.config.confianza_minima_region)
+                leidas[n] = lineas_de_tsv(fuente, pagina_tsv=n, confianza_minima=suelo_n, casillas=casillas)
         segundos = (time.monotonic() - t0) / len(paginas_tsv)
         out = []
         for n in paginas_tsv:
             lineas, desc, w, h = leidas[n]
             unidas = 0
-            if self.config.formularios:      # sin Pillow no se decodifica la imagen: sin casillas dibujadas
+            if self.config.formularios:
                 lineas, unidas = unir_etiqueta_valor(lineas)
             p = PaginaOcr(n, lineas, None if lineas else OCR_SIN_TEXTO, round(segundos, 3), w, h, None, desc)
             p.psm = psm_usado[n]
             p.uniones_etiqueta_valor = unidas
+            p.casillas = sum(1 for c in casillas if c.marcada is not None)
+            p.casillas_dudosas = sum(1 for c in casillas if c.marcada is None)
+            p.casillas_no_buscadas = no_buscadas
             out.append(p)
         return out
+
+    def _casillas_de_imagen(self, imagen: Path) -> tuple[list[CasillaDibujada], str | None]:
+        """Casillas de una imagen suelta. PNG y JPEG se envuelven en un PDF (sin decodificarlos) y pdftoppm, ya
+        declarado, los dibuja en gris a su tamaño; otro formato, o sin pdftoppm, se dice por qué no se buscaron."""
+        if not self.pdftoppm:
+            return [], "sin_pdftoppm"
+        try:
+            pdf, dpi, dpi_supuesto = envolver_imagen(Path(imagen).read_bytes())
+        except ValueError as exc:
+            return [], str(exc)
+        with tempfile.TemporaryDirectory(prefix="s9k-cas-") as carpeta:
+            ruta = Path(carpeta) / "i.pdf"
+            ruta.write_bytes(pdf)
+            raiz = Path(carpeta) / "i"
+            argv = [self.pdftoppm, "-gray", "-r", "72", "-singlefile", str(ruta), str(raiz)]
+            try:
+                with carga_pesada("ocr", "dibujado de una imagen para buscar casillas", vigente=True):
+                    _ejecutar(argv, plazo_s=self.config.plazo_pagina_s)
+            except (subprocess.SubprocessError, OSError):
+                return [], "imagen_no_rasterizable"
+            img = leer_pgm(raiz.with_suffix(".pgm")) if raiz.with_suffix(".pgm").is_file() else None
+        if img is None:
+            return [], "imagen_no_rasterizable"
+        return casillas_dibujadas(img, dpi), ("resolucion_supuesta" if dpi_supuesto else None)
 
     def dpi_para(self, ancho_pt: float, alto_pt: float) -> int:
         lado_pulgadas = max(ancho_pt, alto_pt) / 72.0

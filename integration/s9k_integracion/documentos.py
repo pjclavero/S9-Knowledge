@@ -25,7 +25,7 @@ import re
 import shutil
 import tempfile
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -149,6 +149,8 @@ class TramoPagina:
     region: str | None = None
     caja: Any = None            # paginas_pdf.Caja
     confianza: float | None = None
+    #: Texto OCR de una página de confianza baja (`calidad_ocr` = revisión humana): se conserva, pero es dudoso.
+    dudoso: bool = False
 
 
 @dataclass
@@ -176,6 +178,42 @@ class DocumentoLeido:
     #: Versión del extractor de orden de lectura (`orden-lectura-v2`: v1 + titulillos con folio y títulos en su párrafo) si el texto se ordenó por cajas
     #: (PDF con `pdftotext`, OCR, imágenes); None si es el orden del fichero (texto) o del flujo de pypdf.
     extractor: str | None = None
+    #: Páginas cuyo texto OCR se conserva pero es dudoso (`calidad_ocr` pide revisión humana). Sus tramos llevan
+    #: `dudoso` y el fragmentador no mezcla ese texto con el fiable.
+    paginas_confianza_baja: list[int] = field(default_factory=list)
+    #: Avisos por página que no impiden leerla, con la forma de las incidencias del trabajo (`code`,
+    #: `message_es`, `pagina`): texto OCR dudoso, casillas que no se pudieron buscar.
+    avisos_paginas: list[dict] = field(default_factory=list)
+
+
+#: Sufijo del extractor cuando alguna tabla se escribió por celdas (cambia el texto: otra versión de fragmentos
+#: solo para esos documentos).
+EXTRACTOR_TABLAS = "+tablas-v1"
+
+
+def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tuple[list[TramoPagina], list[int], list[dict]]:
+    """Páginas con texto OCR cuya calidad pide revisión humana: sus tramos OCR quedan `dudoso` y cada página da un
+    aviso visible. El texto no se descarta ni se da por bueno en silencio. También avisa de las casillas que no se
+    pudieron buscar en una imagen suelta."""
+    dudosas = sorted(n for n, f in informe.items()
+                     if (f.get("calidad_ocr") or {}).get("decision") == "revision_humana" and f.get("lineas_ocr", 1))
+    con_texto = {t.pagina for t in tramos if t.ocr}
+    dudosas = [n for n in dudosas if n in con_texto]
+    avisos = []
+    for n in dudosas:
+        c = informe[n]["calidad_ocr"]
+        informe[n]["texto_dudoso"] = True
+        avisos.append({"code": "pagina_confianza_baja", "pagina": n,
+                       "message_es": f"página {n}: texto OCR dudoso (confianza media {c.get('confianza_media')}, "
+                                     f"{c.get('motivo')}); se conserva para revisión humana"})
+    for n, f in sorted(informe.items()):
+        motivo = f.get("casillas_no_buscadas")
+        if motivo and motivo != "resolucion_supuesta":
+            avisos.append({"code": "casillas_no_buscadas", "pagina": n,
+                           "message_es": f"página {n}: no se pudieron buscar casillas dibujadas ({motivo})"})
+    marcar = set(dudosas)
+    tramos = [replace(t, dudoso=True) if t.ocr and t.pagina in marcar else t for t in tramos]
+    return tramos, dudosas, avisos
 
 
 SEPARADOR_PAGINAS = "\n\n"
@@ -284,9 +322,11 @@ class _Ensamblador:
         posiciones: list[tuple[int, int, Any]] = []
         cursor = 0
         previo_par = None
-        for e, par in zip(orden.lineas, orden.parrafos):
+        # Tablas por celdas (`orden_lectura`): separador propio (celdas en la misma línea, una fila por párrafo).
+        separadores = list(getattr(orden, "separadores", None) or []) or [None] * len(orden.lineas)
+        for e, par, propio in zip(orden.lineas, orden.parrafos, separadores):
             if partes:
-                sep = "\n" if par == previo_par else "\n\n"
+                sep = propio if propio is not None else ("\n" if par == previo_par else "\n\n")
                 partes.append(sep)
                 cursor += len(sep)
             posiciones.append((cursor, cursor + len(e.texto), e))
@@ -485,12 +525,15 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                      else frozenset())
         retirado: dict[int, list[str]] = {}
         ens = _Ensamblador()
+        por_celdas = 0
         for n, (nat, oc) in plan.items():
             fila = informe[n]
             if isinstance(nat, list):
                 o = ol.ordenar_pagina(nat, repetidas, quitar_cabeceras_pies, pagina=n)
                 retirado.setdefault(n, []).extend(e.texto for e in o.cabeceras_pies)
-                fila.update({"columnas": o.columnas_max, "tablas": o.tablas, "cabeceras_pies": len(o.cabeceras_pies),
+                por_celdas += o.tablas_por_celdas
+                fila.update({"columnas": o.columnas_max, "tablas": o.tablas, "tablas_por_celdas": o.tablas_por_celdas,
+                             "cabeceras_pies": len(o.cabeceras_pies),
                              "cabeceras_pies_texto": [e.texto for e in o.cabeceras_pies],
                              "titulos": [e.texto for e in o.titulos][:8]})
                 ens.lineas(o, n, ocr=False)
@@ -500,7 +543,9 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 if orden_por_columnas:
                     o = ol.ordenar_pagina(oc, repetidas, quitar_cabeceras_pies, pagina=n)
                     retirado.setdefault(n, []).extend(e.texto for e in o.cabeceras_pies)
+                    por_celdas += o.tablas_por_celdas
                     fila.update({"columnas_ocr": o.columnas_max, "tablas_ocr": o.tablas,
+                                 "tablas_por_celdas_ocr": o.tablas_por_celdas,
                                  "cabeceras_pies_ocr": len(o.cabeceras_pies),
                                  "cabeceras_pies_texto_ocr": [e.texto for e in o.cabeceras_pies],
                                  "titulos_ocr": [e.texto for e in o.titulos][:8]})
@@ -511,13 +556,17 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
         raise FuenteIlegible(f"{nombre}: ninguna de sus {paginas} páginas se puede leer")
     hay_ocr = any(t.ocr for t in ens.tramos)
     hay_nativo = any(not t.ocr for t in ens.tramos)
+    tramos, dudosas, avisos = _marcar_dudosas(ens.tramos, informe)
+    extractor = None
+    if orden_por_columnas and (con_cajas or hay_ocr):
+        extractor = EXTRACTOR_ORDEN + (EXTRACTOR_TABLAS if por_celdas else "")
     return DocumentoLeido(texto=ens.texto, source_kind=SourceKind.pdf_text if hay_nativo or not hay_ocr else SourceKind.ocr,
-                          mime_type="application/pdf", tramos=ens.tramos, paginas=paginas,
+                          mime_type="application/pdf", tramos=tramos, paginas=paginas,
                           paginas_sin_texto=sorted(set(sin_texto)), paginas_ilegibles=ilegibles,
                           ocr=motor.descripcion if motor is not None and leidas else None,
                           informe_paginas=informe, paginas_ocr_fallidas=fallidas,
                           cabeceras_pies={k: v for k, v in retirado.items() if v},
-                          extractor=EXTRACTOR_ORDEN if orden_por_columnas and (con_cajas or hay_ocr) else None)
+                          extractor=extractor, paginas_confianza_baja=dudosas, avisos_paginas=avisos)
 
 
 MIME_IMAGEN = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".tif": "image/tiff",
@@ -590,28 +639,37 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
     ens = _Ensamblador()
     informe: dict[int, dict] = {}
     fallidas: dict[int, str] = {}
-    from .estructura import casillas_y_campos
+    from .estructura import calidad_ocr, casillas_y_campos
 
+    por_celdas = 0
     for r in leidas:
         lineas_r, campos_ocr = casillas_y_campos(r.lineas, r.pagina)     # formulario escaneado
         informe[r.pagina] = {"tipo": "imagen", "diagnostico": r.diagnostico, "segundos": r.segundos,
                              "confianza_media": r.confianza_media, "palabras": r.palabras,
                              "lineas_descartadas": r.lineas_descartadas, "ancho_px": r.ancho_px, "alto_px": r.alto_px,
-                             "psm": r.psm}
+                             "psm": r.psm, "lineas_ocr": len(lineas_r)}
+        if getattr(r, "casillas_no_buscadas", None):
+            informe[r.pagina]["casillas_no_buscadas"] = r.casillas_no_buscadas
+        if r.diagnostico is None:
+            informe[r.pagina]["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
         if campos_ocr:
             informe[r.pagina]["campos_ocr"] = campos_ocr
         if r.diagnostico not in (None, "OCR_NO_TEXT_DETECTED"):
             fallidas[r.pagina] = r.diagnostico
         o = ol.ordenar_pagina([ol.Elemento(x.caja, x.texto, x) for x in lineas_r], quitar_cabeceras_pies=False)
-        informe[r.pagina].update({"columnas_ocr": o.columnas_max, "tablas_ocr": o.tablas})
+        por_celdas += o.tablas_por_celdas
+        informe[r.pagina].update({"columnas_ocr": o.columnas_max, "tablas_ocr": o.tablas,
+                                  "tablas_por_celdas_ocr": o.tablas_por_celdas})
         ens.lineas(o, r.pagina, ocr=True)
     if fallidas and len(fallidas) == len(leidas):
         raise FuenteIlegible(f"{nombre}: el OCR falló ({sorted(set(fallidas.values()))})", codigo="ocr_fallido")
+    tramos, dudosas, avisos = _marcar_dudosas(ens.tramos, informe)
     return DocumentoLeido(texto=ens.texto, source_kind=SourceKind.ocr, mime_type=MIME_IMAGEN.get(sufijo, "image/unknown"),
-                          tramos=ens.tramos, paginas=len(leidas),
+                          tramos=tramos, paginas=len(leidas),
                           paginas_sin_texto=[r.pagina for r in leidas if not r.lineas and r.pagina not in fallidas],
                           ocr=motor.descripcion, informe_paginas=informe, paginas_ocr_fallidas=fallidas,
-                          extractor=EXTRACTOR_ORDEN)
+                          extractor=EXTRACTOR_ORDEN + (EXTRACTOR_TABLAS if por_celdas else ""),
+                          paginas_confianza_baja=dudosas, avisos_paginas=avisos)
 
 
 def leer_fuente(data: bytes | Path, *, nombre: str, ocr: Any = AUTO, relectura: Any = AUTO) -> DocumentoLeido:

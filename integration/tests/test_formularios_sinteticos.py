@@ -117,7 +117,14 @@ def test_unir_etiqueta_y_valor_de_la_misma_fila():
 
 def test_generador_verdad_y_puntuacion():
     todos = fs.casos(7)
-    assert len(todos) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2
+    assert len(todos) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 4
+    # Ajuste y comprobación separados de antemano: cada degradación de la rejilla está en los dos.
+    for d in fs.DEGRADACIONES:
+        assert {c.conjunto for c in todos if c.degradacion is d and c.nombre.split("-")[0] in fs.DISPOSICIONES} \
+            == set(fs.CONJUNTOS)
+    assert {c.formato for c in todos} == {"pdf", "png", "jpg"}
+    dudosa = next(c for c in todos if c.nombre.startswith("tabla_dudosa"))
+    assert dudosa.verdad["tabla_por_celdas"] is False and todos[0].verdad["tabla_por_celdas"] is True
     assert [c.nombre for c in todos] == [c.nombre for c in fs.casos(7)]              # determinista
     c = todos[0]
     assert len(PdfReader(io.BytesIO(c.vector)).pages) == 1
@@ -155,3 +162,67 @@ def test_generador_verdad_y_puntuacion():
                                                            "invencion": 1, "n": 3}
     t = fs.puntuar_tabla([["Concepto", "Cantidad"], ["Seguro", "3"]], "Concepto\nCantidad\nSeguro\n\n4 3")
     assert t == {"filas": 2, "filas_en_orden": 1, "celdas": 4, "celdas_leidas": 4}
+    # Por celdas: cada valor con su columna y la celda vacía vacía; con rejilla dudosa, ningún separador fingido.
+    t = fs.puntuar_tabla([["Concepto", "Cantidad", "Importe"], ["Seguro", "", "12,00"]],
+                         "Concepto | Cantidad | Importe\n\nSeguro |  | 12,00", True)
+    assert (t["filas_en_orden"], t["filas_por_celdas"], t["celdas"], t["celdas_leidas"]) == (2, 2, 5, 5)
+    assert fs.puntuar_tabla([["Seguro", "", "12,00"]], "Seguro | 12,00", True)["filas_por_celdas"] == 0
+    assert fs.puntuar_tabla([["Seguro", "3"]], "Seguro | 3", False)["separador_en_rejilla_dudosa"] == 1
+
+
+def test_png_y_jpeg_se_envuelven_sin_decodificar_y_lo_demas_se_dice():
+    """Imagen suelta: el PNG o el JPEG entra tal cual en un PDF que pdftoppm sabe dibujar (sin bibliotecas nuevas);
+    lo que no se puede convertir se dice con su motivo y llega a los avisos de la página."""
+    import struct
+    import zlib
+
+    from s9k_integracion.documentos import _marcar_dudosas
+    from s9k_integracion.ocr import envolver_imagen
+
+    def trozo(tipo, cuerpo):
+        return struct.pack(">I", len(cuerpo)) + tipo + cuerpo + struct.pack(">I", zlib.crc32(tipo + cuerpo))
+
+    idat = zlib.compress(b"".join(b"\x00" + bytes([255, 0, 255]) for _ in range(2)))
+
+    def png(tipo_color, ppm=None, paleta=b""):
+        ihdr = struct.pack(">IIBBBBB", 3, 2, 8, tipo_color, 0, 0, 0)
+        return (b"\x89PNG\r\n\x1a\n" + trozo(b"IHDR", ihdr) + (trozo(b"PLTE", paleta) if paleta else b"")
+                + (trozo(b"pHYs", struct.pack(">IIB", ppm, ppm, 1)) if ppm else b"")
+                + trozo(b"IDAT", idat) + trozo(b"IEND", b""))
+
+    pdf, dpi, supuesto = envolver_imagen(png(0, ppm=11811))                  # 11811 px/m = 300 ppp
+    assert (dpi, supuesto) == (300, False) and idat in pdf
+    pagina = PdfReader(io.BytesIO(pdf)).pages[0]
+    assert [float(v) for v in pagina.mediabox] == [0, 0, 3, 2]               # un píxel por punto
+    im = pagina["/Resources"]["/XObject"]["/Im"].get_object()
+    assert im["/Filter"] == "/FlateDecode" and im["/DecodeParms"]["/Predictor"] == 15
+    assert im["/DecodeParms"]["/Colors"] == 1 and im["/ColorSpace"] == "/DeviceGray"
+    pdf, dpi, supuesto = envolver_imagen(png(3, paleta=bytes([0, 0, 0, 255, 255, 255])))
+    im = PdfReader(io.BytesIO(pdf)).pages[0]["/Resources"]["/XObject"]["/Im"].get_object()
+    assert im["/ColorSpace"][0] == "/Indexed" and (dpi, supuesto) == (300, True)
+
+    app0 = b"JFIF\x00" + bytes([1, 1, 1]) + struct.pack(">HH", 200, 200) + b"\x00\x00"
+
+    def jpeg(componentes):
+        sof = bytes([8]) + struct.pack(">HH", 2, 3) + bytes([componentes]) + bytes([1, 0x11, 0]) * componentes
+        return (b"\xff\xd8\xff\xe0" + struct.pack(">H", len(app0) + 2) + app0
+                + b"\xff\xc0" + struct.pack(">H", len(sof) + 2) + sof + b"\xff\xd9")
+
+    pdf, dpi, supuesto = envolver_imagen(jpeg(1))
+    assert (dpi, supuesto) == (200, False) and jpeg(1) in pdf
+    pagina = PdfReader(io.BytesIO(pdf)).pages[0]
+    assert pagina["/Resources"]["/XObject"]["/Im"].get_object()["/Filter"] == "/DCTDecode"
+
+    for datos, motivo in ((png(6), "png_con_transparencia"), (jpeg(4), "jpeg_cmyk_o_desconocido"),
+                          (b"GIF89a" + bytes(20), "formato_sin_conversion")):
+        try:
+            envolver_imagen(datos)
+        except ValueError as exc:
+            assert str(exc) == motivo
+        else:
+            raise AssertionError(motivo)
+
+    _, dudosas, avisos = _marcar_dudosas([], {1: {"casillas_no_buscadas": "png_con_transparencia"},
+                                              2: {"casillas_no_buscadas": "resolucion_supuesta"}})
+    assert dudosas == [] and [(a["code"], a["pagina"]) for a in avisos] == [("casillas_no_buscadas", 1)]
+    assert "png_con_transparencia" in avisos[0]["message_es"]
