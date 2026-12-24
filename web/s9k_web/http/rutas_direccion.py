@@ -45,13 +45,15 @@ class Reparto:
         return hashlib.sha256(repr((self.destinatario.canonico(), self.sesion and self.sesion.session_id, self.llegan)).encode("utf-8")).hexdigest()
 
 
+def sesiones(b: Boveda) -> list[SesionView]:
+    """Las del ámbito elegido, en orden."""
+    return [s for s in b.q.sesiones() if s.ambito_id == b.activo]
+
+
 def registrar(app: FastAPI, web: Web) -> None:
     def quienes(b: Boveda) -> list[PerspectivaView]:
         """Los personajes, grupos y personas del ámbito elegido. Solo para quien lo dirige."""
         return web.s.lectura.perspectivas(b.id, b.exigir_dirigir(), b.activo)
-
-    def sesiones(b: Boveda) -> list[SesionView]:
-        return [s for s in b.q.sesiones() if s.ambito_id == b.activo]
 
     @app.get(BASE + "/ver-como", response_model=None)
     def ver_como(request: Request, vault_id: str) -> Response:
@@ -78,7 +80,8 @@ def registrar(app: FastAPI, web: Web) -> None:
         f = b.q.ficha(entity_id)
         registrado = any(v.id == entity_id for v in quienes(b) if v.clase == "personaje")
         ms = b.accesos().miembros(yo, b.id, b.activo) if registrado else []
-        return web.pagina(request, "personaje.html", estado, boveda=b, f=f, registrado=registrado, errores=errores or [],
+        tope = next((x["tope"] for x in b.accesos().personajes(yo, b.id, b.activo) if x["personaje_id"] == entity_id), None) if registrado else None
+        return web.pagina(request, "personaje.html", estado, boveda=b, f=f, registrado=registrado, errores=errores or [], tope=tope,
                           lo_juegan=[x for x in ms if entity_id in (x["personajes"] or ())],
                           otros=[x for x in ms if entity_id not in (x["personajes"] or ())], sesiones=sesiones(b))
 

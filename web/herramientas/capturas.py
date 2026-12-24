@@ -148,6 +148,8 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("aviso-espera", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "por_decidir", P1_)),
         Pagina("personas", "directora", B + "/personas", DE_P1),
         Pagina("partida", "directora", B + "/partida", DE_P1), Pagina("partida-jugador", "jugador", B + "/partida", DE_P1),
+        Pagina("sesion-nueva", "directora", B + "/partida/sesion", DE_P1), Pagina("sesion-cambiar", "directora", B + "/partida/sesion", DE_P1 + "&numero=2"),
+        Pagina("grupo-nuevo", "directora", B + "/partida/grupo", DE_P1), Pagina("grupo", "directora", B + "/partida/grupo", f"{DE_P1}&grupo={grupo.grupo_id}"),
         Pagina("personaje", "directora", B + "/personajes/{entity_id}", DE_P1),
         Pagina("personaje-nuevo", "directora", B + "/personajes/{entity_id}", DE_P1, {"entity_id": EVA}),
         Pagina("revelar", "directora", B + "/revelar/{tipo}/{elemento_id}", DE_P1, {"elemento_id": clm("conoce-nadie")}),
@@ -183,6 +185,7 @@ def ordenes(modo: str) -> list[Pagina]:
     return [
         Pagina("mover-ensayado", "general", B + "/documentos/{document_id}/ambito", f"?ambito={P2_}", {"document_id": derive_id("doc", V, "diario2")},
                hacer=enviar("/ambito", destino=R, motivo="era de todos")),
+        Pagina("sesion-ensayada", "directora", B + "/partida/sesion", DE_P1 + "&numero=3", hacer=enviar("/partida/sesion", titulo="La feria", motivo="se llamaba así")),
         Pagina("ambito-creado", "raíz", "/administracion/ambitos/{vault_id}/{ambito_id}", ids={"ambito_id": R},
                hacer=enviar(f"/administracion/ambitos/{V}/{R}", nombre=f"Campaña {modo}", motivo="empieza en enero")),
         Pagina("codigo-nuevo", "raíz", "/administracion/cuentas",

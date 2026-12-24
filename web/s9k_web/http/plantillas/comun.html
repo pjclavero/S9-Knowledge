@@ -247,6 +247,32 @@
 {% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan) %}<p>Nada de lo publicado cambiaría.</p>{% endif %}
 {% endmacro %}
 
+{# Segundo paso de registrar una sesión o a alguien en un grupo: qué abre y a quién, y la confirmación. `campos`: lo escrito, tal cual. #}
+{% macro confirmar_registro(accion, csrf, v, campos, participantes, motivo_escrito, boton) %}
+<section aria-labelledby="registra">
+<h2 id="registra">Compruébalo antes de confirmar</h2>
+{{ caller() }}
+{% if v.abre %}
+<h3>Se revelaría ya <span class="cuenta">({{ v.abre|length }})</span></h3>
+<ul>{% for r in v.abre %}<li>{% if r.destinatario_es %}A <bdi>{{ r.destinatario_es }}</bdi>: {% endif %}{% for x in r.elementos %}<bdi>{{ x.texto_es }}</bdi>{% if not loop.last %}; {% endif %}{% endfor %}</li>{% endfor %}</ul>
+{% endif %}
+{% if v.aparecen %}
+<h3>Empezaría a verse <span class="cuenta">({{ v.aparecen|length }})</span></h3>
+<ul>{% for x in v.aparecen %}<li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi></li>{% endfor %}</ul>
+{% endif %}
+{% if not (v.abre or v.aparecen) %}<p>No abre nada de lo que ves.</p>{% endif %}
+<p>{{ v.aviso_es }}</p>
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="huella" value="{{ v.huella }}">
+  <input type="hidden" name="motivo" value="{{ motivo_escrito }}">
+  {% for k, x in campos %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor %}
+  {% for x in participantes %}<input type="hidden" name="participante" value="{{ x }}">{% endfor +%}
+  <button>{{ boton }}</button>
+</form>
+</section>
+{% endmacro %}
+
 {# Enlaces a las órdenes de quien dirige. `donde`: el ámbito de lo que se corrige; `None`, si no se corrige desde su página. #}
 {% macro dirigir(boveda, tipo, id, donde) %}
 {% if donde and boveda.dirige(donde) %}<p><a href="{{ boveda.enlace("/corregir/" ~ tipo ~ "/" ~ id, ambito=donde) }}">Qué cambiaría si se corrigiera o se retirara</a></p>{% endif +%}

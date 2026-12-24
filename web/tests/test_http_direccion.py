@@ -161,11 +161,66 @@ def test_un_personaje_se_registra_se_da_a_quien_lo_juega_y_se_le_quita(w):
     assert campos(p, ruta, que="tope")["tope"] == "" and '<select id="tope" name="tope" required>' in p     # un clic descuidado no le quita nada
     for malo in ("cuatro", ""):
         assert pedir("tope", tope=malo).estado == 400, malo
-    assert pedir("tope", tope="4").estado == 303 and tope_de(w, EVA) == 4
+    ahora = lambda: re.search("Ahora: (.*?) Desde ahora", " ".join(a_la_vista(d.ver(B + ruta + DE_P1).texto).split()))[1].strip()  # noqa: E731
+    assert ahora() == "ninguna"
+    assert pedir("tope", tope="4").estado == 303 and tope_de(w, EVA) == 4 and ahora() == "4: Sesión 4"
     assert pedir("tope", tope="").estado == 400 and tope_de(w, EVA) == 4
     assert pedir("tope", tope="ninguna").estado == 303 and tope_de(w, EVA) is None
     assert j.enviar(B + ruta + DE_P1, {"csrf": j.csrf(), "que": "registrar", "motivo": "m"}).estado == 403
     assert pedir("desvincular", persona_id=w["jugador"]).estado == 303 and j.ver(con_eva).estado == 404
+
+
+def test_una_sesion_se_ensaya_antes_de_guardarla_y_se_cambia_sin_perder_lo_que_tenia(w):
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    ruta = f"{B}/partida/sesion{DE_P1}"
+    suya = lambda n: next((s for s in w.abrir("directora", ambito_id=P1_).sesiones() if s.orden == n), None)  # noqa: E731
+    p = d.ver(ruta).texto
+    assert f'name="participante" value="{ANA}"' in p and f'value="{EVA}"' not in p                # Eva no se juega aquí
+    datos = {"csrf": d.csrf(), "numero": "7", "titulo": "La feria", "fecha": "2026-12-01", "participante": ANA, "motivo": "m"}
+    for malo in ({"numero": "x"}, {"numero": "2"}, {"titulo": " "}, {"fecha": "2026-02-30"}, {"motivo": ""}, {"participante": EVA}):
+        assert d.enviar(ruta, {**datos, **malo}).estado == 400, malo
+    assert "Ya hay una sesión 2" in d.enviar(ruta, {**datos, "numero": "2"}).texto
+    antes = w.mundo.almacen.escrituras
+    p = d.enviar(ruta, datos)
+    assert p.estado == 200 and textos.AL_REGISTRAR_SESION in p.texto and w.mundo.almacen.escrituras == antes
+    listo = campos(p.texto, "/partida/sesion")
+    r = d.enviar(ruta, {**listo, "participante": ANA, "titulo": "Otra"})                        # no es lo que se enseñó: se vuelve a enseñar
+    assert r.estado == 409 and "Compruébalo antes de confirmar" in r.texto and w.mundo.almacen.escrituras == antes
+    assert d.enviar(ruta, {**listo, "participante": ANA}).estado == 303
+    assert (suya(7).titulo, str(suya(7).fecha_juego), suya(7).participantes_ids, suya(7).compartida) == ("La feria", "2026-12-01", [ANA], False)
+    p = d.ver(f"{ruta}&numero=7").texto
+    marcada = re.search(f'value="{ANA}"( checked)?', p)[1]
+    datos = {**campos(p, "/partida/sesion"), "titulo": "La feria de invierno", "motivo": "m"}
+    assert marcada and (datos["cambia"], datos["numero"], datos["fecha"]) == ("si", "7", "2026-12-01")
+    listo = campos(d.enviar(ruta, {**datos, "participante": ANA, "compartida": "si"}).texto, "/partida/sesion")
+    assert d.enviar(ruta, {**listo, "participante": ANA}).estado == 303 and suya(7).titulo == "La feria de invierno" and suya(7).compartida
+    assert d.ver(f"{ruta}&numero=70").estado == 404 and j.ver(ruta).estado == 403 and j.enviar(ruta, {**datos, "csrf": j.csrf()}).estado == 403
+
+
+def test_un_grupo_se_crea_vacio_y_se_dice_desde_cuando_y_hasta_cuando_esta_cada_uno(w):
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    ruta = f"{B}/partida/grupo{DE_P1}"
+    crear = {"csrf": d.csrf(), "que": "crear", "nombre": "Los Faroles", "motivo": "m"}
+    assert d.enviar(ruta, {**crear, "nombre": " "}).estado == 400
+    suyo = d.enviar(ruta, crear).cabecera("location")
+    assert "aviso=grupo_registrado" in suyo and "Nadie todavía" in d.ver(suyo).texto
+    assert "aviso=grupo_ya_estaba" in d.enviar(ruta, {**crear, "nombre": "los faroles"}).cabecera("location")
+    g = campos(d.ver(suyo).texto, "/partida/grupo", que="miembro")["grupo"]
+    estan = lambda: [(x.personaje_id, x.desde_sesion_orden, x.hasta_sesion_orden)  # noqa: E731
+                     for y in w.abrir("directora", ambito_id=P1_).grupos() if y.grupo_id == g for x in y.miembros]
+    entra = {"csrf": crear["csrf"], "que": "miembro", "grupo": g, "personaje": ANA, "desde": "2", "hasta": "sigue", "motivo": "m"}
+    for malo in ({"hasta": "2"}, {"hasta": ""}, {"desde": "x"}, {"personaje": EVA}, {"motivo": " "}):
+        assert d.enviar(ruta, {**entra, **malo}).estado == 400, malo
+    p = d.enviar(ruta, entra)
+    assert p.estado == 200 and textos.AL_REGISTRAR_MIEMBRO in p.texto and not estan()
+    confirmar = lambda p: d.enviar(ruta, campos(p.texto, "/partida/grupo"))  # noqa: E731
+    assert confirmar(p).estado == 303 and estan() == [(ANA, 2, None)]
+    assert d.enviar(ruta, {**entra, "desde": "4"}).estado == 409 and estan() == [(ANA, 2, None)]                  # estaría dos veces
+    assert confirmar(d.enviar(ruta, {**entra, "hasta": "5"})).estado == 303 and estan() == [(ANA, 2, 5)]
+    assert "hasta antes de la 5" in " ".join(a_la_vista(d.ver(suyo).texto).split())
+    assert d.ver(f"{ruta}&grupo=grp:no").estado == 404 and j.ver(ruta).estado == 403 and j.enviar(ruta, {**entra, "csrf": j.csrf()}).estado == 403
 
 
 def test_revelar_a_un_personaje_y_anularlo(w):

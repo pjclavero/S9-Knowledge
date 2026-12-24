@@ -93,7 +93,8 @@ summary { cursor: pointer; padding: .35rem 0; }
 .marca-nivel.reservado { background: var(--texto); color: var(--fondo); border: 2px solid var(--texto); border-radius: .2rem; font-weight: 700; }
 .letras a, .letras strong { display: inline-block; min-width: 1.6rem; padding: .2rem .3rem; text-align: center; }
 .cita { margin: .7rem 0; }
-.cita blockquote { margin: 0; padding: .2rem 0 .2rem .9rem; border-left: 3px solid var(--acento); white-space: pre-line; unicode-bidi: isolate; }
+.cita blockquote { margin: 0; }
+blockquote { margin: .4rem 0; padding: .2rem 0 .2rem .9rem; border-left: 3px solid var(--acento); white-space: pre-line; unicode-bidi: isolate; }
 .cita figcaption { color: var(--tenue); font-size: .92rem; padding-left: 1.1rem; }
 .nombre, .ruta { unicode-bidi: isolate; }
 dt { font-weight: 600; margin-top: .6rem; }

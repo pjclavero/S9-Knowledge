@@ -55,7 +55,8 @@
 <section>
 <h2>Última sesión que alcanza</h2>
 <p>De lo que pasa en las sesiones ve hasta esa. Sin ninguna, nada.</p>
-<p class="pendiente">Cuál tiene ahora: todavía no disponible.</p>
+{% set suya = (sesiones|selectattr("orden", "equalto", tope)|list + [none])|first %}
+<p>Ahora: <strong>{% if tope is none %}ninguna{% else %}{{ tope }}{% if suya %}: <bdi>{{ suya.titulo }}</bdi>{% endif %}{% endif %}</strong></p>
 {% if sesiones %}
 <form method="post" action="{{ accion }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">

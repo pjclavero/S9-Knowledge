@@ -57,7 +57,7 @@ def es(valor: StrEnum) -> str:
 _PALABRAS = {k: v for v in ("contraseña", "bóveda", "ámbito", "sesión", "revelación", "afirmación", "corrección", "aplicación", "evaluación", "clasificación",
                             "publicación", "conexión", "orígenes", "página", "fusión", "excepción", "límite", "extracción", "validación", "resolución",
                             "código", "versión", "modificación", "inválido", "inválida", "válido", "válida", "vacío", "vacía", "decisión", "petición", "verificación",
-                            "sección", "tamaño", "máximo", "máxima", "reanudación", "cancelación", "generación", "visión", "dirección", "ningún")
+                            "sección", "tamaño", "máximo", "máxima", "reanudación", "cancelación", "generación", "visión", "membresía", "dirección", "ningún")
              for k in ("".join(c for c in unicodedata.normalize("NFKD", v) if not unicodedata.combining(c)),)}
 
 

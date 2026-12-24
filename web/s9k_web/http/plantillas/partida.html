@@ -15,14 +15,14 @@
 {% if sesiones %}
 <section>
 <h2>Sesiones <span class="cuenta">({{ sesiones|length }})</span></h2>
-<ol class="lisa">{% for s in sesiones %}<li>{% if boveda.dirige() %}{{ s.orden }}: {% endif %}<bdi>{{ s.titulo }}</bdi>{% if s.fecha_juego %}, {{ s.fecha_juego.strftime("%d-%m-%Y") }}{% endif %}{% if s.participantes %}. Participan: {{ s.participantes|join(", ") }}{% endif %}</li>{% endfor %}</ol>
+<ol class="lisa">{% for s in sesiones %}<li>{% if boveda.dirige() %}{{ s.orden }}: {% endif %}<bdi>{{ s.titulo }}</bdi>{% if s.fecha_juego %}, {{ s.fecha_juego.strftime("%d-%m-%Y") }}{% endif %}{% if s.participantes %}. Participan: {{ s.participantes|join(", ") }}{% endif %}{% if boveda.dirige() %}{% if s.compartida %}. Compartida{% endif %} (<a href="{{ boveda.enlace("/partida/sesion", numero=s.orden) }}">cambiar la {{ s.orden }}</a>){% endif %}</li>{% endfor %}</ol>
 </section>
 {% endif %}
 {% if grupos %}
 <section>
 <h2>Grupos <span class="cuenta">({{ grupos|length }})</span></h2>
 {% for g in grupos %}
-<h3><bdi>{{ g.nombre }}</bdi></h3>
+<h3><a href="{{ boveda.enlace("/partida/grupo", grupo=g.grupo_id) }}"><bdi>{{ g.nombre }}</bdi></a></h3>
 <ul>{% for x in g.miembros %}<li><bdi>{{ x.nombre }}</bdi>{% if x.personaje_id not in registrados %} (<a href="{{ boveda.enlace("/personajes/" ~ x.personaje_id) }}">sin registrar como personaje</a>){% endif %}, desde la sesión {{ x.desde_sesion_orden }}{% if x.hasta_sesion_orden is not none %} hasta antes de la {{ x.hasta_sesion_orden }}{% endif %}</li>{% else %}<li>Nadie todavía</li>{% endfor %}</ul>
 {% endfor %}
 </section>
@@ -32,7 +32,8 @@
 <section>
 <h2>Añadir</h2>
 <p>Un personaje se registra desde su ficha: <a href="{{ boveda.enlace() }}">búscalo en el árbol</a> y elige «Quién lo juega».</p>
-<p class="pendiente">Añadir una sesión o un grupo, y meter o sacar a alguien de un grupo: todavía no disponible desde la web.</p>
+<p><a href="{{ boveda.enlace("/partida/sesion") }}">Añadir una sesión</a></p>
+<p><a href="{{ boveda.enlace("/partida/grupo") }}">Añadir un grupo</a></p>
 </section>
 {% endif %}
 {% endif %}
