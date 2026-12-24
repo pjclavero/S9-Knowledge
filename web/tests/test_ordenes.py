@@ -1724,6 +1724,26 @@ def test_lo_que_se_decidio_en_una_partida_no_llega_con_su_documento_a_la_otra(w)
     assert {*primera, segunda} <= ve("general", R) and not {*primera, segunda} & ve("directora", P1_)
 
 
+def test_mover_una_nota_personal_no_descubre_lo_que_se_decidio_de_lo_que_decia(w):
+    """Lo que se publicó con ella queda anulado en el ámbito antiguo, abierto y sin citas que digan que era de una nota."""
+    l = Lote("diario de Eva", ambito=P1, nivel="usuario", sesion=1, doc="diario de Eva")
+    e = l.frase("Rita me debe dinero")
+    rita = l.entidad("Rita", e, description_es="Una morosa", description_evidence_ids=[e])
+    w.mundo.lote(l)
+    suya, = (ref_de(r) for (x, _, _), r in w.mundo.almacen.nodos.items() if x == M.DESCRIPCION and r["titular_id"] == rita)
+    datos = {"nivel": "partida", "ambito_id": P1_, "elementos": [suya.model_dump(mode="json")]}
+    motivos = {f"Rita es una morosa, {n}" for n in range(4)}
+    for n, motivo in enumerate(sorted(motivos)):
+        corregir(w.mundo, "cambiar_visibilidad", [rita], datos if n % 2 else {"nivel": "partida"}, motivo)
+    w.lectura.publicado(V)
+    ve = lambda: motivos & motivos_que_ve(w.abrir("directora", ambito_id=P1_))  # noqa: E731
+    assert not ve()
+    pasa_a(w, l.doc, P2_)
+    anulada = w.mundo.almacen.nodos[(M.ENTIDAD, V, rita)]
+    assert (anulada["estado"], anulada["nivel"]) == ("anulada", "partida") and not anulada["evidencias"]    # si no, no se prueba nada
+    assert not ve() and b"Rita" not in w.abrir("directora", ambito_id=P1_).exportar()
+
+
 def test_ver_como_quien_dirige_dos_partidas_no_dice_lo_que_se_decidio_en_la_que_no_dirige_quien_mira(w):
     doc, e, primera = carta_de_la_primera(w)
     doble = quien_dirige_las_dos(w)

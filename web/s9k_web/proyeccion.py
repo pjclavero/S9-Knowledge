@@ -120,6 +120,8 @@ Clave = tuple[str, str]
 _ELEMENTOS = frozenset(ETIQUETA_DE.values())
 _POR_PREFIJO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn": M.EQUIVALENCIA, "doc": M.DOCUMENTO,
                 "chk": M.FRAGMENTO, "rev": M.REVELACION, "con": M.CONCESION, "rvp": M.PROPUESTA}
+#: Las que llevan sus citas.
+_CON_CITAS = (M.ENTIDAD, M.NOMBRE, M.DESCRIPCION, M.EVENTO, M.EQUIVALENCIA)
 #: Registros de servicio: no enseñan nada que no esté en lo que tocan.
 _INTERNAS = frozenset({M.CLASIFICACION, M.CORRECCION, M.CLAVE_HISTORICA, M.BLOQUEO_FUSION, M.AVISO, M.REVOCACION, M.BOVEDA, M.MIGRACION,
                        M.RECIBO, M.LOTE, M.TEXTO})
@@ -1496,6 +1498,8 @@ class Proyeccion:
                 for a in apoyos_de(de_lectura(self._con_retiradas), r, {i: NivelVisibilidad(e["nivel"]) for i, e in citas.items()}))
         if not llega({**r, "nivel": nivel}):
             return False
+        if etiqueta in _CON_CITAS and not r.get("evidencias"):       # se las llevó su documento a otro ámbito: queda de qué nivel eran
+            return _USUARIO not in (r.get("niveles_origen") or ())
         dicen = [i for i in r.get("evidencias") or () if (e := como_estaba(i)) is not None and e["registrado_en"] <= cuando] \
             if etiqueta in (M.ENTIDAD, M.NOMBRE, M.EVENTO) else []
         return not dicen or not all(map(ajena, dicen))
