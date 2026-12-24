@@ -769,6 +769,22 @@ def test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_
     assert nodo(esc, M.AFIRMACION, rie)["nivel"] == "director" and a_la_vista(esc)[0] == hechos(CANTA, SECRETO, MAR)
 
 
+def test_lo_que_junta_dos_pasajes_ocultos_con_niveles_que_no_se_comparan_vuelve_al_de_su_fuente(esc):  # noqa: F811
+    """Nace sin clasificar, por lo que hereda. Deshecho todo lo que lo cerraba, es lo que declaró su fuente, y se ve otra vez."""
+    publicar(esc, l := version(1, V1))
+    corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, SECRETO)["chunk_id"]], {"nivel": "personaje"}, n="uno")
+    corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, MAR)["chunk_id"]], {"nivel": "secreto"}, n="otro")
+    publicar(esc, version(2, [[CANTA, SECRETO, MAR]]))
+    junto = cita_de(esc, 2, CANTA)["chunk_id"]
+    assert nodo(esc, M.FRAGMENTO, junto)["nivel"] == "pendiente_clasificacion" and a_la_vista(esc) == (hechos(CANTA), {CANTA})
+    deshacer(esc, l, "otro", "d1")
+    assert (nodo(esc, M.FRAGMENTO, junto)["nivel"], a_la_vista(esc)[0]) == ("personaje", hechos(CANTA, MAR))
+    deshacer(esc, l, "uno", "d2")
+    f = nodo(esc, M.FRAGMENTO, junto)
+    assert (f["nivel"], f["niveles_origen"], cita_de(esc, 2, CANTA)["nivel"]) == ("partida", ["partida"], "partida")
+    assert a_la_vista(esc)[0] >= hechos(CANTA, MAR) and not avisados(esc)
+
+
 @pytest.mark.parametrize("como", ["editar", "separar"])
 def test_lo_que_una_persona_atribuye_a_alguien_reservado_no_se_abre_al_deshacer(esc, como):  # noqa: F811
     """Su fuente nunca nombró a esa persona: consta por la fusión, no por lo que se ingirió."""

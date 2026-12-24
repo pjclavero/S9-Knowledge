@@ -12,12 +12,13 @@ from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.lectura import texto_para, ver_afirmacion
+from s9k_integracion.escritor.lectura import avisos_para, texto_para, ver_afirmacion
 from test_escritor import _activar, base_partida, corregir, jugador, leer, nodo, nodos, publicar
 from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_ocultacion import MOTOR
 from test_escritor_orden import DORA, EVA, GIL, LECTORES, tres
 from test_escritor_quien import orden, quien_dirige_sin_secretos, revision
+from test_escritor_reingesta import clasificador
 
 
 def fuente(ana, doc, nivel, palabras, restriccion=None, valor="la llave", lote=None, nombre="Ana"):
@@ -205,6 +206,24 @@ def test_lo_que_se_revelo_de_un_hecho_no_cambia_con_las_fuentes_que_llegan_o_se_
         w.retirar_fuente(V, l.doc, autor="d", motivo="m")
     (_, palabras, citas), = lo_que_leen(w, bruno)["juega"]
     assert citas == [] and "esconde" not in palabras
+
+
+def test_un_aviso_no_da_la_cita_que_se_ha_cerrado_desde_entonces():
+    """Dice que otra fuente, más reservada, sostiene el hecho. Quien ya no ve esa cita se queda sin el aviso."""
+    w = _escritor_en_memoria()
+    ana, _ = base_partida(w)
+    publicar(w, fuente(ana, "cuento", "partida", "guarda"))
+    publicar(w, aparte := fuente(ana, "aparte", "partida", "esconde", MOTOR))
+    hecho, = nodos(w, M.AFIRMACION)
+    cita, = aparte.evs
+
+    def ven():
+        dirige, = quien_dirige_sin_secretos(w)
+        return [leer(w, lambda b, c=c: [a["evidencias"] for a in avisos_para(b, c or clasificador(b)) if a.get("registro_id") == hecho["id"]])
+                for c in (dirige, None)]
+    assert ven() == [[[cita]], [[cita]]]
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "secreto"})
+    assert nodos(w, M.AVISO, estado="pendiente", registro_id=hecho["id"]) and ven() == [[], [[cita]]]
 
 
 def test_no_se_nota_que_dice_un_hecho_una_fuente_mas_cerrada_aunque_su_cita_este_a_la_vista():

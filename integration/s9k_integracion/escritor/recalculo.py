@@ -35,6 +35,11 @@ def _mas(a: N | str, b: N | str) -> bool:
     return comparar_restriccion(N(a), N(b)) not in ("menor", "igual")
 
 
+def _de_su_fuente(r: Registro) -> list[str]:
+    """Los niveles que le dio su fuente, y los que se le sumaron. Si nació sin clasificar por lo que heredó, el que declaraba."""
+    return [r["nivel_declarado"]] if r.get("nivel_declarado") else r.get("niveles_origen") or [r["nivel"]]
+
+
 def _marcas(r: Registro) -> set[str]:
     return {*(r.get("hereda_de") or []), *(r.get("cautela_de") or [])}
 
@@ -135,13 +140,13 @@ class Recalculo:
             return N(r["nivel"])
         if etiqueta in _FUENTE and (cambio := self.documentos.get(r["document_id"])) and self._por_su_documento(r):
             return cambio[0]
-        niveles = [N(n) for n in r.get("niveles_origen") or [r["nivel"]]]
+        niveles = [N(n) for n in _de_su_fuente(r)]
         return next((n for n in niveles if not any(_mas(n, x) for x in niveles)), niveles[0])
 
     def _por_su_documento(self, r: Registro) -> bool:
         """¿Llegó con el nivel que esa orden había puesto a su documento? Lo que diría su fuente sin ella no consta."""
         antes, puesto = self.documentos.get(r["document_id"], (None, None))
-        return antes is not None and _mas(puesto, antes) and puesto.value in (r.get("niveles_origen") or [])      # type: ignore[arg-type,union-attr]
+        return antes is not None and _mas(puesto, antes) and puesto.value in _de_su_fuente(r)                     # type: ignore[arg-type,union-attr]
 
     def _releer(self, documento: str, revision: int, piezas: list[tuple[str, str]]) -> dict[tuple[str, str], Herencia]:
         s, res = Seguimiento(self.b, documento, revision, None), {}
@@ -168,7 +173,7 @@ class Recalculo:
             return None
         r = raiz[1]
         propio = r["nivel_humano"] and not heredado(r) and r["estado"] != ANULADA
-        return N(r["nivel"]) if propio and any(restringe(N(r["nivel"]), N(n)) for n in r.get("niveles_origen") or []) else None
+        return N(r["nivel"]) if propio and any(restringe(N(r["nivel"]), N(n)) for n in _de_su_fuente(r)) else None
 
     def _marcar(self, etiqueta: str, ident: str, hereda: Iterable[str], cautela: Iterable[str], niveles: Iterable[N]) -> None:
         """Lo cierra por lo que dicen esas piezas ocultas. No toca `niveles_origen`: su fuente no ha cambiado."""
@@ -314,7 +319,7 @@ class Recalculo:
     def _sin_marcas(self, etiqueta: str, r: Registro, niveles: list[N]) -> N:
         """El nivel que le queda: el de su fuente, el de lo que aún hereda y el de aquello de lo que forma parte."""
         b = self.b
-        niveles = [*niveles, *(N(n) for n in r.get("niveles_origen") or [r["nivel"]])]
+        niveles = [*niveles, *(N(n) for n in _de_su_fuente(r))]
         if etiqueta == M.EVIDENCIA:
             f = b.nodo(M.FRAGMENTO, r["chunk_id"])
             niveles += [] if r.get("ya_visible") and heredado(f) else [N(f["nivel"])]                 # type: ignore[arg-type,index]
@@ -354,7 +359,8 @@ class Recalculo:
             if etiqueta in _FUENTE:
                 self._espera(etiqueta, r["id"])
             return False
-        self._poner(etiqueta, r["id"], nivel, hereda_de=None, cautela_de=None, nivel_humano=False)
+        self._poner(etiqueta, r["id"], nivel, hereda_de=None, cautela_de=None, nivel_humano=False,
+                    **({"niveles_origen": [r["nivel_declarado"]], "nivel_declarado": None} if r.get("nivel_declarado") else {}))
         if etiqueta in _FUENTE:
             self.cx.ya_no_espera(etiqueta, self.b.nodo(etiqueta, r["id"]))                            # type: ignore[arg-type]
         return True

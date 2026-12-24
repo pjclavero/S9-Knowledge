@@ -104,6 +104,9 @@ class ReciboCorreccion(PublicationReceipt):
     identidad_revelada: bool = False
     #: Lo que veía quien ordena y nadie verá hasta que alguien lo clasifique o deshaga la orden.
     sin_clasificar: list[str] = Field(default_factory=list)
+    #: Lo que alguien abre nombrándolo y no se verá, porque su cita sigue cerrada: pieza -> las citas que habría que abrir también, o revelar
+    #: la pieza. Vacío: quien ordena no ve ninguna cita suya.
+    abiertas_sin_cita: dict[str, list[str]] = Field(default_factory=dict)
     #: Al deshacer un cierre o una retirada: las equivalencias que recibieron lo mismo al deshacer una fusión, y siguen así hasta que
     #: alguien las clasifique o las recupere (deshacer la misma orden con `copias`); y las que la orden nombró, pero ya no dicen nada
     #: porque lo que las sostenía pasó a otras.
@@ -579,8 +582,8 @@ _DERIVADAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores",
 #: Lo que solo tiene sentido junto: si otra orden cambió después una parte, todo se queda como está.
 _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo", "predicado_es", "polaridad", "modalidad", "referidos",
                       "corregida", "entidad_id", "lugar_id", "tiempo", "entidades"}) | _DERIVADAS,
-           frozenset({"nivel", "niveles_origen", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque", "fundida_con", "ya_visible",
-                      "hereda_de", "cautela_de", "decidido_de", "decidido_cautela"}))
+           frozenset({"nivel", "niveles_origen", "nivel_declarado", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque",
+                      "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela"}))
 #: Ha pasado a ser parte de otra: no se le devuelve nada.
 _EN_OTRA = ("unida", "fusionada", ANULADA)
 

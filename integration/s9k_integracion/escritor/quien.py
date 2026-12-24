@@ -45,7 +45,8 @@ from .ocultacion import libre
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
-                        "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "nivel_abierto", "fusion_revision", "union_revision",
+                        "en_espera", "niveles_origen", "nivel_declarado", "nivel_sin_fusion", "nivel_propio", "nivel_abierto",
+                        "fusion_revision", "union_revision",
                         "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes", "union_retirada",
                         "copia_de", "copia_revision", "antes_de_copiar", "dicha_siendo_una",
                         *M.DE_REPASO})
