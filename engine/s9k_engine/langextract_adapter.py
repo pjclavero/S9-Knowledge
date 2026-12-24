@@ -76,8 +76,10 @@ class RegistroLlamadas:
     #: Respuestas que siguieron cortadas tras el reintento y filas recuperadas de ellas.
     cortadas: int = 0
     recuperadas_de_cortadas: int = 0
-    #: Reintentos reales de extracción (como mucho uno por petición).
+    #: Reintentos reales de extracción (como mucho uno por petición) y su duración (reloj del plazo).
     reintentos: int = 0
+    reintentos_s: float = 0.0
+    reintentos_tok: int = 0
 
     def uso(self) -> Usage:
         u = Usage()
@@ -160,8 +162,10 @@ class PuenteProveedor(BaseLanguageModel):
                  max_context_tokens: int, max_output_tokens: int,
                  registro: RegistroLlamadas | None = None,
                  cache: CacheRespuestas | None = None, ambito: tuple = (),
-                 cabe_reintento=None):
+                 cabe_reintento=None, reloj=None):
         super().__init__()
+        #: Reloj del plazo del motor (el del ejecutor, si lo da): mide cada intento para decidir el reintento.
+        self.reloj = reloj or time.monotonic
         #: M6: `cabe_reintento(segundos_del_intento) -> bool`: si queda plazo y presupuesto para otro intento.
         #: Sin él, no se reintenta.
         self.cabe_reintento = cabe_reintento
@@ -215,7 +219,9 @@ class PuenteProveedor(BaseLanguageModel):
             if a["estado"] == "sin_filas" or nuevo > req.max_tokens:
                 req2 = req.model_copy(update={"max_tokens": nuevo})
                 try:
-                    res2, reut2, _ = self._llamar(req2)
+                    res2, reut2, dur2 = self._llamar(req2)
+                    self.registro.reintentos_s += dur2
+                    self.registro.reintentos_tok += res2.usage.prompt_tokens + res2.usage.completion_tokens
                 except RespuestaNoValida as e:
                     if e.codigo == "presupuesto_agotado":
                         raise                      # pendiente, no fallido (lo decide el motor)
@@ -241,7 +247,7 @@ class PuenteProveedor(BaseLanguageModel):
         return a["texto"]
 
     def _llamar(self, req: GenerationRequest) -> tuple[GenerationResult, bool, float]:
-        t = time.monotonic()
+        t, t_plazo = time.monotonic(), self.reloj()
         try:
             res, reutilizada, k = generar_con_cache(self._gen, req, self.cache, self.ambito)
         except Exception as e:  # timeout, conexión, política: no se reintenta aquí (lo hace el proveedor)
@@ -249,8 +255,8 @@ class PuenteProveedor(BaseLanguageModel):
             raise RespuestaNoValida(MotivoFallo.error_proveedor, type(e).__name__,
                                     getattr(e, "codigo", None) or getattr(e, "code", None)) from e
         finally:
-            dur = time.monotonic() - t
-            self.registro.segundos += dur
+            self.registro.segundos += time.monotonic() - t
+        dur = self.reloj() - t_plazo
         self.ultima = (req, reutilizada)
         if reutilizada:
             self.registro.reutilizadas += 1
@@ -261,7 +267,7 @@ class PuenteProveedor(BaseLanguageModel):
         if res.finish_reason == FinishReason.error:
             self.invalidar(req, reutilizada)
             raise RespuestaNoValida(MotivoFallo.error_proveedor, "finish_reason=error")
-        return res, reutilizada, (res.usage.inference_seconds or dur)
+        return res, reutilizada, dur
 
     def _evaluar(self, req: GenerationRequest, res: GenerationResult, reutilizada: bool) -> dict:
         """Estado de una respuesta (M6, regla definitiva):
@@ -269,11 +275,13 @@ class PuenteProveedor(BaseLanguageModel):
         - «filas_perdidas»: terminada y la lista se cierra, pero con filas rotas: las buenas valen;
         - «cortada»: fin=length o final sin cerrar, con alguna fila recuperada;
         - «sin_filas»: ninguna fila recuperable; «vacia»: texto vacío con fin=stop.
-        Una respuesta cortada o sin filas no entra en la caché ni se reproduce al relanzar."""
+        Una respuesta cortada o sin filas no entra en la caché del motor como buena. V3 (cuarta revisión): en las
+        grabaciones del ejecutor se conserva y se reproduce junto a su reintento (otra petición: más salida), así
+        que relanzar con todo grabado no hace ninguna llamada y da el mismo resultado."""
         cortada = res.finish_reason == FinishReason.length
         if not res.text.strip():
             estado = "sin_filas" if cortada else "vacia"
-            self.invalidar(req, reutilizada)
+            self.por_confirmar = [(k, r) for k, r in self.por_confirmar if r is not res]
             return {"estado": estado, "cortada": cortada, "texto": "", "malformadas": 0, "perdidas": 0,
                     "recuperadas": 0}
         texto, n, perdidas, recuperadas, cerrada = analizar_salida(res.text)
@@ -287,7 +295,6 @@ class PuenteProveedor(BaseLanguageModel):
         else:
             estado = "integra"
         if estado in ("sin_filas", "cortada"):
-            self.invalidar(req, reutilizada)
             self.por_confirmar = [(k, r) for k, r in self.por_confirmar if r is not res]
         return {"estado": estado, "cortada": cortada, "texto": texto, "malformadas": n, "perdidas": perdidas,
                 "recuperadas": recuperadas}
@@ -620,8 +627,6 @@ def ejecutar_pasada(etapa: str, texto: str, puente: PuenteProveedor, *,
         r.fallo, r.detalle, r.codigo = e.motivo, str(e), e.codigo
     except (ResolverParsingError, lx_exc.FormatError, lx_exc.InferenceOutputError) as e:
         r.fallo, r.detalle = MotivoFallo.json_invalido, type(e).__name__
-        if getattr(puente, "ultima", None):
-            puente.invalidar(*puente.ultima)      # M6: no se reproduce al relanzar
     except lx_exc.LangExtractError as e:
         r.fallo, r.detalle = MotivoFallo.error_proveedor, type(e).__name__
     r.perdidas, r.cortadas, r.recuperadas_de_cortadas, r.reintentos = (

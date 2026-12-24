@@ -272,6 +272,14 @@ def test_t3_y_tope_de_tokens_en_la_extraccion_deja_pendientes_no_fallidos(tmp_pa
     f = r["documentos"][0]["ER"]
     assert rc == CV.SALIDA_PRESUPUESTO_AGOTADO and f["agotado"] and f["fallidos"] == 0
     assert f["pendientes"] >= 1 and f["procesados"] + f["pendientes"] == 6
+    # Cuarta revisión: con tope de tokens, la extracción deja la reserva de verificación en tokens: lo extraído se
+    # verifica entero (cada llamada simulada son 1.100 tokens; reserva por fragmento, 4.000).
+    rc = CV.main(["--conjunto", str(conj), "--salida", str(tmp_path / "s2"), "--max-segundos", "9000",
+                  "--max-tokens", "12000", "--carga-unica"])
+    r = json.loads((tmp_path / "s2" / "resumen.json").read_text())
+    f = r["documentos"][0]["ER"]
+    assert rc == CV.SALIDA_PRESUPUESTO_AGOTADO and r["presupuesto"]["usados_tokens"] <= 12000
+    assert f["procesados"] >= 1 and f["aceptadas"] == f["procesados"] and f["fallidos"] == 0
 
 
 # ------------------------------------------------------------------ ámbito
@@ -422,9 +430,10 @@ def test_m6_documento_con_fragmentos_cortados_no_es_par_completo_en_la_medicion(
     (conj / "fragmentos.jsonl").write_text("\n".join(c.model_dump_json() for c in chs))
     (conj / "analisis.json").write_text(json.dumps({chs[0].document_id: MotorIntegrado(analizador=AnalizadorFalso({}))
                                                     .analizar(chs)}))
-    corta = {"activo": False}
+    corta, llamadas = {"activo": False}, []
 
     def pedir(self, cuerpo):
+        llamadas.append(cuerpo)
         p = cuerpo["messages"][-1]["content"]
         if cuerpo.get("format"):
             txt = json.dumps({e["id"]: "misma" if "distinta" in str(cuerpo["format"]) else "sustenta"
@@ -445,13 +454,119 @@ def test_m6_documento_con_fragmentos_cortados_no_es_par_completo_en_la_medicion(
 
     def lanzar(nombre):
         sal = tmp_path / nombre
-        CV.main(["--conjunto", str(conj), "--salida", str(sal), "--max-segundos", "9000", "--max-tokens", "9999999",
-                 "--carga-unica"])
-        return json.loads((sal / "resumen.json").read_text())
-    r = lanzar("sano")
-    assert r["pares_completos"] == 1 and r["fragmentos_cortados"]["ER"] == 0
+        rc = CV.main(["--conjunto", str(conj), "--salida", str(sal), "--max-segundos", "9000", "--max-tokens",
+                      "9999999", "--carga-unica"])
+        return rc, json.loads((sal / "resumen.json").read_text())
+    rc, r = lanzar("sano")
+    assert rc == 0 and r["pares_completos"] == 1 and r["fragmentos_cortados"]["ER"] == 0
     corta["activo"] = True
-    r = lanzar("cortado")
+    rc, r = lanzar("cortado")
     f = r["documentos"][0]["ER"]
     assert f["procesados"] == 3 and f["cortados"] == 1
     assert r["pares_completos"] == 0 and r["fragmentos_cortados"]["ER"] == 1
+    assert rc == CV.SALIDA_DOCUMENTOS_INCOMPLETOS                 # V2: código de salida propio
+    # V3: relanzar con todo grabado (la cortada y su reintento incluidos) no hace ninguna llamada y da lo mismo.
+    llamadas.clear()
+    rc2, r2 = lanzar("cortado")
+    assert llamadas == [] and rc2 == rc
+    assert r2["documentos"][0]["ER"]["cortados"] == 1 and r2["pares_completos"] == 0
+
+
+# ------------------------------------------------------------------ cuarta revisión
+def _ejecutor(tmp_path, monkeypatch, n=12, ext=500, ver=60, roto=(), corta_una=()):
+    """Ejecutor real con Ollama simulado: `roto` = fragmentos con el soporte roto siempre; `corta_una` = fragmentos
+    cuya extracción llega cortada solo en el primer intento (el reintento con más salida la arregla)."""
+    from medicion import comparar_variantes as CV
+    from s9k_engine.engine import MotorIntegrado
+    chs, ini = [], 0
+    for i in range(n):
+        x = f"Aldo{chr(97 + i % 26) * 3} Ferro atacó Villa{chr(65 + i % 26) * 4} Alta."
+        chs.append(fragmento(x, seq=i, inicio=ini))
+        ini += len(x) + 1
+    conj = tmp_path / f"c{len(list(tmp_path.iterdir()))}"
+    conj.mkdir()
+    (conj / "fragmentos.jsonl").write_text("\n".join(c.model_dump_json() for c in chs))
+    (conj / "analisis.json").write_text(json.dumps({chs[0].document_id: MotorIntegrado(analizador=AnalizadorFalso({}))
+                                                    .analizar(chs)}))
+
+    def pedir(self, cuerpo):
+        p = cuerpo["messages"][-1]["content"]
+        fin = "stop"
+        if cuerpo.get("format"):
+            ident = "distinta" in str(cuerpo["format"])
+            txt = json.dumps({e["id"]: "misma" if ident else "sustenta" for e in json.loads(p)["elementos"]})
+            if not ident and any(chs[k].text in p for k in roto):
+                txt = "{roto"
+            s = ver
+        else:
+            i = next(i for i, c in enumerate(chs) if c.text in p)
+            w = chs[i].text[:-1].split(" atacó ")
+            txt = respuesta_le([P(w[0]), L(w[1]), ("afirmacion", "atacó", {"s": w[0], "o": w[1], "f": F})])
+            largo = cuerpo["options"]["num_predict"] > 3072
+            s = 2 * ext if largo else ext
+            if i in corta_una and not largo:
+                txt, fin = txt[:-60], "length"
+        return {"message": {"content": txt}, "done_reason": fin, "eval_count": 100, "prompt_eval_count": 1000,
+                "eval_duration": s * 1e9, "prompt_eval_duration": 0, "load_duration": 0}
+    monkeypatch.setattr(CV.Ollama, "_pedir", pedir)
+    monkeypatch.setattr(CV.CargaUnica, "comprobar", lambda s: None)
+    monkeypatch.setenv("S9K_OLLAMA_URL", "http://ollama.invalid")
+    monkeypatch.delenv("S9K_IA_GUARDA_CMD", raising=False)
+    monkeypatch.setitem(sys.modules, "stanza", sys.modules.get("stanza"))
+    sal = tmp_path / f"s{len(list(tmp_path.iterdir()))}"
+    rc = CV.main(["--conjunto", str(conj), "--salida", str(sal), "--max-segundos", "5400", "--max-tokens", "9999999",
+                  "--carga-unica"])
+    return CV, rc, json.loads((sal / "resumen.json").read_text())
+
+
+def test_v1_un_fragmento_cortado_no_cuesta_la_medicion_de_los_demas(tmp_path, monkeypatch):
+    _, _, sano = _ejecutor(tmp_path, monkeypatch)
+    _, _, cortado = _ejecutor(tmp_path, monkeypatch, corta_una=(0,))
+    p0, p1 = sano["documentos"][0]["ER"]["procesados"], cortado["documentos"][0]["ER"]["procesados"]
+    # El reintento (el doble de salida) cuesta como dos extracciones; no más fragmentos que eso.
+    assert p1 >= p0 - 2, (p0, p1)
+    assert cortado["presupuesto"]["usados_s"] <= 5400
+    assert cortado["documentos"][0]["ER"]["aceptadas"] == p1     # lo extraído se verificó entero
+
+
+def test_v2_pendientes_o_fallidos_sin_agotar_no_son_par_completo(tmp_path, monkeypatch):
+    CV, rc, r = _ejecutor(tmp_path, monkeypatch, n=3, ext=60, ver=20, roto=(1,))
+    f = r["documentos"][0]["ER"]
+    assert not r["presupuesto"]["agotado"] and f["pendientes"] == 1
+    assert r["pares_completos"] == 0 and rc == CV.SALIDA_DOCUMENTOS_INCOMPLETOS
+    CV, rc, r = _ejecutor(tmp_path, monkeypatch, n=3, ext=60, ver=20)
+    assert r["pares_completos"] == 1 and rc == 0
+
+
+def test_v4_cifras_dudosas_por_lo_anterior_quedan_como_texto():
+    from types import SimpleNamespace as S
+    from s9k_engine import claims as cl
+
+    def v(cita, val, u, adj=()):
+        r, _ = cl.valor(S(attributes={"valor": val, "unidad": u, "tipo_valor": "cantidad"}), cita, None,
+                        lambda w: "ADJ" if w in adj else "NOUN")
+        return r.number
+    for cita, val, u, adj in (("mandó entre 10 y 12 naves.", "12", "naves", ()),
+                              ("mandó de 10 a 12 naves.", "12", "naves", ()),
+                              ("mandó 10 o 12 naves.", "12", "naves", ()),
+                              ("mandó entre 10 y 12 naves.", "12 naves", "naves", ()),
+                              ("mandó 1 200 naves.", "200", "naves", ()),
+                              ("recorrió 12 medias leguas.", "12 medias leguas", "leguas", ("medias",)),
+                              ("mandó casi 12 naves.", "12", "naves", ()),
+                              ("llegó a las 12 horas.", "las 12 horas", "horas", ())):
+        assert v(cita, val, u, adj) is None, cita
+    for cita, val, u, adj in (("mandó más de 12 naves.", "12", "naves", ()), ("mandó 12 naves.", "12", "naves", ()),
+                              ("mandó las 12 naves.", "las 12 naves", "naves", ()),
+                              ("mandó 12 grandes naves.", "12 grandes naves", "naves", ("grandes",))):
+        assert v(cita, val, u, adj) == 12.0, cita
+
+
+def test_denominacion_no_se_traga_otros_usos_de_llamar_o_conocer():
+    for pred in ("llamó a", "fue llamado por", "era conocido de"):
+        t = f"Aldo Ferro {pred} Bruno Sala."
+        ch = fragmento(t)
+        lote = ejecutar([ch], GeneradorFalso([P(A), P("Bruno Sala")],
+                                             [("afirmacion", pred, {"s": A, "o": "Bruno Sala", "f": F})]),
+                        VerificadorFalso(identidad=lambda e: "misma"))
+        sin_violaciones(lote, ch)
+        assert any(c.decision.auto_accepted for c in lote.claims), pred

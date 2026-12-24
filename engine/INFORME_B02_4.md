@@ -820,3 +820,26 @@ de ~1950 caracteres.
   ningún proveedor de embeddings), verificación y total de pared. `--agrupar boveda` procesa todos los
   documentos de una bóveda en una sola llamada (identidades entre documentos).
 - Pruebas: 5 nuevas en `tests/test_ronda6g.py`; mutaciones m148–m154, todas rojas.
+
+
+## Tercera y cuarta revisión — respuestas de extracción incompletas (M6, V5)
+
+Regla del organizador, tal como la aplica el motor:
+
+| Respuesta de extracción | Qué hace el motor | Estado del fragmento | Incidencia |
+|---|---|---|---|
+| Íntegra | Normal | Procesado | — |
+| Terminada (la lista o el bloque se cierran) con filas rotas | Publica las filas buenas, sin reintento | Procesado | `filas_perdidas` (aviso, con el número) |
+| Cortada (`fin=length` o final sin cerrar) | Un reintento con el doble de `num_predict`, si hay margen de contexto y cabe en el plazo y en los tokens con la reserva de verificación de todo lo extraído | Procesado con lo recuperado (verificado igual que lo demás) | `respuesta_cortada` (**error**, reintentable; «INCOMPLETO… puede faltar conocimiento») |
+| Sin ninguna fila recuperable | Un reintento real (la misma petición) | Fallido (reintentable) | `json_invalido` o `respuesta_truncada` |
+| Íntegra y vacía | — | Procesado | lote `completo_sin_hechos` |
+
+**Aviso para quien integra (V5):** un lote con `respuesta_cortada` puede tener `outcome = completo`, porque el
+contrato solo admite `parcial` con fragmentos pendientes o fallidos, y el fragmento cortado está procesado (se publica
+lo recuperado). Eso **no** significa que el fragmento se extrajera entero: la incidencia `respuesta_cortada`
+(severidad `error`) es la señal. La medición (`comparar_variantes`) los cuenta en `cortados` /
+`fragmentos_cortados`, no cuenta el documento como par completo y sale con `SALIDA_DOCUMENTOS_INCOMPLETOS` (9).
+
+Grabaciones del ejecutor: las respuestas cortadas se conservan y se reproducen junto a su reintento (otra petición,
+con más salida): relanzar con todo grabado no hace ninguna llamada y da el mismo resultado. La caché del motor no
+guarda como buena ninguna respuesta cortada o sin filas.

@@ -317,12 +317,46 @@ _CUALQUIER_CIFRA = re.compile(r"\d")
 _ARTICULO = re.compile(r"^(?:el|la|los|las)$")
 
 
+#: V4 (cuarta revisión): adjetivos que cambian la cantidad («12 medias leguas», «12 dobles raciones»): nunca se
+#: saltan como intercalados, diga lo que diga la etiqueta de Stanza.
+_ADJ_CUANTITATIVOS = frozenset({"medio", "media", "medios", "medias", "doble", "dobles", "triple", "triples",
+                                "cuarto", "cuartos", "tercio", "tercios", "mil", "miles", "millón", "millones",
+                                "cien", "ciento", "cientos", "centenar", "centenares", "docena", "docenas",
+                                "decena", "decenas", "par", "pares", "veintena", "veintenas"})
+#: V4: palabras que, justo antes del número (y fuera del valor), lo dejan en duda: disyunción, rango, preposición
+#: de rango o de parte, o un modificador que no es un comparador reconocido («casi 12», «de 10 a 12», «10 o 12»).
+_PREVIOS_DUDOSOS = frozenset({"o", "u", "y", "e", "ni", "a", "al", "hasta", "entre", "de", "del", "desde",
+                              "casi", "apenas", "solo", "sólo", "solamente", "sobre", "como", "tan", "cerca",
+                              "prácticamente", "escasos", "escasas", "algo", "poco", "otros", "otras"})
+
+
+def _previo_dudoso(cita: str, original: str) -> bool:
+    """V4: mira lo ANTERIOR al valor en la cita. En duda si el valor no aparece una sola vez, si hay otra cifra en las
+    tres palabras anteriores («1 200», «entre 10 y 12», «10 o 12») o si la palabra anterior es de
+    `_PREVIOS_DUDOSOS`, salvo que lo anterior sea un comparador reconocido («más de 12»)."""
+    pos = [i for i in range(len(cita)) if cita.startswith(original, i)
+           and not (i > 0 and cita[i - 1].isalnum()) and not cita[i + len(original):i + len(original) + 1].isalnum()]
+    if len(pos) != 1:
+        return True
+    previo = cita[:pos[0]].casefold()
+    for r, _ in _COMPARADOR_ANTES:
+        x = r.search(previo)
+        if x:
+            previo = previo[:x.start()]
+            return any(_CUALQUIER_CIFRA.search(w) for w in re.findall(r"\w+", previo)[-3:])
+    palabras = re.findall(r"\w+", previo)
+    if any(_CUALQUIER_CIFRA.search(w) for w in palabras[-3:]):
+        return True
+    return bool(palabras) and palabras[-1] in _PREVIOS_DUDOSOS
+
+
 def _unidad_tras(palabras: list[str], u: list[str], lema, categoria) -> int | None:
     """Número de palabras de `palabras` que ocupan los adjetivos intercalados (según Stanza: «12 grandes naves») y la
     unidad `u` (igual o con el mismo lema). None si la unidad no sigue al número."""
     lm = lambda w: (lema(w) if lema else None) or w
     for salto in range(0, 3):
-        if salto and (categoria is None or salto > len(palabras) or categoria(palabras[salto - 1]) != "ADJ"):
+        if salto and (categoria is None or salto > len(palabras) or categoria(palabras[salto - 1]) != "ADJ"
+                      or palabras[salto - 1] in _ADJ_CUANTITATIVOS):
             return None
         pal = palabras[salto:salto + len(u)]
         if len(pal) == len(u) and (pal == u or [lm(w) for w in pal] in ([lm(w) for w in u], u)):
@@ -345,6 +379,8 @@ def cantidad_simple(original: str, unidad: str | None, lema=None, cita: str | No
                                                                          .replace(",", "")):
         return None
     m = nums[0]
+    if cita is not None and _previo_dudoso(cita, original):
+        return None                                 # V4: ante la duda, texto
     antes, despues = original[:m.start()].casefold().strip(), original[m.end():].casefold().strip()
     if unidad:
         pa = antes.split()

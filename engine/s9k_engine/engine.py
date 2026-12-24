@@ -89,8 +89,9 @@ _MENSAJES = {
     "contexto_excedido": "La petición no cabe en el contexto configurado; no se trunca: hay que subdividir el fragmento.",
     "plazo_agotado": "Plazo agotado: los fragmentos restantes quedan pendientes para una continuación.",
     "filas_perdidas": "Filas de la extracción con JSON roto en una respuesta terminada: se publican las demás.",
-    "respuesta_cortada": "Respuesta de extracción cortada (también tras el reintento): se publica lo recuperado y "
-                         "puede faltar conocimiento del fragmento.",
+    "respuesta_cortada": "INCOMPLETO: la respuesta de extracción llegó cortada también tras su reintento. El fragmento "
+                         "figura como procesado y el lote puede salir «completo», pero PUEDE FALTAR CONOCIMIENTO de "
+                         "este fragmento: no lo trates como extraído entero.",
     "presupuesto_agotado": "Presupuesto de inferencia agotado: lo afectado queda pendiente para una continuación.",
     "fragmento_visual_no_soportado": "Fragmento sin texto: el motor textual no interpreta imágenes.",
     "stanza_no_disponible": "El análisis lingüístico (Stanza) no está disponible; el fragmento no se da por procesado.",
@@ -123,6 +124,9 @@ class ConfiguracionMotor:
     #: N4 (segunda revisión): duración estimada de la próxima extracción antes de observar ninguna en este lote
     #: (el ejecutor de medición pasa la mayor observada en los lotes anteriores del mismo presupuesto).
     extraccion_estimada_s: float = 0.0
+    #: Cuarta revisión: la misma reserva en tokens cuando el presupuesto también se mide en tokens
+    #: (`process(..., tokens_restantes=)`): tokens por fragmento extraído para su verificación.
+    reserva_verificacion_tokens: int = 4000
     hilos: int | None = None
     correferencia: bool = True               # sin el modelo autorizado se degrada y se registra
     #: Ventana lingüística máxima (caracteres) para analizar fragmentos contiguos juntos.
@@ -235,18 +239,35 @@ def es_predicado_alias(texto: str | None, extremos=(), intercalables=frozenset()
     return bool(e and _ALIAS_PRED.fullmatch(e))
 
 
-#: Palabras de denominación (castellano general): sustantivos y participios por su forma; verbos por su lema.
-_DENOMINA_FORMA = re.compile(r"^(?:sobrenombres?|apodos?|alias|motes?|apelativos?|conocid[oa]s?|llamad[oa]s?|"
-                             r"apodad[oa]s?|denominad[oa]s?|apellidad[oa]s?|apodaban|llamaban|apodaba|llamaba)$")
-_DENOMINA_LEMA = frozenset({"llamar", "apodar", "denominar", "apellidar", "motejar", "sobrenombre", "apodo", "mote",
-                            "apelativo", "alias"})
+#: Denominación (castellano general). Sustantivos: siempre; participios y formas verbales, según lo que los rodea.
+_DENOMINA_NOMBRE = re.compile(r"^(?:sobrenombres?|apodos?|alias|motes?|apelativos?)$")
+_DENOMINA_PARTICIPIO = re.compile(r"^(?:llamad|apodad|denominad|apellidad|motejad)[oa]s?$")
+_DENOMINA_VERBO = re.compile(r"^(?:llam|apod|denomin|apellid|motej)\w*$")
+_PRONOMBRE_DE_DENOMINACION = frozenset({"quien", "quienes", "que", "le", "les", "lo", "la", "los", "las", "se"})
 
 
 def es_denominacion(texto: str | None, etiqueta: str | None, lemas=()) -> bool:
-    """Tercera revisión: el predicado contiene una palabra de denominación (forma o lema de Stanza)."""
-    palabras = [w for t in (texto, etiqueta) if t for w in cl.slug(t).split("_") if w]
-    return any(_DENOMINA_FORMA.match(w) for w in palabras) or any(
-        cl.slug(x) in _DENOMINA_LEMA for x in lemas if x)
+    """Tercera revisión, afinada en la cuarta: el predicado DENOMINA («recibió el sobrenombre de», «conocido por»,
+    «conocido como», «llamado X», «a quien llamaban»), no es otro uso del verbo: «llamó a la guardia» (llamar a
+    alguien), «fue llamado por» (agente de la pasiva), «era conocido de» (conocido por alguien) son hechos."""
+    for t in (texto, etiqueta):
+        w = [x for x in (cl.slug(t or "") or "").split("_") if x]
+        for i, x in enumerate(w):
+            sig = w[i + 1] if i + 1 < len(w) else None
+            ant = w[i - 1] if i else None
+            if _DENOMINA_NOMBRE.match(x):
+                return True
+            if re.match(r"^conocid[oa]s?$", x):
+                if sig in (None, "como", "por"):
+                    return True
+                continue
+            if _DENOMINA_PARTICIPIO.match(x):
+                if sig not in ("por", "a"):
+                    return True
+                continue
+            if _DENOMINA_VERBO.match(x) and ant in _PRONOMBRE_DE_DENOMINACION and sig != "a":
+                return True
+    return False
 
 
 _ID_MENCION = re.compile(r"@(m\d+)\b")
@@ -467,14 +488,23 @@ class MotorIntegrado:
 
     # ------------------------------------------------------------------ API
     def process(self, chunks: Sequence[SourceChunk], context: EngineContext, *,
-                analisis_precalculado=None, reloj=None) -> KnowledgeBatch:
+                analisis_precalculado=None, reloj=None, tokens_restantes=None) -> KnowledgeBatch:
         """`analisis_precalculado` (dict, JSON o `AnalisisPrecalculado` de `analizar`):
         fase 2 sin Stanza. No se carga ningún Pipeline; un fragmento sin análisis
         válido queda pendiente (`stanza_no_disponible`), nunca procesado.
 
         `reloj` (N4, segunda revisión): función sin argumentos que da los segundos consumidos; el plazo
         (`deadline_seconds`) se mide con ella. Por defecto, el reloj de pared; el ejecutor de medición pasa los
-        segundos de inferencia del presupuesto, para que extracción y verificación quepan en el MISMO tope."""
+        segundos de inferencia del presupuesto, para que extracción y verificación quepan en el MISMO tope.
+        Respuestas de extracción incompletas (M6; V5 de la cuarta revisión): una fila con JSON roto en una
+        respuesta terminada se descarta y el resto se publica (incidencia `filas_perdidas`). Una respuesta cortada
+        se reintenta una vez con más salida; si sigue cortada, lo recuperado se verifica y se publica y el
+        fragmento figura como PROCESADO con la incidencia `respuesta_cortada` (severidad `error`, reintentable):
+        el lote puede salir `completo` aunque falte conocimiento de ese fragmento. Quien integra debe mirar esa
+        incidencia; la medición (`comparar_variantes`) cuenta esos fragmentos aparte y el documento no es par
+        completo.
+        `tokens_restantes` (cuarta revisión): función sin argumentos con los tokens que quedan del presupuesto; la
+        extracción y sus reintentos dejan la misma reserva de verificación en tokens que en tiempo."""
         if not chunks:
             # Baja (revisión independiente): el contrato no tiene estado coherente para un lote sin fragmentos
             # (ni completo ni fallido); se rechaza la entrada con un error claro en vez de un lote inválido.
@@ -492,7 +522,8 @@ class MotorIntegrado:
                     motivo = "analisis_de_otra_boveda"
             except an_mod.AnalisisInvalido as e:
                 pre, motivo = an_mod.AnalisisPrecalculado("", {}, {}, {}), f"analisis_invalido:{str(e)[:80]}"
-        return _Ejecucion(self, list(chunks), context, pre, motivo, reloj=reloj).ejecutar()
+        return _Ejecucion(self, list(chunks), context, pre, motivo, reloj=reloj,
+                          tokens_restantes=tokens_restantes).ejecutar()
 
     def ventanas(self, chunks: Sequence[SourceChunk], vault_id: str) -> list[list[SourceChunk]]:
         """Las ventanas lingüísticas que usa `process`: mismo orden y mismo agrupamiento."""
@@ -529,11 +560,12 @@ class _Medido:
         self.prov, self.ejec = prov, ejec
 
     def generate(self, req):
-        t = self.ejec.reloj()
+        t, k = self.ejec.reloj(), self.ejec.tokens()
         try:
             return self.prov.generate(req)
         finally:
             self.ejec.mayor_verificacion = max(self.ejec.mayor_verificacion, self.ejec.reloj() - t)
+            self.ejec.mayor_verificacion_tok = max(self.ejec.mayor_verificacion_tok, k - self.ejec.tokens())
 
     def __getattr__(self, nombre):
         return getattr(self.prov, nombre)
@@ -541,9 +573,13 @@ class _Medido:
 
 class _Ejecucion:
     def __init__(self, motor: MotorIntegrado, chunks: list[SourceChunk], ctx: EngineContext,
-                 pre: "an_mod.AnalisisPrecalculado | None" = None, motivo_pre: str = "", reloj=None):
+                 pre: "an_mod.AnalisisPrecalculado | None" = None, motivo_pre: str = "", reloj=None,
+                 tokens_restantes=None):
         self.m, self.ctx, self.vault = motor, ctx, ctx.vault_id
         self.reloj = reloj or time.monotonic
+        self.tokens_restantes = tokens_restantes
+        self.mayor_extraccion_tok = 0               # tokens de la mayor extracción observada (sin reintento)
+        self.mayor_verificacion_tok = 0             # tokens de la mayor petición de verificación observada
         #: Fase 2 con análisis precalculado: no se usa el analizador ni su caché.
         self.pre, self.motivo_pre = pre, motivo_pre
         self.chunks = sorted(chunks, key=lambda c: (c.document_id, c.sequence))
@@ -564,6 +600,7 @@ class _Ejecucion:
         #: Tercera revisión: la mayor duración observada de una petición de verificación (reloj del plazo). Antes de
         #: cada petición tiene que caber otra así: el tope no se rebasa verificando.
         self.mayor_verificacion = 0.0
+        self.extraidos = 0                         # fragmentos ya extraídos (reserva de verificación del reintento)
         #: Tiempos de pared por etapa (s), para la medición: no forman parte del lote.
         self.tiempos: Counter = Counter()
         self.palabras: dict[str, list] = {}
@@ -666,9 +703,20 @@ class _Ejecucion:
             reserva = (len(estados) + 1) * self.m.config.reserva_verificacion_s + mayor_extraccion
             if self.sin_plazo(ch, reserva=reserva):
                 continue
-            t_e = self.reloj()
+            self.extraidos = len(estados)
+            if not self.agotado and not self.caben_tokens(1):
+                # Cuarta revisión: con presupuesto de tokens, la misma reserva de verificación que en tiempo.
+                self.incidencia("presupuesto_agotado", Severidad.aviso, detalle="tokens: reserva de verificación",
+                                retryable=True)
+                self.agotado = True
+                self.pendientes.append(ch.chunk_id)
+                continue
+            t_e, r_e, k_e, rk_e = self.reloj(), self.reg.reintentos_s, self.tokens(), self.reg.reintentos_tok
             est = self.fragmento_e(ch)
-            mayor_extraccion = max(mayor_extraccion, self.reloj() - t_e)
+            # V1 (cuarta revisión): la estimación es la de una extracción sin su reintento (M6).
+            mayor_extraccion = max(mayor_extraccion, self.reloj() - t_e - (self.reg.reintentos_s - r_e))
+            self.mayor_extraccion_tok = max(self.mayor_extraccion_tok,
+                                            k_e - self.tokens() - (self.reg.reintentos_tok - rk_e))
             if est is not None:
                 estados[ch.chunk_id] = est
         self.tiempos["extraccion_s"] += time.monotonic() - t
@@ -717,12 +765,27 @@ class _Ejecucion:
         return PuenteProveedor(self.ctx.providers.generation, ch.privacy,
                                max_context_tokens=self.ctx.settings.max_context_tokens,
                                max_output_tokens=self.ctx.settings.max_output_tokens, registro=self.reg,
-                               cache=self.m.respuestas, ambito=self.ambito, cabe_reintento=self.cabe_reintento)
+                               cache=self.m.respuestas, ambito=self.ambito, cabe_reintento=self.cabe_reintento,
+                               reloj=self.reloj)
 
     def cabe_reintento(self, segundos: float) -> bool:
         """M6: otro intento de extracción (hasta el doble de salida) cabe si deja el margen y la reserva de
-        verificación del fragmento."""
-        return self.restante() > self.m.config.margen_plazo_s + 2 * segundos + self.m.config.reserva_verificacion_s
+        verificación de TODO lo extraído, este fragmento incluido (V1, cuarta revisión): un fragmento cortado no
+        puede costar la verificación de los demás. Con `--max-tokens`, la misma reserva en tokens."""
+        reserva = (self.extraidos + 1) * self.m.config.reserva_verificacion_s
+        return self.restante() > self.m.config.margen_plazo_s + 2 * segundos + reserva and self.caben_tokens(2)
+
+    def tokens(self) -> float:
+        return self.tokens_restantes() if self.tokens_restantes is not None else float("inf")
+
+    def caben_tokens(self, extracciones: int) -> bool:
+        """Quedan tokens para `extracciones` extracciones más (la mayor observada) y la verificación de todo lo
+        extraído, el fragmento en curso incluido. Sin presupuesto de tokens, siempre."""
+        if self.tokens_restantes is None:
+            return True
+        necesarios = extracciones * self.mayor_extraccion_tok \
+            + (self.extraidos + 1) * self.m.config.reserva_verificacion_tokens
+        return self.tokens() > necesarios
 
     def pasada(self, etapa: str, ch: SourceChunk, contexto: str | None):
         antes, malformadas = self.reg.reutilizadas, self.reg.malformadas
@@ -841,7 +904,7 @@ class _Ejecucion:
             self.incidencia("filas_perdidas", Severidad.aviso, ch, f"{pe.perdidas} fila(s) rota(s)")
         if pe.cortadas:
             # Siguió cortada tras el reintento (o no cabía): puede faltar conocimiento del fragmento.
-            self.incidencia("respuesta_cortada", Severidad.aviso, ch,
+            self.incidencia("respuesta_cortada", Severidad.error, ch,
                             f"{pe.recuperadas_de_cortadas} fila(s) recuperada(s); puede faltar conocimiento",
                             retryable=True)
         descartes_e = Counter()
@@ -1748,7 +1811,8 @@ class _Ejecucion:
         return {**out, **r.veredictos}
 
     def cabe_verificacion(self) -> bool:
-        if self.restante() <= self.m.config.margen_plazo_s + self.mayor_verificacion:
+        if self.restante() <= self.m.config.margen_plazo_s + self.mayor_verificacion \
+                or self.tokens() <= self.mayor_verificacion_tok:
             self.incidencia("plazo_agotado", Severidad.aviso, detalle="verificación", retryable=True)
             return False
         return True
