@@ -455,8 +455,9 @@ def test_un_fragmento_se_decide_con_sus_citas_y_afirmaciones(w):
 
 
 def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrada(w):
-    """Y qué cita es, si la ve: abierta también, se ve. Al deshacer un cierre que lo devuelve a ese estado, lo mismo."""
-    o, d, (_, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
+    """Y qué cita es, si la ve: abierta también, con el fragmento y el documento en que se lee, se ve. Al deshacer un cierre que lo devuelve a
+    ese estado, lo mismo."""
+    o, d, (doc, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
     w.lectura.publicado(V)
     que = lambda e=af("faro"), n="partida": o.que_abre(d, V, P1_, e, n)  # noqa: E731
     v = que()
@@ -474,7 +475,8 @@ def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrad
     cierre = corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "secreto"}, "mejor no")
     w.lectura.publicado(V)
     assert [y.elemento.id for y in o.que_deshace(d, V, P1_, cierre).sin_cita] == [hecho]
-    pone(w, cita, "partida", "que se sepa")
+    for i in (doc, w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], cita):
+        pone(w, i, "partida", f"que se sepa: {i}")
     w.lectura.publicado(V)
     assert que().sin_cita == o.que_deshace(d, V, P1_, cierre).sin_cita == []
     o.clasificar(d, V, P1_, af("faro"), "partida", "m", vista="")
@@ -483,11 +485,11 @@ def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrad
 
 def test_al_decidir_un_fragmento_cuenta_lo_que_se_elige_para_sus_citas(w):
     """Cada nivel es una orden aparte: lo que no se verá sale de todas juntas, no de cada una por su lado."""
-    o, d, (_, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
+    o, d, (doc, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
     w.lectura.publicado(V)
     trozo = trozo_de(w, "directora", "confesión", "apagó el faro").fragmento.elemento.id
-    decide = lambda de_la_cita, vista="": o.decidir_fragmento(  # noqa: E731
-        d, V, P1_, trozo, {trozo: "secreto", cita: de_la_cita, hecho: "partida"}, "m", vista=vista)
+    decide = lambda del_texto, vista="": o.decidir_fragmento(  # noqa: E731
+        d, V, P1_, trozo, {trozo: del_texto, cita: del_texto, hecho: "partida"}, "m", vista=vista)
     antes = w.lectura.publicado(V).revision
     with pytest.raises(AbiertasSinCita) as x:
         decide("secreto")
@@ -495,6 +497,7 @@ def test_al_decidir_un_fragmento_cuenta_lo_que_se_elige_para_sus_citas(w):
     assert w.lectura.publicado(V).revision == antes
     assert decide("secreto", x.value.huella).sin_cita == x.value.sin_cita and not ve(w, "jugador", "faro", ambito_id=P1_)
     pone(w, hecho, "secreto", "otra vez")
+    pone(w, doc, "general", "la carta se puede leer")         # si no, tampoco se leería su cita
     w.lectura.publicado(V)
     assert decide("general").sin_cita == [] and ve(w, "jugador", "faro", ambito_id=P1_)
 
@@ -1006,13 +1009,14 @@ def test_antes_de_cerrar_una_descripcion_se_dice_cuales_van_con_ella_y_nada_de_l
     assert error(que, "referencia", w["general"], elemento("entidad", ANA))[0] is PeticionInvalida
 
 
-@pytest.mark.parametrize("fuente, permisos, nivel, otras", [
-    ("referencia", ["clasificar", "ver_referencia"], "referencia", ["Vecina de Puerto"]),                      # la otra ya la ve con ese nivel
-    ("secreto", ["clasificar", "dirigir"], "director", ["Amiga de Bruno", "Vecina de Puerto"])])
-def test_de_las_descripciones_que_van_con_otra_se_dicen_las_que_vera_cambiar(w, fuente, permisos, nivel, otras):
-    """Una la da además un documento de «campana», al que en la raíz no llega nadie: el escritor la cierra por ese nivel, que no se le dice."""
+@pytest.mark.parametrize("tercera", ["Barquera de Puerto", "Alfarera de Puerto"])
+@pytest.mark.parametrize("fuente, permisos, nivel", [
+    ("referencia", ["clasificar", "ver_referencia"], "referencia"), ("secreto", ["clasificar", "dirigir"], "director")])
+def test_de_las_descripciones_que_van_con_otra_se_dicen_las_que_vera_cambiar(w, fuente, permisos, nivel, tercera):
+    """La de «Amiga» la da además un documento de «campana», al que en la raíz no llega nadie. Que sea menos cerrado no se nota: ni en cuál se
+    le enseña (a igual nivel para quien mira, la primera por su texto), ni en cuáles se cierran con ella, que son las que ve más abiertas."""
     o, d = w.ordenes, w["directora"]
-    for doc, texto in (("misiva", "Amiga de Bruno"), ("parte", "Amiga de Bruno"), ("barca", "Barquera de Puerto")):
+    for doc, texto in (("misiva", "Amiga de Bruno"), ("parte", "Amiga de Bruno"), ("barca", tercera)):
         l = Lote(doc, doc=doc)
         l.entidad("Ana", x := l.frase(f"De Ana se cuenta en {doc}: {texto}"), description_es=texto, description_evidence_ids=[x])
         w.mundo.lote(l)
@@ -1027,10 +1031,10 @@ def test_de_las_descripciones_que_van_con_otra_se_dicen_las_que_vera_cambiar(w, 
     antes, suya = ve_ahora(), ElementoRef(tipo="descripcion", id=ANA, subclave="general")
     assert antes["Amiga de Bruno"] == fuente
     v = o.que_cambia_descripcion(d, V, R, suya, nivel)
-    assert (v.texto_es, [x.texto_es for x in v.otras]) == ("Barquera de Puerto", otras)
+    assert (v.texto_es, [x.texto_es for x in v.otras]) == (min("Amiga de Bruno", tercera), ["Vecina de Puerto"])
     o.clasificar(d, V, R, suya, nivel, "m", vista=v.huella)
     hoy = ve_ahora()
-    assert {x for x in antes if hoy.get(x) != antes[x]} - {v.texto_es} == set(otras)
+    assert {x for x in antes if hoy.get(x) != antes[x]} - {v.texto_es} == {"Vecina de Puerto"}
 
 
 @pytest.mark.parametrize("despues", ["se abre la cita", "lo dice otra fuente"])

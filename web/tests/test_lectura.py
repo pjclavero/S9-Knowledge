@@ -759,7 +759,7 @@ def test_que_un_hecho_salga_tambien_de_una_cita_que_espera_no_se_dice_a_quien_no
     for k in [k for k, r in nodos.items() if k[0] == M.AVISO and r["clase"] == "nivel"]:      # que no lo diga uno suyo
         del nodos[k]
     clave = (M.AFIRMACION, V, hecho)
-    nodos[clave] = {**nodos[clave], "cautela_de": nodos[(M.EVIDENCIA, V, cita)]["cautela_de"], "nivel_humano": True}
+    nodos[clave] = {**nodos[clave], "cautela_de": [clm("cuaderno-1-1")], "nivel_humano": True}
 
     def mira():
         p = abrir(w, "directora de P1")._p

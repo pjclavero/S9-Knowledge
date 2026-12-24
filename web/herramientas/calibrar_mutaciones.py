@@ -343,6 +343,8 @@ MUTACIONES = [
     ("O198", "algo que no ve, entre lo que se abre", P, "if x is None or not (i in afectados or self._ve(*x)):", "if x is None:"),
     ("O199", "lo que no se verá, orden a orden y sin contar las demás", O, "            for _, objetivos, cambio in pasos:\n                planificar",
      "            for _, objetivos, cambio in pasos[:1]:\n                planificar"),
+    ("O207", "deshacer algo de lo que el escritor no dice ningún nivel", P, "            if not niveles and not (x.etiqueta in M.CON_APOYOS and",
+     "            if False and not (x.etiqueta in M.CON_APOYOS and"),
     ("O200", "lo que volvería abierto y sin verse al deshacer", P, "sin_cita = self.sin_cita(a.abiertas_sin_cita, {x.id for x in a.elementos})", "sin_cita = []"),
     ("O163", "el nivel de una fuente que no ve, donde se lee un nombre", O, '"nivel": p.nivel_visto(ETIQUETA_DE[e.tipo], r)}', '"nivel": r["nivel"]}'),
     ("O144", "repetir una revelación de la segunda generación", O, "*self._la_vigente(cx, elementos, d, session_id, lectores))", "0, None)"),

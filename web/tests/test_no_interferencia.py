@@ -6,11 +6,13 @@ from types import SimpleNamespace
 import pytest
 
 from consultar import diferencias, en_bytes, ids_de
+from escritor_fabrica import decision
 from mundo import (ANA, LECTORES, OBRA, P1_, PARTES, PASAJE, PASAJE_CORTO, R, T, V, Accesos, Lote, Mundo, Seleccion, derive_id, elemento,
                    servicio)
 from ocultaciones import COMPRA, cuaderno, espera_a_medias, ocultar_pasaje, sin_nombre, vaiven
 from podar import podar
 from puesto import Puesto
+from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.quien import DE_CONTROL
 from s9k_web import ServicioLectura, ServicioOrdenes, textos
 from s9k_web.acceso import resolver
@@ -90,10 +92,10 @@ def test_una_pieza_no_delata_que_espera_otra_que_no_se_ve(a_medias, nombre):
         assert espera or not any(x.por_decidir for v in q._p.fragmentos(doc, P1_) for x in (v.fragmento, *v.citas, *v.afirmaciones))
 
 
-def cuenta(doc, nivel, palabras, cuando, auto=True):
-    """Que Ana guarda la ganzúa desde 1302. Cada fuente lo dice a su manera, y es el mismo hecho."""
+def cuenta(doc, nivel, palabras, cuando, por="motor"):
+    """Que Ana guarda la ganzúa desde 1302. Cada fuente lo dice a su manera, y es el mismo hecho. `por`: quién lo aceptó."""
     l = Lote(doc, nivel=nivel, doc=doc)
-    l.afirma(l.referir(ANA), "guarda", "la ganzúa", l.frase(f"Ana {palabras} la ganzúa {cuando}"), clave="ganzúa", auto=auto,
+    l.afirma(l.referir(ANA), "guarda", "la ganzúa", l.frase(f"Ana {palabras} la ganzúa {cuando}"), clave="ganzúa", decision=decision(por == "motor", por=por),
              predicate={"code": "guarda", "label_es": palabras}, predicate_original=palabras,
              valid_time={"precision": "exacta", "calendar": "de Puerto", "start": "1302", "original_text": cuando})
     return l
@@ -106,10 +108,12 @@ def test_de_una_fuente_que_no_ve_no_sale_ni_una_palabra_aunque_otra_diga_lo_mism
     es menos cerrado que «referencia»: la pieza se dice con sus palabras y lleva su nivel."""
     w, sin = Puesto(tmp_path, Mundo()), Mundo()
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], R, ["clasificar", "ver_referencia"], "m")
-    una, otra = cuenta("crónica", suya, "custodia", "desde la vendimia de 1302"), cuenta("legajo", oculta, "escamotea", "desde la riada de 1302", auto=False)
+    una, otra = cuenta("crónica", suya, "custodia", "desde la vendimia de 1302"), cuenta("legajo", oculta, "escamotea", "desde la riada de 1302", "humano")
     sin.lote(una)
     for l in (otra, una) if oculta_primero else (una, otra):
         w.mundo.lote(l)
+    lo_dicen = [r for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.APOYO and r["afirmacion_id"] == derive_id("clm", V, "ganzúa")]
+    assert len(lo_dicen) == 2                                                                             # si no, no se prueba nada
 
     def abre(m, quien="directora"):
         return ServicioLectura(m.almacen, w.directorio, w.directorio.ver_como, reloj=lambda: T).abrir(V, w[quien], Seleccion(ambito_id=R))

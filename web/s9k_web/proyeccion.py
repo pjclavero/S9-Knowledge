@@ -1562,15 +1562,16 @@ class Proyeccion:
                 for i, c in self._correcciones.items() for r in [c.registro] if any(suyo(x) for x in c.tocados)]
 
     def ve_afectados(self, a: Alcance, permiso: Permiso) -> bool:
-        """¿Ve todos los ámbitos y todos los niveles, los de hoy y los de después, de lo que dice el escritor? Sin niveles no se sabe: no. Y
-        el permiso, en el ámbito de todo lo que cambia; no en el de lo que solo se nombra."""
+        """¿Ve todos los ámbitos y todos los niveles, los de hoy y los de después, de lo que dice el escritor? Sin niveles no se sabe: no,
+        salvo que se la revelaran a quien ordena, que entonces no tiene ninguno que decirle. Y el permiso, en el ámbito de todo lo que cambia;
+        no en el de lo que solo se nombra."""
         def ve(x: ElementoAfectado) -> bool:
             clave, niveles = (x.etiqueta, x.id), set(x.niveles)
-            suyo = permiso if clave in a.registros or x.cambio in ("abre", "cierra", "aparece", "desaparece") else None
+            suyo, r = permiso if clave in a.registros or x.cambio in ("abre", "cierra", "aparece", "desaparece") else None, x.despues or x.antes
+            if not niveles and not (x.etiqueta in M.CON_APOYOS and r is not None and concedida(self._b, r, self._ctx)):
+                return False
             if x.etiqueta in M.CON_APOYOS:                   # con el que la ve por sus apoyos no hay nada que comprobar: `_alcanza` los mira
                 niveles -= {x.nivel_visto_antes, x.nivel_visto_despues}
-            elif not niveles:
-                return False
             return set(x.ambitos) <= set(self._cadena) and self._alcanza(clave, suyo, niveles, a.registros)
         return all(map(ve, a.elementos))
 

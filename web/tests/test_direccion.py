@@ -231,12 +231,12 @@ def test_ver_como_omite_lo_que_quien_mira_no_alcanza_y_no_lo_dice(como, suya):
 
 
 def test_ver_como_no_ensena_sin_cita_lo_que_a_quien_mira_no_se_le_muestra():
-    """La afirmación se abrió a la campaña y su cita sigue secreta: quien dirige la partida alcanza la afirmación, pero no se le muestra."""
+    """La afirmación se abrió a la campaña y su cita sigue secreta: quien dirige la partida alcanza su nivel, pero no se le muestra."""
     w, x = con_secretos_de_arriba(), clm("de-campana")
     corregir(w, "cambiar_visibilidad", [x], {"nivel": "campana"}, "se abre sin su cita")
     s = servicio(w.almacen)
     mia = s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
-    assert mia._p.ve_registro("S9KAfirmacion", x) and x not in sabe(mia)
+    assert mia._p._llega(mia._p._b.nodo(M.AFIRMACION, x)) and not mia._p.ve_registro(M.AFIRMACION, x) and x not in sabe(mia)
     assert s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA)).afirmacion(x).evidences == []
     como = lambda quien: sabe(s.abrir(V, usr(quien), Seleccion(ver_como=ANA, ambito_id=P1_)))  # noqa: E731
     assert x not in como("director") and x in como("general")
