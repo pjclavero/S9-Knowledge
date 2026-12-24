@@ -79,7 +79,7 @@ def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
         cx.b.cambiar(M.APOYO, a["id"], afirmacion_id=ganadora)
     estados = {g["estado"], p["estado"]}
     estado = next(e for e in ("retractada", "vigente", "reemplazada") if e in estados)   # lo humano prevalece
-    cx.b.cambiar(M.AFIRMACION, perdedora, estado="unida", unida_a=ganadora, clave_logica=None,
+    cx.b.cambiar(M.AFIRMACION, perdedora, estado="unida", unida_a=ganadora, union_revision=cx.revision + 1, clave_logica=None,
                  claves_anteriores=sorted({*(p.get("claves_anteriores") or []), clave}))
     espera = {*(g.get("en_espera") or []), *(p.get("en_espera") or [])}
     cx.b.cambiar(M.AFIRMACION, ganadora, clave_logica=clave, estado=estado, **({"en_espera": sorted(espera)} if espera else {}))
@@ -198,7 +198,8 @@ def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
         repetida = [o for o in b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if o["id"] != q["id"]]
         if par[0] == par[1] or repetida:
             b.cambiar(M.EQUIVALENCIA, q["id"], estado="retractada", clave_par=None,
-                      motivo_estado="absorbida_por_una_fusion")
+                      motivo_estado="absorbida_por_una_fusion", absorbida_en=repetida[0]["id"] if repetida else None,
+                      union_revision=cx.revision + 1)
             for o in repetida:
                 cx.restringir(M.EQUIVALENCIA, o["id"], [N(q["nivel"]), nivel], aunque_humano=True)
             continue
