@@ -179,11 +179,11 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         motivo = e
         if c.op != CorrectionOp.deshacer:                    # de lo que nombraba
             tocado = [(POR_PREFIJO[p], i, []) for i in c.target_ids if (p := prefijo_de(i)) in POR_PREFIJO]   # type: ignore[index]
-    tocado += [(e, i, []) for e, i in escritos]
+    quienes = [QuienOrdena(b, cx.lectores) for b in ([hoy.b] if motivo is not None else [hoy.b, cx.b])]
+    tocado += [(e, i, []) for e, i in escritos if not _solo_lo_que_no_ve(e, hoy.b.nodo(e, i), cx.b.nodo(e, i), quienes)]
     for e, i in escritos:                                    # y lo que empieza o deja de esperar, aunque no cambie él mismo
         if e == M.AVISO:
             tocado += [(*x, []) for x in sorted(_piezas(hoy.b.nodo(e, i)) ^ _piezas(cx.b.nodo(e, i)))]
-    quienes = [QuienOrdena(b, cx.lectores) for b in ([hoy.b] if motivo is not None else [hoy.b, cx.b])]
     if motivo is None:
         tocado += [(*x, []) for x in _con_otros_apoyos(cx, quienes, escritos)]
 
@@ -309,9 +309,24 @@ def _cambio(etiqueta: str, antes: Registro | None, despues: Registro | None, de_
         if not quienes[0].consta:
             return {k: v for k, v in r.items() if k not in DE_CONTROL}
         r = quienes[0 if r is antes else -1].como_se_le_ensena(etiqueta, r)                           # type: ignore[assignment]
-        citas = [i for i in r.get("evidencias") or [] if any(q.ve(M.EVIDENCIA, i) for q in quienes)]
-        return {**{k: v for k, v in r.items() if k not in DE_CONTROL | DE_OTRAS | {"nivel"}}, "evidencias": citas}
+        return {**{k: v for k, v in r.items() if k not in DE_CONTROL | DE_OTRAS | {"nivel"}}, **_citas_que_ve(r, quienes)}
     return "cambia" if lee(antes) != lee(despues) else "igual"
+
+
+def _citas_que_ve(r: Registro, quienes: list[QuienOrdena]) -> dict[str, list[str]]:
+    def ve(citas: Iterable[str]) -> bool:
+        return all(any(q.ve(M.EVIDENCIA, i) for q in quienes) for i in citas)
+    return {"evidencias": [i for i in r.get("evidencias") or [] if ve([i])], "tipo_apoyos": [a for a in r.get("tipo_apoyos") or [] if ve(a.split())]}
+
+
+def _solo_lo_que_no_ve(etiqueta: str, antes: Registro | None, despues: Registro | None, quienes: list[QuienOrdena]) -> bool:
+    """¿Solo gana o pierde citas que no ve quien ordena? Entonces ni se nombra: que saliera, aunque sea «igual», diría que las hay."""
+    if antes is None or despues is None or not quienes[0].consta:
+        return False
+    cambian = {k for k in {*antes, *despues} if antes.get(k) != despues.get(k)}
+    return bool(cambian) and cambian <= {"evidencias", "tipo_apoyos", "aportes"} and (
+        _citas_que_ve(antes, quienes) == _citas_que_ve(despues, quienes)
+        and quienes[0].nivel_visto(etiqueta, antes) == quienes[-1].nivel_visto(etiqueta, despues))
 
 
 def _mas_reservado(nuevo: str, viejo: str) -> bool:
