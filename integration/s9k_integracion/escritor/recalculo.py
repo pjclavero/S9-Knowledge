@@ -43,15 +43,15 @@ def _expreso(r: Registro) -> bool:
     return r["nivel_humano"] and not heredado(r) and not r.get("en_bloque")
 
 
-def _posteriores(cx: Contexto, desde: int) -> set[int]:
-    """Las revisiones de los cambios de visibilidad que se ordenaron después y siguen valiendo."""
-    return {r["revision"] for r in cx.b.listar(M.CORRECCION)
+def _posteriores(cx: Contexto, desde: int) -> dict[int, str]:
+    """Los cambios de visibilidad que se ordenaron después y siguen valiendo, por su revisión."""
+    return {r["revision"]: r["id"] for r in cx.b.listar(M.CORRECCION)
             if r["op"] == CorrectionOp.cambiar_visibilidad.value and r["estado"] == "vigente" and r["revision"] > desde}
 
 
-def impedimento(cx: Contexto, cambios: Cambios, desde: int) -> str | None:
+def impedimento(cx: Contexto, cambios: Cambios, desde: int) -> tuple[str, list[str]] | None:
     """Algo que se abriría aunque una orden posterior, que sigue valiendo, lo ocultó a él, a su fragmento o a su documento sin
-    que cambiara nada (ya estaba cerrado)."""
+    que cambiara nada (ya estaba cerrado); y todas las órdenes que lo impiden, la última primero."""
     b, posteriores = cx.b, _posteriores(cx, desde)
     if not posteriores:
         return None
@@ -60,11 +60,15 @@ def impedimento(cx: Contexto, cambios: Cambios, desde: int) -> str | None:
         if "nivel" in props and (r := b.nodo(etiqueta, ident)) is not None and r.get("elemento_clave"):
             encima = [b.nodo(M.DOCUMENTO, r.get("document_id")), b.nodo(M.FRAGMENTO, r.get("chunk_id"))]
             vuelve[ident] = props["nivel"][0], {x["elemento_clave"] for x in (r, *encima) if x is not None}
-    ordenes: dict[str, list[str]] = {}
+    ordenes: dict[str, list[tuple[str, int]]] = {}
     for c in b.buscar(M.CLASIFICACION, "elemento_clave", {k for _, claves in vuelve.values() for k in claves}):
         if c["revision"] in posteriores:
-            ordenes.setdefault(c["elemento_clave"], []).append(c["nivel"])
-    return next((i for i, (nivel, claves) in sorted(vuelve.items()) if any(_mas(n, nivel) for k in claves for n in ordenes.get(k, ()))), None)
+            ordenes.setdefault(c["elemento_clave"], []).append((c["nivel"], c["revision"]))
+    impiden = {i: revs for i, (nivel, claves) in sorted(vuelve.items())
+               if (revs := {rev for k in claves for n, rev in ordenes.get(k, ()) if _mas(n, nivel)})}
+    if not impiden:
+        return None
+    return next(iter(impiden)), [posteriores[rev] for rev in sorted(set().union(*impiden.values()), reverse=True)]
 
 
 class Recalculo:

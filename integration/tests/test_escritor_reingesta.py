@@ -14,7 +14,7 @@ from escritor_fabrica import CAMPANA, P1, P2, R, RAIZ, V, Lote, Reloj, elemento,
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
-from s9k_integracion.escritor.contexto import NoAplicable
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, NoAplicable
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.lectura import contexto_lector, nombres_para
 from test_escritor import _vista, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
@@ -246,6 +246,29 @@ def test_deshacer_devuelve_a_su_sitio_lo_que_llego_despues(mundo, sin_operacion,
         assert mundo.publish(*l.lote()).state != "rechazado"
     assert todas_en_palabras(mundo) == sin_operacion
     reingerir(mundo)
+
+
+@pytest.mark.parametrize("nombre", [*(n for n in OPERACIONES if n != "migrar_claves"), *DE_EVENTOS])
+def test_el_alcance_de_deshacer_dice_todo_lo_que_cambia_y_no_escribe(mundo, nombre):
+    deshacer = {**OPERACIONES, **DE_EVENTOS}[nombre](mundo, nombre)
+    for l in posteriores():
+        assert mundo.publish(*l.lote()).state != "rechazado"
+    antes = mundo.almacen.volcado(V)
+    correccion = max(nodos(mundo, M.CORRECCION), key=lambda r: r["revision"])
+    a = mundo.alcance_de_deshacer(V, correccion["id"])
+    assert mundo.almacen.volcado(V) == antes and a.codigo is None
+    deshacer()
+    dichos, despues = {(e.etiqueta, e.id): e for e in a.elementos}, mundo.almacen.volcado(V)
+    cambian = {k for k in antes.keys() | despues.keys() if k[0] in ETIQUETA_DE.values() and antes.get(k) != despues.get(k)}
+    assert cambian and cambian <= dichos.keys()
+    for k in cambian:
+        for r in (antes.get(k), despues.get(k)):
+            assert r is None or (r["nivel"] in dichos[k].niveles and r["ambito_id"] in dichos[k].ambitos), k
+    for (etiqueta, i) in antes.keys() | despues.keys():
+        if etiqueta == M.APOYO and antes.get((etiqueta, i)) != despues.get((etiqueta, i)):
+            assert {(M.AFIRMACION, v[(etiqueta, i)]["afirmacion_id"]) for v in (antes, despues) if (etiqueta, i) in v} <= dichos.keys()
+    with pytest.raises(NoAplicable):
+        mundo.alcance_de_deshacer(V, derive_id("cor", V, "no consta"))
 
 
 def test_lo_que_llega_a_una_absorbida_secreta_no_delata_la_fusion(mundo):

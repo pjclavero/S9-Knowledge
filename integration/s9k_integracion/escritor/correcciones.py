@@ -70,6 +70,9 @@ from .resolucion import ANULADA, RETIRADA, id_elemento, referidos_de
 from .revelaciones import Efecto, aplicar, registro_de_revocacion, revelacion_de_propuesta, revocar_concesion
 
 NO_APLICABLE = "CORRECCION_NO_APLICABLE"
+#: Al deshacer: otra orden posterior también lo oculta (`ReciboCorreccion.deshacer_antes` dice cuáles), o lo que abrió se fue.
+ANTES_LA_POSTERIOR = "DESHACER_ANTES_LA_POSTERIOR"
+EN_OTRO_AMBITO = "APERTURA_EN_OTRO_AMBITO"
 
 #: Campos identitarios que una persona puede editar en una afirmación.
 EDITABLES = frozenset({"subject_id", "predicate", "predicate_original", "object_entity_id", "object_value", "symmetric",
@@ -79,9 +82,11 @@ _POR_PREFIJO = {"ent": M.ENTIDAD, "clm": M.AFIRMACION, "evd": M.EVIDENCIA, "idn"
 
 
 class ReciboCorreccion(PublicationReceipt):
-    """El recibo del contrato y, además, lo que otra persona (o la misma) había decidido antes y esta corrección cambia."""
+    """El recibo del contrato y, además, lo que otra persona (o la misma) había decidido antes y esta corrección cambia; o, si se
+    rechaza con `DESHACER_ANTES_LA_POSTERIOR`, los ids de las correcciones que hay que deshacer antes, la última primero."""
 
     decisiones_sustituidas: list[str] = Field(default_factory=list)
+    deshacer_antes: list[str] = Field(default_factory=list)
 
 
 def _no(mensaje: str, objeto: str | None = None) -> NoAplicable:
@@ -437,7 +442,8 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
     # Lo que después se fue a otro ámbito con su documento ya no está aquí: ni impide deshacer ni se restaura.
     idos = [x for x in huella["cambios"] if _se_fue(cx, x[0], x[1])]
     if op == CorrectionOp.cambiar_visibilidad and any("nivel" in p and restringe(N(p["nivel"][0]), N(p["nivel"][1])) for _, _, p in idos):
-        raise _no("lo que abrió esa orden está ahora en otro ámbito, y deshacerla no lo cerraría: ciérralo allí", idos[0][1])
+        raise NoAplicable(EN_OTRO_AMBITO, "lo que abrió esa orden está ahora en otro ámbito, y deshacerla no lo cerraría: ciérralo allí",
+                          idos[0][1])
     huella["cambios"] = [x for x in huella["cambios"] if x not in idos]
     # El aviso de lo que espera decisión es de todo el documento: otra decisión posterior sobre otro fragmento no estorba.
     esperaban = [x for x in huella["cambios"] if _de_espera(cx, x[0], x[1])]
@@ -452,7 +458,8 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
     recalculo = None
     if op == CorrectionOp.cambiar_visibilidad:
         if (tapado := impedimento(cx, huella["cambios"], desde)) is not None:
-            raise _no("una orden posterior también lo oculta, a él o a todo su fragmento o su documento: deshazla antes", tapado)
+            raise NoAplicable(ANTES_LA_POSTERIOR, "una orden posterior también lo oculta, a él o a todo su fragmento o su documento: "
+                              "deshazla antes", tapado[0], deshacer_antes=tapado[1])
         recalculo = Recalculo(cx, huella["cambios"], desde, c.author)
     for etiqueta, ident in huella["altas"]:
         r = cx.b.nodo(etiqueta, ident)

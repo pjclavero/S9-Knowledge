@@ -821,6 +821,9 @@ MUTACIONES = [
      'h.ya_visible = bool(ultimos) and not',
      'h.ya_visible = False and not',
      'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+    ('DO107', 'el alcance de deshacer solo dice lo que la orden tocó en su día', 'escritor/alcance.py',
+     '        estados.append(cx.b)', '        tocado, estados = [x for x in tocado if x[2]], [hoy]',
+     'tests/test_escritor_reingesta.py::test_el_alcance_de_deshacer_dice_todo_lo_que_cambia_y_no_escribe'),
 ]
 
 

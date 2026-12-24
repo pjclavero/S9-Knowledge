@@ -27,7 +27,7 @@ from s9k_contrato.publicacion import (
     Sesion,
 )
 
-from . import catalogo, fuentes, modelo as M, reclasificacion, resolucion
+from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, resolucion
 from .contexto import Contexto, NoAplicable, ambito_ref
 from .correcciones import ReciboCorreccion, aplicar_correccion
 from .estado import Borrador, LecturaEstado, Plan
@@ -111,6 +111,13 @@ class EscritorCanonico:
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
             return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=sorted(cx.sustituidas)) if cx.sustituidas else r
         return self._orden(correction.vault_id, correction.correction_id, planificar)
+
+    def alcance_de_deshacer(self, vault_id: str, correction_id: str) -> alcance.AlcanceDeshacer:
+        """Qué tocaría deshacer hoy esa corrección (elementos, ámbitos y niveles) y, si no se puede, por qué. No escribe. Lanza
+        `NoAplicable` si no consta en esa bóveda. Puede nombrar cosas que quien pregunta no ve: es para comprobarlo, no para
+        enseñarlo."""
+        return self._almacen.leer_con(vault_id, lambda tx: alcance.alcance_de_deshacer(
+            Contexto(Borrador(tx), self._reloj()), Borrador(tx), correction_id))
 
     def apply_revelation(self, revelacion: Revelacion) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:
@@ -296,7 +303,8 @@ class EscritorCanonico:
             try:
                 r = planificar(cx)
             except NoAplicable as e:
-                return rechazado(cx, objeto, [Rejection(object_id=e.objeto or objeto, code=e.codigo, message_es=e.mensaje_es)])
+                r = rechazado(cx, objeto, [Rejection(object_id=e.objeto or objeto, code=e.codigo, message_es=e.mensaje_es)])
+                return ReciboCorreccion(**r.model_dump(), deshacer_antes=list(e.deshacer_antes)) if e.deshacer_antes else r
             if r.state == PublicationState.rechazado or b.plan().vacio:
                 return r                                     # nada que escribir: ni recibo ni revisión nuevos
             repetida = b.unicidad_violada()
