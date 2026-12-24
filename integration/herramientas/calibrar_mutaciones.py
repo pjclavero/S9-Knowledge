@@ -989,7 +989,7 @@ MUTACIONES = [
      'tests/test_relectura_formularios.py::test_al_continuar_las_relecturas_recuperadas_cuentan_para_el_tope_y_el_plazo_completo_se_guarda'),
     ('OC50', 'fila pegada al 0,6 del paso', 'orden_lectura.py',
      'FILA_PEGADA = 0.85', 'FILA_PEGADA = 0.6',
-     'tests/test_orden_lectura.py::test_fila_partida_al_70_por_ciento_del_paso_o_sin_primera_celda_es_dudosa'),
+     'tests/test_orden_lectura.py::test_el_umbral_de_fila_pegada_decide_entre_el_70_y_el_90_por_ciento'),
     ('OC51', 'fila sin primera celda como fila nueva', 'orden_lectura.py',
      '    if any(f[0][0] != 0 for f in out[1:]):', '    if False:',
      'tests/test_orden_lectura.py::test_fila_partida_al_70_por_ciento_del_paso_o_sin_primera_celda_es_dudosa'),
