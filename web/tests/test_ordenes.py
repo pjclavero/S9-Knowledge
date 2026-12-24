@@ -15,6 +15,7 @@ from mundo import (ANA, BRUNO, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T
                    revelacion)
 from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, cuaderno, dama, dos_nombres, ocultar_pasaje
 from puesto import C_, CASI, CLAVE, Puesto
+from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
 from s9k_contrato.publicacion import CorrectionOp, PublicationState, Rejection, Sesion
@@ -965,9 +966,10 @@ def test_de_las_descripciones_que_van_con_otra_se_dicen_las_que_vera_cambiar(w, 
     w.accesos.fijar_permisos(w.raiz, V, d, R, permisos, "m")
 
     def ve_ahora():
+        w.lectura.publicado(V)
         p = w.abrir("directora", ambito_id=R)._p
         return {r["texto"]: p.nivel_visto(M.DESCRIPCION, r) for r in p._b.todos(M.DESCRIPCION) if p.ve_registro(M.DESCRIPCION, r["id"])}
-    antes, suya = ve_ahora(), elemento("descripcion", ANA, "general")
+    antes, suya = ve_ahora(), ElementoRef(tipo="descripcion", id=ANA, subclave="general")
     assert antes["Amiga de Bruno"] == fuente
     v = o.que_cambia_descripcion(d, V, R, suya, nivel)
     assert (v.texto_es, [x.texto_es for x in v.otras]) == ("Barquera de Puerto", otras)
@@ -1008,7 +1010,7 @@ def test_si_se_ofrece_otra_descripcion_que_se_llama_igual_no_se_cambia_sin_verla
     """Con ese nivel no se cierra ninguna más, ni antes ni después: lo único que cambia es cuál se clasifica."""
     o, d = w.ordenes, w["directora"]
     w.accesos.fijar_permisos(w.raiz, V, d, R, ["clasificar"], "m")
-    suya = elemento("descripcion", ANA, "general")
+    suya = ElementoRef(tipo="descripcion", id=ANA, subclave="general")
 
     def describe(doc, texto):
         l = Lote(doc, doc=doc)
@@ -1535,10 +1537,9 @@ def test_lo_que_no_ve_de_una_entidad_no_impide_retirarla_ni_se_le_dice(w):
 def test_lo_que_se_decide_de_otro_registro_con_el_mismo_nombre_no_cuenta(w):
     """Quien dirige llama a Eva como ya la llamaba la nota de otra persona: son dos registros, y del otro no sabe nada. Que cambie, tampoco."""
     o, d, nombre = w.ordenes, w["directora"], elemento("nombre", EVA, "la Roja")
-    l = Lote("mote", ambito=P1, nivel="partida", doc="mote")
+    l = Lote("mote", ambito=P1, nivel="usuario", sesion=1, doc="mote")          # nace así: cerrar hasta «usuario» algo de la partida lo deja por clasificar
     l.entidad("la Roja", l.frase("A Eva la llaman la Roja"), clave="Eva")
     w.mundo.lote(l)
-    pone(w, l.doc, "usuario", "lo cierra")
     o.editar_entidad(d, V, P1_, EVA, "m", nombre="la Roja", huella=o.editar_entidad(d, V, P1_, EVA, "m", nombre="la Roja").huella)
     niveles = lambda: sorted(r["nivel"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.NOMBRE and r["texto"] == "la Roja")  # noqa: E731
     assert niveles() == ["partida", "usuario"]
