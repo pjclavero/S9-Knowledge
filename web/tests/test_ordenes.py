@@ -475,9 +475,11 @@ def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrad
     cierre = corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "secreto"}, "mejor no")
     w.lectura.publicado(V)
     assert [y.elemento.id for y in o.que_deshace(d, V, P1_, cierre).sin_cita] == [hecho]
-    for i in (doc, w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], cita):
+    for i in (cita, w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], doc):     # abierta ella, aún la cierran los otros dos
+        for dice in (que().sin_cita, o.que_deshace(d, V, P1_, cierre).sin_cita):
+            assert [(y.elemento.id, [c.evidence_id for c in y.citas]) for y in dice] == [(hecho, [cita])]
         pone(w, i, "partida", f"que se sepa: {i}")
-    w.lectura.publicado(V)
+        w.lectura.publicado(V)
     assert que().sin_cita == o.que_deshace(d, V, P1_, cierre).sin_cita == []
     o.clasificar(d, V, P1_, af("faro"), "partida", "m", vista="")
     assert ve(w, "jugador", "faro", ambito_id=P1_)

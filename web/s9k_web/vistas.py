@@ -312,7 +312,8 @@ class PiezaCerradaView(Modelo):
 
 
 class CitaCerradaView(Modelo):
-    """Una cita que habría que abrir también para que se vea lo que se abre. Solo si la ve quien ordena."""
+    """Una cita que no se vería, porque está más cerrada ella, su fragmento o su documento, y sin la que no se ve lo que se abre. Solo si la ve
+    quien ordena; si no ve el fragmento o el documento que la cierra, no sale."""
 
     evidence_id: ObjId
     document_id: ObjId
