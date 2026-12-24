@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from .errores import PeticionInvalida
+
 ESQUEMA_VERSION = "1"
 ESQUEMA = """
 CREATE TABLE ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL);
@@ -51,6 +53,13 @@ CREATE TABLE registro (
 CREATE TRIGGER registro_sin_cambios BEFORE UPDATE ON registro BEGIN SELECT RAISE(ABORT, 'el registro solo se añade'); END;
 CREATE TRIGGER registro_sin_borrados BEFORE DELETE ON registro BEGIN SELECT RAISE(ABORT, 'el registro solo se añade'); END;
 """
+
+
+def motivo_valido(motivo: str) -> str:
+    """El de una orden: obligatorio, de hasta 500 caracteres. Va al registro."""
+    if not isinstance(motivo, str) or not 0 < len(motivo.strip()) <= 500:
+        raise PeticionInvalida
+    return motivo.strip()
 
 
 class BaseNoUtilizable(RuntimeError):

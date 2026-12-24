@@ -15,7 +15,7 @@ import unicodedata
 import uuid
 
 from . import contrasenas
-from .base import Base
+from .base import Base, motivo_valido
 from .errores import CredencialesInvalidas, DemasiadosIntentos, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SesionNoValida, SinPermiso
 
 DURACION_S, INACTIVIDAD_S = 12 * 3600, 3600
@@ -157,7 +157,8 @@ class Autenticacion:
         comprobada = self._verificar(p["nombre"], actual, origen)["contrasena"]
         self._poner(persona_id, persona_id, p["nombre"], nueva, "cambiar_contrasena", vigente=comprobada)
 
-    def _poner(self, actor: str, persona_id: str, nombre: str, nueva: str, accion: str, *, vigente: str | None = None) -> None:
+    def _poner(self, actor: str, persona_id: str, nombre: str, nueva: str, accion: str, *, vigente: str | None = None,
+               **detalle: str) -> None:
         """`vigente`: la que se comprobó. Si entretanto se restableció, gana el restablecimiento."""
         if not isinstance(nueva, str) or contrasenas.problemas(nueva, nombre):
             raise PeticionInvalida
@@ -169,7 +170,7 @@ class Autenticacion:
                              (cifrada, persona_id, vigente, vigente)).rowcount:
                 raise CredencialesInvalidas
             self._revocar(c, persona_id)
-            self._b.anotar(c, actor, accion, objeto=persona_id)
+            self._b.anotar(c, actor, accion, objeto=persona_id, **detalle)
 
     # ------------------------------------------------------------- cuentas (administración del sistema)
     @staticmethod
@@ -194,8 +195,9 @@ class Autenticacion:
             return [dict(r) for r in c.execute(
                 "SELECT persona_id, nombre, administra_sistema, activa FROM personas ORDER BY nombre")]
 
-    def crear_cuenta(self, actor: str, nombre: str, contrasena: str) -> str:
+    def crear_cuenta(self, actor: str, nombre: str, contrasena: str, motivo: str) -> str:
         """Nace sin acceso a ninguna bóveda y sin administrar nada."""
+        motivo = motivo_valido(motivo)
         self.exigir_sistema(actor)                           # antes de gastar cálculo o decir nada
         n = normalizar_nombre(nombre)
         if not isinstance(contrasena, str) or contrasenas.problemas(contrasena, n):
@@ -205,17 +207,19 @@ class Autenticacion:
             with self._b.cambiar() as c:
                 self._exigir_sistema(c, actor)
                 persona = crear_persona(c, n, cifrada, self._b.reloj(), sistema=False)
-                self._b.anotar(c, actor, "crear_cuenta", objeto=persona)
+                self._b.anotar(c, actor, "crear_cuenta", objeto=persona, motivo=motivo)
         except sqlite3.IntegrityError:
             raise OrdenNoAplicable from None
         return persona
 
-    def restablecer_contrasena(self, actor: str, persona_id: str, nueva: str) -> None:
+    def restablecer_contrasena(self, actor: str, persona_id: str, nueva: str, motivo: str) -> None:
+        motivo = motivo_valido(motivo)
         self.exigir_sistema(actor)
-        self._poner(actor, persona_id, self.nombre_de(persona_id), nueva, "restablecer_contrasena")
+        self._poner(actor, persona_id, self.nombre_de(persona_id), nueva, "restablecer_contrasena", motivo=motivo)
 
-    def cambiar_cuenta(self, actor: str, persona_id: str, *, activa: bool | None = None, sistema: bool | None = None) -> None:
+    def cambiar_cuenta(self, actor: str, persona_id: str, motivo: str, *, activa: bool | None = None, sistema: bool | None = None) -> None:
         """Siempre queda al menos una persona activa que administra el sistema."""
+        motivo = motivo_valido(motivo)
         with self._b.cambiar() as c:
             self._exigir_sistema(c, actor)
             if c.execute("SELECT 1 FROM personas WHERE persona_id=?", (persona_id,)).fetchone() is None:
@@ -226,4 +230,4 @@ class Autenticacion:
             if not c.execute("SELECT 1 FROM personas WHERE activa=1 AND administra_sistema=1").fetchone():
                 raise OrdenNoAplicable
             self._revocar(c, persona_id)
-            self._b.anotar(c, actor, "cambiar_cuenta", objeto=persona_id, activa=activa, sistema=sistema)
+            self._b.anotar(c, actor, "cambiar_cuenta", objeto=persona_id, activa=activa, sistema=sistema, motivo=motivo)

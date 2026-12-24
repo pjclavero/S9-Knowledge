@@ -35,20 +35,20 @@ class Puesto:
         a = self.accesos
         self.ids = {}
         for n in ("general", "directora", "directora2", "jugador", "administradora", "ajena"):
-            self.ids[n] = self.cuentas.crear_cuenta(self.raiz, n, CLAVE)
+            self.ids[n] = self.cuentas.crear_cuenta(self.raiz, n, CLAVE, "prueba")
             if n != "ajena":
-                a.fijar_acceso(self.raiz, V, self.ids[n], True)
+                a.fijar_acceso(self.raiz, V, self.ids[n], True, "prueba")
         for n, amb, permisos in (("general", R, CASI), ("directora", P1_, CASI), ("directora2", P2_, CASI), ("administradora", R, ["administrar"])):
-            a.fijar_permisos(self.raiz, V, self.ids[n], amb, permisos)
+            a.fijar_permisos(self.raiz, V, self.ids[n], amb, permisos, "prueba")
         for n, ambs in (("general", (C_, P1_, P2_)), ("directora", (C_, P1_)), ("directora2", (C_, P2_)), ("jugador", (C_, P1_))):
             for x in ambs:
-                a.fijar_pertenencia(self.raiz, V, self.ids[n], x, True)
+                a.fijar_pertenencia(self.raiz, V, self.ids[n], x, True, "prueba")
         for n, amb, orden in (("general", P1_, 6), ("general", P2_, 6), ("directora", P1_, 6), ("directora2", P2_, 6), ("jugador", P1_, 4)):
-            a.fijar_tope(self.raiz, V, self.ids[n], amb, orden)
+            a.fijar_tope(self.raiz, V, self.ids[n], amb, orden, "prueba")
         for x, orden in ((ANA, 4), (BRUNO, 6)):
-            a.registrar_personaje(self.ids["directora"], V, x, P1_)
-            a.fijar_tope(self.ids["directora"], V, x, P1_, orden, personaje_de=P1_)
-        a.vincular(self.ids["directora"], V, self.ids["jugador"], ANA, P1_, True)
+            a.registrar_personaje(self.ids["directora"], V, x, P1_, "prueba")
+            a.fijar_tope(self.ids["directora"], V, x, P1_, orden, "prueba", personaje_de=P1_)
+        a.vincular(self.ids["directora"], V, self.ids["jugador"], ANA, P1_, True, "prueba")
 
     def __getitem__(self, nombre: str) -> str:
         return self.ids[nombre]

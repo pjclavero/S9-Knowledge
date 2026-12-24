@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import sqlite3
 import stat
@@ -110,10 +111,10 @@ def test_cambiar_la_contrasena_o_desactivar_cierra_las_sesiones(w):
     with pytest.raises(SesionNoValida):
         a.persona_de(s)
     s = a.iniciar("jugador", "otra clave falsa larga", "x")
-    a.cambiar_cuenta(w.raiz, w["jugador"], activa=False)
+    a.cambiar_cuenta(w.raiz, w["jugador"], "m", activa=False)
     with pytest.raises(SesionNoValida):
         a.persona_de(s)
-    a.cambiar_cuenta(w.raiz, w["jugador"], activa=True)
+    a.cambiar_cuenta(w.raiz, w["jugador"], "m", activa=True)
     with pytest.raises(SesionNoValida):                       # reactivarla no revive la sesión
         a.persona_de(s)
     s = a.iniciar("jugador", "otra clave falsa larga", "x")
@@ -177,7 +178,7 @@ def test_un_restablecimiento_gana_a_un_cambio_en_curso(w, monkeypatch):
 
     def verificar(*a):
         p = real(*a)
-        w.cuentas.restablecer_contrasena(w.raiz, w["jugador"], "la que puso administración")
+        w.cuentas.restablecer_contrasena(w.raiz, w["jugador"], "la que puso administración", "m")
         return p
     monkeypatch.setattr(w.cuentas, "_verificar", verificar)
     with pytest.raises(CredencialesInvalidas):
@@ -217,21 +218,45 @@ def test_una_cuenta_inexistente_cuesta_lo_mismo(w, monkeypatch):
 
 def test_las_cuentas_las_gestiona_quien_administra_el_sistema(w):
     a = w.cuentas
-    for f in (lambda q: a.crear_cuenta(q, "nueva", CLAVE), lambda q: a.cuentas(q), lambda q: a.cambiar_cuenta(q, w["jugador"], sistema=True),
-              lambda q: a.restablecer_contrasena(q, w["jugador"], "otra clave falsa larga"),
-              lambda q: w.accesos.fijar_acceso(q, V, w["ajena"], True), lambda q: w.accesos.publicar_boveda(q, V, True)):
+    for f in (lambda q: a.crear_cuenta(q, "nueva", CLAVE, "m"), lambda q: a.cuentas(q), lambda q: a.cambiar_cuenta(q, w["jugador"], "m", sistema=True),
+              lambda q: a.restablecer_contrasena(q, w["jugador"], "otra clave falsa larga", "m"),
+              lambda q: w.accesos.fijar_acceso(q, V, w["ajena"], True, "m"), lambda q: w.accesos.publicar_boveda(q, V, True, "m")):
         for q in ("administradora", "general"):
             with pytest.raises(SinPermiso):
                 f(w[q])
     with pytest.raises(OrdenNoAplicable):                     # nunca se queda sin nadie
-        a.cambiar_cuenta(w.raiz, w.raiz, sistema=False)
+        a.cambiar_cuenta(w.raiz, w.raiz, "m", sistema=False)
     assert len(a.cuentas(w.raiz)) == 7
+
+
+def test_las_ordenes_sobre_accesos_y_cuentas_dicen_por_que(w):
+    a, c, j, d = w.accesos, w.cuentas, w["jugador"], w["directora"]
+    ordenes = {
+        "crear_cuenta": lambda m: c.crear_cuenta(w.raiz, "nueva", CLAVE, m), "cambiar_cuenta": lambda m: c.cambiar_cuenta(w.raiz, j, m, activa=True),
+        "restablecer_contrasena": lambda m: c.restablecer_contrasena(w.raiz, j, "otra clave falsa larga", m),
+        "publicar_boveda": lambda m: a.publicar_boveda(w.raiz, V, True, m), "fijar_acceso": lambda m: a.fijar_acceso(w.raiz, V, w["ajena"], True, m),
+        "fijar_permisos": lambda m: a.fijar_permisos(w.raiz, V, j, P1_, [], m), "fijar_pertenencia": lambda m: a.fijar_pertenencia(d, V, j, P1_, True, m),
+        "registrar_personaje": lambda m: a.registrar_personaje(d, V, BRUNO, P1_, m), "vincular": lambda m: a.vincular(d, V, j, BRUNO, P1_, True, m),
+        "fijar_tope": lambda m: a.fijar_tope(d, V, j, P1_, 3, m)}
+    antes = len(w.registro())
+    for f in ordenes.values():
+        for malo in (None, "", "  ", "x" * 501):
+            with pytest.raises(PeticionInvalida):
+                f(malo)
+    assert len(w.registro()) == antes
+    for accion, f in ordenes.items():
+        f(f" por {accion} ")
+        x = w.registro()[-1]
+        assert (x["accion"], json.loads(x["detalle"])["motivo"]) == (accion, f"por {accion}")
+    assert "por vincular" not in str(a.registro(w.raiz, V, P1_))                   # administrar no abre contenido, y el motivo puede contarlo
+    c.cambiar_contrasena(j, "otra clave falsa larga", CLAVE, "x")                  # la propia, sin motivo
+    assert "motivo" not in w.registro()[-1]["detalle"]
 
 
 # ------------------------------------------------------------- directorio
 def test_el_directorio_persistente_da_la_misma_lectura_que_el_de_prueba(w, m):
     """La propiedad de no interferencia se probó con `Accesos`; con la base, las respuestas son las mismas."""
-    w.accesos.publicar_boveda(w.raiz, V, True)
+    w.accesos.publicar_boveda(w.raiz, V, True, "m")
     ids = ids_de(m.almacen)
     for papel, quien, sel in (("directora de P1", "directora", dict(ambito_id=P1_)), ("ana", "jugador", dict(personaje_id=ANA)),
                               ("jugador sin personaje", "jugador", dict(ambito_id=P1_)), ("administradora", "administradora", {}),
@@ -242,11 +267,11 @@ def test_el_directorio_persistente_da_la_misma_lectura_que_el_de_prueba(w, m):
 
 def test_retirar_un_acceso_vale_desde_la_consulta_siguiente(w):
     assert w.abrir("jugador", personaje_id=ANA)
-    w.accesos.vincular(w["directora"], V, w["jugador"], ANA, P1_, False)
+    w.accesos.vincular(w["directora"], V, w["jugador"], ANA, P1_, False, "m")
     with pytest.raises(NoEncontrado):
         w.abrir("jugador", personaje_id=ANA)
-    w.accesos.fijar_acceso(w.raiz, V, w["directora"], False)
-    w.accesos.fijar_acceso(w.raiz, V, w["directora"], True)   # volver no recupera lo que tenía
+    w.accesos.fijar_acceso(w.raiz, V, w["directora"], False, "m")
+    w.accesos.fijar_acceso(w.raiz, V, w["directora"], True, "m")   # volver no recupera lo que tenía
     with pytest.raises(NoEncontrado):
         w.abrir("directora", ambito_id=P1_)
 
@@ -254,9 +279,9 @@ def test_retirar_un_acceso_vale_desde_la_consulta_siguiente(w):
 def test_cada_cual_gestiona_su_ambito_y_no_averigua_nada(w):
     a = w.accesos
     ajeno = "amb:" + V + ":" + "0" * 32
-    ordenes = (lambda q, x: a.fijar_permisos(q, V, w["jugador"], x, CASI), lambda q, x: a.fijar_pertenencia(q, V, w["jugador"], x, True),
-               lambda q, x: a.fijar_tope(q, V, w["jugador"], x, 9), lambda q, x: a.registrar_personaje(q, V, BRUNO, x),
-               lambda q, x: a.vincular(q, V, w["jugador"], BRUNO, x, True), lambda q, x: a.miembros(q, V, x), lambda q, x: a.registro(q, V, x))
+    ordenes = (lambda q, x: a.fijar_permisos(q, V, w["jugador"], x, CASI, "m"), lambda q, x: a.fijar_pertenencia(q, V, w["jugador"], x, True, "m"),
+               lambda q, x: a.fijar_tope(q, V, w["jugador"], x, 9, "m"), lambda q, x: a.registrar_personaje(q, V, BRUNO, x, "m"),
+               lambda q, x: a.vincular(q, V, w["jugador"], BRUNO, x, True, "m"), lambda q, x: a.miembros(q, V, x), lambda q, x: a.registro(q, V, x))
     antes = w.registro()
     for f in ordenes:
         for x in (P1_, ajeno):
@@ -269,15 +294,15 @@ def test_cada_cual_gestiona_su_ambito_y_no_averigua_nada(w):
         assert type(e.value) is de_verdad                     # ámbito ajeno e inexistente, igual
     assert w.registro() == antes
     with pytest.raises(SinPermiso):                           # dirigir no reparte permisos
-        a.fijar_permisos(w["directora"], V, w["directora"], P1_, ["administrar"])
+        a.fijar_permisos(w["directora"], V, w["directora"], P1_, ["administrar"], "m")
     with pytest.raises(NoEncontrado):                         # un personaje que quien lo registra no ve
-        a.registrar_personaje(w["directora"], V, SOMBRA, P1_)
+        a.registrar_personaje(w["directora"], V, SOMBRA, P1_, "m")
     with pytest.raises(NoEncontrado):                         # ni uno registrado en otra partida
-        a.vincular(w["general"], V, w["jugador"], ANA, P2_, True)
+        a.vincular(w["general"], V, w["jugador"], ANA, P2_, True, "m")
     with pytest.raises(NoEncontrado):                         # ni dice que ya lo es de otra partida
-        a.registrar_personaje(w["directora2"], V, ANA, P2_)
+        a.registrar_personaje(w["directora2"], V, ANA, P2_, "m")
     with pytest.raises(PeticionInvalida):
-        a.fijar_permisos(w["administradora"], V, w["jugador"], P1_, ["todo"])
+        a.fijar_permisos(w["administradora"], V, w["jugador"], P1_, ["todo"], "m")
 
 
 def test_administrar_ve_personas_pero_no_personajes(w):
@@ -296,7 +321,7 @@ def test_ver_como_queda_registrado_o_no_se_abre(w):
     with pytest.raises(sqlite3.DatabaseError):
         w.abrir("directora", ver_como=BRUNO)
     with pytest.raises(sqlite3.DatabaseError):                # ni se cambia un acceso sin dejar constancia
-        w.accesos.fijar_tope(w["directora"], V, w["jugador"], P1_, 1)
+        w.accesos.fijar_tope(w["directora"], V, w["jugador"], P1_, 1, "m")
     assert w.directorio.cuenta(V, w["jugador"]).topes == {P1_: 4}
 
 

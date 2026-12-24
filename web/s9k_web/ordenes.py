@@ -42,7 +42,7 @@ from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
 
 from .acceso import Seleccion
 from .autenticacion import Autenticacion
-from .base import Base
+from .base import Base, motivo_valido
 from .directorio import AdministracionAccesos
 from .errores import (AmbitoNoDisponible, AplicadaEnParte, ErrorLectura, FaltaDecidir, FaltanPiezas, NoEncontrado, OrdenNoAplicable, PeticionInvalida,
                       SinConfirmar, SinPermiso)
@@ -63,12 +63,6 @@ CONSULTAS_PROVEEDORES = frozenset({"listar", "ver", "ajustes", "auditoria", "cos
 CAMBIOS_PROVEEDORES = frozenset({
     "alta", "editar", "baja", "permitir_externos", "activar", "guardar_credencial", "borrar_credencial", "aceptar_privado",
     "retirar_privado", "autorizar_en_evaluacion", "retirar_de_evaluacion", "seleccionar", "probar"})
-
-
-def _motivo(motivo: str) -> str:
-    if not isinstance(motivo, str) or not 0 < len(motivo.strip()) <= 500:
-        raise PeticionInvalida
-    return motivo.strip()
 
 
 @contextlib.contextmanager
@@ -182,7 +176,7 @@ class ServicioOrdenes:
         cx.consta = False
         c = Correction(
             schema_version=CONTRACT_VERSION, correction_id=self._id_nuevo(cx), vault_id=cx.vault_id, op=op, target_ids=list(objetivos),
-            payload=payload, reason_es=_motivo(motivo), author=cx.nombre, created_at=self._reloj())
+            payload=payload, reason_es=motivo_valido(motivo), author=cx.nombre, created_at=self._reloj())
         cx.solicitar()
         self._ejecutar(cx, lambda: self._escritor.apply_correction(c), M.CORRECCION, c.correction_id)
 
@@ -354,7 +348,7 @@ class ServicioOrdenes:
         """Clasifica lo que está en cuarentena o cambia el nivel de lo ya clasificado. `ambito_id`: el del elemento.
         Un nombre o alias se decide con las `piezas` (clave -> nivel) que enseña `donde_se_lee`; devuelve
         las que quedan abiertas."""
-        n, motivo = self._nivel(nivel), _motivo(motivo)
+        n, motivo = self._nivel(nivel), motivo_valido(motivo)
         if elemento.tipo not in _CLASIFICABLES:
             raise PeticionInvalida
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "clasificar", elemento.id, motivo=motivo, nivel=n.value,
@@ -374,7 +368,7 @@ class ServicioOrdenes:
         falta, y repetir la misma orden hace solo eso."""
         if not isinstance(niveles, Mapping) or fragmento_id not in niveles:
             raise PeticionInvalida
-        elegidos, motivo = {i: self._nivel(n) for i, n in niveles.items()}, _motivo(motivo)
+        elegidos, motivo = {i: self._nivel(n) for i, n in niveles.items()}, motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "decidir_fragmento", fragmento_id, motivo=motivo,
                          niveles=sorted({n.value for n in elegidos.values()})) as cx:
             v = cx.p.fragmento(fragmento_id, ambito_id)
@@ -400,7 +394,7 @@ class ServicioOrdenes:
                        piezas: Mapping[str, str] | None = None) -> NombreLegibleView | None:
         """De nivel: elige el del elemento avisado (el publicado, el de la fuente nueva u otro). De contradicción: sin
         nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. `piezas`: como en `clasificar`."""
-        n, motivo = self._nivel(nivel) if nivel is not None else None, _motivo(motivo)
+        n, motivo = self._nivel(nivel) if nivel is not None else None, motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id, motivo=motivo,
                          nivel=n.value if n else None) as cx:
             a = next((x for x in cx.p.avisos if x.aviso_id == aviso_id and x.ambito_id == ambito_id), None)
@@ -424,7 +418,7 @@ class ServicioOrdenes:
         if not elementos or len({(e.tipo, e.id, e.subclave) for e in elementos}) != len(elementos) or \
                 any(e.tipo in (T.atributo, T.relacion) for e in elementos):
             raise PeticionInvalida
-        motivo = _motivo(motivo)
+        motivo = motivo_valido(motivo)
         objeto = ",".join(sorted(e.id for e in elementos))
         with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revelar", objeto, motivo=motivo, sesion=session_id,
                          destinatario=destinatario.canonico()) as cx:
@@ -474,7 +468,7 @@ class ServicioOrdenes:
 
     def revocar(self, persona_id: str, vault_id: str, ambito_id: str, revelacion: str, motivo: str) -> None:
         """Revoca una revelación entera. El historial se conserva."""
-        motivo = _motivo(motivo)
+        motivo = motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revocar", revelacion, motivo=motivo) as cx:
             if not any(r.revelacion_id == revelacion and r.ambito_id == ambito_id for r in cx.p.revelaciones):
                 raise NoEncontrado
@@ -483,7 +477,7 @@ class ServicioOrdenes:
     def resolver_propuesta(self, persona_id: str, vault_id: str, ambito_id: str, propuesta_id: str, aceptar: bool, motivo: str) -> None:
         if type(aceptar) is not bool:
             raise PeticionInvalida
-        motivo = _motivo(motivo)
+        motivo = motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "resolver_propuesta", propuesta_id, motivo=motivo, aceptar=aceptar) as cx:
             if not any(x.propuesta_id == propuesta_id and x.ambito_id == ambito_id for x in cx.p.propuestas):
                 raise NoEncontrado
@@ -509,7 +503,7 @@ class ServicioOrdenes:
 
     def _de_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, accion: str, motivo: str, estados,
                     hacer: Callable[[_Contexto, TrabajoView], Any]) -> None:
-        motivo, t = _motivo(motivo), self._con_trabajos()
+        motivo, t = motivo_valido(motivo), self._con_trabajos()
         with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, job_id, motivo=motivo) as cx:
             v = next((x for x in t.trabajos(cx.b, cx.p) if x.progreso.job_id == job_id), None)
             if v is None:
@@ -522,13 +516,13 @@ class ServicioOrdenes:
 
     def reanudar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, motivo: str) -> None:
         """Decisión expresa sobre un trabajo parcial, fallido o parado por emergencia: encola lo que falta."""
-        motivo = _motivo(motivo)
+        motivo = motivo_valido(motivo)
         self._de_trabajo(persona_id, vault_id, ambito_id, job_id, "reanudar_trabajo", motivo, REANUDABLES,
                          lambda cx, v: self._con_trabajos().reanudar(v, cx.nombre, motivo))
 
     def descartar_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, motivo: str) -> None:
         """Decisión de NO continuar un trabajo parado: deja de estar pendiente."""
-        motivo = _motivo(motivo)
+        motivo = motivo_valido(motivo)
 
         def hacer(cx: _Contexto, v: TrabajoView) -> None:
             if not v.requiere_decision:
@@ -544,7 +538,7 @@ class ServicioOrdenes:
 
     def levantar_parada(self, persona_id: str, desde: float, motivo: str) -> None:
         """La cola vuelve a trabajar. `desde`: el de la parada que se le mostró; si entretanto hubo otra, no se levanta."""
-        motivo, t = _motivo(motivo), self._con_trabajos()
+        motivo, t = motivo_valido(motivo), self._con_trabajos()
         with self._orden(persona_id, None, None, None, "levantar_parada", "cola", motivo=motivo) as cx:
             p = t.parada()
             if p is None or p.desde != desde:
@@ -561,7 +555,7 @@ class ServicioOrdenes:
         """Conservar lo publicado, o confirmar la baja: su fuente deja de verse y de sostener afirmaciones. Nunca borra."""
         if type(conservar) is not bool:
             raise PeticionInvalida
-        motivo, t = _motivo(motivo), self._con_trabajos()
+        motivo, t = motivo_valido(motivo), self._con_trabajos()
         with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "resolver_desaparecido", document_id, motivo=motivo,
                          conservar=conservar) as cx:
             if not any(x.document_id == document_id for x in t.desaparecidos(cx.b, cx.p)):
@@ -580,7 +574,7 @@ class ServicioOrdenes:
             raise PeticionInvalida from None
         if n == NivelAmbito.boveda or not isinstance(nombre, str) or not 0 < len(nombre.strip()) <= 200:
             raise PeticionInvalida
-        motivo = _motivo(motivo)
+        motivo = motivo_valido(motivo)
         with self._orden(persona_id, vault_id, padre_id, Permiso.administrar, "crear_ambito", None, motivo=motivo, gestion=True,
                          nivel=n.value) as cx:
             cx.solicitar()
@@ -611,7 +605,7 @@ class ServicioOrdenes:
                                nivel: str | None = None, huella_simulada: str | None = None) -> InformeReclasificacion:
         """Pasa un documento de ámbito. Sin `huella_simulada` solo simula; para ejecutar se repite con la del informe.
         El informe cuenta también lo que no se ve en el ámbito: exige todos los permisos de contenido en los dos."""
-        n, motivo = self._nivel(nivel) if nivel is not None else None, _motivo(motivo)
+        n, motivo = self._nivel(nivel) if nivel is not None else None, motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "reclasificar_documento", document_id, motivo=motivo, destino=destino_id,
                          simular=huella_simulada is None) as cx:
             if not cx.p.sin_clasificar_visible(vault_id, ambito_id):
@@ -638,7 +632,7 @@ class ServicioOrdenes:
             return getattr(self._proveedores, orden)(*args, **kw)
         if orden not in CAMBIOS_PROVEEDORES:
             raise PeticionInvalida
-        motivo, accion, numero = _motivo(motivo), f"proveedores_{orden}", uuid.uuid4().hex
+        motivo, accion, numero = motivo_valido(motivo), f"proveedores_{orden}", uuid.uuid4().hex
         self._anotar(persona_id, accion, "solicitada", orden=numero, motivo=motivo)
         try:
             r = getattr(self._proveedores, orden)(persona_id, *args, **kw)

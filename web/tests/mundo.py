@@ -50,6 +50,8 @@ def _mixto(e, pasaje):
     l.afirma(l.entidad("Ulises", s), "oculta", pasaje, s, clave="mixto-oculto")
     l.afirma(l.entidad("Tomás", a), "vive_en", "el molino", a, clave="mixto")
     e.lote(l)
+    # Un documento con algo secreto nace secreto entero: una persona lo abre, y dentro sigue oculto lo suyo.
+    corregir(e, "cambiar_visibilidad", [l.doc], {"nivel": "general"}, "documento mixto")
 
 
 def _general(e):

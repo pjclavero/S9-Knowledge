@@ -13,7 +13,7 @@ from s9k_contrato.web import AccesoBoveda, Permiso
 from s9k_integracion.escritor import modelo as M
 
 from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion
-from .base import Base
+from .base import Base, motivo_valido
 from .errores import NoEncontrado, PeticionInvalida, SinPermiso
 
 
@@ -77,7 +77,7 @@ class AdministracionAccesos:
     - `administrar` en un ámbito (o en uno que lo contenga), o administrar el sistema: accesos y permisos;
     - además, `dirigir`: pertenencias, personajes, vínculos y topes de su ámbito.
     Administrar no abre contenido. Concederse permisos a uno mismo está permitido (una instalación puede
-    tener una sola persona) y queda señalado en el registro."""
+    tener una sola persona) y queda señalado en el registro. Toda orden lleva motivo, y consta en él."""
 
     def __init__(self, base: Base, lectura) -> None:
         self._b, self._lectura = base, lectura
@@ -113,16 +113,18 @@ class AdministracionAccesos:
         if not c.execute("SELECT 1 FROM personas WHERE persona_id=? AND activa=1 AND administra_sistema=1", (actor,)).fetchone():
             raise SinPermiso
 
-    def publicar_boveda(self, actor: str, vault_id: str, publica: bool) -> None:
+    def publicar_boveda(self, actor: str, vault_id: str, publica: bool, motivo: str) -> None:
         """Una bóveda pública enseña lo general y la referencia a cualquiera, sin cuenta."""
+        motivo = motivo_valido(motivo)
         with self._b.cambiar() as c:
             self._sistema(c, actor)
             c.execute("INSERT OR IGNORE INTO bovedas_publicas VALUES (?)" if publica is True else
                       "DELETE FROM bovedas_publicas WHERE vault_id=?", (vault_id,))
-            self._b.anotar(c, actor, "publicar_boveda", vault_id=vault_id, publica=publica is True)
+            self._b.anotar(c, actor, "publicar_boveda", vault_id=vault_id, publica=publica is True, motivo=motivo)
 
-    def fijar_acceso(self, actor: str, vault_id: str, persona_id: str, miembro: bool) -> None:
+    def fijar_acceso(self, actor: str, vault_id: str, persona_id: str, miembro: bool, motivo: str) -> None:
         """Retirarlo quita también todo lo que la persona tenía en la bóveda."""
+        motivo = motivo_valido(motivo)
         if not isinstance(vault_id, str) or not re.fullmatch(VAULT_ID_PATTERN, vault_id):
             raise PeticionInvalida
         with self._b.cambiar() as c:
@@ -135,11 +137,13 @@ class AdministracionAccesos:
                 for tabla in ("accesos", "permisos", "pertenencias", "vinculos"):
                     c.execute(f"DELETE FROM {tabla} WHERE vault_id=? AND persona_id=?", (vault_id, persona_id))
                 c.execute("DELETE FROM topes WHERE vault_id=? AND sujeto_id=?", (vault_id, persona_id))
-            self._anotar(c, actor, "fijar_acceso", vault_id, None, persona_id, miembro=miembro is True)
+            self._anotar(c, actor, "fijar_acceso", vault_id, None, persona_id, miembro=miembro is True, motivo=motivo)
 
     # ------------------------------------------------------------- ámbito
-    def fijar_permisos(self, actor: str, vault_id: str, persona_id: str, ambito_id: str, permisos: Iterable[str]) -> None:
+    def fijar_permisos(self, actor: str, vault_id: str, persona_id: str, ambito_id: str, permisos: Iterable[str],
+                       motivo: str) -> None:
         """Sustituye los permisos de la persona en ese ámbito."""
+        motivo = motivo_valido(motivo)
         try:
             nuevos = sorted({Permiso(p).value for p in permisos})
         except ValueError:
@@ -149,18 +153,20 @@ class AdministracionAccesos:
             self._miembro(c, vault_id, persona_id)
             c.execute("DELETE FROM permisos WHERE vault_id=? AND persona_id=? AND ambito_id=?", (vault_id, persona_id, ambito_id))
             c.executemany("INSERT INTO permisos VALUES (?,?,?,?)", [(vault_id, persona_id, ambito_id, p) for p in nuevos])
-            self._anotar(c, actor, "fijar_permisos", vault_id, ambito_id, persona_id, permisos=nuevos)
+            self._anotar(c, actor, "fijar_permisos", vault_id, ambito_id, persona_id, permisos=nuevos, motivo=motivo)
 
-    def fijar_pertenencia(self, actor: str, vault_id: str, persona_id: str, ambito_id: str, pertenece: bool) -> None:
+    def fijar_pertenencia(self, actor: str, vault_id: str, persona_id: str, ambito_id: str, pertenece: bool, motivo: str) -> None:
+        motivo = motivo_valido(motivo)
         with self._b.cambiar() as c:
             self._autorizar(c, actor, vault_id, ambito_id, GESTION)
             self._miembro(c, vault_id, persona_id)
             c.execute("INSERT OR IGNORE INTO pertenencias VALUES (?,?,?)" if pertenece is True else
                       "DELETE FROM pertenencias WHERE vault_id=? AND persona_id=? AND ambito_id=?", (vault_id, persona_id, ambito_id))
-            self._anotar(c, actor, "fijar_pertenencia", vault_id, ambito_id, persona_id, pertenece=pertenece is True)
+            self._anotar(c, actor, "fijar_pertenencia", vault_id, ambito_id, persona_id, pertenece=pertenece is True, motivo=motivo)
 
-    def registrar_personaje(self, actor: str, vault_id: str, personaje_id: str, ambito_id: str) -> None:
+    def registrar_personaje(self, actor: str, vault_id: str, personaje_id: str, ambito_id: str, motivo: str) -> None:
         """El ámbito en que se juega. El personaje tiene que verlo quien lo registra."""
+        motivo = motivo_valido(motivo)
         try:
             _, _, p, _ = self._lectura.perspectiva(vault_id, actor, Seleccion(ambito_id=ambito_id))
         except NoEncontrado:
@@ -173,7 +179,7 @@ class AdministracionAccesos:
             if ya and ya["ambito_id"] != ambito_id:
                 raise NoEncontrado                           # nadie se lleva uno de otra partida, ni averigua que está en ella
             c.execute("INSERT OR IGNORE INTO personajes VALUES (?,?,?)", (vault_id, personaje_id, ambito_id))
-            self._anotar(c, actor, "registrar_personaje", vault_id, ambito_id, personaje_id)
+            self._anotar(c, actor, "registrar_personaje", vault_id, ambito_id, personaje_id, motivo=motivo)
 
     def _de_personaje(self, c: sqlite3.Connection, actor: str, vault_id: str, personaje_id: str, ambito_id: str) -> None:
         self._autorizar(c, actor, vault_id, ambito_id, GESTION)
@@ -181,19 +187,22 @@ class AdministracionAccesos:
                          (vault_id, personaje_id, ambito_id)).fetchone():
             raise NoEncontrado
 
-    def vincular(self, actor: str, vault_id: str, persona_id: str, personaje_id: str, ambito_id: str, vinculado: bool) -> None:
+    def vincular(self, actor: str, vault_id: str, persona_id: str, personaje_id: str, ambito_id: str, vinculado: bool,
+                 motivo: str) -> None:
         """Quién encarna a un personaje de ese ámbito. Desvincular no borra lo que el personaje sabe."""
+        motivo = motivo_valido(motivo)
         with self._b.cambiar() as c:
             self._de_personaje(c, actor, vault_id, personaje_id, ambito_id)
             self._miembro(c, vault_id, persona_id)
             c.execute("INSERT OR IGNORE INTO vinculos VALUES (?,?,?)" if vinculado is True else
                       "DELETE FROM vinculos WHERE vault_id=? AND persona_id=? AND personaje_id=?", (vault_id, persona_id, personaje_id))
-            self._anotar(c, actor, "vincular", vault_id, ambito_id, persona_id, personaje=personaje_id, vinculado=vinculado is True)
+            self._anotar(c, actor, "vincular", vault_id, ambito_id, persona_id, personaje=personaje_id, vinculado=vinculado is True, motivo=motivo)
 
-    def fijar_tope(self, actor: str, vault_id: str, sujeto_id: str, ambito_id: str, orden: int | None, *,
+    def fijar_tope(self, actor: str, vault_id: str, sujeto_id: str, ambito_id: str, orden: int | None, motivo: str, *,
                    personaje_de: str | None = None) -> None:
         """Última sesión de `ambito_id` que ve una persona o, con `personaje_de` (su ámbito), un personaje.
         `None` lo quita: sin tope no se ve nada de ese eje."""
+        motivo = motivo_valido(motivo)
         if orden is not None and (type(orden) is not int or orden < 0):
             raise PeticionInvalida
         with self._b.cambiar() as c:
@@ -205,7 +214,7 @@ class AdministracionAccesos:
             c.execute("DELETE FROM topes WHERE vault_id=? AND sujeto_id=? AND ambito_id=?", (vault_id, sujeto_id, ambito_id))
             if orden is not None:
                 c.execute("INSERT INTO topes VALUES (?,?,?,?)", (vault_id, sujeto_id, ambito_id, orden))
-            self._anotar(c, actor, "fijar_tope", vault_id, ambito_id, sujeto_id, orden=orden)
+            self._anotar(c, actor, "fijar_tope", vault_id, ambito_id, sujeto_id, orden=orden, motivo=motivo)
 
     def miembros(self, actor: str, vault_id: str, ambito_id: str) -> list[dict]:
         """Personas de la bóveda y lo que tienen en ese ámbito. Los personajes, solo para quien lo dirige: que

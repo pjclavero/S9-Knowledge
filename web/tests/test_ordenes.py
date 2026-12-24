@@ -199,7 +199,7 @@ def test_ocultar_un_nombre_obliga_a_decidir_todo_aquello_en_lo_que_se_lee(con_da
 def test_el_aviso_es_el_mismo_alcance_o_no_otros_ambitos(con_dama):
     """No dice si hay algo donde no llega: quien no pertenece a P1 recibe lo mismo que si allí no hubiera nada."""
     w = con_dama
-    w.accesos.fijar_pertenencia(w.raiz, V, w["general"], P1_, False)
+    w.accesos.fijar_pertenencia(w.raiz, V, w["general"], P1_, False, "m")
     r = w.ordenes.donde_se_lee(w["general"], V, R, w.nombre, "secreto")
     assert w.hay[VIO].clave not in {x.clave for x in r.piezas} and len(r.piezas) == 4
     assert r.aviso_es == f"{textos.NOMBRE_SE_LEE} {textos.NOMBRE_EN_TITULOS} {textos.NOMBRE_LIMITES}" and VIO not in r.model_dump_json()
@@ -228,7 +228,7 @@ def test_lo_publicado_mientras_se_oculta_un_nombre_se_muestra(con_dama, monkeypa
         veces.append(c)
         if len(veces) == 1:
             l = Lote("entretanto", doc="entretanto")
-            l.afirma(l.referir(ANA), "sueña", "algo", l.frase("Ana sueña con la Dama Gris"), clave="entretanto")
+            l.afirma(l.referir(ANA), "suena_con", "algo", l.frase("Ana sueña con la Dama Gris"), clave="entretanto")
             w.mundo.lote(l)
         return real(c)
     monkeypatch.setattr(w.mundo.esc, "apply_correction", f)
@@ -243,11 +243,11 @@ def test_toda_orden_solicitada_se_cierra_y_dice_por_que(w, monkeypatch):
 
     def perdida(f):
         def g(*a, **k):
-            f(*a, **k)
+            w.mundo.ok(f(*a, **k))                                                # se publicó de verdad
             raise RuntimeError("confirmación perdida")
         return g
     monkeypatch.setattr(w.mundo.esc, "apply_revelation", perdida(real))
-    o.revelar(d, V, P1_, [af("conoce-nadie")], A_ANA, None, "se lo cuenta Eva")      # consta publicada: se da por hecha
+    o.revelar(d, V, P1_, [af("conoce-nadie")], A_ANA, sesion_id(V, P1_, 2), "se lo cuenta Eva")      # consta publicada: se da por hecha
     monkeypatch.setattr(w.mundo.esc, "crear_ambito", perdida(crear))
     assert error(o.crear_ambito, w["administradora"], V, R, "campana", "Otra", "m")[0] is SinConfirmar
     fallar(w, monkeypatch, 1)
@@ -354,7 +354,10 @@ def test_un_rechazo_del_escritor_no_cuenta_por_que(w, monkeypatch):
     clase, texto, args = error(w.ordenes.clasificar, w["directora"], V, P1_, af("rumor"), "secreto", "m")
     assert clase is OrdenNoAplicable and "Sombra" not in texto + str(args) and SOMBRA not in texto + str(args)
     ultimo = w.registro()[-1]
-    assert ultimo["resultado"] == "rechazada" and json.loads(ultimo["detalle"]) == {"codigos": ["CORRECCION_NO_APLICABLE"]}
+    detalle = json.loads(ultimo["detalle"])
+    assert ultimo["resultado"] == "rechazada" and set(detalle) == {"codigos", "orden"} and detalle["codigos"] == ["CORRECCION_NO_APLICABLE"]
+    assert detalle["orden"] == json.loads(w.registro()[-2]["detalle"])["orden"]
+    assert "Sombra" not in str(w.registro()[-2:]) and SOMBRA not in str(w.registro()[-2:])
 
 
 def test_sin_registro_no_hay_orden(w, monkeypatch):
@@ -480,9 +483,9 @@ def test_pasar_un_documento_a_otro_ambito(w):
     assert error(pasar, "directora2", P2_, P1_)[0] is AmbitoNoDisponible     # no lo alcanza, o no está registrado: lo mismo
     assert error(pasar, "directora", P1_, P1_)[0] is NoEncontrado            # ni la otra el documento
     assert error(pasar, "jugador", P1_, P1_)[0] is SinPermiso
-    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"ver_secreto"}))
+    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"ver_secreto"}), "m")
     assert error(pasar, "general", P2_, R)[0] is SinPermiso   # el informe contaría lo que no ve
-    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, CASI)
+    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, CASI, "m")
     antes = w.lectura.publicado(V).revision
     inf = pasar("general", P2_, R)
     assert inf.simulada and w.lectura.publicado(V).revision == antes
@@ -510,7 +513,7 @@ def test_registrar_una_partida_y_ofrecer_solo_los_ambitos_que_alcanza(w):
     assert error(o.destinos, w["jugador"], V, P1_)[0] is SinPermiso
     assert not {a.ambito_id, partida.ambito_id, P2_} & destinos("general", P2_)
     for x in (a, partida):
-        w.accesos.fijar_pertenencia(w.raiz, V, g, x.ambito_id, True)
+        w.accesos.fijar_pertenencia(w.raiz, V, g, x.ambito_id, True, "m")
     assert {a.ambito_id, partida.ambito_id} <= destinos("general", P2_)
 
 
