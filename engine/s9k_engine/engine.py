@@ -28,7 +28,8 @@ from s9k_contrato.conocimiento import (
     Alias, AliasKind, Attribution, BatchMetrics, BatchOutcome, Claim, ClaimStatus, Contradiction,
     ContradictionKind, DecidedBy, Decision, Entity, EngineInfo, Event, Evidence, IdentityOperation,
     IdentityOp, IdentityState, KnowledgeBatch, LibraryRef, Mention, MentionKind, Participant,
-    Polarity, ResolutionState, SupportCheck, SupportMethod, SupportVerdict, es_predicado_generico,
+    OrigenRestriccion, Polarity, ResolutionState, RestriccionPropuesta, SupportCheck, SupportMethod, SupportVerdict,
+    es_predicado_generico,
     es_publicable, Modality, AttributionKind)
 from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import ambito_raiz, derive_id, vault_de
@@ -41,7 +42,7 @@ from s9k_contrato.version import CONTRACT_VERSION
 from . import analisis as an_mod
 from . import claims as cl
 from .anchoring import AsignadorApariciones, EstadoAnclaje, a_documento, apariciones, cita_verificada, pagina_de, ubicacion_visual
-from .identity import (PUB, _Union, Arista, Audiencia, EnlaceAlias, Grupo, Veredicto, audiencia, combinar_vistas,
+from .identity import (LNK, PUB, _Union, Arista, Audiencia, EnlaceAlias, Grupo, Veredicto, audiencia, combinar_vistas,
                        comunes_de, construir_grupos, decidir, es_nominal, nombres_compatibles, normalizar,
                        partir_por_audiencia, ve_vista,
                        tipos_compatibles, variante_grafica)
@@ -1587,6 +1588,7 @@ class _Ejecucion:
         amb_pub: dict[str, str | None] = {}
         busqueda_ok = True
         lk = self.ctx.lookup
+        perfiles: dict[str, tuple] = {}
         for g in nominales:
             chs = {m.chunk_id for m in g.menciones}
             perfil = EntityProfile(
@@ -1606,6 +1608,7 @@ class _Ejecucion:
                 busqueda_ok = False
                 self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
                 cands = []
+            perfiles[g.clave] = (perfil, nivel_q, {c.entity_id for c in cands})
             cands = [c for c in cands if self.candidata_en_alcance(c)]
             fuera = [c for c in cands if c.nivel_visibilidad is not None
                      and comparar_restriccion(c.nivel_visibilidad, nivel_q) not in ("menor", "igual")]
@@ -1623,6 +1626,27 @@ class _Ejecucion:
                 aud_pub[c.entity_id] = audiencia(c.nivel_visibilidad, "")
                 amb_pub[c.entity_id] = c.ambito_id
             candidatos[g.clave] = propios
+        # Decisión del organizador sobre «separado entre lotes»: el orden de ingesta no cambia el resultado. Cada
+        # pieza consulta también con el alcance de los demás lectores reales; lo que solo encuentra uno de esos
+        # alcances queda como enlace (`LNK`) que solo ve quien ve ese nivel: los permisos se aplican antes de recuperar
+        # y a la pieza nunca le llega lo que su propia audiencia no ve.
+        self.enlace_pub: dict[tuple, set[str]] = {}
+        aud_lnk: dict[str, Audiencia] = {}
+        if busqueda_ok and self.ctx.ambito is not None:
+            for g in nominales:
+                perfil, nivel_q, vistos = perfiles[g.clave]
+                otras = self.candidatas_de_otros_lectores(g, perfil, nivel_q, vistos, tipos[g.clave])
+                if otras is None:
+                    busqueda_ok = False
+                    break
+                for c, niveles in otras:
+                    candidatos[g.clave].append(c)
+                    aud_pub.setdefault(c.entity_id, audiencia(c.nivel_visibilidad, ""))
+                    amb_pub.setdefault(c.entity_id, c.ambito_id)
+                    for n in sorted(niveles):
+                        z = f"{LNK}{g.clave}|{c.entity_id}|{n}"
+                        aud_lnk[z] = audiencia(n, "")
+                        self.enlace_pub.setdefault((g.clave, c.entity_id), set()).add(z)
 
         # Pares a verificar: publicados con evidencia, y del lote con nombre o alias común.
         elementos, mapa_pub, mapa_lote = [], {}, {}
@@ -1670,7 +1694,7 @@ class _Ejecucion:
         # M4: la privacidad de la petición es la más restrictiva entre los fragmentos y las candidatas citadas.
         priv_id = max([self.privacidad(self.procesados)] + [c.privacy for g in nominales for c in candidatos[g.clave]
                                                             if c.evidences], key=_ORDEN_PRIVACIDAD.index)
-        aud_atomos = {**self.aud_pieza, **{PUB + e: a for e, a in aud_pub.items()}}
+        aud_atomos = {**self.aud_pieza, **{PUB + e: a for e, a in aud_pub.items()}, **aud_lnk}
         if len(set(aud_atomos.values())) > 1:
             self.multi_audiencia = True
             res = self.identidad_por_audiencias(nominales, tipos, candidatos, elementos, mapa_pub, mapa_lote,
@@ -1867,7 +1891,7 @@ class _Ejecucion:
         vistas = vistas_de_lectores(self.vault, amb, atomos)
         cubiertos = frozenset().union(*vistas) if vistas else frozenset()
         # Lo que no ve ningún lector (p. ej. denegado) se decide aparte, solo.
-        vistas = sorted({*vistas, *(frozenset({x}) for x in aud if x not in cubiertos)},
+        vistas = sorted({*vistas, *(frozenset({x}) for x in aud if x not in cubiertos and not x.startswith(LNK))},
                         key=lambda V: (len(V), sorted(V)))
         self.vistas_lectores = vistas
         mad = madres(vistas)
@@ -2018,6 +2042,11 @@ class _Ejecucion:
                         poner(V, a.clave, b.clave, pv, *citas_par(a.clave, b.clave)[::-1])
         vpub = self.veredictos_publicadas(ver, mapa_pub, candidatos, por_clave)
         decisiones, aristas = {}, {}
+
+        def enlaces(V, gk, eid) -> set | None:
+            """Enlaces `LNK` de la pareja que V ve; None si la encontró la consulta propia de la pieza."""
+            zs = self.enlace_pub.get((gk, eid))
+            return None if zs is None else {z for z in zs if z in V}
         for V in vistas:
             gs_v = [g for g in nominales if g.clave in V]
             claves_v = {g.clave for g in gs_v}
@@ -2029,16 +2058,20 @@ class _Ejecucion:
                     vl_v[(e.a, e.b)] = vl_v[(e.b, e.a)] = Veredicto.misma
                     ar[frozenset((e.a, e.b))] = e
                     pares_v.append((e.a, e.b))
-            cands_v = {g: [c for c in candidatos[g] if PUB + c.entity_id in V] for g in claves_v}
-            vpub_v = {k: v for k, v in vpub.items() if k[0] in claves_v and PUB + k[1] in V}
+            cands_v = {g: [c for c in candidatos[g] if PUB + c.entity_id in V and enlaces(V, g, c.entity_id) != set()]
+                       for g in claves_v}
+            vpub_v = {k: v for k, v in vpub.items() if k[0] in claves_v and PUB + k[1] in V
+                      and enlaces(V, *k) != set()}
             decisiones[V] = decidir(gs_v, tipos, cands_v, vpub_v, vl_v, pares_v)
             ar = list(ar.values())
             for (gk, eid), v in sorted(vpub_v.items()):
                 if v == Veredicto.misma:
-                    ar.append(Arista(gk, PUB + eid, v, frozenset({aud[gk], aud[PUB + eid]}),
-                                     self.frases_pieza(por_clave[gk])))
+                    zs = enlaces(V, gk, eid) or set()
+                    ar.append(Arista(gk, PUB + eid, v, frozenset({aud[gk], aud[PUB + eid], *(aud[z] for z in zs)}),
+                                     self.frases_pieza(por_clave[gk]), restringe=frozenset(aud[z].nivel for z in zs)))
             aristas[V] = ar
-        res, self.equivalencias = combinar_vistas(vistas, list(aud), decisiones, aristas)
+        res, self.equivalencias = combinar_vistas(vistas, [x for x in aud if not x.startswith(LNK)], decisiones,
+                                                  aristas)
         self.diag["identidad_por_audiencia"] = {
             "vistas": len(vistas), "preguntas": n_extra, **uso_extra,
             "equivalencias": len(self.equivalencias)}
@@ -2143,7 +2176,82 @@ class _Ejecucion:
                 out[cadena] = cortos
         return out
 
-    def candidata_en_alcance(self, c: EntityCandidate) -> bool:
+    #: Niveles con que consulta a B algún lector real (`lectores.py`): los máximos de lo que ven. El jugador (partida,
+    #: con o sin referencia) y quien dirige (director con secreto o futuro) quedan cubiertos por estos tres más los
+    #: intermedios, que solo se consultan para situar lo que aparece (de más a menos restrictivo).
+    NIVELES_MAXIMOS = (NivelVisibilidad.referencia, NivelVisibilidad.secreto, NivelVisibilidad.futuro)
+    NIVELES_INTERMEDIOS = (NivelVisibilidad.director, NivelVisibilidad.partida)
+
+    def candidatas_de_otros_lectores(self, g: Grupo, perfil: EntityProfile, nivel_q, vistos: set, tipo
+                                     ) -> list[tuple[EntityCandidate, frozenset]] | None:
+        """Candidatas de la pieza que solo devuelve la consulta de otro lector (un alcance que la de la pieza no
+        cubre), con los niveles mínimos en que aparecen. Cota por pieza: una consulta por cada nivel máximo que su
+        alcance no cubre (como mucho tres) y, solo si aparece algo nuevo, una por nivel intermedio. Lo que ya devolvió
+        la consulta propia no se repite. None si la búsqueda falla (con su incidencia)."""
+        lk, amb = self.ctx.lookup, self.ctx.ambito
+        cache: dict = {}
+
+        def sobre(n) -> bool:
+            return comparar_restriccion(n, nivel_q) not in ("menor", "igual")
+
+        def consulta(n) -> dict:
+            if n in cache:
+                return cache[n]
+            alcance = AlcanceConsulta.de_ambito(amb, n)
+            if hasattr(lk, "find_contextual"):
+                cands = lk.find_contextual(self.vault, perfil, self.m.config.limite_candidatos, alcance=alcance)
+            else:
+                cands = lk.find(self.vault, [g.nombre, *perfil.aliases], self.m.config.limite_candidatos,
+                                alcance=alcance)
+            out = {}
+            for c in cands:
+                if c.entity_id in vistos or vault_de(c.entity_id) != self.vault or c.entity_id in out:
+                    continue
+                # Las mismas comprobaciones que la consulta propia, con el nivel de este lector (sin incidencia: B ya
+                # filtró; lo que sobra no se usa).
+                if not self.candidata_en_alcance(c, n, avisar=False) or (
+                        c.nivel_visibilidad is not None
+                        and comparar_restriccion(c.nivel_visibilidad, n) not in ("menor", "igual")):
+                    continue
+                out[c.entity_id] = c.model_copy(update={
+                    "evidences": [e for e in c.evidences if vault_de(e.evidence_id) == self.vault]})
+            cache[n] = out
+            return out
+        try:
+            niveles: dict[str, set] = {}
+            for n in self.NIVELES_MAXIMOS:
+                if sobre(n):
+                    for eid in consulta(n):
+                        niveles.setdefault(eid, set()).add(n)
+            if not niveles:
+                return []
+            ausentes: set = set()                                # no están en el nivel intermedio anterior
+            for n in self.NIVELES_INTERMEDIOS:                 # director y, solo si aparece ahí, partida
+                if not sobre(n):
+                    continue
+                for eid, ns in niveles.items():
+                    debajo = {x for x in ns if comparar_restriccion(n, x) == "menor"}
+                    if not debajo or eid in ausentes:
+                        continue
+                    if eid in consulta(n):
+                        niveles[eid] = (ns - debajo) | {n}
+                    else:
+                        ausentes.add(eid)
+        except Exception as e:
+            self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
+            return None
+        out = []
+        for eid in sorted(niveles):
+            ns = niveles[eid]
+            c = cache[min(ns, key=str)][eid]
+            if self.semantica_incompatible(g, tipo, c):
+                continue
+            out.append((c, frozenset(ns)))
+        keep = {c.entity_id for c in self.acotar_semanticas([c for c, _ in out])}
+        return [(c, ns) for c, ns in out if c.entity_id in keep]
+
+    def candidata_en_alcance(self, c: EntityCandidate, nivel: NivelVisibilidad | None = None, avisar: bool = True
+                             ) -> bool:
         """M4 (revisión independiente): una candidata de otro ámbito (partida hermana) o de un nivel más
         restrictivo que el del lote no se usa: ni se vincula ni sus citas se envían al verificador."""
         amb = self.ctx.ambito
@@ -2164,10 +2272,10 @@ class _Ejecucion:
             # Sin ámbito en el lote, solo la raíz (contrato 1.2.0: B devuelve la raíz y `general`).
             motivo = "candidata_de_otro_ambito"
         elif c.nivel_visibilidad is not None and comparar_restriccion(
-                c.nivel_visibilidad, self.nivel_lote if self.nivel_lote is not None else NivelVisibilidad.general
-        ) not in ("menor", "igual"):
+                c.nivel_visibilidad, nivel or (self.nivel_lote if self.nivel_lote is not None
+                                               else NivelVisibilidad.general)) not in ("menor", "igual"):
             motivo = "candidata_mas_restringida"
-        if motivo:
+        if motivo and avisar:
             self.descartes[motivo] += 1
             self.incidencia("candidata_fuera_de_alcance", Severidad.aviso, detalle=f"{motivo}: {c.entity_id}")
         return motivo is None
@@ -2558,10 +2666,19 @@ class _Ejecucion:
                           if isinstance(c, tuple) and len(c) == 3 and c[0] in self.por_id})
             if evs:
                 k = (*sorted(ids), *evs)
-                previa = equivalencias.get(k, (evs, True))
-                equivalencias[k] = (evs, previa[1] and e.aceptada)
+                previa = equivalencias.get(k, (evs, True, None))
+                # Decisión del organizador: la equivalencia que se apoya en un enlace que solo encuentra otro lector
+                # (`LNK`) se propone con el nivel de ese enlace; si dos aristas la sostienen, basta la menos
+                # restrictiva (cada una prueba la identidad a quien la ve); sin enlace, sin restricción.
+                nivel_r = self.nivel_de_enlace(e.restringe, evs) if e.restringe else None
+                restr = previa[2] if k in equivalencias else nivel_r
+                if k in equivalencias and (previa[2] is None or nivel_r is None):
+                    restr = None
+                elif k in equivalencias and comparar_restriccion(nivel_r, previa[2]) == "menor":
+                    restr = nivel_r
+                equivalencias[k] = (evs, previa[1] and e.aceptada, restr)
         ops_dto = []
-        for clave, (evs, aceptada) in sorted(equivalencias.items()):
+        for clave, (evs, aceptada, restr) in sorted(equivalencias.items()):
             e1, e2 = clave[0], clave[1]
             referenciadas.update(x for x in (e1, e2) if x not in entidades)
             ops_dto.append(IdentityOperation(
@@ -2574,7 +2691,10 @@ class _Ejecucion:
                                    "El verificador confirmó la identidad con citas de ambos lados.", "sustenta", mv,
                                    True) if aceptada else
                 _decision(ClaimStatus.incierto, "identidad_pendiente",
-                          "La audiencia que ve la prueba dejaría la unión pendiente.", None, None, False)))
+                          "La audiencia que ve la prueba dejaría la unión pendiente.", None, None, False),
+                restriccion_propuesta=None if restr is None else RestriccionPropuesta(
+                    nivel=restr, origen=OrigenRestriccion.heredada_de_fuente, reason_code="enlace_de_otra_audiencia",
+                    reason_es="La identidad se apoya en lo publicado que solo ve esta audiencia.")))
         for o in ops:
             dec = _decision(ClaimStatus.sustentado, "identidad_verificada",
                             "El verificador confirmó la identidad con citas de ambos lados.", "sustenta", mv, True)
@@ -2593,6 +2713,22 @@ class _Ejecucion:
         return self.lote(menciones_dto, entidades_dto, ops_dto, claims_dto, eventos_dto,
                          [self.evidencias[x] for x in sorted(usadas)], contradicciones,
                          referenciadas, sum(1 for e in entidades_dto if not e.is_event), enlazadas)
+
+    def nivel_de_enlace(self, niveles, evs) -> NivelVisibilidad:
+        """Nivel con que se propone una equivalencia apoyada en enlaces (`LNK`): el menos restrictivo de sus niveles
+        que restringe alguna de sus citas (una restricción propuesta solo restringe: `VISIBILIDAD_AMPLIADA`; las citas
+        las tiene que ver además quien la vea). Si ninguno lo hace (niveles incomparables, p. ej. referencia frente a
+        una cita secreta), `pendiente_clasificacion`: solo quien clasifica (el contrato no tiene un nivel «secreto y
+        referencia»)."""
+        from s9k_contrato.validacion import _nivel_region
+        fuentes = {_nivel_region(self.por_id[ev.chunk_id], ev.region_id) for ev in
+                   (self.evidencias.get(x) for x in evs) if ev is not None and ev.chunk_id in self.por_id}
+        buenos = [NivelVisibilidad(n) for n in sorted(niveles)
+                  if not fuentes or any(comparar_restriccion(n, f) in ("igual", "mayor") for f in fuentes)]
+        for n in buenos:
+            if all(comparar_restriccion(n, m) in ("menor", "igual") for m in buenos):
+                return n
+        return buenos[0] if buenos else NivelVisibilidad.pendiente_clasificacion
 
     def id_mencion(self, clave: tuple) -> str:
         ch = self.por_id[clave[0]]

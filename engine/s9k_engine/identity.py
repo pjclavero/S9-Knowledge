@@ -305,6 +305,9 @@ def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
 # (menciones de un grupo con la misma audiencia) y las entidades publicadas; cada arista lleva las audiencias de
 # todas sus citas y solo la usa quien las ve todas.
 PUB = "pub:"                                         # prefijo de los átomos que son entidades ya publicadas
+#: Enlace pieza→publicada que solo encuentra la consulta de otro lector (con un alcance más amplio que el de la
+#: pieza): `LNK + clave|entity_id|nivel`. Lo ve quien ve ese nivel; no es una pieza ni una entidad.
+LNK = "lnk:"
 
 _CON_DESTINATARIO = frozenset({"personaje", "grupo", "usuario"})
 
@@ -356,6 +359,8 @@ class Arista:
     citas: tuple = ()
     #: Equivalencia: la vista que la propone habría publicado la unión (ni pendiente ni ambigua).
     aceptada: bool = True
+    #: Niveles de los enlaces (`LNK`) en que se apoya: la equivalencia se propone restringida a quien los ve.
+    restringe: frozenset = frozenset()
 
 
 def partir_por_audiencia(grupos: list[Grupo], aud_mencion: dict, aud_tramo, aristas: list) -> tuple[list[Grupo], list[Arista]]:

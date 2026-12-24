@@ -934,8 +934,8 @@ Revisión de 070490f4 (altas 1 y media 4, corregidas; las demás, pendientes de 
 - *Prueba.* El comparador recorre todos los lectores. Compara el lote filtrado con la ejecución de su evidencia sola por el camino de un nivel (los fragmentos se marcan como `general`). Antes la referencia también iba por el camino de varias audiencias y separaba igual, por eso no aparecían «más separado» ni «pendiente». En lo igual compara nombre, tipo, alias y motivo, y ninguna mención puede llevar una candidata que el lector no ve. Diferencias admitidas, contadas aparte:
   - más separado con equivalencia aceptada y visible;
   - fragmentos pendientes por presupuesto;
-  - lo que publica un lector que ve menos y lo ve entero;
-  - separado entre lotes (límite de E2).
+  - lo que publica un lector que ve menos y lo ve entero.
+  «Separado entre lotes» ya no se admite (ver abajo). Además, nada que su ejecución separa puede acabar unido.
 - El primer lote de las semillas impares mezcla niveles. La búsqueda simulada filtra citas y alias por nivel, como B.
 - Seis escenarios dirigidos, con su resultado y lo que ve cada lector escritos a mano.
 - Defecto conocido (decisión B): `test_diario_de_personaje_un_fragmento_por_lote_encuentra_lo_suyo`, marcado como xfail estricto.
@@ -949,8 +949,14 @@ Prueba: `test_identidad_compara_cada_par_de_nombres_una_vez` (cuenta llamadas, n
 
 **Huella.** `huella_lote.py` da una huella por campo de primer nivel del lote. Con `--contra ÁRBOL`, cada árbol corre en su propio proceso y se listan las rutas distintas.
 
+**Orden de ingesta (decisión del organizador: «separado entre lotes» es fallo).** Cada pieza consulta además con el alcance de los otros lectores reales: referencia, secreto y futuro (los que su alcance no cubre) y, solo si aparece algo nuevo, director y partida para situarlo. Lo que solo encuentra uno de esos alcances es un enlace (`LNK`, átomo de ese nivel) que solo ve quien ve ese nivel. Solo la vista que lo ve usa esa candidata; la pieza general no la recibe (E2). La equivalencia que propone sale con `restriccion_propuesta` de ese nivel (`heredada_de_fuente`), porque su cita del lote puede ser general.
+- *Cota por pieza:* una consulta propia, una por nivel máximo no cubierto (como mucho tres) y, si aparece algo nuevo, como mucho dos más. No se repite lo que devolvió la propia consulta. Sin ámbito en el contexto no hay consultas extra.
+- *Las peticiones al modelo y el lote de un solo nivel no cambian* si las consultas extra no traen nada nuevo (la huella lo comprueba). Si traen algo, el lote pasa a varias audiencias, que es lo correcto.
+- *Pruebas:* `primer_lote_mezclado_alias_secreto` y `primer_lote_general_alias_secreto_despues`, escritas a mano; `test_el_orden_de_ingesta_no_cambia_lo_que_ve_cada_lector` (mismo resultado por lector en los dos órdenes) y `test_consulta_de_otros_lectores_acotada`. Mutaciones `LNK1`–`LNK3`.
+- *Límite:* si el nivel del enlace es incomparable con todas las citas de la equivalencia (referencia frente a una cita secreta), el contrato no tiene un nivel que exprese «secreto y referencia». Se propone `pendiente_clasificacion`, que solo ve quien clasifica.
+- *Versión del contrato:* en `lectores.py`, quien dirige ve grupo y personaje por una concesión sintética a su usuario (DO-17), no por `_por_nivel`. En 1.2.0 esa concesión es válida (`_concesion_valida`). Si 1.2.1 la sigue aceptando, salen las mismas vistas y los resultados escritos a mano no dependen de la versión. La 1.2.1 no está en esta rama: lo dirá la prueba conjunta.
+
 Límites:
-- Entre lotes, una entidad publicada más restringida no se ofrece a la pieza menos restringida (E2). La unión que solo vería la audiencia restringida espera a un lote con evidencia suya o a una persona.
 - Las vistas de varias audiencias que no son ni una sola ni todas no tienen pregunta propia. La propiedad se comprueba en ellas con un verificador coherente.
 - Un lote de personaje (un documento por personaje) es ya de varias audiencias.
 

@@ -183,14 +183,32 @@ def nivel_ch(ch) -> str | None:
     return ch.visibilidad_documental.value if ch.visibilidad_documental is not None else None
 
 
-def lectores(chunks) -> list[frozenset]:
+#: Átomo de un nivel suelto (el de una restricción propuesta): lo ve quien ve ese nivel.
+NIVEL = "nivel:"
+
+
+def lectores(chunks, niveles=()) -> list[frozenset]:
     """Fragmentos que ve cada lector real: `decidir_visibilidad` del contrato con los contextos sintéticos de
     `s9k_engine.lectores` (los mismos que usa el motor; los resultados escritos a mano de los escenarios dirigidos
-    fijan además qué lectores salen)."""
+    fijan además qué lectores salen). `niveles`: los de las restricciones propuestas del lote; cada lector lleva
+    además `NIVEL + nivel` de los que ve."""
     from s9k_engine.lectores import vistas_de_lectores
     atomos = {c.chunk_id: (nivel_ch(c), c.document_id if nivel_ch(c) in _CON_DOC else "", P1.ambito_id)
               for c in chunks}
+    atomos.update({NIVEL + n: (n, "", P1.ambito_id) for n in niveles})
     return vistas_de_lectores(VAULT, P1, atomos)
+
+
+def restricciones(lotes) -> list[str]:
+    return sorted({o.restriccion_propuesta.nivel.value for lo in lotes for o in lo.identity_operations
+                   if o.restriccion_propuesta is not None})
+
+
+def eq_visible(op, chunk_ev, visibles) -> bool:
+    """Una equivalencia la ve quien ve todas sus citas y, si la tiene, el nivel de su restricción propuesta."""
+    r = op.restriccion_propuesta
+    return all(chunk_ev.get(x) in visibles for x in op.evidence_ids) and (
+        r is None or NIVEL + r.nivel.value in visibles)
 
 
 def como_un_nivel(ch):
@@ -247,10 +265,15 @@ DIRIGIDOS = {
                                                    ("T1", "apodo", "general", "Pozo Hondo"),
                                                    ("T1", "dicho", "secreto", "Quinta Sola")], (0, 1), False),
     # Primer lote mezclado: Aldo general y el apodo dicho en secreto se unen; en el segundo, el Zorro general no
-    # recibe esa candidata (su alias solo tiene cita secreta): límite entre lotes, contado aparte.
+    # recibe esa candidata con su alcance (su alias solo tiene cita secreta), pero quien ve lo secreto sí: la propone
+    # como equivalencia restringida a secreto (decisión del organizador: el orden de ingesta no cambia el resultado).
     "primer_lote_mezclado_alias_secreto": ([("T1", "nombre", "general", "Río Manso"),
                                             ("T1", "dicho", "secreto", "Sierra Fría"),
                                             ("T1", "apodo", "general", "Torre Alta")], (0, 1), False),
+    # Lo mismo al revés: primero el Zorro general, después Aldo y el apodo dicho en secreto. Cada lector, lo mismo.
+    "primer_lote_general_alias_secreto_despues": ([("T1", "nombre", "general", "Río Manso"),
+                                                   ("T1", "dicho", "secreto", "Sierra Fría"),
+                                                   ("T1", "apodo", "general", "Torre Alta")], (2,), False),
     # Sin presupuesto para la pregunta de quien dirige: sus fragmentos quedan pendientes.
     "sin_presupuesto_para_la_pregunta_por_audiencia": ([("T1", "nombre", "general", "Umbría Baja"),
                                                         ("T1", "nombre", "general", "Villa Roca"),
@@ -336,16 +359,15 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
     camino de un nivel). Diferencias admitidas, cada una contada aparte:
     - `mas_separado`: partes unidas por equivalencias aceptadas cuya prueba ve;
     - `pendiente`: fragmentos que el lote deja pendientes (presupuesto), fuera de la comparación;
-    - `por_lector_menor`: lo que su ejecución deja pendiente lo publica un lector que ve menos y lo ve entero;
-    - `separado_entre_lotes`: partes en lotes distintos sin candidata que las enlace (límite de E2, documentado).
+    - `por_lector_menor`: lo que su ejecución deja pendiente lo publica un lector que ve menos y lo ve entero.
+    Separado entre lotes ya no se admite (decisión del organizador: el orden de ingesta no cambia el resultado).
     En lo igual, para entidades de un solo nivel y un solo lote: nombre, tipo, alias y motivo idénticos. Ninguna
-    mención lleva una candidata que este lector no ve."""
+    mención lleva una candidata que este lector no ve, y nada que su ejecución separa acaba unido."""
     pend = {c for lo in lotes for c in lo.chunk_ids_pending}
     cuenta["pendiente"] += len(visibles & pend)
     vis = visibles - pend
     ent_o = {e.entity_id: e for lo in lotes for e in lo.entities}
     ent_r = {e.entity_id: e for e in ref.entities}
-    lote_de = {e.entity_id: k for k, lo in enumerate(lotes) for e in lo.entities}
     chunk_ev = {e.evidence_id: e.chunk_id for lo in lotes for e in lo.evidences}
     menciones_o = [m for lo in lotes for m in lo.mentions if de_persona(m)]
     o = {m.mention_id: m for m in menciones_o if m.chunk_id in vis}
@@ -367,8 +389,7 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
         return x
     for lo in lotes:
         for op in lo.identity_operations:
-            if op.op == IdentityOp.equivalencia and op.decision.auto_accepted \
-                    and all(chunk_ev.get(x) in visibles for x in op.evidence_ids):
+            if op.op == IdentityOp.equivalencia and op.decision.auto_accepted and eq_visible(op, chunk_ev, visibles):
                 padre[raiz(op.entity_ids[0])] = raiz(op.entity_ids[1])
 
     def chunks_de(eid):
@@ -383,9 +404,12 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
                 if len(ids) == 1 and _sust(e2.get(next(iter(ids)))):
                     return True
         return False
+    unidas: dict = {}
     for er in sorted({m.entity_id for m in r.values() if m.entity_id}):
         ks = [k for k in r if r[k].entity_id == er]
         partes = {o[k].entity_id for k in ks}
+        for x in partes - {None}:
+            unidas.setdefault(x, set()).add(er)
         if None in partes:
             fallos.append((etiqueta, "mención sin entidad que su ejecución resuelve", er))
             continue
@@ -411,10 +435,11 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
             cuenta["mas_separado"] += 1
         elif not sr and all(not _sust(ent_o.get(x)) or por_menor(x) for x in partes):
             cuenta["por_lector_menor"] += 1
-        elif len({lote_de.get(x) for x in partes}) > 1:
-            cuenta["separado_entre_lotes"] += 1
         else:
             fallos.append((etiqueta, "más separado sin equivalencia aceptada y visible", er, sorted(map(str, partes))))
+    for x, ers in sorted(unidas.items()):
+        if len(ers) > 1 and not por_menor(x):
+            fallos.append((etiqueta, "unido lo que su ejecución separa", x, sorted(ers)))
 
 
 SEMILLAS = range(8)
@@ -435,9 +460,10 @@ def resultado(semilla):
     lotes = corridas[0]
     nivel_de = {c.chunk_id: (nivel_ch(c), c.document_id) for c in chunks}
     refs = []
-    for L in lectores(chunks):
+    for L in lectores(chunks, restricciones(lotes)):
         propios = [como_un_nivel(c) for c in chunks if c.chunk_id in L]
-        refs.append((frozenset(L), correr(propios, docs, juez(verdad))[0]))
+        if propios:
+            refs.append((frozenset(L), correr(propios, docs, juez(verdad))[0]))
     for L, ref in refs:
         menores = [(L2, r2) for L2, r2 in refs if L2 < L]
         comparar(lotes, ref, set(L), menores, nivel_de, cuenta, fallos, f"semilla {semilla}, lector {len(L)} fragmentos")
@@ -456,7 +482,7 @@ def test_propiedad_no_pasa_separandolo_todo(capsys):
         total.update(resultado(s)[0])
     linea = (f"Propiedad por lectores: {total['igual']} iguales, {total['mas_separado']} más separadas con "
              f"equivalencia, {total['pendiente']} pendientes (fragmentos), {total['por_lector_menor']} publicadas por "
-             f"un lector que ve menos, {total['separado_entre_lotes']} separadas entre lotes")
+             f"un lector que ve menos")
     with capsys.disabled():
         print("\n" + linea)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -482,8 +508,15 @@ def _esperado(clave):
         return {**sep, "equivalencias": [[0, 1], [1, 2]],
                 "lectores": {(0, 2): ([[0], [2]], []), (0, 1, 2): ([[0], [1], [2]], [[0, 1], [1, 2]])}}
     if clave == "primer_lote_mezclado_alias_secreto":
-        return {"entidades": [[0, 1], [2]], "pendientes": [], "equivalencias": [],
-                "lectores": {(0, 2): ([[0], [2]], []), (0, 1, 2): ([[0, 1], [2]], [])}}
+        # El Zorro general (2) queda aparte; quien ve lo secreto ve la equivalencia con Aldo (0 y 1), restringida a
+        # secreto aunque su cita sea la general: se apoya en el alias secreto de lo publicado.
+        return {"entidades": [[0, 1], [2]], "pendientes": [], "equivalencias": [[0, 2]],
+                "lectores": {(0, 2): ([[0], [2]], []), (0, 1, 2): ([[0, 1], [2]], [[0, 2]])}}
+    if clave == "primer_lote_general_alias_secreto_despues":
+        # Al revés: el Zorro (2) ya publicado; Aldo general (0) no puede unirse a él ni a lo secreto (1) sin
+        # revelarlo: tres entidades, y lo secreto (1) equivale a las dos, con citas secretas.
+        return {**sep, "equivalencias": [[0, 1], [1, 2]],
+                "lectores": {(0, 2): ([[0], [2]], []), (0, 1, 2): ([[0], [1], [2]], [[0, 1], [1, 2]])}}
     # Sin presupuesto: la pregunta de quien dirige lleva las tres citas (una sola tanda); sin ejecutarla, los tres
     # fragmentos pasan a pendientes (nunca procesado con algo perdido) y no se publica nada de ellos.
     return {"entidades": [], "pendientes": [0, 1, 2], "equivalencias": [],
@@ -509,14 +542,75 @@ def test_escenario_dirigido_da_lo_escrito_a_mano(clave):
     assert pendientes == esp["pendientes"]
     assert sorted(p for o, p in eqs if o.decision.auto_accepted) == esp["equivalencias"], [(p, o.decision) for o, p in eqs]
     chunk_ev = {e.evidence_id: e.chunk_id for lo in lotes for e in lo.evidences}
-    lect = {tuple(sorted(fila[c] for c in L)): L for L in lectores(chunks)}
+    lect: dict = {}
+    for L in lectores(chunks, restricciones(lotes)):
+        lect.setdefault(tuple(sorted(fila[c] for c in L if c in fila)), []).append(L)
     assert set(lect) == set(esp["lectores"]), sorted(lect)
     for filas_l, (entidades, equivalencias) in esp["lectores"].items():
-        L = lect[filas_l]
         ve_f = set(filas_l) - set(pendientes)
         assert sorted(sorted(v & ve_f) for v in filas_de.values() if v & ve_f) == entidades, filas_l
-        visibles = [p for o, p in eqs if o.decision.auto_accepted and all(chunk_ev[x] in L for x in o.evidence_ids)]
-        assert sorted(visibles) == equivalencias, filas_l
+        for L in lect[filas_l]:
+            visibles = [p for o, p in eqs if o.decision.auto_accepted and eq_visible(o, chunk_ev, L)]
+            assert sorted(visibles) == equivalencias, (filas_l, sorted(L))
+
+
+def _unidas_por_lector(clave):
+    """Lo que ve cada lector (filas de fragmentos) con las equivalencias aceptadas que ve ya unidas."""
+    chunks, docs, verdad, primer, agotado = dirigido(clave)
+    lotes = global_(chunks, docs, verdad, primer, list(range(len(chunks))), agotado)
+    fila = {c.chunk_id: i for i, c in enumerate(chunks)}
+    chunk_ev = {e.evidence_id: e.chunk_id for lo in lotes for e in lo.evidences}
+    filas_de: dict = {}
+    for lo in lotes:
+        for m in lo.mentions:
+            if de_persona(m) and m.chunk_id in fila and m.entity_id:
+                filas_de.setdefault(m.entity_id, set()).add(fila[m.chunk_id])
+    out = {}
+    for L in lectores(chunks, restricciones(lotes)):
+        padre = {e: e for e in filas_de}
+
+        def raiz(x):
+            while padre[x] != x:
+                x = padre[x]
+            return x
+        for lo in lotes:
+            for o in lo.identity_operations:
+                if o.op == IdentityOp.equivalencia and o.decision.auto_accepted and eq_visible(o, chunk_ev, L) \
+                        and all(x in padre for x in o.entity_ids):
+                    padre[raiz(o.entity_ids[0])] = raiz(o.entity_ids[1])
+        ve_f = {fila[c] for c in L if c in fila}
+        juntas: dict = {}
+        for e, fs in filas_de.items():
+            if fs & ve_f:
+                juntas.setdefault(raiz(e), set()).update(fs & ve_f)
+        filas_l = tuple(sorted(ve_f))
+        out.setdefault(filas_l, set()).add(tuple(sorted(tuple(sorted(v)) for v in juntas.values())))
+    return out
+
+
+def test_el_orden_de_ingesta_no_cambia_lo_que_ve_cada_lector():
+    """Decisión del organizador: publicada secreta primero y general después, o al revés; para cada lector, lo mismo
+    (escrito a mano): quien no ve lo secreto, Aldo y el Zorro aparte; quien lo ve, una sola persona."""
+    esperado = {(0, 2): {((0,), (2,))}, (0, 1, 2): {((0, 1, 2),)}}
+    assert _unidas_por_lector("primer_lote_mezclado_alias_secreto") == esperado
+    assert _unidas_por_lector("primer_lote_general_alias_secreto_despues") == esperado
+
+
+def test_consulta_de_otros_lectores_acotada():
+    """Cota: cada pieza consulta una vez con su alcance y una con cada nivel máximo de lector que su alcance no
+    cubre (referencia, secreto, futuro); solo si aparece algo nuevo, los intermedios (director; partida solo si
+    aparece en director). Lo de la consulta propia no se repite."""
+    chunks, docs, verdad, primer, _ = dirigido("primer_lote_mezclado_alias_secreto")
+    lote1 = correr([chunks[i] for i in primer], docs, juez(verdad))[0]
+    cands, niveles_ev = publicadas_de(lote1, {c.chunk_id: c for c in chunks})
+    _, b, _ = correr([chunks[2]], docs, juez(verdad), cands, niveles_ev=niveles_ev)
+    por_nombre: dict = {}
+    for nombre, _, _, nivel in b.consultas:
+        por_nombre.setdefault(nombre, []).append(nivel)
+    zorro = next(v for k, v in por_nombre.items() if "Zorro" in k)
+    otros = [v for k, v in por_nombre.items() if "Zorro" not in k]
+    assert zorro == ["general", "referencia", "secreto", "futuro", "director"], por_nombre
+    assert otros and all(v == ["general", "referencia", "secreto", "futuro"] for v in otros), por_nombre
 
 
 @pytest.mark.xfail(strict=True, reason="defecto conocido (decisión B): sin documento en AlcanceConsulta, un diario de "
@@ -764,9 +858,10 @@ def test_e2_cada_grupo_consulta_con_el_alcance_de_su_audiencia():
     secreta_pub = publicada("Aldo Ferro", "Aldo Ferro conspiró en Isla Plata.", nivel="secreto")
     filas = [(*ALDO[:1], "general", *ALDO[1:]), (*DICHO[:1], "secreto", *DICHO[1:])]
     lote, chunks, busqueda, _, _ = _lote(filas, [secreta_pub])
-    niveles = {c[3] for c in busqueda.consultas if any(ALDO[0] in x for x in c[1])}
-    assert niveles == {"general"}, busqueda.consultas
-    assert {c[3] for c in busqueda.consultas if any(DICHO[0] in x for x in c[1])} == {"secreto"}
+    # La consulta propia de cada pieza (la primera) lleva su nivel; las demás son las de los otros lectores, cuyas
+    # candidatas solo usa la vista que ve ese nivel.
+    assert [c[3] for c in busqueda.consultas if any(ALDO[0] in x for x in c[1])][0] == "general", busqueda.consultas
+    assert [c[3] for c in busqueda.consultas if any(DICHO[0] in x for x in c[1])][0] == "secreto"
     gen = [m for m in lote.mentions if chunks[m.chunk_id].visibilidad_documental.value == "general"]
     assert gen and all(secreta_pub.entity_id != m.entity_id and secreta_pub.entity_id not in m.candidate_entity_ids
                        for m in gen)
