@@ -72,7 +72,7 @@ from .errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, Ambito
                       FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, OrdenNoAplicable, OtraParada, PeticionInvalida,
                       RegresoCambiado, RevelacionNoAdmitida, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia, VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
-from .proyeccion import DE_LO_QUE_PASO, Proyeccion, es_deshacible, vista_ambito
+from .proyeccion import DE_LO_QUE_PASO, NO_COINCIDEN, Proyeccion, es_deshacible, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIGNAR_DIRECCION,
@@ -89,7 +89,7 @@ from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, Des
 _CON_AMBITO = frozenset({T.nombre, T.alias, T.descripcion, T.evento})
 _NOMBRES = frozenset({T.nombre, T.alias})
 #: Lo que se lee por sus citas y se clasifica solo. Una descripción también, pero va con otras: `que_cambia_descripcion`.
-_POR_SUS_CITAS = frozenset({T.afirmacion, T.equivalencia_identidad})
+_POR_SUS_CITAS = frozenset({T.afirmacion, T.evento, T.equivalencia_identidad})
 _CLASIFICABLES = _CON_AMBITO | {T.entidad, T.afirmacion, T.equivalencia_identidad, T.evidencia, T.documento}       # un fragmento: `decidir_fragmento`
 
 #: Lo que se puede retirar: su tipo, por el prefijo del id.
@@ -503,11 +503,13 @@ class ServicioOrdenes(DesdeUnaVista):
             raise PeticionInvalida                           # clasificar es elegir un nivel
         return n
 
+    @staticmethod
+    def _con_nivel(cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> dict[str, Any]:
+        return {"nivel": n.value, **({"elementos": [e.model_dump(mode="json")], "ambito_id": cx.ambito_id} if e.tipo in _CON_AMBITO else {})}
+
     def _clasificar(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad, piezas: Mapping[str, str] | None, motivo: str,
                     vista: str | None = None) -> NombreLegibleView | AlcanceView:
-        payload: dict[str, Any] = {"nivel": n.value}
-        if e.tipo in _CON_AMBITO:
-            payload |= {"elementos": [e.model_dump(mode="json")], "ambito_id": cx.ambito_id}
+        payload = self._con_nivel(cx, e, n)
         if e.tipo in _NOMBRES:
             return self._clasificar_nombre(cx, e, n, piezas or {}, payload, motivo, vista)
         if piezas:
@@ -575,9 +577,9 @@ class ServicioOrdenes(DesdeUnaVista):
 
     @de_una_boveda
     def que_abre(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> AlcanceView:
-        """Si con ese nivel una afirmación o una identidad quedaría abierta y sin verse (`sin_cita`) y, de una identidad, los otros enlaces que
-        dicen lo mismo (`iguales`): cuáles cambiarían con ella y cuáles seguirían como están. Solo los que ve; que haya más no se nota. Su
-        `huella`, si la hay, es de todo ello y se devuelve en `clasificar`."""
+        """Si con ese nivel una afirmación, un evento (o su lugar, o su fecha) o una identidad quedaría abierta y sin verse (`sin_cita`) y, de
+        una identidad, los otros enlaces que dicen lo mismo (`iguales`): cuáles cambiarían con ella y cuáles seguirían como están. Solo los
+        que ve; que haya más no se nota. Su `huella`, si la hay, es de todo ello y se devuelve en `clasificar`."""
         n = self._nivel(nivel)
         if not isinstance(elemento, ElementoRef) or elemento.tipo not in _POR_SUS_CITAS:
             raise PeticionInvalida
@@ -587,7 +589,7 @@ class ServicioOrdenes(DesdeUnaVista):
         return self._al_abrir(cx, elemento, n)
 
     def _al_abrir(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> AlcanceView:
-        abre = self._sin_cita(cx, [([e.id], [e.id], {"nivel": n.value})])
+        abre = self._sin_cita(cx, [([e.id], [e.id], self._con_nivel(cx, e, n))])
         if e.tipo != T.equivalencia_identidad:
             return AlcanceView(huella=_huella_sin_cita(abre) or None, sin_cita=abre)
         with _sin_detalles():
@@ -859,7 +861,7 @@ class ServicioOrdenes(DesdeUnaVista):
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id, motivo=motivo,
                          nivel=n.value if n else None) as cx:
             a = next((x for x in cx.p.avisos if x.aviso_id == aviso_id and x.ambito_id == ambito_id), None)
-            if a is None or (a.clase not in DE_LO_QUE_PASO and not cx.p.ve_elemento(a.elemento, ambito_id)):
+            if a is None or (a.clase not in (*DE_LO_QUE_PASO, NO_COINCIDEN) and not cx.p.ve_elemento(a.elemento, ambito_id)):
                 raise NoEncontrado
             if (a.clase in ("nivel", POR_DECIDIR)) != (n is not None):
                 raise PeticionInvalida

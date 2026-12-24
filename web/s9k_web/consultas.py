@@ -192,7 +192,8 @@ class Consultas:
         return self._p.afirmaciones[i].vista
 
     def evento(self, event_id: str) -> EventoView:
-        v = self._p.eventos.get(event_id) if isinstance(event_id, str) else None
+        """También con el id de uno de sus lugares o de sus fechas (`PiezaEventoView`), si lo ve."""
+        v = self._p.eventos.get(event_id) or self._p.evento_del_dato(event_id) if isinstance(event_id, str) else None
         if v is None:
             raise NoEncontrado
         return v
@@ -346,10 +347,9 @@ class Consultas:
                       (c.registrado_en.isoformat(),))
         if d == DimensionTemporal.mundo:
             for v in self._p.eventos.values():
-                suyo = entity_id is None or entity_id in (v.event_id, v.lugar_id, *(q.entity_id for q in v.participantes))
-                if v.tiempo is not None and suyo:
-                    filas.append(((*_clave_tiempo(v.tiempo), _orden(v.label), v.event_id),
-                                  TimelineItem(time=v.tiempo, event_id=v.event_id, label_es=v.label)))
+                suyo = entity_id is None or entity_id in (v.event_id, *(x.lugar_id for x in v.lugares), *(q.entity_id for q in v.participantes))
+                filas += [((*_clave_tiempo(x.tiempo), _orden(v.label), v.event_id), TimelineItem(time=x.tiempo, event_id=v.event_id, label_es=v.label))
+                          for x in v.fechas if suyo]         # si las fuentes no coinciden, en cada una de sus fechas
         if d == DimensionTemporal.revelacion:
             filas += self._reveladas(entity_id)
         return paginar((item for _, item in sorted(filas, key=lambda f: f[0])), desde, limite)

@@ -128,22 +128,72 @@ def test_resolver_un_aviso_de_clasificacion(w):
     assert error(w.ordenes.resolver_aviso, w["general"], V, a.ambito_id, a.aviso_id, "general", "m")[0] is NoEncontrado
 
 
+def lugares(w, quien, **sel) -> list[str]:
+    return [x.lugar for x in w.abrir(quien, **sel).evento(TREGUA).lugares]
+
+
 def test_un_dato_contradicho_se_da_por_visto_sin_cambiar_lo_publicado(w):
-    """Otra fuente sitúa la tregua en otro lugar."""
+    """Otra fuente sitúa la tregua en otro lugar. Se publican los dos, y el aviso los da con su cita a quien ve ambos; para que se vea uno solo
+    se cierra el otro, y esa orden consta en el evento y se deshace."""
     l = Lote("otro lugar", doc="otro lugar")
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": decision()})
-    assert w.mundo.esc.publish(*l.lote()).state == "parcial"
+    assert w.mundo.esc.publish(*l.lote()).state == "publicado"
     pendientes = lambda: [x for x in w.abrir("general").avisos() if x.clase == "contradiccion"]  # noqa: E731
     a, = pendientes()
-    assert (a.campo, a.propuesto_es, [c.quote for c in a.evidences]) == ("lugar", "el Valle", ["La tregua se firmó en el Valle"])
+    assert [(x.lugar, [c.quote for c in x.evidences]) for x in a.lugares] == [
+        ("el Valle", ["La tregua se firmó en el Valle"]), ("Puerto", ["Ana y Bruno firmaron la tregua en 1302"])]
+    assert (a.texto_es, a.fechas) == ("la tregua", [])
     assert not w.abrir("directora", ambito_id=P1_).avisos()
     resolver = lambda q, n: w.ordenes.resolver_aviso(w[q], V, R, a.aviso_id, n, "ya lo decía la crónica")  # noqa: E731
     assert error(resolver, "general", "general")[0] is PeticionInvalida and pendientes()
     assert error(resolver, "directora", None)[0] is SinPermiso and pendientes()
     resolver("general", None)
-    assert not pendientes() and w.abrir("general").evento(TREGUA).lugar == "Puerto"
+    w.lectura.publicado(V)
+    assert not pendientes() and lugares(w, "general") == lugares(w, "jugador") == ["el Valle", "Puerto"]
+    suyo, = a.lugares[0].piezas
+    assert w.abrir("general").elemento(suyo.elemento)[0].texto_es == "la tregua, lugar: el Valle"
+    w.ordenes.clasificar(w["general"], V, R, suyo.elemento, "secreto", "no se sabe si fue allí")
+    w.lectura.publicado(V)
+    assert lugares(w, "jugador") == ["Puerto"] and lugares(w, "general") == ["el Valle", "Puerto"]
+    x, = [x for x in w.abrir("general").historial(elemento("evento", TREGUA)) if x.motivo_es == "no se sabe si fue allí"]
+    assert x.deshacible and x.correction_id not in {y.correction_id for y in w.abrir("jugador").historial(elemento("evento", TREGUA))}
+    w.ordenes.deshacer(w["general"], V, R, x.correction_id, "sí fue", huella=w.ordenes.que_deshace(w["general"], V, R, x.correction_id).huella)
+    w.lectura.publicado(V)
+    assert lugares(w, "jugador") == ["el Valle", "Puerto"]
+
+
+def test_un_dato_de_la_partida_que_no_coincide_con_el_de_la_boveda_se_da_por_visto_en_la_partida(w):
+    """El aviso lleva como elemento el de arriba, que en la partida no tiene ningún registro."""
+    otro = next(n for n in ("el Valle", "el Cerro", "la Ermita", "el Soto", "la Vega", "el Pinar") if derive_id("ent", V, n) > PUERTO)
+    l = Lote("diario otro", ambito=P1, nivel="partida", doc="diario otro")
+    e = l.frase(f"La tregua se firmó en {otro}")
+    l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad(otro, e), "evidence_ids": [e], "decision": decision()})
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    pendientes = lambda: [x for x in w.abrir("directora", ambito_id=P1_).avisos() if x.clase == "contradiccion"]  # noqa: E731
+    a, = pendientes()
+    assert a.ambito_id == P1_ and w.mundo.almacen.nodos[(M.EVENTO, V, a.elemento.id)]["ambito_id"] == R            # si no, no se prueba nada
+    assert {x.lugar for x in a.lugares} == {"Puerto", otro} == {*lugares(w, "jugador", ambito_id=P1_)} and lugares(w, "general") == ["Puerto"]
+    w.ordenes.resolver_aviso(w["directora"], V, P1_, a.aviso_id, None, "en la partida es así")
+    w.lectura.publicado(V)
+    assert not pendientes()
+
+
+def test_antes_de_abrir_un_evento_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrada(w):
+    l = Lote("fiesta", ambito=P1, nivel="secreto", doc="fiesta")
+    cita = l.frase("Habrá una fiesta en el molino")
+    fiesta = elemento("evento", l.entidad("la fiesta", cita, is_event=True))
+    l.eventos.append({"event_id": fiesta.id, "evidence_ids": [cita], "decision": decision()})
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    o, d = w.ordenes, w["directora"]
+    v = o.que_abre(d, V, P1_, fiesta, "partida")
+    x, = v.sin_cita
+    assert (x.elemento, [c.evidence_id for c in x.citas]) == (fiesta, [cita]) and o.que_abre(d, V, P1_, fiesta, "secreto").huella is None
+    assert error(lambda: o.clasificar(d, V, P1_, fiesta, "partida", "m", vista=""))[0] is VistaCambiada
+    assert o.clasificar(d, V, P1_, fiesta, "partida", "m", vista=v.huella).sin_cita == v.sin_cita
 
 
 # ------------------------------------------------------------- órdenes de varias piezas
@@ -595,7 +645,7 @@ def test_todo_aviso_pendiente_le_sale_a_alguien_o_lo_sabe_quien_administra(w, ni
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": decision()})
-    assert w.mundo.esc.publish(*l.lote()).state == "parcial"
+    assert w.mundo.esc.publish(*l.lote()).state == "publicado"
     b = w.lectura.publicado(V)
     pendientes = {a["id"]: a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and registros_del_elemento(b, ref_de(a))}
     assert {"por_decidir", "contradiccion", "nivel"} <= {a["clase"] for a in pendientes.values()}

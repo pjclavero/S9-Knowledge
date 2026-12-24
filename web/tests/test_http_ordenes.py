@@ -7,6 +7,7 @@ import re
 from urllib.parse import quote, unquote
 
 import pytest
+from escritor_fabrica import decision
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
@@ -147,6 +148,27 @@ def test_un_aviso_de_nivel_se_resuelve_en_su_ambito(w):
     datos = campos(g.ver(f"{B}{ruta}?nivel=general").texto, ruta)
     assert g.enviar(B + ruta, {**datos, "motivo": "la primera fuente manda"}).estado == 200
     assert ruta not in g.ver(f"{B}/avisos").texto and g.ver(B + ruta).estado == 404
+
+
+def test_dos_fuentes_que_no_coinciden_se_ensenan_cada_una_con_su_cita_y_se_da_por_visto(w):
+    l, VALLE, CRONICA = Lote("otro lugar", doc="otro lugar"), "La tregua se firmó en el Valle", "Ana y Bruno firmaron la tregua en 1302"
+    e = l.frase(VALLE)
+    tregua = l.entidad("la tregua", e, is_event=True)
+    l.eventos.append({"event_id": tregua, "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e], "decision": decision()})
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    g, j = dentro(montar(w), "general"), dentro(montar(w), "jugador")
+    a = next(a for a in w.abrir("general").avisos() if a.clase == "contradiccion")
+    ruta, suyo = f"/avisos/{a.aviso_id}", f"/clasificar/evento/{a.lugares[0].piezas[0].elemento.id}"
+    p, evento = g.ver(B + ruta).texto, g.ver(f"{B}/eventos/{tregua}").texto
+    assert "Una fuente lo sitúa en" in g.ver(f"{B}/avisos").texto and "Los dos datos siguen como están" in p
+    for x in (p, evento):
+        assert x.count(VALLE) == x.count(CRONICA) == 1 and "las fuentes no coinciden" in x and suyo in x
+        assert x.index("el Valle</a>") < x.index(VALLE) < x.index("Puerto</a>") < x.index(CRONICA)           # cada uno, con la suya
+    assert "la tregua, lugar: el Valle" in g.ver(f"{B}{suyo}").texto
+    de_quien_juega = j.ver(f"{B}/eventos/{tregua}").texto
+    assert VALLE in de_quien_juega and suyo not in de_quien_juega
+    assert g.enviar(B + ruta, {**campos(p, ruta), "motivo": "no se sabe cuál"}).estado == 303 and g.ver(B + ruta).estado == 404
 
 
 def orden_a_ciegas(w) -> str:

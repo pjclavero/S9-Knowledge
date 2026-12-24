@@ -78,24 +78,28 @@
 </ul>{% else %}<p>La recupera quien pueda deshacer la orden por la que se quedó así.</p>{% endif +%}
 {{ m.errores_de(errores) }}
 {{ por_visto("La identidad se queda como está ahora y el aviso se cierra.") }}
+{% elif a.clase == "contradiccion" %}
+<h1>Dos fuentes que no coinciden</h1>
+<p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>
+<p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
+<p>Están publicados los dos datos. Cada uno lo ve quien ve su fuente; quien ve solo una no sabe que hay otro.</p>
+<dl>
+{{ m.cuando_y_donde(boveda, a) }}
+</dl>
+{{ m.errores_de(errores) }}
+{{ por_visto("Los dos datos siguen como están y el aviso se cierra. Para que se vea uno solo, cambia antes quién puede ver el otro.") }}
 {% else %}
-<h1>{{ "Una fuente con otro nivel" if a.clase == "nivel" else "Una fuente que da otro dato" }}</h1>
+<h1>Una fuente con otro nivel</h1>
 <p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>
 <p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
 {% if a.ocultacion_es %}<p>{{ a.ocultacion_es }}</p>{% endif %}
 <dl>
-{% if a.clase == "nivel" %}
   <dt>Nivel publicado</dt><dd>{{ a.nivel_publicado|es }}</dd>
   <dt>Nivel de la fuente nueva</dt><dd>{{ a.nivel_fuente|es }}</dd>
-{% else %}
-  <dt>La fuente nueva dice{% if a.campo %} ({{ a.campo }}){% endif %}</dt><dd>{{ a.propuesto_es or "Otra cosa: míralo en su cita" }}</dd>
-{% endif %}
 </dl>
 {% if a.evidences %}<h2>Lo que dice la fuente nueva</h2>{{ m.citas(a.evidences) }}{% endif %}
 {{ m.errores_de(errores) }}
-{% if a.clase == "contradiccion" %}
-{{ por_visto("Lo publicado se queda como está y el aviso se cierra. Para cambiar el dato publicado, ábrelo y elige «Corregir o retirar».") }}
-{% elif decide_aqui %}
+{% if decide_aqui %}
 {{ m.que_cambiaria(boveda, ruta, {}, propuesta.nivel.value if propuesta else "") }}
 {% if propuesta %}{{ m.confirmar(boveda, boveda.enlace(ruta), csrf, propuesta, motivo) }}{% endif %}
 {% else %}

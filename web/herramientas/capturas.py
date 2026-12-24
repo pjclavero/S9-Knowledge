@@ -66,7 +66,7 @@ def poblar(w: Puesto) -> None:
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": decision()})
-    m.esc.publish(*l.lote())                                  # «parcial»: queda un aviso
+    m.esc.publish(*l.lote())                                  # no coincide con la crónica: quedan los dos lugares y un aviso
     l = Lote("red", doc="red")
     largo = "Nombre" + "largísimo" * 9
     for i in range(60):

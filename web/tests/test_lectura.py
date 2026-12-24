@@ -11,7 +11,7 @@ from enum import StrEnum
 import escritor_fabrica as fabrica
 import pytest
 
-from consultar import en_bytes, ids_de
+from consultar import diferencias, en_bytes, ids_de
 from mundo import (ANA, BRUNO, CAMPANA, CUERVO, EVA, LECTORES, OBRA, P1, P1_, P2_, PASAJE, PUERTO, R, SOMBRA, T, TODOS, TREGUA, V, Accesos, Lote,
                    Mundo, Seleccion, corregir, grupo, derive_id, elemento, revelacion, servicio, usr, Destinatario)
 from ocultaciones import BAILE, BUSCA, COMPRA, DAMA, FUE, cuaderno, ocultar_pasaje, sin_nombre, vaiven
@@ -245,8 +245,32 @@ def test_el_lugar_de_un_evento_que_aporta_una_fuente_oculta_solo_lo_ve_quien_ve_
         w.lote(l)
         return {n: abrir(w, n).evento(derive_id("ent", V, "la feria")) for n in ("anónimo", "dirección general")}
     publico, secreto = con("general"), con("secreto")
-    assert publico["anónimo"].lugar == secreto["dirección general"].lugar == "Puerto" and len(publico["anónimo"].evidences) == 2
-    assert secreto["anónimo"].lugar is None and len(secreto["anónimo"].evidences) == 1
+    lugares = lambda v: [x.lugar for x in v.lugares]  # noqa: E731
+    assert lugares(publico["anónimo"]) == lugares(secreto["dirección general"]) == ["Puerto"] and len(publico["anónimo"].evidences) == 2
+    assert lugares(secreto["anónimo"]) == [] and len(secreto["anónimo"].evidences) == 1
+
+
+@pytest.mark.parametrize("nivel", ["general", "secreto"])
+def test_dos_fuentes_que_no_coinciden_dan_cada_una_su_lugar_y_su_fecha_a_quien_ve_las_dos(nivel):
+    """Quien solo ve una recibe lo mismo que si la otra no existiera. Una misma fecha con otras palabras no son dos."""
+    w, CRONICA, VALLE = Mundo(), "Ana y Bruno firmaron la tregua en 1302", "La tregua se firmó en el Valle el año 1305"
+    l = Lote("otra", nivel=nivel, doc="otra")
+    otra, igual = l.frase(VALLE), l.frase("La tregua es del año 1302")
+    tregua, valle = l.entidad("la tregua", otra, igual, is_event=True), l.entidad("el Valle", otra)
+    for cita, lugar, inicio in ((otra, valle, "1305"), (igual, None, "1302")):
+        l.eventos.append({"event_id": tregua, "evidence_ids": [cita], "decision": DECIDIDO, **({"place_entity_id": lugar} if lugar else {}),
+                          "time": {"precision": "exacta", "calendar": "de Puerto", "start": inicio, "original_text": f"el año {inicio}"}})
+    w.lote(l)
+    citas = lambda x: {c.quote for c in x.evidences}  # noqa: E731
+    q = abrir(w, "dirección general" if nivel == "secreto" else "anónimo")
+    v = q.evento(TREGUA)
+    assert {x.lugar: citas(x) for x in v.lugares} == {"Puerto": {CRONICA}, "el Valle": {VALLE}}
+    assert {x.tiempo.start: citas(x) for x in v.fechas} == {"1302": {CRONICA, "La tregua es del año 1302"}, "1305": {VALLE}} and len(v.fechas) == 2
+    assert [i.time.start for i in q.linea_temporal(DimensionTemporal.mundo).elementos if i.event_id == TREGUA] == ["1302", "1305"]
+    assert all(TREGUA in q.ficha(i).events for i in (PUERTO, valle))
+    if nivel == "secreto":
+        fuga = diferencias(abrir(w, "anónimo"), abrir(Mundo(), "anónimo"), w.almacen)
+        assert not fuga, fuga
 
 
 def test_dos_registros_de_la_misma_persona_son_un_participante():
@@ -287,7 +311,7 @@ def test_sin_ningun_nombre_a_la_vista_se_muestra_la_cita_y_nunca_el_id():
     c = q.afirmacion(clm("dama"))
     assert (c.subject_label, c.object_label) == ("Ana", textos.SIN_NOMBRE) and {f"«{BUSCA}»", f"«{FUE}»"} <= set(frases(q))
     v = next(v for v in q._p.eventos.values() if v.label == f"«{FUE}»")
-    assert (v.lugar, [(p.entity_id, p.label) for p in v.participantes]) == ("Puerto", [(None, textos.SIN_NOMBRE)])
+    assert ([x.lugar for x in v.lugares], [(p.entity_id, p.label) for p in v.participantes]) == (["Puerto"], [(None, textos.SIN_NOMBRE)])
     assert q.evento(v.event_id) == v and q.vecindad(ANA).nodes and q.buscar("tejados").total == 1
     assert not any(i.encode() in en_bytes(q, []) for i in (DAMA, BAILE))
     for i in (DAMA, BAILE, c.object_entity_id):
@@ -578,7 +602,7 @@ def test_lo_pendiente_de_decidir_se_ve_al_momento_aunque_se_este_ingiriendo(ingi
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": fabrica.decision()})
-    assert w.esc.publish(*l.lote()).state == "parcial"
+    assert w.esc.publish(*l.lote()).state == "publicado"        # los dos lugares, y un aviso
     boveda, cargada = w.almacen.nodos[(M.BOVEDA, V, V)], lambda: w.s._instantaneas._ultima[V].revision
     assert boveda["revision_exigible"] <= cargada() < boveda["revision"]
     juega, dirige = w.s.abrir(V, usr("jugador")), w.s.abrir(V, usr("general"))

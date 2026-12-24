@@ -99,16 +99,30 @@
 </li>
 {% endmacro %}
 
+{# Si las fuentes no coinciden, cada lugar y cada fecha con las suyas. #}
+{% macro cuando_y_donde(boveda, v) %}
+{% for titulo, xs, es_fecha in (("Cuándo", v.fechas, True), ("Dónde", v.lugares, False)) if xs %}
+  <dt>{{ titulo }}{% if xs|length > 1 %}: las fuentes no coinciden{% endif %}</dt>
+  {% for x in xs %}
+  <dd>{% if es_fecha %}{{ x.tiempo|tiempo(boveda) }}{% else %}{{ extremo(boveda, x.lugar_id, x.lugar, None) }}{% endif %}
+  {% if xs|length > 1 %}
+  {{ citas(x.evidences, boveda) }}
+  {% for p in x.piezas if boveda.puede_clasificar(p.ambito_id) %}<p><a href="{{ boveda.enlace("/clasificar/evento/" ~ p.elemento.id, ambito=p.ambito_id) }}">Cambiar quién puede ver {{ "esta fecha" if es_fecha else "este lugar" }}</a></p>{% endfor %}
+  {% endif %}</dd>
+  {% endfor %}
+{% endfor %}
+{% endmacro %}
+
 {% macro datos_de_evento(boveda, v) %}
 <dl>
-  {% if v.tiempo %}<dt>Cuándo</dt><dd>{{ v.tiempo|tiempo(boveda) }}</dd>{% endif %}
-  {% if v.lugar %}<dt>Dónde</dt><dd>{{ extremo(boveda, v.lugar_id, v.lugar, None) }}</dd>{% endif %}
+  {{ cuando_y_donde(boveda, v) }}
   {% if v.participantes %}
   <dt>Quién participa</dt>
   <dd><ul>{% for p in v.participantes %}<li>{{ extremo(boveda, p.entity_id, p.label, None) }}, {{ p.rol.label_es }}</li>{% endfor %}</ul></dd>
   {% endif %}
 </dl>
-{{ citas(v.evidences, boveda) }}
+{% set ya = ((v.fechas if v.fechas|length > 1 else []) + (v.lugares if v.lugares|length > 1 else []))|map(attribute="evidences")|sum(start=[])|map(attribute="evidence_id")|list %}
+{{ citas(v.evidences|rejectattr("evidence_id", "in", ya)|list, boveda) }}
 {% endmacro %}
 
 {# Las correcciones de un elemento. Solo salen las que quien mira podría haber dado. #}

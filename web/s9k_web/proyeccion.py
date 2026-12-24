@@ -104,6 +104,9 @@ from .vistas import (
     EquivalenciaView, EsperaDocumentoView,
     DocumentoView,
     EventoView,
+    FechaEventoView,
+    LugarEventoView,
+    PiezaEventoView,
     NotaSueltaView,
     FragmentoView,
     GrupoView,
@@ -136,6 +139,10 @@ _DE_NOTA = {**_DE_QUIEN, M.CLAVE_HISTORICA: ((M.AFIRMACION, "registro_id"),)}
 _USUARIO = NivelVisibilidad.usuario.value
 #: Avisos de piezas que pueden no estar ya publicadas: se ven con ver la pieza, y se dan por vistos sin nivel.
 DE_LO_QUE_PASO = (SIN_VERLO, CIERRE_COPIADO)
+#: El de dos fuentes que no dicen el mismo lugar o la misma fecha: habla de los dos registros (`registros`), que pueden ser de dos ámbitos.
+NO_COINCIDEN = "contradiccion"
+#: Un registro de un evento, las citas suyas que lee quien mira y, si da una fecha, cuál.
+_DatoEvento = tuple[Registro, list[str], Any]
 #: Cómo se enseña cada `ElementoAfectado.cambio`.
 _LISTA_DE = {"abre": "abre", "cierra": "cierra", "aparece": "vuelven", "desaparece": "desaparecen", "cambia": "cambian"}
 
@@ -180,7 +187,7 @@ def avisos_vivos(b: Instantanea) -> list[Registro]:
         """De una identidad que se quedó retirada también hay que decidir: si se recupera."""
         if a["clase"] == CIERRE_COPIADO:
             return any(r["estado"] != ANULADA for r in _registros_afectados(b, a))
-        return bool(registros_del_elemento(b, ref_de(a)))
+        return bool(registros_del_elemento(b, ref_de(a))) and all(r["estado"] in _PUBLICADO for r in _los_dos(b, a))
     return [a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and a["clase"] != SIN_VERLO and sigue(a) and queda(a)]
 
 
@@ -188,7 +195,7 @@ def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
     """SIN FILTRAR. (algo del aviso está denegado, algo es de nivel «usuario» o sale de ahí: ningún permiso lo abre)."""
     f, c = _en_espera(b, a)
     piezas = [*(b.nodo(M.FRAGMENTO, i) for i in f), *(b.nodo(M.EVIDENCIA, i) for i in c)]
-    rs = [*registros_del_elemento(b, ref_de(a)), *_registros_afectados(b, a), *piezas, *(b.nodo(M.DOCUMENTO, x["document_id"]) for x in piezas)]
+    rs = [*registros_del_elemento(b, ref_de(a)), *_los_dos(b, a), *_registros_afectados(b, a), *piezas, *(b.nodo(M.DOCUMENTO, x["document_id"]) for x in piezas)]
     niveles = {NivelVisibilidad(n) for n in (a.get("nivel_publicado"), a.get("nivel_fuente"), *(r["nivel"] for r in rs)) if n}
     origen = {n for r in rs if r["nivel"] == NivelVisibilidad.pendiente_clasificacion.value for n in r.get("niveles_origen") or ()}
     return NivelVisibilidad.denegado in niveles, NivelVisibilidad.usuario in niveles or NivelVisibilidad.usuario.value in origen
@@ -197,6 +204,11 @@ def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
 def _afectadas(a: Registro) -> list[Clave]:
     """Las piezas de un aviso de lo que pasó; de otro, ninguna."""
     return [(e, i) for x in (a["afectados"] if a["clase"] in DE_LO_QUE_PASO else ()) for e, i in [x.split()]]
+
+
+def _los_dos(b: Instantanea, a: Registro) -> list[Registro]:
+    """De un aviso de dos datos que no coinciden, sus dos registros; de otro, ninguno."""
+    return [r for i in (a["registros"] if a["clase"] == NO_COINCIDEN else ()) if (r := b.nodo(M.EVENTO, i)) is not None]
 
 
 def _registros_afectados(b: Instantanea, a: Registro) -> list[Registro]:
@@ -631,9 +643,9 @@ class Proyeccion:
             return self._citable(r["id"])
         return self._ve(etiqueta, r["id"])
 
-    def _datos_evento(self, de: Iterable[str] | None = None) -> dict[str, list[tuple[Registro, list[str], Any]]]:
-        """Por evento, lo que ve de él: el propio registro y el lugar o la fecha que aportaron otras fuentes. `de`: solo de esas entidades."""
-        res: dict[str, list[tuple[Registro, list[str], Any]]] = {}
+    def _datos_evento(self, de: Iterable[str] | None = None) -> dict[str, list[_DatoEvento]]:
+        """Por evento, lo que ve de él: el propio registro y los de sus lugares y sus fechas. `de`: solo de esas entidades."""
+        res: dict[str, list[_DatoEvento]] = {}
         for entidad in sorted({r["entidad_id"] for r in self._b.todos(M.EVENTO)} if de is None else set(de)):
             if not self._alcanza_entidad(entidad):
                 continue
@@ -643,6 +655,42 @@ class Proyeccion:
                 if citas is not None and all(self._referido_visible(i) for i in r["referidos"]) and self._sesiones_en_tope(tiempo):
                     res.setdefault(r.get("detalle_de") or r["id"], []).append((r, citas, tiempo))
         return res
+
+    def _dato(self, ident: str) -> _DatoEvento | None:
+        """Un registro de un evento, si se le enseña."""
+        r = self._b.nodo(M.EVENTO, ident)
+        return next((d for ds in self._datos_evento([r["entidad_id"]]).values() for d in ds if d[0]["id"] == ident), None) if r is not None else None
+
+    @staticmethod
+    def _por_valor(datos: Iterable[_DatoEvento], valor: Callable[[_DatoEvento], str | None]) -> list[list[_DatoEvento]]:
+        """Juntos los que dicen lo mismo, por lo que dicen: nunca por cuál llegó antes."""
+        res: dict[str, list[_DatoEvento]] = {}
+        for d in datos:
+            if (v := valor(d)) is not None:
+                res.setdefault(v, []).append(d)
+        return [res[v] for v in sorted(res)]
+
+    def _de_donde(self, datos: Collection[_DatoEvento], nombrado: bool) -> dict[str, Any]:
+        """Sus citas y, si puede clasificarlos, sus registros. De un evento sin nombre a la vista no: su id lo haría reconocible en otro sitio."""
+        return {"evidences": self._citas({i for _, suyas, _ in datos for i in suyas}), "piezas": [
+            PiezaEventoView(elemento=ref_de(r), ambito_id=r["ambito_id"]) for r, _, _ in sorted(datos, key=lambda d: d[0]["id"])
+            if nombrado and self._tiene(Permiso.clasificar, r["ambito_id"])]}
+
+    def _lugares(self, datos: Iterable[_DatoEvento], nombrado: bool) -> list[LugarEventoView]:
+        """Cada lugar distinto que dicen, con las citas de las fuentes que lo dicen y ninguna más."""
+        res = []
+        for ds in self._por_valor(datos, lambda d: d[0].get("lugar_id")):
+            sitio = self.entidades.get(ds[0][0]["lugar_id"])
+            res.append(LugarEventoView(lugar_id=sitio.entity_id if sitio else None, lugar=sitio.label if sitio else textos.SIN_NOMBRE,
+                                       **self._de_donde(ds, nombrado)))
+        return sorted(res, key=lambda x: (normalizar_texto(x.lugar), x.lugar))
+
+    def _fechas(self, datos: Iterable[_DatoEvento], nombrado: bool, cambio: Callable[[str], str]) -> list[FechaEventoView]:
+        """Lo mismo con las fechas. Una misma dicha con otras palabras es la misma."""
+        def valor(d: _DatoEvento) -> str | None:
+            return json.dumps({k: v for k, v in d[2].items() if k != "original_text"}, sort_keys=True) if d[2] else None
+        return [FechaEventoView(tiempo=TemporalValue.model_validate(_cambiar_ids(min(ds, key=lambda d: d[0]["id"])[2], cambio)),
+                                **self._de_donde(ds, nombrado)) for ds in self._por_valor(datos, valor)]
 
     @cached_property
     def eventos(self) -> dict[str, EventoView]:
@@ -657,18 +705,15 @@ class Proyeccion:
                     quienes[(p["entidad_id"], p["rol_codigo"], claim)] = ParticipanteView(
                         entity_id=quien.entity_id if quien else None, label=quien.label if quien else textos.SIN_NOMBRE,
                         rol=Etiqueta(code=p["rol_codigo"], label_es=p["rol_es"]), claim_id=claim)
-            lugar = next((r["lugar_id"] for r, _, _ in datos if r.get("lugar_id")), None)
-            tiempo = next((t for _, _, t in datos if t), None)
             primero, citas = datos[0][0], self._citas({i for _, suyas, _ in datos for i in suyas})
-            suyo, sitio = self.entidades.get(primero["entidad_id"]), self.entidades.get(lugar)
+            suyo = self.entidades.get(primero["entidad_id"])
             if suyo is None and not citas:
                 continue
             visto = ident if suyo else derive_id("ent", self._b.vault_id, "sin-nombre", "evento", citas[0].evidence_id, str(len(res)))
             self._id_evento[ident] = visto
             res[visto] = EventoView(
                 event_id=visto, ambito_id=primero["ambito_id"], label=suyo.label if suyo else textos.cita(citas[0].quote),
-                tiempo=TemporalValue.model_validate(_cambiar_ids(tiempo, self._sin_opacos(visto))) if tiempo else None,
-                lugar_id=sitio.entity_id if sitio else None, lugar=sitio.label if sitio else textos.SIN_NOMBRE if lugar else None,
+                lugares=self._lugares(datos, suyo is not None), fechas=self._fechas(datos, suyo is not None, self._sin_opacos(visto)),
                 evidences=citas,
                 participantes=sorted(quienes.values(), key=lambda p: (p.label, p.rol.code, p.claim_id)))
         return res
@@ -677,6 +722,11 @@ class Proyeccion:
         """El evento publicado como `ident`, si lo ve."""
         eventos = self.eventos                        # primero: al calcularlos se llena `_id_evento`
         return eventos.get(self._id_evento.get(ident, ""))
+
+    def evento_del_dato(self, ident: str) -> EventoView | None:
+        """El evento del que ese registro da el lugar o la fecha, si se le enseña."""
+        r = self._b.nodo(M.EVENTO, ident)
+        return self.evento_de(r["detalle_de"]) if r is not None and r.get("detalle_de") and self._dato(ident) is not None else None
 
     @cached_property
     def equivalencias(self) -> dict[str, EquivalenciaView]:
@@ -730,7 +780,10 @@ class Proyeccion:
         if e.tipo == T.afirmacion:
             return self.canonica(e.id) is not None
         if e.tipo == T.evento:
-            return self._ve(M.EVENTO, e.id) and self._hay_evento(self._b.nodo(M.EVENTO, e.id).get("detalle_de") or e.id)
+            if not self._ve(M.EVENTO, e.id):
+                return False
+            base = self._b.nodo(M.EVENTO, e.id).get("detalle_de")
+            return self._hay_evento(base or e.id) and (not base or self._dato(e.id) is not None)
         if e.tipo == T.equivalencia_identidad:
             r = self._b.nodo(M.EQUIVALENCIA, e.id)
             return self._ve(M.EQUIVALENCIA, e.id) and all(self._con_ficha(i) for i in r["entidades"])
@@ -751,9 +804,12 @@ class Proyeccion:
             i = self.canonica(e.id)
             return self.afirmaciones[i].frase if i else None
         if e.tipo == T.evento:
-            r = self._b.nodo(M.EVENTO, e.id)
-            v = self.evento_de(r.get("detalle_de") or e.id) if self._ve(M.EVENTO, e.id) else None
-            return v.label if v else None
+            if not self._ve(M.EVENTO, e.id):
+                return None
+            if not self._b.nodo(M.EVENTO, e.id).get("detalle_de"):
+                return v.label if (v := self.evento_de(e.id)) else None
+            v, d = self.evento_del_dato(e.id), self._dato(e.id)
+            return textos.dato_de_evento(v.label, self._dicho(d), bool(d[0].get("lugar_id"))) if v and d else None
         if e.tipo == T.equivalencia_identidad:
             q = self.equivalencias.get(e.id)
             return textos.misma_identidad(q.nombres) if q else None
@@ -877,6 +933,8 @@ class Proyeccion:
         esperan, dudosas = _en_espera(self._b, a)
         if a["clase"] == POR_DECIDIR and not esperan and not dudosas:
             return False
+        if a["clase"] == NO_COINCIDEN and not all(self._dato(i) is not None for i in a["registros"]):
+            return False
         return self._se_muestra(ref_de(a)) and all(self._ve(M.FRAGMENTO, i) for i in esperan) and all(self._citable(i) for i in dudosas)
 
     @cached_property
@@ -888,6 +946,9 @@ class Proyeccion:
             if a["clase"] in DE_LO_QUE_PASO:
                 res += [self._aviso_de_lo_que_paso(a)] if self.le_sale(a) else []
                 continue
+            if a["clase"] == NO_COINCIDEN:
+                res += [self._aviso_de_dos_datos(a)] if self.le_sale(a) else []
+                continue
             esperan, dudosas = _en_espera(self._b, a)
             if self.le_sale(a) and (t := self._texto_elemento(e)) is not None:
                 dicen = [i for i in esperan if self._b.nodo(M.FRAGMENTO, i).get("hereda_de")]
@@ -895,8 +956,7 @@ class Proyeccion:
                 citas = self._citas(i for i in a["evidencias"] if self._citable(i))
                 res.append(AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=t, document_id=self._documento_del_aviso(e),
                                      nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
-                                     clase=a["clase"], campo=a.get("campo"), propuesto_es=self._propuesto(a),
-                                     evidences=citas,
+                                     clase=a["clase"], evidences=citas,
                                      documentos={c.evidence_id: d for c in citas if (d := self.documento_de(c.evidence_id)) is not None},
                                      elementos=[ElementoRef(tipo=T.fragmento, id=i) for i in nuevos],
                                      uno_a_uno=[*(ElementoRef(tipo=T.fragmento, id=i) for i in dicen),
@@ -920,6 +980,17 @@ class Proyeccion:
                          clase=a["clase"], afectados=[suyas[k] for k in sorted(suyas)],
                          ocultacion_es=textos.ORDEN_SIN_VERLO if a["clase"] == SIN_VERLO else textos.SIGUE_COPIADO)
 
+    def _aviso_de_dos_datos(self, a: Registro) -> AvisoView:
+        """Los dos lugares o las dos fechas, cada uno con sus citas. Están publicados los dos: ninguno es «el nuevo»."""
+        datos: list[_DatoEvento] = [self._dato(i) for i in a["registros"]]                           # type: ignore[misc]
+        v = self.evento_de(datos[0][0]["detalle_de"])
+        nombrado = datos[0][0]["entidad_id"] in self.entidades
+        citas = self._citas({i for _, suyas, _ in datos for i in suyas})
+        return AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=ref_de(a), texto_es=v.label,                  # type: ignore[union-attr]
+                         nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"], clase=a["clase"], evidences=citas,
+                         documentos={c.evidence_id: d for c in citas if (d := self.documento_de(c.evidence_id)) is not None},
+                         lugares=self._lugares(datos, nombrado), fechas=self._fechas(datos, nombrado, self._sin_opacos(v.event_id)))   # type: ignore[union-attr]
+
     @cached_property
     def esperas(self) -> list[EsperaDocumentoView]:
         """Los avisos debidos a algo ocultado: el escritor lleva uno por documento. Salen de `avisos`: no cuentan nada que este
@@ -928,18 +999,12 @@ class Proyeccion:
                                     texto_nuevo=a.elementos, dice_ocultado=a.uno_a_uno, aviso_es=a.ocultacion_es or "")
                 for a in self.avisos if a.clase == POR_DECIDIR]
 
-    def _propuesto(self, a: Registro) -> str | None:
-        """El dato que da la fuente nueva: un lugar (id de entidad) o un tiempo (JSON)."""
-        v = a.get("propuesto")
-        if not v:
-            return None
-        if prefijo_de(v) == "ent":
-            return self.entidades[v].label if v in self.entidades else textos.SIN_NOMBRE
-        try:
-            t = json.loads(v)
-        except ValueError:
-            return v
-        return (t.get("original_text") or t.get("start")) if isinstance(t, dict) else str(t)
+    def _dicho(self, d: _DatoEvento) -> str:
+        """El lugar o la fecha que da ese registro."""
+        if i := d[0].get("lugar_id"):
+            return self.entidades[i].label if i in self.entidades else textos.SIN_NOMBRE
+        t = d[2] or {}
+        return t.get("original_text") or t.get("start") or t.get("end") or "sin precisar"
 
     def _ocultacion(self, e: ElementoRef, ambito_id: str) -> str | None:
         rs = [r for r in registros_del_elemento(self._b, e) if r["ambito_id"] == ambito_id]
@@ -1212,11 +1277,11 @@ class Proyeccion:
         rs = sorted(self._b.todos(M.CORRECCION), key=lambda r: (r["registrado_en"], r["id"]))
         for r in rs:
             cambios = json.loads(r["cambios"])
-            tocados = {(_POR_PREFIJO.get(prefijo_de(i) or ""), i) for i in r["objetivos"]}
+            tocados = self._objetivos(r)
             tocados |= {(e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]] if e not in _INTERNAS}
             tocados |= self._nombraba(r)
             visibles[r["id"]] = r["id"] in suyas or not self._sin_nombrar(r) and all(
-                e is not None and self._tocado_visible(e, i) for e, i in tocados) and not self._a_ciegas(r)
+                e and self._tocado_visible(e, i) for e, i in tocados) and not self._a_ciegas(r)
         return [AuditEntry(correction_id=r["id"], op=r["op"], author=r["autor"], reason_es=r["motivo_es"],
                            created_at=r["registrado_en"], undone=r["estado"] == "deshecha")
                 for r in rs if visibles[r["id"]] and (not r.get("deshace") or visibles.get(r["deshace"], False))]
@@ -1351,7 +1416,7 @@ class Proyeccion:
         if not self._traslados:
             return {}
         cambios = json.loads(orden["cambios"])
-        suyas = {(_POR_PREFIJO.get(prefijo_de(i) or "", ""), i) for i in orden["objetivos"]} | self._nombraba(orden) | {
+        suyas = self._objetivos(orden) | self._nombraba(orden) | {
             (e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]]}
         return {x: de for e, i in suyas if e in ETIQUETAS and e not in _INTERNAS for x in self._habla_de(e, i)
                 if (de := self._donde_estaba(x, orden)) is not None}
@@ -1419,7 +1484,7 @@ class Proyeccion:
             # El nivel que era, o pasó a ser, el de sus apoyos no lo decidió nadie: puede venir de una fuente que no ve, y basta con que
             # llegara a alguna de las que tenía (`_no_llegaba`). Si no consta, cuenta.
             de_apoyos = [self._calculadas(r, lado).keys() for lado in ("antes", "despues")]
-            niveles: dict[Clave, set[str]] = {(_POR_PREFIJO.get(prefijo_de(i) or "", ""), i): set() for i in r["objetivos"]}
+            niveles: dict[Clave, set[str]] = {x: set() for x in self._objetivos(r)}
             objetivos, propios = set(niveles), set()
             cuentan = {*objetivos}                           # lo demás solo cambia en la contabilidad del escritor, que no avisa de ello
             for e, i, props in [*((e, i, {}) for e, i in cambios["altas"]), *cambios["cambios"]]:
@@ -1552,6 +1617,13 @@ class Proyeccion:
         return r.get("nombradas") is None and CorrectionOp(r["op"]) not in (
             CorrectionOp.revelar, CorrectionOp.revocar_revelacion, CorrectionOp.deshacer)
 
+    def _objetivos(self, r: Registro) -> set[Clave]:
+        """Lo que nombra la orden. El lugar y la fecha de un evento llevan un id con la forma de los de entidad."""
+        def cual(i: str) -> str:
+            e = _POR_PREFIJO.get(prefijo_de(i) or "", "")
+            return M.EVENTO if e == M.ENTIDAD and self._b.nodo(e, i) is None and self._b.nodo(M.EVENTO, i) is not None else e
+        return {(cual(i), i) for i in r["objetivos"]}
+
     @staticmethod
     def _nombraba(r: Registro) -> set[Clave]:
         """Las piezas de las que hablaba la orden, cambiaran o no. De un nombre, una descripción o un evento, el objetivo es su entidad."""
@@ -1563,12 +1635,13 @@ class Proyeccion:
         return (x.registro, x.permiso) if x is not None else None
 
     def historial(self, e: ElementoRef | None = None) -> list[CorreccionView]:
-        """Todas, o las que tocaron ese elemento; en una entidad, también sus nombres y descripciones."""
+        """Todas, o las que tocaron ese elemento; en una entidad, también sus nombres y descripciones; en un evento, su lugar y su fecha."""
         def suyo(x: Clave) -> bool:
             if e is None:
                 return True
             r = self._b.nodo(*x)
-            return r["elemento_clave"] == clave_elemento(e) or (e.tipo == T.entidad and ref_de(r).id == e.id)
+            return r["elemento_clave"] == clave_elemento(e) or (e.tipo == T.entidad and ref_de(r).id == e.id) or (
+                e.tipo == T.evento and r.get("detalle_de") == e.id)
         return [CorreccionView(correction_id=i, op=r["op"], op_es=textos.texto(CorrectionOp(r["op"])), permiso=c.permiso.value,
                                author=r["autor"], created_at=r["registrado_en"],
                                motivo_es=r["motivo_es"] if c.dirige else None,
@@ -1697,7 +1770,7 @@ class Proyeccion:
         def de(etiqueta: str) -> list[Registro]:
             return [r for r in self._b.todos(etiqueta) if r["ambito_id"] == ambito_id]
         return any(self._con_ficha(r["id"]) for r in de(M.ENTIDAD)) or any(
-            self.canonica(r["id"]) == r["id"] for r in de(M.AFIRMACION)) or any(self._hay_evento(r["id"]) for r in de(M.EVENTO))
+            self.canonica(r["id"]) == r["id"] for r in de(M.AFIRMACION)) or any(self._se_muestra(ref_de(r)) for r in de(M.EVENTO))
 
     def calcular(self) -> None:
         """Lo costoso, de una vez: después se puede leer desde varios hilos."""
@@ -1722,7 +1795,7 @@ class Proyeccion:
         """Los que ocurren en ella o en los que participa."""
         res: dict[str, list[EventoView]] = {}
         for v in self.eventos.values():
-            for i in {v.lugar_id, *(q.entity_id for q in v.participantes)} - {None}:
+            for i in {*(x.lugar_id for x in v.lugares), *(q.entity_id for q in v.participantes)} - {None}:
                 res.setdefault(i, []).append(v)
         return res
 

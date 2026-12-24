@@ -21,7 +21,7 @@ from .. import textos
 from ..consultas import paginar
 from ..errores import (AbiertasSinCita, AplicadaEnParte, DeshacerAntesOtra, DeshacerSinVer, HayMasPorDecidir, NoEncontrado, NoSePuedeDeshacer,
                        OrdenNoAplicable, PeticionInvalida, VistaCambiada)
-from ..vistas import AlcanceView, AvisoView, CierreDescripcionView, FragmentoView, NombreLegibleView
+from ..vistas import AlcanceView, AvisoView, CierreDescripcionView, ElementoPublicadoView, FragmentoView, NombreLegibleView
 from . import etiquetas
 from .nucleo import LIMITE, Boveda, Web, entero, falta_motivo, formulario, ir
 from .rutas_boveda import BASE
@@ -34,7 +34,7 @@ FRAGMENTOS = 20
 SE_DA_POR_VISTO = ("contradiccion", "sin_verlo", "cierre_copiado")
 NOMBRES = (T.nombre, T.alias)
 #: Lo que se lee por sus citas: `que_abre` dice si, abierto, no se vería.
-POR_SUS_CITAS = (T.afirmacion, T.equivalencia_identidad)
+POR_SUS_CITAS = (T.afirmacion, T.evento, T.equivalencia_identidad)
 #: Lo que se clasifica desde su propia página. Un fragmento, con sus citas.
 AQUI_SE_CLASIFICA = (*NOMBRES, T.descripcion, T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.documento, T.evidencia)
 
@@ -94,11 +94,14 @@ def como_se_lee(request: Request, b: Boveda, e: ElementoRef) -> tuple[str, Nivel
     """(texto, nivel si se conoce, página a la que volver). `NoEncontrado` si no lo ve."""
     q = b.q
 
-    def nivel() -> NivelVisibilidad | None:
+    def suyo() -> ElementoPublicadoView | None:
         try:
-            return next((v.nivel for v in q.elemento(e) if v.ambito_id == b.activo), None)
+            return next((v for v in q.elemento(e) if v.ambito_id == b.activo), None)
         except NoEncontrado:
             return None
+
+    def nivel() -> NivelVisibilidad | None:
+        return v.nivel if (v := suyo()) is not None else None
     if e.tipo == T.afirmacion:
         c = q.afirmacion(e.id)
         quien = b.nombrar(c.attribution.speaker_entity_id) if c.attribution else None
@@ -107,7 +110,8 @@ def como_se_lee(request: Request, b: Boveda, e: ElementoRef) -> tuple[str, Nivel
     if e.tipo == T.documento:
         return b.q.documento(e.id).documento.titulo, nivel(), f"/documentos/{e.id}"
     if e.tipo == T.evento:
-        return q.evento(e.id).label, nivel(), f"/eventos/{e.id}"
+        ev, x = q.evento(e.id), suyo()                       # de su lugar o su fecha, el texto dice además cuál es
+        return x.texto_es if x is not None else ev.label, nivel(), f"/eventos/{ev.event_id}"
     if e.tipo == T.equivalencia_identidad:
         i = next((x for x in q.equivalencias() if x.equivalencia_id == e.id), None)
         if i is None:

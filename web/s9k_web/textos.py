@@ -145,6 +145,10 @@ def nombra(texto_literal: str, nombre: str) -> bool:
     return n in _palabras(texto_literal) if n.strip() else nombre in texto_literal
 
 
+def dato_de_evento(evento: str, dato: str, es_lugar: bool) -> str:
+    return f"{evento}, {'lugar' if es_lugar else 'fecha'}: {dato}"
+
+
 def misma_identidad(nombres: Sequence[str]) -> str:
     return f"{nombres[0]} y {nombres[1]} son la misma identidad"
 
