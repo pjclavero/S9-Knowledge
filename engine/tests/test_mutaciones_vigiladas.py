@@ -27,7 +27,9 @@ R = [("afirmacion", "Aldo Ferro llegó a Villa Roca", {"s": "Aldo Ferro", "p": "
 
 
 def _tres():
-    return [fragmento(TEXTO, seq=i, inicio=100 * i) for i in range(3)]
+    """Tres fragmentos con textos DISTINTOS: con el mismo texto, la petición de extracción es la misma y la caché de
+    respuestas del motor la reutiliza sin llamar al proveedor (no habría segunda llamada que agotar)."""
+    return [fragmento(f"{TEXTO[:-1]} el día {i + 1}.", seq=i, inicio=100 * i) for i in range(3)]
 
 
 def test_respuesta_de_verificacion_no_json_se_pide_una_vez_mas():
@@ -85,7 +87,8 @@ def test_presupuesto_agotado_en_la_extraccion_deja_el_fragmento_pendiente():
     lote = ejecutar(chs, Gen(), VerificadorFalso())
     sin_violaciones(lote, *chs)
     assert chs[1].chunk_id in lote.chunk_ids_pending and chs[1].chunk_id not in lote.chunk_ids_failed
-    assert lote.chunk_ids_failed == []
+    assert lote.chunk_ids_failed == [] and len(lote.chunk_ids_pending) == 2      # el 1 y el que ya no se extrae
+    assert lote.chunk_ids_processed == [chs[0].chunk_id]
     assert any(i.code == "presupuesto_agotado" and i.retryable for i in lote.issues)
 
 
