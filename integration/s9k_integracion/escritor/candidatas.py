@@ -23,7 +23,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
-from s9k_contrato.comun import Etiqueta, NivelVisibilidad as N, PrivacyClass, comparar_restriccion
+from s9k_contrato.comun import NivelVisibilidad as N, PrivacyClass, comparar_restriccion
 from s9k_contrato.conocimiento import Alias, DecidedBy, Decision, Evidence
 from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.ids import ambito_raiz
@@ -34,7 +34,7 @@ from ..errores import AislamientoBoveda
 from . import modelo as M
 from .contexto import NoAplicable, ambito_ref, mas_reservada
 from .estado import Borrador, Registro
-from .lectura import con_fuente
+from .lectura import con_fuente, tipo_visible
 
 MAX_EVIDENCIAS = 20                                          # máximo de `EntityCandidate.evidences`
 
@@ -138,9 +138,11 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
     for i in sorted(ofrecidas):
         r = entidades[i]
 
+        def ve_cita(x: str) -> bool:
+            return ve(e := b.nodo(M.EVIDENCIA, x)) and ve(b.nodo(M.FRAGMENTO, e["chunk_id"]))   # type: ignore[index]
+
         def citas(rs: Iterable[Registro]) -> list[Registro]:
-            ids = dict.fromkeys(x for y in rs for x in y.get("evidencias") or [])
-            return [e for x in ids if ve(e := b.nodo(M.EVIDENCIA, x)) and ve(b.nodo(M.FRAGMENTO, e["chunk_id"]))]
+            return [b.nodo(M.EVIDENCIA, x) for x in dict.fromkeys(x for y in rs for x in y.get("evidencias") or []) if ve_cita(x)]   # type: ignore[misc]
         # El nombre preferido es el del ámbito más cercano al lote; los demás visibles, si tienen cita visible, alias.
         suyos = sorted(nombres[i], key=lambda n: (not n.get("preferido"), -cercania.get(n["ambito_id"], -1), n["texto"]))
         principal, textos, alias = suyos[0], {suyos[0]["texto"]}, []
@@ -157,7 +159,7 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
         de_la_ficha = [e for x in (ficha or {}).get("evidencias") or [] if (e := b.nodo(M.EVIDENCIA, x)) is not None]
         privacidad[i] = mas_reservada(*(e.get("privacidad") for e in [*citas([r, principal]), *de_la_ficha]))
         res.append(EntityCandidate(
-            entity_id=i, preferred_label=principal["texto"], entity_type=Etiqueta(code=r["tipo_codigo"], label_es=r["tipo_es"]),
+            entity_id=i, preferred_label=principal["texto"], entity_type=tipo_visible(r, ve_cita),
             aliases=alias, description_es=ficha["texto"] if ficha else None, evidences=[_evidencia(e) for e in evidencias],
             blocked_merge_ids=sorted(bloqueadas.get(i, set()) & ofrecidas),
             equivalent_entity_ids=sorted(equivalentes.get(i, set()) & ofrecidas),

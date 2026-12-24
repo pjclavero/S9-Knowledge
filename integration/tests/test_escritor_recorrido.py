@@ -27,6 +27,7 @@ A = ["Ana vive en Roma con su hermano.", "El hermano trabaja en el puerto."]
 B = ["Ana vive en Nápoles y no escribe.", "Su hermano se quedó en Roma."]
 MADRE = "Ana vive en Roma con su madre ahora."
 TIA = ["La tía vive en el norte."]
+OTRA_TIA = ["La tía se mudó a la costa."]
 MAX_CARACTERES = 45                                          # un párrafo, un fragmento
 
 
@@ -127,18 +128,31 @@ def test_del_disco_a_lo_que_ve_un_jugador(almacen, tmp_path):
     paso("baja", A)
     (base / "dos.md").write_bytes(guardado)
     os.utime(base / "dos.md", (hace_una_hora, hace_una_hora))
+    lector.pasada(), lector.pasada()
+    decisiones = Decisiones(lector, cola, esc)
+    assert [x["mismo_contenido"] for x in decisiones.pendientes()["regresos"]] == [True] and lo_que_ve_un_jugador(esc, P1) == sorted(A)
+    decisiones.readmitir(V, ids["dos.md"], autor="dirección", motivo="ha vuelto")
     paso("regreso", A + TIA)
+
+    (base / "dos.md").unlink()
+    lector.pasada()
+    decisiones.confirmar_baja(V, ids["dos.md"], autor="dirección", motivo="se rehace")
+    escribir("dos.md", OTRA_TIA, 5)
+    lector.pasada(), lector.pasada()
+    decisiones.readmitir(V, ids["dos.md"], autor="dirección", motivo="ha vuelto cambiado")
+    assert lo_que_ve_un_jugador(esc, P1) == sorted(A)        # lo viejo no se enseña mientras llega lo nuevo
+    paso("regreso con otro contenido", A + OTRA_TIA)
 
     # Una persona oculta un párrafo. El worker publica cada fragmento por su lado, con el texto de toda la versión.
     publicado, = [r for r in nodos(esc, M.EVIDENCIA, cita=A[1]) if r["document_id"] == ids["uno.md"] and
                   nodo(esc, M.FRAGMENTO, r["chunk_id"])["revision_documento"] == 3]
     corregir(esc, "cambiar_visibilidad", [publicado["chunk_id"]], {"nivel": "secreto"})
-    paso("ocultado", A[:1] + TIA)
+    paso("ocultado", A[:1] + OTRA_TIA)
     escribir("capítulo uno.md", [MADRE, A[1]], 30)
-    paso("editado otro párrafo", [MADRE] + TIA)
+    paso("editado otro párrafo", [MADRE] + OTRA_TIA)
     escribir("capítulo uno.md", [MADRE, "El hermano trabaja ya en el puerto."], 40)
-    paso("retocado el que se ocultó", [MADRE] + TIA)
+    paso("retocado el que se ocultó", [MADRE] + OTRA_TIA)
 
     assert {ruta: (f["document_id"], f["revision"]) for ruta, f in lector.documentos(V).items()} == {
-        "capítulo uno.md": (ids["uno.md"], 5), "dos.md": (ids["dos.md"], 2)}
+        "capítulo uno.md": (ids["uno.md"], 5), "dos.md": (ids["dos.md"], 3)}
     assert lector.pendientes_escritor() == []

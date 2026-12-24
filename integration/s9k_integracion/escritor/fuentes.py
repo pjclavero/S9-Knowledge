@@ -3,7 +3,8 @@
 
 Retirar no borra ni deshace nada: el documento, sus fragmentos y sus citas quedan `retirada`, dejan de verse y de
 sostener afirmaciones. Un elemento que también citan otras fuentes se ve solo con una cita visible de ellas. Todo lo
-decidido por personas sigue registrado, así que reponer la fuente lo deja como estaba.
+decidido por personas sigue registrado, así que reponer la fuente lo deja como estaba. La retira una persona y solo una
+persona la devuelve: entera (`reponer`), o admitiendo una versión nueva (`admitir_version`), y entonces lo de antes sigue retirado.
 """
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ from .resolucion import RETIRADA
 FUENTE_NO_PUBLICADA = "FUENTE_NO_PUBLICADA"
 FUENTE_RETIRADA = "fuente_retirada"
 CODIGO_RETIRADA = "FUENTE_RETIRADA"
+RUTA_NO_VALIDA = "RUTA_NO_VALIDA"
+CLASIFICACION_CAMBIADA = "CLASIFICACION_CAMBIADA"
 
 
 def _trazar(cx: Contexto, clase: str, documento_id: str, autor: str, motivo: str) -> None:
@@ -70,16 +73,50 @@ def retirar(cx: Contexto, documento_id: str, autor: str, motivo: str) -> None:
 
 
 def reponer_por_ingesta(cx: Contexto, revisiones: Iterable[tuple[str, int]]) -> None:
-    """Solo una versión POSTERIOR del documento despierta lo que una persona retiró. La misma o una anterior no, venga en
-    la misma ejecución o en otra (la continuación de un trabajo): se rechaza el lote entero. Si el documento vuelve sin
-    cambios, lo repone una persona (`reponer`)."""
+    """La ingesta no despierta lo que una persona retiró: se rechaza el lote entero. Salvo la versión que alguien haya admitido
+    (`admitir_version`) o una posterior; con ella el documento vuelve, pero lo que ya se retiró sigue retirado."""
     for i, revision in sorted(set(revisiones)):
         d = cx.b.nodo(M.DOCUMENTO, i)
+        if d is not None and revision and descartada(d, revision):
+            raise NoAplicable(CODIGO_RETIRADA, "esa versión es de antes de que se readmitiera el documento: sigue retirada", i)
         if d is None or d["estado"] != RETIRADA:
             continue
-        if revision <= (d.get("ultima_revision") or d["revision"]):
-            raise NoAplicable(CODIGO_RETIRADA, "una persona retiró esta fuente: reponla antes de seguir ingiriéndola", i)
-        reponer(cx, i, "ingesta", "ha llegado una versión nueva del documento")
+        if d.get("admite_desde") is None or revision < d["admite_desde"]:
+            raise NoAplicable(CODIGO_RETIRADA, "una persona retiró esta fuente: reponla o admite la versión nueva", i)
+        for etiqueta, x in _partes(cx, i):
+            if etiqueta != M.DOCUMENTO and cx.b.nodo(etiqueta, x)["estado"] == RETIRADA:
+                cx.b.cambiar(etiqueta, x, baja_anterior=True)
+        lotes = {x["lote_id"] for x in cx.b.buscar(M.LOTE, "documentos", [i])}
+        for r in cx.b.listar(M.EVENTO):                      # ni su lugar ni su fecha volverán si más adelante se repone
+            if r.get("ingesta_retirada") and r.get("lote_id") in lotes:
+                cx.b.cambiar(M.EVENTO, r["id"], ingesta_retirada=None)
+        cx.b.cambiar(M.DOCUMENTO, i, estado="vigente", admite_desde=None, readmitida_desde=d["admite_desde"])
+
+
+def descartada(d: Registro, revision: int) -> bool:
+    """¿Es una versión anterior a la que alguien admitió tras una baja? De ella no vuelve nada, tampoco al releer lo guardado."""
+    return revision < (d.get("readmitida_desde") or 0)
+
+
+def admitir_version(cx: Contexto, documento_id: str, desde_revision: int, autor: str, motivo: str) -> None:
+    """Una persona admite que el documento vuelva con OTRO contenido. Hasta que esa versión se publique no se ve nada, y lo de
+    antes de la baja no vuelve con ella. Repetirla, o admitir lo que no está retirado, no hace nada."""
+    d = cx.b.nodo(M.DOCUMENTO, documento_id)
+    if d is None or d["estado"] != RETIRADA or d.get("admite_desde") == desde_revision:
+        return
+    if desde_revision <= (d.get("ultima_revision") or d["revision"]):
+        raise NoAplicable(CODIGO_RETIRADA, "esa versión es de antes de la baja: para que vuelva hay que reponer la fuente", documento_id)
+    _trazar(cx, "admision_version", documento_id, autor, motivo)
+    cx.b.cambiar(M.DOCUMENTO, documento_id, admite_desde=desde_revision)
+
+
+def comprobar_vigente(cx: Contexto, documentos: Iterable[str], ambito_id: str, nivel: N) -> None:
+    """Dentro de la transacción que publica: el lote se construyó con ese ámbito y ese nivel. Si una persona los cambió
+    mientras tanto, no se escribe nada y quien publica lo rehace con los de ahora."""
+    for i in sorted(set(documentos)):
+        ambito, hoy = ambito_y_nivel(cx.b, i)
+        if (ambito.ambito_id, hoy) != (ambito_id, nivel):
+            raise NoAplicable(CLASIFICACION_CAMBIADA, "el ámbito o el nivel del documento han cambiado: rehaz el lote con los vigentes", i)
 
 
 def reponer(cx: Contexto, documento_id: str, autor: str, motivo: str) -> None:
@@ -89,8 +126,9 @@ def reponer(cx: Contexto, documento_id: str, autor: str, motivo: str) -> None:
         return
     _trazar(cx, "reposicion_fuente", documento_id, autor, motivo)
     for etiqueta, i in _partes(cx, documento_id):
-        if b.nodo(etiqueta, i)["estado"] == RETIRADA:
-            b.cambiar(etiqueta, i, estado="vigente")
+        r = b.nodo(etiqueta, i)
+        if r["estado"] == RETIRADA and not r.get("baja_anterior"):
+            b.cambiar(etiqueta, i, estado="vigente", **({"admite_desde": None} if etiqueta == M.DOCUMENTO else {}))
     for i in _afirmaciones(cx, documento_id):
         r = b.nodo(M.AFIRMACION, i)
         if r["estado"] == "reemplazada" and sostenida(b, b.buscar(M.APOYO, "afirmacion_id", [i])):
@@ -106,7 +144,7 @@ def cambiar_ruta(cx: Contexto, documento_id: str, ruta: str) -> None:
     """El documento se renombró o se movió dentro de su bóveda: la ruta es un dato, el id no cambia."""
     p = PurePosixPath(ruta.replace("\\", "/"))
     if not ruta.strip() or p.is_absolute() or ".." in p.parts or not p.parts:
-        raise NoAplicable(FUENTE_NO_PUBLICADA, "la ruta de un documento es relativa a su bóveda y sin '..'", documento_id)
+        raise NoAplicable(RUTA_NO_VALIDA, "la ruta de un documento es relativa a su bóveda y sin '..'", documento_id)
     d = cx.b.nodo(M.DOCUMENTO, documento_id)
     if d is None:
         raise NoAplicable(FUENTE_NO_PUBLICADA, "el documento no está publicado", documento_id)

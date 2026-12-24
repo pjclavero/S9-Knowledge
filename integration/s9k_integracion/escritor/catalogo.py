@@ -23,6 +23,7 @@ from .contexto import Contexto, NoAplicable, ambito_ref, volcar
 from .revelaciones import Efecto, membresias_de, reevaluar_sesion
 
 CATALOGO = "CATALOGO_INCOHERENTE"
+YA_EXISTE = "AMBITO_YA_REGISTRADO"
 
 
 def _boveda(cx: Contexto, vault_id: str, objeto: str) -> None:
@@ -37,7 +38,8 @@ def _particular(cx: Contexto, ambito_id: str) -> list[str]:
     return cx.cadena(ambito_id)
 
 
-def registrar_ambito(cx: Contexto, a: AmbitoRef, nombre: str, por: str) -> None:
+def registrar_ambito(cx: Contexto, a: AmbitoRef, nombre: str, por: str, *, renombrar: bool = True) -> None:
+    """Sin `renombrar`, dar de alta uno que ya existe con el nombre escrito de otra forma lo dice en vez de cambiarlo."""
     _boveda(cx, a.vault_id, a.ambito_id)
     raiz = cx.asegurar_raiz()
     actual = ambito_ref(cx.b, a.ambito_id)
@@ -45,6 +47,8 @@ def registrar_ambito(cx: Contexto, a: AmbitoRef, nombre: str, por: str) -> None:
         if a.ambito_id != raiz and actual != a:
             raise NoAplicable(CATALOGO, "el ámbito ya existe con otro nivel u otra cadena: moverlo es una migración",
                               a.ambito_id)
+        if not renombrar and (ya := cx.b.nodo(M.AMBITO, a.ambito_id)["nombre"]) != nombre:
+            raise NoAplicable(YA_EXISTE, f"ese ámbito ya está registrado como «{ya}»: no se cambia su nombre", a.ambito_id)
         cx.b.cambiar(M.AMBITO, a.ambito_id, nombre=nombre)
         return
     padre = ambito_ref(cx.b, a.cadena[-1]) if a.cadena else None

@@ -11,8 +11,9 @@ Lo nuevo respecto a la V3:
   confirmada en el recibo del escritor. No depende del trabajo: una continuación o un reintento no repite lo
   confirmado;
 - parada de emergencia: el trabajo queda `parcial`, reanudable y marcado `requiere_decision`, y la cola entera
-  queda DETENIDA (tabla `parada`, persistente): ningún worker reclama nada, tampoco tras relanzarlo, hasta que
-  una persona la levante con autor y motivo (`levantar_parada`). Solo `reanudar()` crea la continuación;
+  queda DETENIDA (tabla `paradas`, persistente): ningún worker reclama nada, tampoco tras relanzarlo, hasta que
+  una persona la levante con autor y motivo (`levantar_parada`). Solo `reanudar()` crea la continuación. Se guardan
+  TODAS las paradas en pie y solo se levantan si quien lo decide las ha visto todas;
 - páginas no leídas (sin texto, OCR fallido, ilegibles): cuentan como fragmentos fallidos del trabajo
   (`paginas_sin_leer`), que nunca se declara completo con ellas;
 - revisión del documento (la del inventario, que es la `document_revision` del escritor): forma parte de la
@@ -37,7 +38,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Collection, Iterable
 
 from s9k_contrato.comun import Issue, Severidad
 from s9k_contrato.ejecucion import (PLAZO_POR_TRABAJO_S, Checkpoint, DocumentProgress, JobOperation, JobProgress,
@@ -88,8 +89,8 @@ CREATE TABLE IF NOT EXISTS fragmentos_hechos (
     confirmado REAL NOT NULL,
     PRIMARY KEY (vault_id, document_id, source_hash, chunking_version, chunk_id)
 );
-CREATE TABLE IF NOT EXISTS parada (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
+CREATE TABLE IF NOT EXISTS paradas (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
     motivo TEXT NOT NULL,
     job_id TEXT,
     momento REAL NOT NULL
@@ -124,11 +125,23 @@ COLUMNAS_NUEVAS = {"paginas_sin_leer": "INTEGER NOT NULL DEFAULT 0", "revision":
 ESPERA_PASAJERO_S, ESPERA_PASAJERO_MAX_S, MAX_REINTENTOS_PASAJEROS = 30.0, 3600.0, 12
 TERMINALES = {JobState.completo, JobState.completo_sin_hechos, JobState.fallido, JobState.cancelado,
               JobState.parcial}
+#: El dueño devuelve el trabajo a la cola; si pidieron cancelarlo, queda cancelado (nadie lo reclamaría). Un parámetro: ahora.
+DE_VUELTA = (f"estado=CASE WHEN cancelacion_pedida=1 THEN '{JobState.cancelado.value}' ELSE '{JobState.pendiente.value}' END,"
+             f" etapa=CASE WHEN cancelacion_pedida=1 THEN '{Stage.terminado.value}' ELSE '{Stage.en_cola.value}' END,"
+             " terminado=CASE WHEN cancelacion_pedida=1 THEN ? END")
 CONTADORES = ("entities_extracted", "entities_written", "claims_extracted", "claims_written")
 
 
 def _iso(t: float | None) -> datetime | None:
     return None if t is None else datetime.fromtimestamp(t, timezone.utc)
+
+
+class ParadasSinVer(ValueError):
+    """Hay paradas en pie que quien quiere levantarlas no ha visto: no se levanta ninguna."""
+
+    def __init__(self, paradas: list[dict[str, Any]]) -> None:
+        super().__init__("hay otra parada más reciente sin ver: no se levanta ninguna")
+        self.paradas = paradas
 
 
 class Cola:
@@ -142,6 +155,11 @@ class Cola:
             for col, tipo in COLUMNAS_NUEVAS.items():
                 if col not in hay:
                     c.execute(f"ALTER TABLE trabajos ADD COLUMN {col} {tipo}")
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='parada'").fetchone():
+                c.execute("BEGIN IMMEDIATE")                 # la tabla de antes solo guardaba una: sigue en pie
+                c.execute("INSERT INTO paradas (motivo, job_id, momento) SELECT motivo, job_id, momento FROM parada")
+                c.execute("DELETE FROM parada")
+                c.execute("COMMIT")
 
     @contextlib.contextmanager
     def _con(self):
@@ -199,7 +217,7 @@ class Cola:
                 if source_hash is not None and revision is not None:
                     n += c.execute(
                         "UPDATE trabajos SET ruta=?, estado=?, etapa=?, terminado=NULL, actualizado=?, no_antes=NULL"
-                        " WHERE vault_id=? AND document_id=? AND source_hash=? AND revision=? AND estado=?"
+                        " WHERE vault_id=? AND document_id=? AND source_hash=? AND revision=? AND estado=? AND cancelacion_pedida=0"
                         " AND json_extract(incidencias_json, '$[#-1].code')='documento_cambiado'"
                         " AND NOT EXISTS (SELECT 1 FROM trabajos o WHERE o.vault_id=trabajos.vault_id AND"
                         " o.document_id=trabajos.document_id AND o.estado IN (?,?))",
@@ -279,7 +297,7 @@ class Cola:
         with self._con() as c:
             c.execute("BEGIN IMMEDIATE")
             try:
-                if c.execute("SELECT 1 FROM parada").fetchone():      # cola detenida: nadie reclama nada
+                if c.execute("SELECT 1 FROM paradas").fetchone():      # cola detenida: nadie reclama nada
                     c.execute("COMMIT")
                     return None
                 f = c.execute("SELECT job_id FROM trabajos WHERE estado=? AND cancelacion_pedida=0 AND"
@@ -350,7 +368,8 @@ class Cola:
 
     # ------------------------------------------------------------------ cancelación
     def pedir_cancelacion(self, job_id: str) -> str:
-        """Pendiente: se cancela ya. En ejecución: el worker para entre fragmentos (lo confirmado se queda)."""
+        """Pendiente: se cancela ya. En ejecución: el worker para entre fragmentos (lo confirmado se queda). Terminado: no hay
+        nada que cancelar y no se toca."""
         ahora = self.reloj()
         with self._con() as c:
             cur = c.execute("UPDATE trabajos SET estado=?, etapa=?, terminado=?, actualizado=? WHERE job_id=? AND estado=?",
@@ -358,7 +377,8 @@ class Cola:
                              JobState.pendiente.value))
             if cur.rowcount:
                 return JobState.cancelado.value
-            c.execute("UPDATE trabajos SET cancelacion_pedida=1, actualizado=? WHERE job_id=?", (ahora, job_id))
+            c.execute("UPDATE trabajos SET cancelacion_pedida=1, actualizado=? WHERE job_id=? AND estado=?",
+                      (ahora, job_id, JobState.ejecutando.value))
         return self.trabajo(job_id)["estado"]
 
     def cancelacion_pedida(self, job_id: str) -> bool:
@@ -420,9 +440,9 @@ class Cola:
             "message_es": f"{mensaje}; reintento {n} de {MAX_REINTENTOS_PASAJEROS} en {int(espera)} s"}]
         with self._con() as c:
             self._del_dueno(c, job_id, reclamacion,
-                            "UPDATE trabajos SET estado=?, etapa=?, bloqueado_por=NULL, latido=NULL, actualizado=?,"
+                            f"UPDATE trabajos SET {DE_VUELTA}, bloqueado_por=NULL, latido=NULL, actualizado=?,"
                             " no_antes=?, reintentos=?, incidencias_json=?",
-                            (JobState.pendiente.value, Stage.en_cola.value, ahora, ahora + espera, n,
+                            (ahora, ahora, ahora + espera, n,
                              json.dumps(inc, ensure_ascii=False)))
         return JobState.pendiente
 
@@ -434,8 +454,7 @@ class Cola:
         with self._con() as c:
             c.execute("BEGIN IMMEDIATE")
             try:
-                c.execute("INSERT OR IGNORE INTO parada (id, motivo, job_id, momento) VALUES (1,?,?,?)",
-                          (motivo, job_id, ahora))
+                c.execute("INSERT INTO paradas (motivo, job_id, momento) VALUES (?,?,?)", (motivo, job_id, ahora))
                 if job_id is not None:
                     f = c.execute("SELECT incidencias_json FROM trabajos WHERE job_id=? AND bloqueado_por=? AND estado=?",
                                   (job_id, worker_id, JobState.ejecutando.value)).fetchone()
@@ -452,14 +471,27 @@ class Cola:
                 c.execute("ROLLBACK")
                 raise
 
-    def parada(self) -> dict[str, Any] | None:
+    def ceder(self, job_id: str, reclamacion: str) -> bool:
+        """Otro worker ha detenido la cola: este deja su trabajo donde iba, sin gastar intento ni pedir decisión. Nadie lo
+        reclama hasta que se levante la parada."""
         with self._con() as c:
-            f = c.execute("SELECT motivo, job_id, momento FROM parada").fetchone()
-        return dict(f) if f else None
+            return self._del_dueno(c, job_id, reclamacion, f"UPDATE trabajos SET {DE_VUELTA}, bloqueado_por=NULL, latido=NULL,"
+                                   " actualizado=?", (self.reloj(), self.reloj()))
 
-    def levantar_parada(self, *, autor: str, motivo: str) -> dict[str, Any] | None:
-        """Decisión humana: la cola vuelve a admitir reclamaciones. Queda en `historial_paradas` y en el registro de
-        decisiones, con autor y motivo, en la misma transacción."""
+    def paradas(self) -> list[dict[str, Any]]:
+        """Todas las que siguen en pie, de la más antigua a la más reciente: `n` (su número), motivo, trabajo y momento."""
+        with self._con() as c:
+            return [dict(f) for f in c.execute("SELECT n, motivo, job_id, momento FROM paradas ORDER BY n")]
+
+    def parada(self) -> dict[str, Any] | None:
+        """¿Está detenida la cola? La primera de las que siguen en pie."""
+        return next(iter(self.paradas()), None)
+
+    def levantar_parada(self, *, autor: str, motivo: str, vistas: Collection[int]) -> list[dict[str, Any]]:
+        """Decisión humana: la cola vuelve a admitir reclamaciones. `vistas`: los números (`n`) de las paradas que ha visto
+        quien decide. Si hay en pie alguna otra, no se levanta ninguna (`ParadasSinVer`, con todas). Cada una queda en
+        `historial_paradas` y en el registro de decisiones, con autor y motivo, en la misma transacción. Devuelve las
+        levantadas; ninguna, si la cola no estaba detenida."""
         autor, motivo = (autor or "").strip(), (motivo or "").strip()
         if not autor or not motivo:
             raise ValueError("levantar la parada exige autor y motivo")
@@ -467,17 +499,19 @@ class Cola:
         with self._con() as c:
             c.execute("BEGIN IMMEDIATE")
             try:
-                f = c.execute("SELECT motivo, job_id, momento FROM parada").fetchone()
-                if f is not None:
+                en_pie = [dict(f) for f in c.execute("SELECT n, motivo, job_id, momento FROM paradas ORDER BY n")]
+                if {f["n"] for f in en_pie} - set(vistas):
+                    raise ParadasSinVer(en_pie)
+                for f in en_pie:
                     c.execute("INSERT INTO historial_paradas (motivo, job_id, momento, levantada, autor, motivo_decision)"
                               " VALUES (?,?,?,?,?,?)", (f["motivo"], f["job_id"], f["momento"], ahora, autor, motivo))
                     self._registrar(c, autor, "levantar_parada", f["job_id"] or "cola", motivo, parada=f["motivo"])
-                    c.execute("DELETE FROM parada")
+                c.execute("DELETE FROM paradas")
                 c.execute("COMMIT")
             except BaseException:
                 c.execute("ROLLBACK")
                 raise
-        return dict(f) if f else None
+        return en_pie
 
     # ------------------------------------------------------------------ decisiones (atómicas, con autor)
     def _registrar(self, c, autor: str, accion: str, objeto: str, motivo: str, **detalle: Any) -> None:

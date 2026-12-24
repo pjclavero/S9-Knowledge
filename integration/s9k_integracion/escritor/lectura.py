@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Callable, Iterable, Mapping
 
-from s9k_contrato.comun import ElementoRef, NivelAmbito, NivelVisibilidad, TipoElemento
+from s9k_contrato.comun import ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento
 from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.publicacion import Concesion, Revelacion, RevocacionConcesion, concesiones_efectivas
 from s9k_contrato.web import (
@@ -112,7 +112,8 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
     N = NivelVisibilidad
     res = []
     for a in b.buscar(M.AVISO, "ambito_id", ctx.cadena()):
-        if a["evidencias"] and all(b.nodo(M.EVIDENCIA, i)["estado"] == RETIRADA for i in a["evidencias"]):
+        de_que = [b.nodo(e, i)["estado"] for e, ids in ((M.EVIDENCIA, a["evidencias"]), (M.FRAGMENTO, a.get("elementos"))) for i in ids or []]
+        if de_que and all(estado == RETIRADA for estado in de_que):
             continue
         ambito = ambito_ref(b, a["ambito_id"])
         estado = EstadoElemento(elemento=ref_de(a), vault_id=b.vault_id, ambito_id=a["ambito_id"],
@@ -197,6 +198,23 @@ def con_fuente(b: Borrador, r: Registro, ve: Callable[[Registro], bool], *, reve
 def evidencias_para(b: Borrador, r: Registro, ctx: ContextoLector) -> list[str]:
     """Citas de un elemento que ve este lector: la lista completa delataría cuántas fuentes no ve."""
     return [i for i in r.get("evidencias") or [] if visible(b, M.EVIDENCIA, i, ctx)]
+
+
+#: Lo que se da en lugar de un tipo que este lector no puede conocer.
+TIPO_NEUTRO = Etiqueta(code="entidad", label_es="entidad")
+
+
+def tipo_visible(entidad: Registro, ve: Callable[[str], bool]) -> Etiqueta:
+    """El tipo («organización criminal») dice tanto como un hecho. El lote no declara de qué cita sale, así que hace falta ver
+    TODAS las que traía la entidad en alguno de los lotes que se lo dieron. El que puso una persona se da con la entidad."""
+    apoyos = [a.split() for a in entidad.get("tipo_apoyos") or [" ".join(entidad.get("evidencias") or [])]]
+    if entidad.get("tipo_humano") or any(citas and all(ve(i) for i in citas) for citas in apoyos):
+        return Etiqueta(code=entidad["tipo_codigo"], label_es=entidad["tipo_es"])
+    return TIPO_NEUTRO
+
+
+def tipo_para(b: Borrador, entidad: Registro, ctx: ContextoLector) -> Etiqueta:
+    return tipo_visible(entidad, lambda i: visible(b, M.EVIDENCIA, i, ctx))
 
 
 def nombres_para(b: Borrador, titular_id: str, ctx: ContextoLector) -> list[Registro]:

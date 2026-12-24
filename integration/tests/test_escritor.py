@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from s9k_contrato.comun import NivelVisibilidad
 from s9k_contrato.ids import derive_id, sesion_id
 from s9k_contrato.publicacion import Correction, Destinatario
 from s9k_contrato.validacion import pendientes_del_escritor, validar_lote
@@ -12,6 +13,7 @@ from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 
 from escritor_fabrica import CAMPANA, P1, P2, R, RAIZ, T0, V, Lote, Reloj, elemento, ent, grupo, membresia, revelacion, sesion
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
+from s9k_integracion.escritor.contexto import NoAplicable
 from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.lectura import (
     avisos_para,
@@ -23,6 +25,7 @@ from s9k_integracion.escritor.lectura import (
     evidencias_para,
     nombres_para,
     participantes_para,
+    tipo_para,
     ver_afirmacion,
     visible,
 )
@@ -272,7 +275,7 @@ def _vista(b, ctx, volcado):
              for e in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA, M.ENTIDAD, M.NOMBRE, M.DESCRIPCION, M.EQUIVALENCIA, M.EVENTO,
                        M.AFIRMACION)}
     v = {M.DOCUMENTO: filas(M.DOCUMENTO, "titulo", "revision"), M.FRAGMENTO: filas(M.FRAGMENTO), M.EVIDENCIA: filas(M.EVIDENCIA, "cita"),
-         M.ENTIDAD: filas(M.ENTIDAD, "tipo_codigo"), M.DESCRIPCION: filas(M.DESCRIPCION, "texto", "titular_id"),
+         M.ENTIDAD: [[i, tipo_para(b, b.nodo(M.ENTIDAD, i), ctx).code] for i, in filas(M.ENTIDAD)], M.DESCRIPCION: filas(M.DESCRIPCION, "texto", "titular_id"),
          M.EQUIVALENCIA: filas(M.EQUIVALENCIA, "entidades")}
     citas = {(e, r["id"]): evidencias_para(b, r, ctx) for e in (M.ENTIDAD, M.DESCRIPCION, M.EQUIVALENCIA) for r in todos[e]}
     for e in (M.ENTIDAD, M.DESCRIPCION, M.EQUIVALENCIA):
@@ -782,3 +785,66 @@ def test_estado_y_apoyos_conjuntos_para_la_lectura(esc):
     e, la_ve = leer(esc, mirar)
     assert (e.nivel_ambito, e.eje_sesiones, la_ve) == ("partida", P1.ambito_id, True)
     assert sesion_id(V, P1.ambito_id, 3) in {x["id"] for x in nodos(esc, M.SESION)}
+
+
+# ----------------------------------------------------------------- lo que cambia mientras el motor trabaja
+def test_un_lote_hecho_con_otro_nivel_u_otro_ambito_no_se_publica(esc):
+    def version(n, ambito=P1, nivel="partida"):
+        l = Lote(f"v{n}", ambito=ambito, nivel=nivel, doc="d", revision=n)
+        l.entidad("Ana", l.frase(f"Ana canta {n}"))
+        return l
+    leido = (P1, NivelVisibilidad.partida)
+    l = version(1)
+    assert esc.publish(*l.lote(), vigente=(RAIZ, NivelVisibilidad.pendiente_clasificacion)).state == "publicado"   # aún no estaba
+    assert esc.publish(*version(2).lote(), vigente=leido).state == "publicado"
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"})
+    antes = esc.almacen.volcado(V)
+    assert codigos(esc.publish(*version(3).lote(), vigente=leido)) == {"CLASIFICACION_CAMBIADA"}
+    assert codigos(esc.publish(*version(3).lote(), vigente=(P2, NivelVisibilidad.secreto))) == {"CLASIFICACION_CAMBIADA"}
+    assert esc.almacen.volcado(V) == antes
+    assert esc.publish(*version(3, nivel="secreto").lote(), vigente=esc.ambito_y_nivel(V, l.doc)).state == "publicado"
+
+
+# ----------------------------------------------------------------- el tipo dice tanto como un hecho
+def test_el_tipo_solo_se_da_a_quien_ve_de_donde_sale(esc):
+    from s9k_integracion.escritor.candidatas import CandidatasPublicadas
+    from s9k_contrato.motor import AlcanceConsulta
+
+    def fuente(nombre, tipo, *frases):
+        l = Lote(nombre, ambito=P1, nivel="partida", doc=nombre)
+        g = l.entidad("El Gremio", *[l.frase(f, nivel=n) for f, n in frases])
+        l.ents[g]["entity_type"] = {"code": tipo, "label_es": tipo.replace("_", " ")}
+        return l
+    g = ent("El Gremio")
+
+    def tipos():
+        c = CandidatasPublicadas(esc.almacen)
+        return (leer(esc, lambda b: tipo_para(b, b.nodo(M.ENTIDAD, g), jugador(b, P1, None, 99))).code,
+                *(c.get(V, [g], alcance=AlcanceConsulta.de_ambito(P1, n))[0].entity_type.code for n in ("partida", "secreto")))
+    publicar(esc, fuente("a", "organizacion_criminal", ("El Gremio ayuda al barrio", "partida"), ("El Gremio roba barcos", "secreto")))
+    assert leer(esc, lambda b: visible(b, M.ENTIDAD, g, jugador(b, P1, None, 99)))
+    assert tipos() == ("entidad", "entidad", "organizacion_criminal")
+    publicar(esc, fuente("b", "asociacion", ("El Gremio da pan", "partida")))              # otro tipo no confirma el publicado
+    assert tipos() == ("entidad", "entidad", "organizacion_criminal")
+    publicar(esc, fuente("c", "organizacion_criminal", ("El Gremio estafa al barrio", "partida")))
+    assert tipos() == ("organizacion_criminal",) * 3
+    publicar(esc, fuente("d", "organizacion_criminal", ("El Gremio quema barcos", "secreto")))      # lo que ya se veía no cambia
+    assert tipos() == ("organizacion_criminal",) * 3
+
+
+def test_el_tipo_que_pone_una_persona_se_da_con_la_entidad(esc):
+    l = Lote("a", ambito=P1, nivel="partida", doc="a")
+    g = l.entidad("El Gremio", l.frase("El Gremio ayuda"), l.frase("El Gremio roba", nivel="secreto"))
+    publicar(esc, l)
+    corregir(esc, "editar", [g], {"tipo": {"code": "asociacion", "label_es": "asociación"}})
+    assert leer(esc, lambda b: tipo_para(b, b.nodo(M.ENTIDAD, g), jugador(b, P1, None, 99))).code == "asociacion"
+
+
+def test_dar_de_alta_un_ambito_con_otra_grafia_lo_dice_y_no_lo_renombra(esc):
+    a = esc.crear_ambito(V, "campana", "La Liga", "dirección")
+    antes = esc.almacen.volcado(V)
+    assert esc.crear_ambito(V, "campana", "La  Liga", "dirección") == a
+    with pytest.raises(NoAplicable, match="«La Liga»") as e:
+        esc.crear_ambito(V, "campana", "la liga", "dirección")
+    assert e.value.objeto == a.ambito_id and {k: r for k, r in esc.almacen.volcado(V).items() if k[0] == M.AMBITO} == {
+        k: r for k, r in antes.items() if k[0] == M.AMBITO}

@@ -10,17 +10,20 @@ los documentos y `decisiones_cola` de la cola para los trabajos. Un intento fall
 - `reanudar`: un trabajo parcial o fallido (parada de emergencia, reintentos agotados, sin progreso…) se continúa
   con lo que falte. Es la única vía para relanzarlo: la cola nunca lo reclama sola.
 - `confirmar_baja` mira antes el disco: con el documento en su ruta o la bóveda sin montar, no hay baja.
-- `levantar_parada`: tras una parada de emergencia la cola entera queda detenida; solo esto la vuelve a abrir.
+- `readmitir` / `mantener_baja`: un documento dado de baja ha vuelto a su bóveda; hasta que alguien decida, ni se ve ni
+  se procesa.
+- `levantar_parada`: tras una parada de emergencia la cola entera queda detenida; solo esto la vuelve a abrir, y solo
+  si quien lo decide ha visto todas las que siguen en pie.
 """
 from __future__ import annotations
 
 import json
 import time
-from typing import Any, Protocol
+from typing import Any, Collection, Protocol
 
 from s9k_contrato.ejecucion import JobState
 
-from .cola import Cola
+from .cola import Cola, ParadasSinVer
 from .errores import ConfiguracionInvalida
 from .lector_bovedas import DESPLAZADO, LectorBovedas
 
@@ -48,6 +51,14 @@ class RetiradaDeFuentes(Protocol):
 
     def retirar_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> Any: ...
 
+    def reponer_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> Any:
+        """Vuelve con el mismo contenido: todo queda como antes de la baja. Idempotente."""
+        ...
+
+    def admitir_version(self, vault_id: str, document_id: str, desde_revision: int, *, autor: str, motivo: str) -> Any:
+        """Vuelve con otro: admite esa versión, sin devolver nada de lo anterior. Idempotente."""
+        ...
+
 
 def _texto(nombre: str, v: str, maximo: int) -> str:
     v = (v or "").strip()
@@ -72,14 +83,17 @@ class Decisiones:
                                         " ORDER BY vault_id, ruta")]
             for d in desap:
                 d.pop("ruta_anterior")
+            regresos = [{**dict(f), "mismo_contenido": bool(f["mismo_contenido"])} for f in c.execute(
+                "SELECT vault_id, document_id, ruta, regreso_hash AS source_hash, regreso_hash=source_hash AS mismo_contenido,"
+                " actualizado AS desde FROM documentos WHERE estado='baja' AND regreso_pendiente=1 ORDER BY vault_id, ruta")]
         trabajos = []
         for t in self.cola.trabajos(requiere_decision=True):
             inc = json.loads(t["incidencias_json"])
             trabajos.append({"job_id": t["job_id"], "vault_id": t["vault_id"], "ruta": t["ruta"],
                              "document_id": t["document_id"], "estado": t["estado"],
                              "motivo": inc[-1]["code"] if inc else None, "desde": t["terminado"]})
-        return {"desaparecidos": desap, "trabajos": trabajos,
-                "parada": [p] if (p := self.cola.parada()) else [],
+        return {"desaparecidos": desap, "regresos": regresos, "trabajos": trabajos,
+                "parada": self.cola.paradas(),
                 "escritor": self.lector.pendientes_escritor()}
 
     def registro(self) -> list[dict[str, Any]]:
@@ -124,7 +138,7 @@ class Decisiones:
                                         if en_disco == "presente" else "la bóveda no está disponible"))
         # Una sola operación, con los dos bloqueos en el mismo orden que el lector (inventario y después cola):
         # - inventario bloqueado: el lector no puede ver volver el documento entre la retirada y la marca de baja
-        #   (si vuelve, lo verá después como regreso de una baja: `reponer_fuente` y trabajo nuevo);
+        #   (si vuelve, lo verá después como regreso de una baja, que decide una persona);
         # - cola bloqueada y sin trabajos del documento en marcha: ninguno publica después de la retirada, y los
         #   pendientes se cancelan junto con ella.
         # Si algo falla, no queda nada a medias: ni marca de baja ni cancelaciones.
@@ -159,13 +173,68 @@ class Decisiones:
             self._anotar(autor, "conservar", document_id, motivo, "hecho", c=c, vault_id=vault_id, ruta=d["ruta"])
         return {"document_id": document_id, "estado": "conservado"}
 
-    def levantar_parada(self, *, autor: str, motivo: str) -> dict[str, Any]:
-        """La cola detenida por una parada de emergencia vuelve a admitir trabajo (decisión humana)."""
+    def _regreso(self, vault_id: str, document_id: str) -> dict[str, Any]:
+        with self.lector._con() as c:
+            f = c.execute("SELECT * FROM documentos WHERE vault_id=? AND document_id=?", (vault_id, document_id)).fetchone()
+        if f is None or f["estado"] != "baja" or not f["regreso_hash"]:
+            raise ConfiguracionInvalida("solo se decide sobre un documento dado de baja que ha vuelto a su bóveda")
+        return dict(f)
+
+    def readmitir(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> dict[str, Any]:
+        """El documento dado de baja que ha vuelto se procesa otra vez, con una revisión nueva. Con el mismo contenido, lo
+        publicado antes vuelve a verse ya; con otro, solo se verá lo de la versión nueva."""
         autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)
-        p = self.cola.levantar_parada(autor=autor, motivo=motivo)      # registrada en la misma transacción
-        if p is None:
+        d = self._regreso(vault_id, document_id)
+        if self.escritor is None:
+            raise ConfiguracionInvalida("readmitir un documento necesita el escritor")
+        if self.lector.hash_en_disco(vault_id, d["ruta"]) != d["regreso_hash"]:
+            raise ConfiguracionInvalida("no se readmite: el documento ya no está en su ruta o ha cambiado otra vez; "
+                                        "repítelo tras la siguiente pasada")
+        revision, mismo = int(d["revision"]) + 1, d["regreso_hash"] == d["source_hash"]
+        try:
+            with self.lector._con() as c:                    # como la baja: el inventario, el escritor y la cola, o nada
+                c.execute("BEGIN IMMEDIATE")
+                if not c.execute("UPDATE documentos SET estado='vigente', source_hash=regreso_hash, revision=?, actualizado=?,"
+                                 " regreso_hash=NULL, regreso_pendiente=0 WHERE vault_id=? AND document_id=? AND estado='baja'"
+                                 " AND regreso_hash=? AND revision=?",
+                                 (revision, self.reloj(), vault_id, document_id, d["regreso_hash"], d["revision"])).rowcount:
+                    raise ConfiguracionInvalida("no se readmite: el documento ha cambiado entre medias")
+                if mismo:
+                    self.escritor.reponer_fuente(vault_id, document_id, autor=autor, motivo=motivo)
+                else:
+                    self.escritor.admitir_version(vault_id, document_id, revision, autor=autor, motivo=motivo)
+                job = (self.cola.encolar(vault_id, d["directorio"], d["ruta"], d["regreso_hash"], document_id=document_id,
+                                         revision=revision) if self.cola is not None else None)
+                self._anotar(autor, "readmitir", document_id, motivo, "hecho", c=c, vault_id=vault_id, ruta=d["ruta"],
+                             mismo_contenido=mismo, revision=revision)
+        except ConfiguracionInvalida:
+            raise
+        except Exception as exc:
+            self._anotar(autor, "readmitir", document_id, motivo, "error", vault_id=vault_id, ruta=d["ruta"], error=type(exc).__name__)
+            raise
+        return {"document_id": document_id, "estado": "vigente", "mismo_contenido": mismo, "job_id": job}
+
+    def mantener_baja(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> dict[str, Any]:
+        """Ha vuelto, pero sigue de baja. No se pregunta otra vez mientras no cambie su contenido o se vaya y vuelva."""
+        autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)
+        d = self._regreso(vault_id, document_id)
+        with self.lector._con() as c:
+            c.execute("UPDATE documentos SET regreso_pendiente=0, actualizado=? WHERE vault_id=? AND document_id=? AND estado='baja'"
+                      " AND regreso_hash=?", (self.reloj(), vault_id, document_id, d["regreso_hash"]))
+            self._anotar(autor, "mantener_baja", document_id, motivo, "hecho", c=c, vault_id=vault_id, ruta=d["ruta"])
+        return {"document_id": document_id, "estado": "baja"}
+
+    def levantar_parada(self, *, autor: str, motivo: str, vistas: Collection[int]) -> dict[str, Any]:
+        """La cola detenida por paradas de emergencia vuelve a admitir trabajo (decisión humana). `vistas`: el `n` de todas las
+        de `pendientes()["parada"]` que se le enseñaron; si hay otra más nueva, no se levanta ninguna."""
+        autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)
+        try:
+            levantadas = self.cola.levantar_parada(autor=autor, motivo=motivo, vistas=vistas)    # registradas en la misma transacción
+        except ParadasSinVer as exc:
+            raise ConfiguracionInvalida(str(exc)) from exc
+        if not levantadas:
             raise ConfiguracionInvalida("la cola no está detenida")
-        return {"parada": p["motivo"], "estado": "levantada"}
+        return {"paradas": [p["motivo"] for p in levantadas], "estado": "levantada"}
 
     def reanudar(self, job_id: str, *, autor: str, motivo: str) -> dict[str, Any]:
         autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)

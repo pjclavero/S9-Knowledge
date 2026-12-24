@@ -10,13 +10,13 @@ import pytest
 from s9k_contrato.conocimiento import BatchMetrics, BatchOutcome, EngineInfo, KnowledgeBatch
 from s9k_contrato.ejecucion import JobState
 from s9k_contrato.ids import derive_id
-from s9k_contrato.publicacion import PublicationReceipt, PublicationState
+from s9k_contrato.publicacion import PublicationReceipt, PublicationState, Rejection
 from s9k_contrato.version import CONTRACT_VERSION
 
 from s9k_integracion import recursos
 from s9k_integracion.administracion_proveedores import NO_ES_EVALUACION
 from s9k_integracion.errores import ConfiguracionInvalida
-from s9k_integracion.cola import Cola
+from s9k_integracion.cola import Cola, ParadasSinVer
 from s9k_integracion.errores import ParadaFinal
 from s9k_integracion.worker import SALIDA_PARADA, Worker, hash_fichero
 
@@ -162,8 +162,9 @@ def test_parada_de_emergencia_deja_el_trabajo_reanudable_y_no_se_relanza_sola(en
     assert motor_sin_decision.llamadas == [] and cola.trabajo(otro)["estado"] == "pendiente"
     assert cola.trabajo(otro)["reintentos"] == 0 and cola.trabajo(otro)["iniciado"] is None   # nadie lo tocó
     with pytest.raises(ValueError, match="autor y motivo"):
-        cola.levantar_parada(autor="", motivo="x")
-    assert cola.levantar_parada(autor="operador", motivo="guarda revisada")["job_id"] == job
+        cola.levantar_parada(autor="", motivo="x", vistas=[1])
+    (p,) = cola.paradas()
+    assert [x["job_id"] for x in cola.levantar_parada(autor="operador", motivo="guarda revisada", vistas=[p["n"]])] == [job]
     cont = cola.reanudar(job, autor="operador", motivo="guarda revisada")
     motor2 = MotorDoble()
     _worker(raiz, cola, motor2, escritor).ejecutar(max_vueltas=2, espera_s=0)
@@ -464,3 +465,136 @@ def test_un_error_interno_del_escritor_se_dice_como_tal_y_pide_decision(entorno,
     t2 = cola.trabajo(j2)
     assert (t2["estado"], t2["requiere_decision"]) == ("fallido", 0)
     assert cola.progreso(j2).issues[-1].code == "ningun_fragmento_confirmado"
+
+
+# ------------------------------------------------------------------ tercera revisión del escritor
+class EscritorConVigente(EscritorDoble):
+    """Como el de verdad: comprueba al publicar que el ámbito y el nivel del lote son los de ese momento."""
+
+    admite_vigente = True
+
+    def publish(self, batch, chunks=None, *, vigente=None):
+        hoy = self.ambito_y_nivel(batch.vault_id, next(iter(chunks.values())).document_id)
+        if vigente is not None and vigente != hoy:
+            return EscritorDoble().publish(batch, chunks).model_copy(update={
+                "state": PublicationState.rechazado, "confirmed_chunk_ids": [], "rejected": [
+                    Rejection(object_id=batch.batch_id, code="CLASIFICACION_CAMBIADA", message_es="rehaz el lote")]})
+        return super().publish(batch, chunks)
+
+
+@pytest.mark.parametrize("sin_parar", [False, True])
+def test_reclasificar_a_mitad_rehace_el_lote_con_lo_vigente(entorno, sin_parar):
+    """(H2) Una persona cambia el nivel mientras el motor trabaja: lo de después no nace con el de antes. Si cambia cada
+    vez, el trabajo no gira sin fin: lo decide alguien."""
+    from s9k_contrato.comun import AmbitoRef
+    from s9k_contrato.ids import ambito_raiz
+    raiz, cola, previo, _, doc = entorno
+    cola.pedir_cancelacion(previo)
+    esc, ident = EscritorConVigente(), ("boveda-a", derive_id("doc", "boveda-a", "x"))
+    raiz_a = AmbitoRef(ambito_id=ambito_raiz("boveda-a"), nivel="boveda")
+    esc.ambitos[ident] = (raiz_a, "general")
+
+    def cambiar(n):
+        if n == 2 or (sin_parar and n > 2):
+            esc.ambitos[ident] = (raiz_a, "secreto" if n % 2 == 0 else "general")
+    motor = MotorDoble(cambiar)
+    job = cola.encolar("boveda-a", "BovedaA", "notas/a.txt", hash_fichero(doc), document_id=ident[1], revision=2)
+    _worker(raiz, cola, motor, esc).una_vuelta()
+    t, p = cola.trabajo(job), cola.progreso(job)
+    if sin_parar:
+        assert (t["estado"], t["requiere_decision"], p.issues[0].code) == ("parcial", 1, "clasificacion_cambiada")
+        return
+    niveles = [c.nivel_lote for c in motor.contextos if c.job_id == job]
+    assert p.state == JobState.completo_sin_hechos and p.chunks_processed == p.chunks_total
+    assert niveles == ["general"] * 2 + ["secreto"] * (p.chunks_total - 1) and len(esc.publicados) == p.chunks_total
+
+
+@pytest.mark.parametrize("roto", ["_ambito", "conjunto", "busqueda"])
+def test_un_fallo_del_codigo_al_preparar_es_un_error_interno(entorno, monkeypatch, roto):
+    """(H4) Ni «documento ilegible» ni un trabajo que se queda en ejecución."""
+    raiz, cola, job, _, _ = entorno
+    motor = MotorDoble()
+    w = _worker(raiz, cola, motor, EscritorDoble())
+
+    def falla(*a):
+        raise KeyError("Ana vive")
+    monkeypatch.setattr(w, roto, falla)
+    w.una_vuelta()
+    t = cola.trabajo(job)
+    assert (t["estado"], t["requiere_decision"]) == ("fallido", 1) and motor.llamadas == []
+    assert [i["code"] for i in json.loads(t["incidencias_json"])] == ["error_interno"] and "Ana vive" not in t["incidencias_json"]
+
+
+def test_el_escritor_que_no_responde_al_preguntar_el_ambito_aplaza(entorno, monkeypatch):
+    raiz, cola, job, _, _ = entorno
+    w = _worker(raiz, cola, MotorDoble(), EscritorDoble())
+
+    def caido(*a):
+        raise ConnectionError("grafo inaccesible")
+    monkeypatch.setattr(w, "_ambito", caido)
+    w.una_vuelta()
+    assert cola.trabajo(job)["estado"] == "pendiente" and cola.progreso(job).issues[-1].code == "escritor_no_disponible"
+
+
+def test_la_parada_de_otro_worker_frena_al_que_esta_en_marcha(entorno):
+    """(H5) Entre fragmentos: vuelve a la cola donde iba, sin gastar intento ni pedir otra decisión."""
+    raiz, cola, job, reloj, _ = entorno
+    reloj[0] += 1
+    cola.encolar("boveda-a", "BovedaA", "notas/b.txt", "sha256:" + "0" * 64)
+
+    def otro_para(n):
+        if n == 1:
+            t = cola.reclamar("w2")
+            cola.detener(t["job_id"], t["bloqueado_por"], "guarda_emergencia: prueba")
+    motor = MotorDoble(otro_para)
+    w = _worker(raiz, cola, motor, EscritorDoble())
+    assert w.ejecutar(espera_s=0) == SALIDA_PARADA
+    t = cola.trabajo(job)
+    assert len(motor.llamadas) == 1 and len(cola.paradas()) == 1
+    assert (t["estado"], t["intentos"], t["requiere_decision"], t["bloqueado_por"]) == ("pendiente", 0, 0, None)
+    cola.levantar_parada(autor="operador", motivo="revisada", vistas=[p["n"] for p in cola.paradas()])
+    w.una_vuelta()
+    p = cola.progreso(job)
+    assert p.state == JobState.completo_sin_hechos and len(motor.llamadas) == p.chunks_total    # lo hecho no se repite
+
+
+def test_todas_las_paradas_se_guardan_y_solo_se_levantan_las_vistas(entorno, tmp_path):
+    _, cola, _, reloj, _ = entorno
+    cola.encolar("boveda-a", "BovedaA", "notas/b.txt", "sha256:" + "0" * 64)
+    a, b = cola.reclamar("w1"), cola.reclamar("w2")
+    cola.detener(a["job_id"], a["bloqueado_por"], "la primera")
+    vistas = [p["n"] for p in cola.paradas()]
+    cola.detener(b["job_id"], b["bloqueado_por"], "la segunda")
+    with pytest.raises(ParadasSinVer) as e:
+        cola.levantar_parada(autor="operador", motivo="revisada", vistas=vistas)
+    assert [p["motivo"] for p in e.value.paradas] == [p["motivo"] for p in cola.paradas()] == ["la primera", "la segunda"]
+    assert cola.registro_decisiones() == [] and cola.reclamar("w3") is None
+    todas = [p["n"] for p in cola.paradas()]
+    assert len(cola.levantar_parada(autor="operador", motivo="revisadas", vistas=todas)) == 2
+    assert cola.paradas() == [] and cola.levantar_parada(autor="operador", motivo="otra vez", vistas=todas) == []
+    # Una cola de antes, que solo guardaba una: sigue detenida.
+    with sqlite3.connect(tmp_path / "vieja.db") as c:
+        c.execute("CREATE TABLE parada (id INTEGER PRIMARY KEY CHECK (id = 1), motivo TEXT NOT NULL, job_id TEXT, momento REAL NOT NULL)")
+        c.execute("INSERT INTO parada VALUES (1, 'la de antes', 'job:x', 5.0)")
+    c.close()
+    for _ in range(2):
+        assert [p["motivo"] for p in Cola(tmp_path / "vieja.db").paradas()] == ["la de antes"]
+
+
+@pytest.mark.parametrize("cuando", ["en marcha", "terminado"])
+def test_un_cancelado_no_revive(entorno, cuando):
+    """(H7) `actualizar_ruta` devuelve a la cola lo que falló porque otro documento ocupó su ruta, no lo cancelado. Cancelar
+    lo ya terminado no hace nada: si después vuelve a la cola, alguien puede reclamarlo."""
+    _, cola, _, _, _ = entorno
+    doc, h = derive_id("doc", "boveda-a", "y"), "sha256:" + "4" * 64
+    assert cola.reclamar("w0")
+    job = cola.encolar("boveda-a", "BovedaA", "notas/y.txt", h, document_id=doc, revision=1)
+    t = cola.reclamar("w")
+    if cuando == "en marcha":
+        cola.pedir_cancelacion(job)
+    cola.terminar(job, t["bloqueado_por"], JobState.fallido, incidencias=[{"code": "documento_cambiado", "message_es": "x"}])
+    if cuando == "terminado":
+        assert cola.pedir_cancelacion(job) == "fallido"
+    cola.actualizar_ruta("boveda-a", doc, "notas/z.txt", h, 1)
+    revive = cola.reclamar("w")
+    assert (revive["job_id"] == job) if cuando == "terminado" else (revive is None and cola.trabajo(job)["estado"] == "fallido")

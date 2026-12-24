@@ -207,7 +207,7 @@ def test_todas_las_versiones_y_la_vuelta_atras(mundo):  # noqa: F811
 def test_lo_que_no_se_puede_separar_se_rechaza_sin_escribir(mundo):  # noqa: F811
     personajes = Lote("personajes", doc="personajes")
     volcado = mundo.almacen.volcado(V)
-    for l, destino, motivo in ((personajes, P2, "personaje registrado"), (traspapelado(), P2, "regístralo antes")):
+    for l, destino, motivo in ((personajes, P2, "personaje registrado"), (traspapelado(), P2, "no está publicado")):
         with pytest.raises(NoAplicable, match=motivo):
             mover(mundo, l, destino)
     publicar(mundo, l)

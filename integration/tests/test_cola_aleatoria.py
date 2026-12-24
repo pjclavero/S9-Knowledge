@@ -1,8 +1,8 @@
 """Prueba general aleatoria de la ingesta (revisión de ad2066d9): lector → cola → dos workers → escritor doble.
 
 Sucesos al azar (semilla fija): altas, cambios (también de vuelta a un contenido anterior), bajas y regresos,
-renombrados e intercambios, muertes de un worker con el trabajo en la mano, paradas de emergencia, cancelaciones
-y confirmaciones de baja. Invariantes:
+renombrados e intercambios, muertes de un worker con el trabajo en la mano, paradas de emergencia, cancelaciones,
+confirmaciones de baja y readmisiones de lo que vuelve después. Invariantes:
 
 - tras una parada, nadie llama al motor hasta que una persona la levanta (se comprueba en cada llamada);
 - nada queda bloqueado para siempre: con el tiempo y las decisiones de una persona, la cola llega al reposo;
@@ -62,6 +62,9 @@ class Mundo(EscritorDoble):
     def reponer_fuente(self, vault_id, document_id, *, autor, motivo):
         if (vault_id, document_id) in self.doc:
             self.doc[(vault_id, document_id)]["retirado"] = False
+
+    def admitir_version(self, vault_id, document_id, desde_revision, *, autor, motivo):
+        pass                                                   # sigue retirado hasta que se publique la versión nueva
 
     def cambiar_ruta(self, vault_id, document_id, ruta):
         if (vault_id, document_id) in self.doc:
@@ -180,6 +183,7 @@ def test_recorrido_aleatorio_lo_publicado_coincide_con_el_disco(tmp_path, semill
                     decisiones.confirmar_baja(x["vault_id"], x["document_id"], autor="operador", motivo="prueba")
                 except ConfiguracionInvalida:
                     pass
+            _readmitir(decisiones)
         reloj[0] += rnd.choice([1, 5, 60])
 
     # Reposo: el tiempo pasa y una persona decide lo pendiente (levanta paradas, reanuda, confirma bajas).
@@ -190,6 +194,7 @@ def test_recorrido_aleatorio_lo_publicado_coincide_con_el_disco(tmp_path, semill
                 decisiones.confirmar_baja(x["vault_id"], x["document_id"], autor="operador", motivo="reposo")
             except ConfiguracionInvalida:
                 pass
+        _readmitir(decisiones)
         _decidir(cola, decisiones, cancelados_a_mano)
         for w in workers:
             for _ in range(200):
@@ -201,7 +206,7 @@ def test_recorrido_aleatorio_lo_publicado_coincide_con_el_disco(tmp_path, semill
         reloj[0] += 4_000                               # más que la espera máxima y que el plazo de huérfanos
         estados = [t["estado"] for t in cola.trabajos()]
         if (cola.parada() is None and "pendiente" not in estados and "ejecutando" not in estados
-                and not decisiones.pendientes()["desaparecidos"] and not _a_decidir(cola, cancelados_a_mano)
+                and not decisiones.pendientes()["desaparecidos"] and not decisiones.pendientes()["regresos"] and not _a_decidir(cola, cancelados_a_mano)
                 and not lector.pendientes_escritor()):
             break
     else:
@@ -214,7 +219,7 @@ def test_recorrido_aleatorio_lo_publicado_coincide_con_el_disco(tmp_path, semill
             clave = (ids[b], f["document_id"])
             e = mundo.doc.get(clave)
             if f["estado"] == "baja":
-                assert e is None or e.get("retirado"), (b, ruta)
+                assert (e is None or e.get("retirado")) and not (raiz / b / ruta).is_file(), (b, ruta)
                 continue
             assert f["estado"] == "vigente" and not ruta.startswith(DESPLAZADO), (b, ruta, f["estado"])
             p = raiz / b / ruta
@@ -235,9 +240,17 @@ def _a_decidir(cola, excluidos=frozenset()):
             and t["job_id"] not in continuadas and t["job_id"] not in excluidos]
 
 
+def _readmitir(decisiones):
+    for x in decisiones.pendientes()["regresos"]:
+        try:
+            decisiones.readmitir(x["vault_id"], x["document_id"], autor="operador", motivo="ha vuelto")
+        except ConfiguracionInvalida:                      # ha vuelto a cambiar o a irse: a la siguiente pasada
+            pass
+
+
 def _decidir(cola, decisiones, excluidos=frozenset()):
     if cola.parada() is not None:
-        decisiones.levantar_parada(autor="operador", motivo="guarda revisada")
+        decisiones.levantar_parada(autor="operador", motivo="guarda revisada", vistas=[p["n"] for p in cola.paradas()])
         recursos.reiniciar_proceso()
     for t in _a_decidir(cola, excluidos):
         decisiones.reanudar(t["job_id"], autor="operador", motivo="decisión de la prueba")

@@ -29,7 +29,7 @@ from s9k_contrato.publicacion import (
 
 from . import catalogo, fuentes, modelo as M, reclasificacion, resolucion
 from .contexto import Contexto, NoAplicable, ambito_ref
-from .correcciones import aplicar_correccion
+from .correcciones import ReciboCorreccion, aplicar_correccion
 from .estado import Borrador, LecturaEstado, Plan
 from .lote import PlanificadorLote, motivos_de_rechazo, rechazado, recibo
 from .migracion import NO_VERIFICADA, InformeMigracion, planificar_migracion
@@ -71,20 +71,28 @@ class EscritorCanonico:
     # ------------------------------------------------------------- KnowledgeWriter
     #: `publish` acepta el texto de toda la versión. Quien publica un documento por partes debe pasarlo.
     admite_version = True
+    #: Y con qué ámbito y nivel se construyó el lote, para no publicar con los que una persona acaba de cambiar.
+    admite_vigente = True
 
     def publish(self, batch: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None = None, *,
-                version: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
+                version: Mapping[str, SourceChunk] | None = None,
+                vigente: tuple[AmbitoRef, NivelVisibilidad] | None = None) -> PublicationReceipt:
         """`version`: todos los fragmentos de la versión a la que pertenece el lote. Solo se lee su texto, para saber si lo
         que una persona ocultó en la versión anterior sigue en la nueva; sin él, lo que no venga en `chunks` cuenta como
-        retocado y lo nuevo queda restringido (`ocultacion`)."""
+        retocado y lo nuevo queda restringido (`ocultacion`). `vigente`: lo que dio `ambito_y_nivel` al construir el lote; si
+        al publicarlo ya no es eso, se rechaza entero con `CLASIFICACION_CAMBIADA`: se rehace y se repite."""
         rechazos = motivos_de_rechazo(batch, chunks)
         if rechazos:                                         # sin tocar el grafo
             return rechazado(Contexto(Borrador(_Vacio(batch.vault_id)), self._reloj()), batch.batch_id, rechazos)
-        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks, version))
+        return self._orden(batch.vault_id, batch.batch_id, lambda cx: self._lote(cx, batch, chunks, version, vigente))
 
     @staticmethod
     def _lote(cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None,
-              version: Mapping[str, SourceChunk] | None = None) -> PublicationReceipt:
+              version: Mapping[str, SourceChunk] | None = None,
+              vigente: tuple[AmbitoRef, NivelVisibilidad] | None = None) -> PublicationReceipt:
+        if vigente is not None:
+            fuentes.comprobar_vigente(cx, (c.document_id for i, c in (chunks or {}).items() if i in lote.chunk_ids_processed),
+                                      vigente[0].ambito_id, vigente[1])
         traducido = resolucion.traducir(cx.b, lote, [*lote.ambito.cadena, lote.ambito.ambito_id])[0] if lote.ambito else lote
         revisiones = [(c.document_id, c.document_revision) for i, c in (chunks or {}).items() if i in lote.chunk_ids_processed]
         citados = {e.document_id for e in lote.evidences} - {i for i, _ in revisiones}      # solo citado: no trae versión nueva
@@ -100,7 +108,8 @@ class EscritorCanonico:
             efecto = aplicar_correccion(cx, correction)
             if nueva and correction.op == CorrectionOp.deshacer:
                 reproyectar(cx, correction.undo_of)
-            return self._recibo_efecto(cx, correction.correction_id, efecto)
+            r = self._recibo_efecto(cx, correction.correction_id, efecto)
+            return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=sorted(cx.sustituidas)) if cx.sustituidas else r
         return self._orden(correction.vault_id, correction.correction_id, planificar)
 
     def apply_revelation(self, revelacion: Revelacion) -> PublicationReceipt:
@@ -114,7 +123,8 @@ class EscritorCanonico:
 
     def crear_ambito(self, vault_id: str, nivel: NivelAmbito, nombre: str, por: str, padre_id: str | None = None) -> AmbitoRef:
         """Registra una campaña, una partida… dentro de otro ámbito (la raíz, si no se dice) y devuelve su referencia. El id
-        sale del padre y del nombre: repetir la orden no crea otro. Lanza `NoAplicable` si no se puede."""
+        sale del padre y del nombre: repetir la orden no crea otro. Lanza `NoAplicable` si no se puede, también si ya existe
+        con el nombre escrito de otra forma: lo dice (`mensaje_es`, y su id en `objeto`) y no lo cambia."""
         nombre, raiz = " ".join(nombre.split()), ambito_raiz(vault_id)
         padre_id = padre_id or raiz
         if not nombre or not por.strip():
@@ -124,7 +134,8 @@ class EscritorCanonico:
             raise NoAplicable(catalogo.CATALOGO, "el ámbito padre no está registrado en el catálogo", padre_id)
         a = AmbitoRef(ambito_id=derive_id("amb", vault_id, "catalogo", padre_id, subclave_texto(nombre)), nivel=nivel,
                       cadena=[*(padre.cadena if padre else []), padre_id])
-        self._o_excepcion(self.registrar_ambito(a, nombre, por), a.ambito_id)
+        self._o_excepcion(self._catalogo(a.ambito_id, lambda cx: catalogo.registrar_ambito(cx, a, nombre, por, renombrar=False)),
+                          a.ambito_id)
         return a
 
     def registrar_sesion(self, sesion: Sesion) -> PublicationReceipt:
@@ -152,6 +163,10 @@ class EscritorCanonico:
 
     def reponer_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> PublicationReceipt:
         return self._fuente(vault_id, document_id, lambda cx: fuentes.reponer(cx, document_id, autor, motivo))
+
+    def admitir_version(self, vault_id: str, document_id: str, desde_revision: int, *, autor: str, motivo: str) -> PublicationReceipt:
+        """El documento retirado puede volver con el contenido de esa revisión o de una posterior; lo de antes sigue retirado."""
+        return self._fuente(vault_id, document_id, lambda cx: fuentes.admitir_version(cx, document_id, desde_revision, autor, motivo))
 
     def cambiar_ruta(self, vault_id: str, document_id: str, ruta: str) -> PublicationReceipt:
         """Renombrado o movido dentro de su bóveda: mismo `document_id`, otra ruta."""
