@@ -359,16 +359,24 @@ class ServicioOrdenes(DesdeUnaVista):
     def _corregir(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str,
                   deshace: str | None = None) -> None:
         cx.consta = False
-        c, lectores = self._correccion(cx, op, objetivos, payload, motivo, deshace), self._lectura.lectores(cx.b, cx.persona_id)
+        c, lectores = self._correccion(cx, op, objetivos, payload, motivo, deshace), self._lectores(cx)
         cx.solicitar()
         r = self._ejecutar(cx, lambda: self._escritor.apply_correction(c, lectores=lectores), M.CORRECCION, c.correction_id)
         if op == CorrectionOp.cambiar_visibilidad:
             cx.tras.append(c.correction_id)
         cx.sustituidas |= set((r.get("decisiones_sustituidas") if isinstance(r, dict) else getattr(r, "decisiones_sustituidas", None)) or ())
 
+    def _lectores(self, cx: _Contexto) -> list[ContextoLector]:
+        """Con qué ojos mira quien ordena. A quien ya se ha autorizado nunca le falta al menos uno: que no haya es un fallo nuestro, no algo que
+        el escritor rechace, y en el registro consta como «fallida». Por eso no es un `ValueError`, que contaría como rechazo."""
+        res = self._lectura.lectores(cx.b, cx.persona_id)
+        if not res:
+            raise RuntimeError("quien ordena no alcanza ningún ámbito: no se manda la orden")
+        return res
+
     def _alcance_de(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any]) -> Alcance:
         """Qué haría esa corrección, sin escribirla y sin contar nada que quien ordena no vea."""
-        return self._escritor.alcance_de(self._correccion(cx, op, objetivos, payload, "consulta"), lectores=self._lectura.lectores(cx.b, cx.persona_id))
+        return self._escritor.alcance_de(self._correccion(cx, op, objetivos, payload, "consulta"), lectores=self._lectores(cx))
 
     def _correccion(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str,
                     deshace: str | None = None) -> Correction:
@@ -775,7 +783,7 @@ class ServicioOrdenes(DesdeUnaVista):
             if not es_deshacible(r):
                 raise NoSePuedeDeshacer
             with _rechazo_al_deshacer(), _sin_detalles():
-                a = self._escritor.alcance_de_deshacer(cx.vault_id, correction_id, lectores=self._lectura.lectores(cx.b, cx.persona_id))
+                a = self._escritor.alcance_de_deshacer(cx.vault_id, correction_id, lectores=self._lectores(cx))
             if a.revision != cx.b.revision:                  # se ha publicado algo entretanto
                 cx = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, _DE_CORREGIR)
                 continue
@@ -959,7 +967,7 @@ class ServicioOrdenes(DesdeUnaVista):
         def preparar(cx: _Contexto) -> _Preparada:
             if cx.p.texto(ElementoRef(tipo=tipo, id=ident)) is None or (tipo == T.afirmacion and cx.p.canonica(ident) != ident):
                 raise NoEncontrado
-            quien = QuienOrdena(cx.b, self._lectura.lectores(cx.b, cx.persona_id))
+            quien = QuienOrdena(cx.b, self._lectores(cx))
             suyos = [(e, r) for e, campo in (_DE_ENTIDAD if tipo == T.entidad else ()) for r in cx.b.buscar(e, campo, [ident])
                      if r["estado"] in ("vigente", "reemplazada") and quien.ve(e, r["id"])]
             if not all(cx.p.ve_registro(e, r["id"]) for e, r in suyos):
@@ -1069,7 +1077,7 @@ class ServicioOrdenes(DesdeUnaVista):
                         TipoDestinatario.participantes_sesion: lambda: True}.get(d.tipo, lambda: False)
             if not conocido():
                 raise NoEncontrado
-            objetivos, lectores = sorted({e.id for e in elementos}), self._lectura.lectores(cx.b, cx.persona_id)
+            objetivos, lectores = sorted({e.id for e in elementos}), self._lectores(cx)
             generacion, cita = generacion_libre(cx.b, cx.ambito_id, elementos, d, session_id, lectores)
             if generacion is None:                           # si no abrió todo lo que ve quien la repite, no está hecha: lo dice el escritor
                 r = self._revelacion(cx, elementos, d, sesion, motivo, *self._la_vigente(cx, elementos, d, session_id, lectores))
@@ -1434,7 +1442,7 @@ class ServicioOrdenes(DesdeUnaVista):
                 nuevo, v = self._al_registrar(cx, preparar, registrar, aviso)
                 if v.huella != huella:
                     raise VistaCambiada
-                lectores = self._lectura.lectores(cx.b, cx.persona_id)
+                lectores = self._lectores(cx)
                 cx.solicitar()
                 try:
                     with _sin_detalles():

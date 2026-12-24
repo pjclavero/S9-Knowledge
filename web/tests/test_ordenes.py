@@ -671,6 +671,7 @@ def test_lo_que_cierra_una_entidad_fusionada_es_lo_que_dice_el_escritor(w, nacio
     w.mundo.lote(l)
     if la_cierran:
         pone(w, una, "usuario", "solo para una persona")
+    w.lectura.publicado(V)                                                   # sin esperar a que caduque lo ya leído
     p = w.abrir("directora", ambito_id=P1_)._p
     antes, entidad = p._b.nodo(M.AFIRMACION, clm("rie")), p._b.nodo(M.ENTIDAD, una)
     assert (antes["nivel"], entidad["nivel"]) == ("partida", "usuario")
@@ -1188,11 +1189,11 @@ def test_al_escritor_se_le_dice_siempre_que_ve_quien_ordena(w, monkeypatch):
         assert sorted(x.ambito_activo_id for x in suyos) == sorted([R, C_, P1_, OBRA.ambito_id])
         assert {(x.usuario_id, x.personaje_activo_id) for x in suyos} == {(usuario_de(V, d), None)}
     monkeypatch.setattr(w.lectura, "lectores", lambda *a: [])
-    with pytest.raises(ValueError):
+    with pytest.raises(RuntimeError):                                        # es un fallo nuestro, no un rechazo del escritor
         o.clasificar(d, V, P1_, elemento("afirmacion", clm("deseo")), "secreto", "m")
     assert ve(w, "jugador", "deseo", ambito_id=P1_) and w.registro()[-1]["resultado"] == "fallida"
     otra = lambda **kw: o.registrar_sesion(d, V, P1_, 1, "Otra", "m", participantes=[ANA], version=version_de(w, 1), **kw)  # noqa: E731
-    with pytest.raises(OrdenNoAplicable):                                    # aquí el rechazo del escritor llega ya sin detalles
+    with pytest.raises(RuntimeError):
         otra(huella=otra().huella)
     assert w.registro()[-1]["resultado"] == "fallida" and "Otra" not in [s.titulo for s in w.abrir("directora", ambito_id=P1_).sesiones()]
 
