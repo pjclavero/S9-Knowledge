@@ -23,7 +23,8 @@ from . import modelo as M
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import concedida, estado_de
-from .niveles import sostenida_para
+from .niveles import _ORDEN, apoyos_vistos, sostenida_para
+from .ocultacion import libre
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
@@ -47,6 +48,9 @@ class QuienOrdena:
     @property
     def consta(self) -> bool:
         return self._lectores is not None
+
+    def registro(self, etiqueta: str, ident: str) -> Registro | None:
+        return self._b.nodo(etiqueta, ident)
 
     def ve(self, etiqueta: str, ident: str) -> bool:
         """Por su nivel y por el de aquello sin lo que no se le enseñaría. No mira si sigue vigente: que se retire también lo nota."""
@@ -86,6 +90,14 @@ class QuienOrdena:
         if etiqueta == M.EVENTO:
             return self._referidos(r["referidos"]) and self._alguna(r)
         return True
+
+    def nivel_visto(self, etiqueta: str, r: Registro | None) -> str | None:
+        """El nivel con que se le puede enseñar. El de lo que se sostiene en sus apoyos puede venir de uno que no ve: para quien ordena
+        es el del menos cerrado de los que ve; None, si no ve ninguno (se lo revelaron)."""
+        if r is None or not self.consta or etiqueta not in M.CON_APOYOS or not libre(r):
+            return (r or {}).get("nivel")
+        vistos = apoyos_vistos(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i))
+        return min((a.nivel for a in vistos), key=_ORDEN.index).value if vistos else None
 
     def ve_propuesta(self, p: Registro) -> bool:
         """Como se le enseña: todo lo que propone revelar, a quién y todas sus citas."""

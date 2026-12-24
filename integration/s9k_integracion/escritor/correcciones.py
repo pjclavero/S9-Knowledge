@@ -56,7 +56,7 @@ from s9k_contrato.publicacion import (
 from . import equivalencias, modelo as M, resolucion, visto
 from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas
 from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
-from .estado import Plan, Registro
+from .estado import Borrador, Plan, Registro
 from .identidad import (
     absorber,
     apartar,
@@ -146,7 +146,8 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
     plan = cx.b.plan()
     cx.b.crear(M.CORRECCION, c.correction_id, op=c.op.value, objetivos=list(c.target_ids), motivo_es=c.reason_es,
                autor=c.author, deshace=c.undo_of, estado="vigente", revision=cx.revision + 1, registrado_en=c.created_at.isoformat(),
-               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
+               aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, niveles_calculados=_calculados(cx.b, plan),
+               identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
                decisiones_sustituidas=sorted(cx.sustituidas) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
@@ -157,6 +158,14 @@ def _nombradas(cx: Contexto, c: Correction) -> list[str]:
     ids = [*c.target_ids, c.payload.get("superviviente"), *(c.payload.get("afirmaciones") or [])]
     suyas = {(e, i) for i in ids if i and (e := POR_PREFIJO.get(prefijo_de(i) or "")) and cx.b.nodo(e, i) is not None}
     return sorted(f"{e} {i}" for e, i in suyas | cx.nombradas)
+
+
+def _calculados(b: Borrador, plan: Plan) -> list[str]:
+    """De lo que cambia la orden, aquello cuyo nivel es, antes y después, el de sus apoyos: «etiqueta id», como `nombradas`. Ese nivel puede
+    venir de una fuente que no ve quien ordena: con esto se sabe que no lo decidió nadie y no hay que contarlo. Va siempre, aunque
+    esté vacía: sin ella, no consta."""
+    return sorted(f"{e} {i}" for e in M.CON_APOYOS for i, _ in plan.cambiar.get(e, ())
+                  if libre(plan.antes[e][i]) and libre(b.nodo(e, i)))                                  # type: ignore[arg-type]
 
 
 def _leer_de_una_vez(cx: Contexto, c: Correction) -> None:
