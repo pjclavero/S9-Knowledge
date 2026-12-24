@@ -291,6 +291,17 @@ def test_un_grupo_no_lee_lo_que_solo_se_le_abrio_a_uno(de_la_carta, del_manual):
     assert lee(GRUPO) == "atesora"
 
 
+def test_lo_que_se_revelo_a_uno_se_sigue_viendo_como_el_aunque_alguien_cambie_las_palabras_de_la_fuente():
+    w = Mundo(sin={"correccion"})
+    lo_dice(w, "carta", "secreto", "escamotea")
+    se_lo_revelan(w, BRUNO)
+    corregir(w, "editar", [clm("cofre")], {"cambios": {"predicate_original": "hurta"}}, "se leyó mal")
+    s = servicio(w.almacen)
+    suya, mia = s.abrir(V, usr("jugador"), Seleccion(personaje_id=BRUNO)), s.abrir(V, usr("general"), Seleccion(ambito_id=P1_))
+    como = s.abrir(V, usr("general"), Seleccion(ver_como=BRUNO, ambito_id=P1_))
+    assert (como_lo_lee(suya), como_lo_lee(mia), como_lo_lee(como)) == ("escamotea", "hurta", "escamotea")
+
+
 def test_ver_como_no_ensena_un_evento_cerrado_aunque_quien_mira_vea_su_cita():
     """Un evento secreto de la bóveda, con la cita pública, revelado a Ana en la partida: quien la dirige no lo ve, y mirar como ella no se lo da."""
     w, feria = Mundo(), derive_id("ent", V, "la feria")

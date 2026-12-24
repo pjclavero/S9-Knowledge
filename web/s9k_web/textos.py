@@ -66,6 +66,14 @@ ORDEN_SIN_VERLO = ("Una orden ha cambiado también esto, que quien la dio no ve,
 SIGUE_COPIADO = ("Alguien cerró o retiró una identidad cuando dos entidades estaban fundidas. Al separarlas, esta, que venía de la misma, se ha "
                  "quedado igual, y así sigue aunque se deshaga aquella orden. Si está bien, da el aviso por visto. Si está cerrada, se abre "
                  "cambiando su nivel; si está retirada, todavía no se puede recuperar desde la web.")
+SIGUE_SIENDO_UNO = ("Alguien lo cerró cuando dos entidades estaban unidas y esto era lo mismo que otra cosa: valía para las dos. Se han separado, "
+                    "y sigue valiendo para esta, que ninguna orden nombró. Deshacer aquella orden lo quita de las dos; cambiar quién puede ver "
+                    "esta, solo de esta. Si está bien, da el aviso por visto.")
+SIGUE_RETIRADA_SIENDO_UNA = ("Alguien retiró una entidad cuando esta estaba unida a ella: valía para las dos. Se han separado, y esta, que ninguna "
+                             "orden nombró, sigue retirada. Deshacer aquella orden recupera las dos. Si está bien, da el aviso por visto.")
+SIGUE_RETIRADO_SIENDO_UNO = ("Alguien retiró un hecho cuando dos entidades estaban unidas y este era el mismo: valía para los dos. Se han separado, y "
+                             "este, que ninguna orden nombró, sigue retirado. Deshacer aquella orden recupera los dos. Si está bien, da el aviso "
+                             "por visto.")
 SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
              "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")
 SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo abre, así que nadie puede decidirlo ni deshacerlo desde la web."
