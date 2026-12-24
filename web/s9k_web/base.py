@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterator
 
 from .errores import PeticionInvalida
 
-ESQUEMA_VERSION = "1"
+ESQUEMA_VERSION = "2"
 ESQUEMA = """
 CREATE TABLE ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL);
 CREATE TABLE personas (
@@ -47,9 +47,15 @@ CREATE TABLE vinculos (
 CREATE TABLE topes (
     vault_id TEXT NOT NULL, sujeto_id TEXT NOT NULL, ambito_id TEXT NOT NULL, orden INTEGER NOT NULL CHECK (orden >= 0),
     PRIMARY KEY (vault_id, sujeto_id, ambito_id));
+CREATE TABLE codigos (persona_id TEXT PRIMARY KEY REFERENCES personas, huella TEXT NOT NULL, caduca REAL NOT NULL);
+CREATE TABLE excepcionales (
+    excepcional_id TEXT PRIMARY KEY, persona_id TEXT NOT NULL REFERENCES personas, vault_id TEXT NOT NULL, ambito_id TEXT NOT NULL,
+    motivo TEXT NOT NULL, desde REAL NOT NULL, caduca REAL NOT NULL, revocada REAL);
+CREATE INDEX excepcionales_de ON excepcionales (persona_id, vault_id);
 CREATE TABLE registro (
     n INTEGER PRIMARY KEY AUTOINCREMENT, instante REAL NOT NULL, persona_id TEXT, vault_id TEXT, ambito_id TEXT,
     accion TEXT NOT NULL, objeto TEXT, resultado TEXT NOT NULL, detalle TEXT NOT NULL DEFAULT '{}');
+CREATE INDEX registro_sobre ON registro (objeto);
 CREATE TRIGGER registro_sin_cambios BEFORE UPDATE ON registro BEGIN SELECT RAISE(ABORT, 'el registro solo se añade'); END;
 CREATE TRIGGER registro_sin_borrados BEFORE DELETE ON registro BEGIN SELECT RAISE(ABORT, 'el registro solo se añade'); END;
 """

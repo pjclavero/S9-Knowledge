@@ -98,7 +98,7 @@ def test_la_prueba_distingue_lo_que_si_se_ve(completo):
     ids = ids_de(completo.almacen)
     for nombre, parte in (("ana", "rev_ana"), ("bruno", "rev_bruno"), ("anónimo", "versiones"), ("otra partida", "p2"),
                           ("directora de P1", "futuro"), ("dirección general", "secreto"), ("dirección general", "tardio"), ("dirección general", "correccion"), ("dirección general", "cerrado"),
-                          ("directora de P1", "rev_bruno"), ("directora de P1", "sesion9"),
+                          ("directora de P1", "rev_bruno"), ("directora de P1", "rev_ana"), ("directora de P1", "sesion9"),
                           ("miembro sin partida", "obra")):
         usuario, sel, _ = LECTORES[nombre]
         sin = Mundo(sin={parte, "correccion"} if parte == "secreto" else {parte})

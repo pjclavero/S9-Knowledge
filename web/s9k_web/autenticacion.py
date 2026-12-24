@@ -15,12 +15,14 @@ import sqlite3
 import unicodedata
 import uuid
 
-from . import contrasenas
+from . import contrasenas, textos
 from .base import Base, motivo_valido
 from .errores import (CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SesionNoValida,
                       SinPermiso)
+from .vistas import AvisoCuentaView, CodigoView
 
 DURACION_S, INACTIVIDAD_S = 12 * 3600, 3600
+CODIGO_S, AVISOS_S = 24 * 3600, 90 * 24 * 3600                # lo que vale un código y lo que se avisa de haberlo usado
 REFRESCO_S = 60                                               # cada cuánto se anota que una sesión sigue en uso
 #: Fallos libres de un nombre desde un origen, y de un origen con cualquier nombre. Después, cada fallo dobla la espera.
 POR_NOMBRE, POR_ORIGEN = 5, 30
@@ -103,7 +105,7 @@ class Autenticacion:
         with self._b.leer() as c:
             p = c.execute("SELECT * FROM personas WHERE nombre=?", (nombre,)).fetchone()
         try:
-            bien = contrasenas.comprobar(contrasena, p["contrasena"] if p else _NADIE)
+            bien = contrasenas.comprobar(contrasena, p["contrasena"] if p and p["contrasena"] else _NADIE)
         except DemasiadosALaVez:                              # no se ha probado nada: no cuenta como fallo
             with self._b.cambiar() as c:
                 c.execute("DELETE FROM intentos WHERE intento=?", (intento,))
@@ -157,31 +159,81 @@ class Autenticacion:
             c.execute("UPDATE sesiones SET revocada=? WHERE huella=? AND revocada IS NULL", (self._b.reloj(), _huella(valor)))
 
     def _revocar(self, c: sqlite3.Connection, persona_id: str) -> None:
+        """Sus sesiones y sus accesos excepcionales."""
+        c.execute("UPDATE excepcionales SET revocada=? WHERE persona_id=? AND revocada IS NULL", (self._b.reloj(), persona_id))
         c.execute("UPDATE sesiones SET revocada=? WHERE persona_id=? AND revocada IS NULL", (self._b.reloj(), persona_id))
 
-    def cambiar_contrasena(self, persona_id: str, actual: str, nueva: str, origen: str) -> None:
-        """La propia, con la actual. Cierra todas sus sesiones."""
+    def reautenticar(self, persona_id: str, contrasena: str, origen: str) -> sqlite3.Row:
+        """Quien ya tiene sesión vuelve a dar su contraseña. Con el mismo freno que al entrar."""
         with self._b.leer() as c:
             p = c.execute("SELECT nombre FROM personas WHERE persona_id=?", (persona_id,)).fetchone()
         if p is None:
             raise SesionNoValida
-        comprobada = self._verificar(p["nombre"], actual, origen)["contrasena"]
-        self._poner(persona_id, persona_id, p["nombre"], nueva, "cambiar_contrasena", vigente=comprobada)
+        return self._verificar(p["nombre"], contrasena, origen)
 
-    def _poner(self, actor: str, persona_id: str, nombre: str, nueva: str, accion: str, *, vigente: str | None = None,
-               **detalle: str) -> None:
-        """`vigente`: la que se comprobó. Si entretanto se restableció, gana el restablecimiento."""
-        if not isinstance(nueva, str) or contrasenas.problemas(nueva, nombre):
+    def cambiar_contrasena(self, persona_id: str, actual: str, nueva: str, origen: str) -> None:
+        """La propia, con la actual. Cierra todas sus sesiones."""
+        p = self.reautenticar(persona_id, actual, origen)
+        if not isinstance(nueva, str) or contrasenas.problemas(nueva, p["nombre"]):
             raise PeticionInvalida
         cifrada = contrasenas.cifrar(nueva)
         with self._b.cambiar() as c:
-            if actor != persona_id:
-                self._exigir_sistema(c, actor)
-            if not c.execute("UPDATE personas SET contrasena=? WHERE persona_id=? AND (? IS NULL OR (contrasena=? AND activa=1))",
-                             (cifrada, persona_id, vigente, vigente)).rowcount:
+            # Si entretanto se restableció, gana el restablecimiento.
+            if not c.execute("UPDATE personas SET contrasena=? WHERE persona_id=? AND contrasena=? AND activa=1",
+                             (cifrada, persona_id, p["contrasena"])).rowcount:
                 raise CredencialesInvalidas
             self._revocar(c, persona_id)
-            self._b.anotar(c, actor, accion, objeto=persona_id, **detalle)
+            self._b.anotar(c, persona_id, "cambiar_contrasena", objeto=persona_id)
+
+    # ------------------------------------------------------------- códigos de un solo uso
+    def _emitir_codigo(self, c: sqlite3.Connection, persona_id: str) -> CodigoView:
+        """Uno por persona: el nuevo anula el anterior."""
+        codigo, caduca = secrets.token_urlsafe(16), self._b.reloj() + CODIGO_S
+        c.execute("INSERT OR REPLACE INTO codigos VALUES (?,?,?)", (persona_id, _huella(codigo), caduca))
+        return CodigoView(persona_id=persona_id, codigo=codigo, caduca=caduca)
+
+    def canjear_codigo(self, nombre: str, codigo: str, nueva: str, origen: str) -> None:
+        """Pone la contraseña. No inicia sesión. La misma respuesta para una cuenta que no existe y un código equivocado, usado o caducado."""
+        n = normalizar_nombre(nombre)
+        if not all(isinstance(x, str) for x in (codigo, nueva, origen)) or contrasenas.problemas(nueva, n):
+            raise PeticionInvalida
+        intento, par = self._contar_intento(n, origen)
+
+        def de_quien(c: sqlite3.Connection) -> str | None:
+            r = c.execute("SELECT persona_id FROM codigos JOIN personas USING (persona_id) WHERE nombre=? AND huella=? AND caduca > ? AND activa=1",
+                          (n, _huella(codigo), self._b.reloj())).fetchone()
+            return r["persona_id"] if r else None
+        with self._b.leer() as c:
+            vale = de_quien(c) is not None
+        if not vale:
+            with self._b.cambiar() as c:
+                p = c.execute("SELECT persona_id FROM personas WHERE nombre=?", (n,)).fetchone()
+                self._b.anotar(c, p["persona_id"] if p else None, "canjear_codigo", resultado="denegada")
+            raise CredencialesInvalidas
+        try:
+            cifrada = contrasenas.cifrar(nueva)
+        finally:                                              # el código era bueno: no cuenta como fallo
+            with self._b.cambiar() as c:
+                c.execute("DELETE FROM intentos WHERE intento=? OR clave=?", (intento, par))
+        with self._b.cambiar() as c:
+            persona = de_quien(c)
+            if persona is None:                               # otra petición lo ha usado entretanto
+                raise CredencialesInvalidas
+            c.execute("DELETE FROM codigos WHERE persona_id=?", (persona,))
+            c.execute("UPDATE personas SET contrasena=? WHERE persona_id=?", (cifrada, persona))
+            self._revocar(c, persona)
+            self._b.anotar(c, persona, "canjear_codigo", objeto=persona)
+
+    def avisos_de_cuenta(self, persona_id: str) -> list[AvisoCuentaView]:
+        """Lo que se ha hecho con el acceso a su cuenta, para enseñárselo. Sale del registro: nadie puede quitarlo ni darlo por visto."""
+        acciones = list(textos.AVISOS_DE_CUENTA)
+        with self._b.leer() as c:
+            rs = c.execute(
+                "SELECT r.instante, r.accion, r.persona_id, p.nombre FROM registro r LEFT JOIN personas p ON p.persona_id = r.persona_id"
+                f" WHERE r.objeto=? AND r.resultado='hecha' AND r.instante > ? AND r.accion IN ({','.join('?' * len(acciones))}) ORDER BY r.n DESC",
+                (persona_id, self._b.reloj() - AVISOS_S, *acciones)).fetchall()
+        return [AvisoCuentaView(instante=r["instante"], accion=r["accion"], texto_es=textos.AVISOS_DE_CUENTA[r["accion"]],
+                                por=r["nombre"] if r["persona_id"] != persona_id else None) for r in rs]
 
     # ------------------------------------------------------------- cuentas (administración del sistema)
     @staticmethod
@@ -206,27 +258,35 @@ class Autenticacion:
             return [dict(r) for r in c.execute(
                 "SELECT persona_id, nombre, administra_sistema, activa FROM personas ORDER BY nombre")]
 
-    def crear_cuenta(self, actor: str, nombre: str, contrasena: str, motivo: str) -> str:
-        """Nace sin acceso a ninguna bóveda y sin administrar nada."""
+    def crear_cuenta(self, actor: str, nombre: str, motivo: str) -> CodigoView:
+        """Nace sin acceso a ninguna bóveda, sin administrar nada y sin contraseña: la pone la persona con el código."""
         motivo = motivo_valido(motivo)
-        self.exigir_sistema(actor)                           # antes de gastar cálculo o decir nada
+        self.exigir_sistema(actor)                           # antes de decir nada
         n = normalizar_nombre(nombre)
-        if not isinstance(contrasena, str) or contrasenas.problemas(contrasena, n):
-            raise PeticionInvalida
-        cifrada = contrasenas.cifrar(contrasena)
         try:
             with self._b.cambiar() as c:
                 self._exigir_sistema(c, actor)
-                persona = crear_persona(c, n, cifrada, self._b.reloj(), sistema=False)
+                persona = crear_persona(c, n, "", self._b.reloj(), sistema=False)
+                codigo = self._emitir_codigo(c, persona)
                 self._b.anotar(c, actor, "crear_cuenta", objeto=persona, motivo=motivo)
         except sqlite3.IntegrityError:
             raise OrdenNoAplicable from None
-        return persona
+        return codigo
 
-    def restablecer_contrasena(self, actor: str, persona_id: str, nueva: str, motivo: str) -> None:
+    def restablecer_contrasena(self, actor: str, persona_id: str, motivo: str) -> CodigoView:
+        """La de otra persona: la anterior deja de valer ya, se cierran sus sesiones y pone una nueva con el código. La propia se cambia
+        con `cambiar_contrasena`."""
         motivo = motivo_valido(motivo)
-        self.exigir_sistema(actor)
-        self._poner(actor, persona_id, self.nombre_de(persona_id), nueva, "restablecer_contrasena", motivo=motivo)
+        with self._b.cambiar() as c:
+            self._exigir_sistema(c, actor)
+            if actor == persona_id:
+                raise OrdenNoAplicable
+            if not c.execute("UPDATE personas SET contrasena='' WHERE persona_id=?", (persona_id,)).rowcount:
+                raise NoEncontrado
+            self._revocar(c, persona_id)
+            codigo = self._emitir_codigo(c, persona_id)
+            self._b.anotar(c, actor, "restablecer_contrasena", objeto=persona_id, motivo=motivo)
+        return codigo
 
     def cambiar_cuenta(self, actor: str, persona_id: str, motivo: str, *, activa: bool | None = None, sistema: bool | None = None) -> None:
         """Siempre queda al menos una persona activa que administra el sistema."""

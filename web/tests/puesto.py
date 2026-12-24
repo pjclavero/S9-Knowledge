@@ -35,7 +35,7 @@ class Puesto:
         a = self.accesos
         self.ids = {}
         for n in ("general", "directora", "directora2", "jugador", "administradora", "ajena"):
-            self.ids[n] = self.cuentas.crear_cuenta(self.raiz, n, CLAVE, "prueba")
+            self.ids[n] = self.crear(n)
             if n != "ajena":
                 a.fijar_acceso(self.raiz, V, self.ids[n], True, "prueba")
         for n, amb, permisos in (("general", R, CASI), ("directora", P1_, CASI), ("directora2", P2_, CASI), ("administradora", R, ["administrar"])):
@@ -52,6 +52,11 @@ class Puesto:
 
     def __getitem__(self, nombre: str) -> str:
         return self.ids[nombre]
+
+    def crear(self, nombre: str) -> str:
+        x = self.cuentas.crear_cuenta(self.raiz, nombre, "prueba")
+        self.cuentas.canjear_codigo(nombre, x.codigo, CLAVE, f"alta de {nombre}")
+        return x.persona_id
 
     def abrir(self, quien, **sel):
         return self.lectura.abrir(V, self.ids.get(quien, quien), Seleccion(**sel))

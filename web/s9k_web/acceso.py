@@ -9,7 +9,8 @@ La perspectiva de un personaje o de una persona se construye SOLO con sus datos,
 quien dirige: por eso las dos proyecciones son la misma. Lo que puede quien mira no se le suma nunca.
 
 Quien dirige un ámbito consulta todo lo narrativo de él y de lo que cuelga de él: `dirigir` lleva consigo los demás permisos de
-contenido, la pertenencia y todas sus sesiones. No abre otros ámbitos, lo denegado ni lo de nivel «usuario». `administrar` no abre nada.
+contenido, la pertenencia y todas sus sesiones. No abre otros ámbitos, lo denegado ni lo de nivel «usuario». `administrar` no abre nada:
+quien administra solo lee con un acceso excepcional vigente, y pidiéndolo en cada consulta. Las órdenes nunca lo piden.
 """
 from __future__ import annotations
 
@@ -46,6 +47,7 @@ class Cuenta:
     permisos: Mapping[str, frozenset[Permiso]] = field(default_factory=dict)
     topes: Mapping[str, int] = field(default_factory=dict)
     personajes: frozenset[str] = frozenset()          # vínculos usuario-personaje vigentes
+    excepcionales: frozenset[str] = frozenset()       # ámbitos con un acceso excepcional vigente
 
 
 @dataclass(frozen=True)
@@ -80,7 +82,7 @@ class RegistroVerComo:
     personaje_id: str                                 # o el grupo o la persona, según `clase`
     ambito_id: str
     instante: datetime
-    clase: str = "personaje"                          # personaje | grupo | persona
+    clase: str = "personaje"                          # personaje | grupo | persona | excepcional (y entonces, el ámbito)
     sesiones: Mapping[str, int] = field(default_factory=dict)
 
 
@@ -96,9 +98,13 @@ class Seleccion:
     personaje_id: str | None = None                   # uno de los suyos
     ver_como: str | None = None                       # un personaje (ent:), un grupo (grp:) o una persona de un ámbito que dirige
     sesiones: Mapping[str, int] = field(default_factory=dict)
+    excepcional: bool = False                         # leer `ambito_id` con el acceso excepcional que se abrió en él
 
     def comprobar_forma(self) -> None:
         if self.personaje_id is not None and self.ver_como is not None:
+            raise PeticionInvalida
+        if self.excepcional is not False and (
+                self.excepcional is not True or self.ambito_id is None or self.personaje_id is not None or self.ver_como is not None):
             raise PeticionInvalida
         if not all(isinstance(x, str) for x in (self.ambito_id, self.personaje_id, self.ver_como) if x is not None):
             raise PeticionInvalida
@@ -118,9 +124,13 @@ class Lector:
     variante: str = ""
 
 
-def acceso_de(directorio: Directorio, vault_id: str, usuario_id: str | None) -> tuple[Cuenta | None, AccesoBoveda]:
+def acceso_de(directorio: Directorio, vault_id: str, usuario_id: str | None, sel: Seleccion = Seleccion()) -> tuple[Cuenta | None, AccesoBoveda]:
     """Sin tocar la bóveda: quien no tiene acceso recibe `NoEncontrado` antes de cargar nada, exista o no."""
     cuenta = directorio.cuenta(vault_id, usuario_id) if usuario_id is not None else None
+    if sel.excepcional:
+        if cuenta is None or sel.ambito_id not in cuenta.excepcionales:
+            raise NoEncontrado
+        return cuenta, AccesoBoveda.miembro
     acceso = cuenta.acceso if cuenta is not None else AccesoBoveda.ninguno
     if acceso != AccesoBoveda.miembro:
         acceso = AccesoBoveda.publico if directorio.es_publica(vault_id) else AccesoBoveda.ninguno
@@ -132,8 +142,10 @@ def acceso_de(directorio: Directorio, vault_id: str, usuario_id: str | None) -> 
 def resolver(b: Instantanea, directorio: Directorio, usuario_id: str | None, sel: Seleccion, ahora: datetime) -> Lector:
     """El lector, o `NoEncontrado` sin decir qué parte de la selección falla."""
     sel.comprobar_forma()
-    cuenta, acceso = acceso_de(directorio, b.vault_id, usuario_id)
+    cuenta, acceso = acceso_de(directorio, b.vault_id, usuario_id, sel)
     try:
+        if sel.excepcional:
+            return _excepcional(b, cuenta, sel, ahora)
         if sel.ver_como is not None:
             return _ver_como(b, directorio, cuenta if acceso == AccesoBoveda.miembro else None, sel, ahora)
         if sel.personaje_id is not None:
@@ -143,6 +155,14 @@ def resolver(b: Instantanea, directorio: Directorio, usuario_id: str | None, sel
         return _de_persona(b, cuenta, acceso, sel)
     except (NoAplicable, ValidationError):            # catálogo sin ese ámbito, o ids de otra bóveda
         raise NoEncontrado from None
+
+
+def _excepcional(b: Instantanea, cuenta: Cuenta, sel: Seleccion, ahora: datetime) -> Lector:
+    """Lo que vería quien solo dirigiera ese ámbito, sin sumar nada de lo suyo ni poder pasar a otro."""
+    solo = Cuenta(cuenta.usuario_id, permisos={sel.ambito_id: frozenset({Permiso.dirigir})})
+    ctx = _de_persona(b, solo, AccesoBoveda.miembro, sel).ctx
+    return Lector(ctx, frozenset({sel.ambito_id}), RegistroVerComo(
+        cuenta.usuario_id, b.vault_id, sel.ambito_id, sel.ambito_id, ahora, "excepcional", dict(sel.sesiones)))
 
 
 def _topes(b: Instantanea, cadena: list[str], fijados: Mapping[str, int]) -> dict[str, TopeSesion]:

@@ -42,7 +42,7 @@ def todo(q, ids) -> dict:
             r[f"historial {tipo} {i}"] = _intentar(q.historial, ElementoRef(tipo=tipo, id=i))
     ents = [i for i in ids if i.startswith("ent:")]
     for i in ids:
-        for f in (q.ficha, q.afirmacion, q.evento, q.afirmaciones, q.equivalencias, q.vecindad):
+        for f in (q.ficha, q.afirmacion, q.evento, q.afirmaciones, q.equivalencias, q.vecindad, q.etiqueta, q.cita, q.documento):
             r[f"{f.__name__} {i}"] = _intentar(f, i)
     for i in ents:
         r[f"entorno {i}"] = [_intentar(q.vecindad, i, saltos=3, limite=n) for n in (2, 3, 50)]

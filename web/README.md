@@ -1,18 +1,24 @@
-# web/ — servidor de la web, sin marco web (B07, parte independiente)
+# web/ — servidor de la web (B07)
 
-Todavía sin rutas HTTP ni páginas: son servicios que las rutas llamarán.
+Los servicios de `s9k_web/` deciden permisos y datos y no dependen de ningún marco web. Las rutas HTTP y las páginas van en `s9k_web/http/`, con su propio README, y solo los llaman.
 
 | Pieza | Qué hace |
 |---|---|
 | `ServicioLectura.abrir(vault, persona, Seleccion)` | Devuelve `Consultas`: solo lo que ese lector ve. No escribe |
-| `Autenticacion` | Iniciar y cerrar sesión, `persona_de(valor)`, cuentas |
-| `DirectorioPersistente`, `AdministracionAccesos` | Accesos, permisos por ámbito, pertenencias, personajes, vínculos y topes; registro |
+| `Autenticacion` | Iniciar y cerrar sesión, `persona_de(valor)`, cuentas, códigos de un solo uso y avisos de cuenta |
+| `DirectorioPersistente`, `AdministracionAccesos` | Accesos, permisos por ámbito, pertenencias, personajes, vínculos y topes; accesos excepcionales; registro |
 | `ServicioOrdenes` | Clasificar, avisos, revelar, revocar, propuestas, registrar campañas y partidas, documentos de otro ámbito, fragmentos (con sus citas y afirmaciones a la vez), deshacer correcciones, cola, parada de emergencia, desaparecidos y proveedores |
 
 - El contexto del lector se calcula en el servidor; del cliente solo se aceptan selecciones (`acceso.py`).
 - `proyeccion.py` es el único módulo que ve lo oculto y decide con `decidir_visibilidad` y `mostrar_afirmacion` (contrato). `consultas.py` cuenta, ordena, pagina, puntúa y exporta solo lo que la proyección deja pasar.
-- **Quien dirige** un ámbito consulta todo lo narrativo de él y de lo que cuelga de él, con todas sus sesiones: `dirigir` lleva consigo la pertenencia y los demás permisos de contenido. No ve otras partidas, lo «denegado» ni lo de nivel «usuario» (notas personales). **Límite del contrato 1.2.0:** lo de nivel «grupo» o «personaje» solo se abre por concesión; quien dirige lo ve con «ver como», y lo que no se ha revelado a nadie no lo ve.
+- **Quien dirige** un ámbito consulta todo lo narrativo de él y de lo que cuelga de él, con todas sus sesiones: `dirigir` lleva consigo la pertenencia y los demás permisos de contenido. No ve otras partidas, lo «denegado» ni lo de nivel «usuario» (notas personales). Lo de los grupos y personajes de su ámbito lo ve, revelado o no (contrato 1.2.1). Si dirige la campaña y juega en una de sus partidas, ve también lo de los demás personajes salvo que mire con el suyo: `textos.CONCEDER_DIRIGIR` lo dice y la pantalla que concede `dirigir` tiene que enseñarlo.
 - **«Ver como»** (`Seleccion.ver_como`: un personaje, un grupo o una persona; las opciones, en `ServicioLectura.perspectivas`) es solo para quien dirige, en la sesión que pida (`sesiones`), de solo lectura, y queda anotado. Se calcula solo con los datos del destinatario y es, byte a byte, lo que él recibe. Qué sabe cada uno son sus `revelaciones` en esa perspectiva. De una persona no salen sus notas personales ni los ámbitos que quien mira no alcanza, sin decirlo; si allí puede ver más que quien mira, `NoEncontrado`. De un grupo sale lo que saben todos los miembros de esa sesión que quien mira conoce.
+- Al ver como otro, `Consultas.advertencia_es` lleva siempre el mismo aviso, falte algo o no: la pantalla tiene que enseñarlo.
+- **Administrar no abre contenido**, y nadie se concede a sí mismo acceso, permisos, pertenencia, personaje ni sesiones donde no dirige ya (`ConcesionPropia`). Quien administra y además juega o dirige usa otra cuenta para eso. Si necesita leer, `abrir_excepcional`: contraseña de nuevo, motivo, un ámbito y como mucho cuatro horas; solo lectura, con `Seleccion(ambito_id=…, excepcional=True)`. Consta al abrirlo, en cada consulta y al revocarlo; lo ven y lo pueden revocar quienes dirigen o administran ese ámbito. Se acaba también al dejar de administrar o al cambiar la contraseña.
+- **Las cuentas nacen sin contraseña, y restablecerla es recuperar la cuenta**: `crear_cuenta` y `restablecer_contrasena` devuelven un código de un solo uso, válido 24 horas, que la persona cambia por su contraseña con `canjear_codigo`; no inicia sesión. Al restablecer, la contraseña anterior deja de valer y se cierran las sesiones. `avisos_de_cuenta` se lo dice a la persona durante 90 días; sale del registro y nadie puede quitarlo.
+- **Lo que no se puede impedir sin una segunda persona que administre:** quien genera un código puede usarlo, y quien administra puede crear otra cuenta y darle permisos. Las dos cosas constan en el registro, y la primera la ve además la persona afectada, que encuentra su contraseña cambiada.
+- `Consultas.documento` da las citas de lo que el lector ve, no el texto entero de los fragmentos: en uno visible puede haber una cita oculta; darlo la contaría, y quitarlo diría que está.
+- `AdministracionAccesos.accesos_de` da los nombres de los ámbitos a quien los administra, aunque no los lea: sin ellos no podría conceder nada.
 - Lo no visible y lo inexistente dan la misma respuesta (`NoEncontrado`). `SinPermiso` depende solo del rol y se decide antes de buscar el objeto.
 - De una entidad sin ningún nombre a la vista no hay ficha: lo que dicen de ella las fuentes visibles sale con la cita y con un id que solo vale en esa vista.
 - Un nombre o un alias se oculta junto con las citas, afirmaciones y descripciones en las que se lee: la orden las enseña, exige decidirlas y devuelve las que quedan abiertas. De los títulos y rutas solo avisa.

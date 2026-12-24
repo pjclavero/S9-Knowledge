@@ -4,10 +4,10 @@ from __future__ import annotations
 import pytest
 
 from consultar import diferencias
-from mundo import (ANA, BRUNO, EVA, P1, P1_, P2_, R, SOMBRA, V, Accesos, Destinatario, Lote, Mundo, Seleccion, derive_id, elemento, grupo, membresia,
+from mundo import (ANA, BRUNO, EVA, LECTORES, P1, P1_, P2_, PASAJE_CORTO, R, SOMBRA, V, Accesos, Destinatario, Lote, Mundo, Seleccion, derive_id, elemento, grupo, membresia,
                    revelacion, servicio, usr)
 from s9k_contrato.web import Permiso
-from s9k_web import Cuenta, NoEncontrado, SinPermiso
+from s9k_web import Cuenta, NoEncontrado, SinPermiso, textos
 
 GRUPO = grupo(P1).grupo_id
 NOTA = "Bruno me recuerda a mi primo de Burgos"
@@ -39,19 +39,41 @@ def sabe(q):
 
 # ----------------------------------------------------------------- dirigir
 def test_dirigir_basta_para_consultar_todo_lo_narrativo_de_su_partida():
-    """Sin más permisos, pertenencias ni topes. Lo secreto de la raíz, lo de otra partida y lo de una persona siguen cerrados."""
+    """Sin más permisos de contenido, pertenencias ni topes. Lo secreto de la raíz, lo de otra partida y lo de una persona siguen cerrados."""
     a, w = Accesos(), con_nota()
-    a.cuentas[usr("solo")] = Cuenta(usr("solo"), permisos={P1_: frozenset({Permiso.dirigir})})
+    a.cuentas[usr("solo")] = Cuenta(usr("solo"), permisos={P1_: frozenset({Permiso.dirigir, Permiso.clasificar})})
+    a.cuentas[usr("sin_clasificar")] = Cuenta(usr("sin_clasificar"), permisos={P1_: frozenset({Permiso.dirigir})})
     a.cuentas[usr("admin1")] = Cuenta(usr("admin1"), permisos={P1_: frozenset({Permiso.administrar})})
     abrir = lambda n: servicio(w.almacen, a).abrir(V, usr(n), Seleccion(ambito_id=P1_))  # noqa: E731
     q = abrir("solo")
-    de_la_partida = {clm(x) for x in ("traicion", "conoce-nadie", "conoce-bruno", "rumor")}
+    de_la_partida = {clm(x) for x in ("traicion", "conoce-nadie", "conoce-ana", "conoce-bruno", "rumor")}
     assert sabe(q) == sabe(abrir("director")) and de_la_partida <= sabe(q)
-    assert [s.orden for s in q.sesiones()] == [1, 2, 3, 4, 5, 6, 9] and len(q.revelaciones()) == 2 and len(q.grupos()) == 1
+    assert [s.orden for s in q.sesiones()] == [1, 2, 3, 4, 5, 6, 9] and len(q.revelaciones()) == 3 and len(q.grupos()) == 1
     assert SOMBRA not in q._p.entidades and clm("nota") not in sabe(q) and P2_ not in {x.ambito_id for x in q.ambitos()}
     assert NOTA not in q.exportar().decode() and "Marta" not in q.exportar().decode()
+    en_cuarentena = {x for x in de_la_partida if x not in (clm("traicion"), clm("rumor"))}   # «cartas» está por clasificar: solo quien clasifica
+    assert sabe(q) - sabe(abrir("sin_clasificar")) == en_cuarentena | {clm("conoce-grupo")}
     nadie = abrir("admin1")                                  # administrar no abre nada
     assert not de_la_partida & sabe(nadie) and not nadie.sesiones() and not nadie.grupos()
+
+
+def test_lo_concedido_a_quien_dirige_consta_como_concedido():
+    """Lo ve ya por dirigir; que además se le revelara no deja de saberse."""
+    w = Mundo()
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", clm("conoce-nadie"))], Destinatario(tipo="usuario", id=usr("director")), 2)))
+    q = servicio(w.almacen).abrir(V, usr("director"), Seleccion(ambito_id=P1_))
+    assert [q.afirmacion(clm(x)).revelada_desde_sesion for x in ("conoce-nadie", "conoce-ana")] == [2, None]
+
+
+def test_una_cita_y_un_documento_traen_solo_lo_que_se_ve(m):
+    s = servicio(m.almacen)
+    dirige, juega = (s.abrir(V, usr(n), Seleccion(ambito_id=P1_)) for n in ("director", "jugador"))
+    secreta, = dirige.afirmacion(clm("conoce-nadie")).evidences
+    assert dirige.cita(secreta.evidence_id).cita == secreta and dirige.etiqueta(ANA) == "Ana" and juega.etiqueta(SOMBRA) is None
+    with pytest.raises(NoEncontrado):
+        juega.cita(secreta.evidence_id)
+    doc = next(d for d in juega.documentos(limite=50).elementos if d.titulo.startswith("mixto") or "mixto" in d.ruta)
+    assert [c.quote for c in juega.documento(doc.document_id).citas] == ["Tomás vive en el molino"]
 
 
 def test_quien_dirige_la_boveda_alcanza_sus_partidas_sin_pertenecer(m):
@@ -91,6 +113,23 @@ def test_ver_como_un_grupo_es_lo_que_saben_todos(m):
     # Quien ve que Sombra también es miembro ve que no lo saben todos; a quien no la ve, nada se lo delata.
     assert clm("conoce-grupo") not in sabe(como(2, "general"))
     assert {(r.clase, r.personaje_id) for r in s.registro} == {("grupo", GRUPO)}
+
+
+@pytest.mark.parametrize("sel, como", [(Seleccion(ver_como=usr("jugador"), ambito_id=P1_), "jugador sin personaje"),
+                                       (Seleccion(ver_como=GRUPO, sesiones={P1_: 2}), "ana en la sesión 2")])
+def test_ver_como_no_delata_nada_de_lo_que_falta(m, sel, como):
+    """Ni secretos, documentos, identidades, relaciones, recuentos o historial: igual que si nunca se hubieran publicado. Quien mira sí los ve."""
+    otro = Mundo(sin=LECTORES[como][2], pasaje=PASAJE_CORTO)
+    fuga = diferencias(servicio(m.almacen).abrir(V, usr("director"), sel), servicio(otro.almacen).abrir(V, usr("director"), sel), m.almacen)
+    assert not fuga, fuga
+
+
+def test_la_advertencia_de_ver_como_es_siempre_la_misma():
+    """Quien mira sabe que puede faltar algo, y no si falta."""
+    for w in (con_nota(), con_nota(sin=True)):
+        for como in (usr("jugador"), ANA, GRUPO):
+            assert servicio(w.almacen).abrir(V, usr("director"), Seleccion(ver_como=como)).advertencia_es == textos.VER_COMO
+        assert servicio(w.almacen).abrir(V, usr("director"), Seleccion(ambito_id=P1_)).advertencia_es is None
 
 
 def test_lo_que_se_conto_por_separado_lo_sabe_el_grupo_desde_que_lo_supo_el_ultimo():
@@ -145,5 +184,10 @@ def test_las_opciones_de_ver_como_son_las_de_su_partida(m):
     assert ("persona", usr("director")) in salen("general")
     with pytest.raises(SinPermiso):
         s.perspectivas(V, usr("jugador"), P1_)
-    with pytest.raises(NoEncontrado):
-        s.perspectivas(V, usr("director2"), P1_)
+    for quien in ("director2", "admin", "miembro", "otra", "expulsada"):      # ni existe para ellos: no enumeran a nadie
+        for ambito in (P1_, derive_id("amb", V, "no existe")):
+            with pytest.raises(NoEncontrado):
+                s.perspectivas(V, usr(quien), ambito)
+    for quien in ("admin", "miembro"):
+        with pytest.raises(SinPermiso):
+            s.perspectivas(V, usr(quien), R)
