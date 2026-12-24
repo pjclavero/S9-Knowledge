@@ -151,9 +151,13 @@ jobs:
 
   rendimiento:
     if: contains(inputs.asunto || github.ref_name, 'rendimiento') || contains(inputs.asunto || github.ref_name, 'todo')
-    name: Rendimiento del escritor y de la lectura
+    name: "Rendimiento del escritor y de la lectura (${{ matrix.citas }} citas)"
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        citas: ["100,300,1000", "1000,5000", "10000"]
     services:
       neo4j:
         image: neo4j:5.26.34
@@ -179,12 +183,20 @@ jobs:
       - name: Escritor
         run: |
           set -o pipefail
-          python integration/herramientas/medir_escritor.py | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/rendimiento"
+          PYTHONPATH=integration:contracts python integration/herramientas/medir_escritor.py --citas "${{ matrix.citas }}" --tope 3600 --salida "$RUNNER_TEMP/rendimiento/escritor.json" --tabla "$RUNNER_TEMP/rendimiento/escritor.md"
+          cat "$RUNNER_TEMP/rendimiento/escritor.md" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Lectura de la web
-        if: always()
+        if: always() && matrix.citas == '100,300,1000'
         run: |
           set -o pipefail
           python web/herramientas/medir_proyeccion.py 100 | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rendimiento-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/rendimiento
+          retention-days: 14
 
   ocr:
     if: contains(inputs.asunto || github.ref_name, 'ocr') || contains(inputs.asunto || github.ref_name, 'todo')
