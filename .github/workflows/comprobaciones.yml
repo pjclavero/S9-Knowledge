@@ -200,13 +200,13 @@ jobs:
 
   ocr:
     if: contains(inputs.asunto || github.ref_name, 'ocr') || contains(inputs.asunto || github.ref_name, 'todo')
-    name: OCR con formularios sintéticos (${{ matrix.parte }}/4)
+    name: OCR con formularios sintéticos (${{ matrix.parte }}/8)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        parte: [1, 2, 3, 4]
+        parte: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -218,12 +218,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $(grep -v '^#' integration/requisitos-sistema.txt) fonts-dejavu-core
           python -m pip install ./contracts -r integration/requirements.txt pytest
-      - run: |
+      # Corta antes que el trabajo, para que lo medido hasta entonces se pueda guardar.
+      - timeout-minutes: 80
+        run: |
           set -o pipefail
           # El OCR exige el coordinador de recursos del proyecto: aquí, uno propio del ejecutor.
           mkdir -p "$RUNNER_TEMP/recursos"
           export S9K_RECURSOS_DIR="$RUNNER_TEMP/recursos"
-          PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --parte ${{ matrix.parte }}/4 --comparar-sin-formularios || estado=1
+          PYTHONPATH=contracts:integration python integration/herramientas/formularios_sinteticos.py --salida "$RUNNER_TEMP/ocr" --parte ${{ matrix.parte }}/8 --comparar-sin-formularios || estado=1
           cat "$RUNNER_TEMP"/ocr/*.md | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${estado:-0}"
       - uses: actions/upload-artifact@v4
