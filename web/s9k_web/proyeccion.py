@@ -81,15 +81,14 @@ from s9k_integracion.escritor.lectura import (
     ver_afirmacion,
     visible as sostenido,
 )
-from s9k_integracion.escritor.niveles import apoyos_vistos, elegir_descripcion, sostenida_para
-from s9k_integracion.escritor.ocultacion import libre, restringe
+from s9k_integracion.escritor.niveles import apoyos_de, apoyos_vistos, de_lectura, elegir_descripcion, sostenida_para
+from s9k_integracion.escritor.ocultacion import libre
 from s9k_integracion.escritor.quien import DE_CONTROL, DE_OTRAS
 
 from . import textos
 from .instantanea import ETIQUETAS, Instantanea, Registro
 from .vistas import (
     CambioView,
-    CierreDescripcionView,
     CorreccionView,
     DeshacerView,
     AmbitoView,
@@ -1072,17 +1071,10 @@ class Proyeccion:
         """De las descripciones de un ámbito que ve y se llaman igual, la que se ofrece clasificar."""
         return elegir_descripcion([r for r in suyas if r["nivel"] != _USUARIO] or suyas)
 
-    def al_clasificar(self, e: ElementoRef, ambito_id: str, n: NivelVisibilidad) -> CierreDescripcionView:
-        """La que cambiaría dejar en `n` esa descripción, que ve, y las otras que ve y se cerrarían. Cuenta el nivel con el que ve cada una: el
-        de una fuente que no ve daría otra lista, y lo diría."""
+    def la_que_cambiaria(self, e: ElementoRef, ambito_id: str, n: NivelVisibilidad) -> Registro:
+        """De las descripciones que ve y se llaman así, la que nombra una orden que la deja en `n`."""
         suyas = [r for r in registros_del_elemento(self._b, e) if r["ambito_id"] == ambito_id and self._ve(M.DESCRIPCION, r["id"])]
-        if n != NivelVisibilidad.usuario:                    # sus notas no las toca una orden sobre lo demás
-            suyas = [r for r in suyas if r["nivel"] != _USUARIO] or suyas
-        elegida = elegir_descripcion(suyas)
-        otras = sorted(r["texto"] for r in suyas if r is not elegida and restringe(n, NivelVisibilidad(self.nivel_visto(M.DESCRIPCION, r))))
-        return CierreDescripcionView(
-            huella=M.huella("descripcion", clave_elemento(e), ambito_id, n.value, self.nivel_visto(M.DESCRIPCION, elegida), elegida["texto"], *otras),
-            texto_es=elegida["texto"], otras=[ElementoVisible(elemento=e, texto_es=x) for x in otras])
+        return elegir_descripcion(suyas) if n == NivelVisibilidad.usuario else self._la_ofrecida(suyas)      # type: ignore[return-value]
 
     def nombres_y_descripciones(self, entity_id: str) -> list[ElementoPublicadoView]:
         refs = {clave_elemento(e): e for etiqueta in (M.NOMBRE, M.DESCRIPCION) for r in self._b.buscar(etiqueta, "titular_id", [entity_id])
@@ -1268,7 +1260,8 @@ class Proyeccion:
             permiso = res[r["deshace"]].permiso if op == CorrectionOp.deshacer else \
                 Permiso.clasificar if op == CorrectionOp.cambiar_visibilidad else Permiso.dirigir
             cambios = json.loads(r["cambios"])
-            # El nivel que era, o pasó a ser, el de sus apoyos no lo decidió nadie: puede venir de una fuente que no ve. Si no consta, cuenta.
+            # El nivel que era, o pasó a ser, el de sus apoyos no lo decidió nadie: puede venir de una fuente que no ve, y basta con que
+            # llegara a alguna de las que tenía (`_no_llegaba`). Si no consta, cuenta.
             de_apoyos = [{(e, i) for x in r.get(k) or () for e, i in [x.split()]} for k in ("niveles_calculados_antes", "niveles_calculados_despues")]
             niveles: dict[Clave, set[str]] = {(_POR_PREFIJO.get(prefijo_de(i) or "", ""), i): set() for i in r["objetivos"]}
             objetivos, propios = set(niveles), set()
@@ -1284,15 +1277,54 @@ class Proyeccion:
                     cuentan |= {x} if not props or {*props} - DE_CONTROL - DE_OTRAS else set()
                     niveles.setdefault(x, set()).update(
                         n for n, sin_decidir in zip(props.get("nivel") or (), de_apoyos) if n and (e, i) not in sin_decidir)
-            suyas = self._nombraba(r)
+            suyas, ocultas = self._nombraba(r), self._no_llegaba.get(r["id"], set())
             cuentan |= suyas
             niveles = {**{x: set() for x in suyas}, **niveles}
-            sobran = {x for x, ns in niveles.items() if (x not in cuentan or x in sin_verlas.get(r["id"], ())) and not self._alcanza(x, None, ns, {})}
+            sobran = {x for x, ns in niveles.items() if (x not in cuentan or x in sin_verlas.get(r["id"], ()))
+                      and (x in ocultas or not self._alcanza(x, None, ns, {}))}
             niveles = {x: ns for x, ns in niveles.items() if x not in sobran}
             propios = (propios - sobran) or objetivos
+            if ocultas & niveles.keys():
+                continue
             if all(self._alcanza(x, permiso if x in propios else None, ns, {}) for x, ns in niveles.items()):
                 res[r["id"]] = _Correccion(r, frozenset(niveles), permiso, all(self._dirige(self._b.nodo(*x)["ambito_id"]) for x in propios))
         return res
+
+    @cached_property
+    def _no_llegaba(self) -> dict[str, set[Clave]]:
+        """De cada corrección, las piezas que antes o después de ella tenían el nivel de sus apoyos, sin que quien mira llegue a ninguno de los
+        de entonces: que se la enseñen hoy no quita que esa orden le diría que estaba oculta. Se va hacia atrás, devolviendo a cada cita
+        el nivel que tenía."""
+        res: dict[str, set[Clave]] = {}
+        citas: dict[str, Registro] = {}                      # las que han cambiado desde entonces, como estaban
+        for r in sorted(self._b.todos(M.CORRECCION), key=lambda r: (r["revision"], r["id"]), reverse=True):
+            cambios = json.loads(r["cambios"])["cambios"]
+            for lado, campo in ((1, "niveles_calculados_despues"), (0, "niveles_calculados_antes")):
+                if lado == 0:
+                    for e, i, props in cambios:
+                        if e == M.EVIDENCIA and (hoy := citas.get(i) or self._b.nodo(e, i)) is not None:
+                            citas[i] = {**hoy, **{k: v[0] for k, v in props.items()}}
+                calculadas = {*(r.get(campo) or ())}
+                for e, i, props in cambios:
+                    n = (props.get("nivel") or (None, None))[lado]
+                    if n and f"{e} {i}" in calculadas and not self._llegaba(self._b.nodo(e, i), n, citas, r["aplicada_en"]):
+                        res.setdefault(r["id"], set()).add((e, i))
+        return res
+
+    def _llegaba(self, r: Registro | None, nivel: str, citas: Mapping[str, Registro], cuando: str) -> bool:
+        """¿Llega a alguno de los apoyos que tenía `r` cuando sus citas estaban así, o se la revelaron? Lo que se citó después no cuenta."""
+        def llega(x: Registro) -> bool:
+            return decidir_visibilidad(estado_de(self._b, x), self._ctx).visible
+
+        def llegaba(i: str) -> bool:
+            e = citas.get(i) or self._b.nodo(M.EVIDENCIA, i)
+            return e is not None and e["registrado_en"] <= cuando and llega(e)
+        if r is None or concedida(self._b, r, self._ctx):
+            return r is not None
+        if not r.get("aportes"):
+            return llega({**r, "nivel": nivel})
+        suyos = apoyos_de(de_lectura(self._b), r, {i: NivelVisibilidad(e["nivel"]) for i, e in citas.items()})
+        return any(all(map(llegaba, a.citas)) and llega({**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)}) for a in suyos)
 
     @staticmethod
     def _sin_nombrar(r: Registro) -> bool:

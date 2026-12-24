@@ -507,7 +507,7 @@ class ServicioOrdenes(DesdeUnaVista):
         cierre = self._al_cerrar(cx, e.id, n) if e.tipo == T.documento else None
         if cierre is not None and cierre.cerradas and vista != cierre.huella:
             raise CierreSinVer
-        if e.tipo == T.descripcion and vista != cx.p.al_clasificar(e, cx.ambito_id, n).huella:
+        if e.tipo == T.descripcion and vista != self._al_cambiar_descripcion(cx, e, n).huella:
             raise VistaCambiada
 
         def mirar(c: _Contexto) -> Vista:
@@ -581,7 +581,21 @@ class ServicioOrdenes(DesdeUnaVista):
         cx = self._autorizar(persona_id, vault_id, ambito_id, Permiso.clasificar)
         if not cx.p.ve_elemento(elemento, ambito_id):
             raise NoEncontrado
-        return cx.p.al_clasificar(elemento, ambito_id, n)
+        return self._al_cambiar_descripcion(cx, elemento, n)
+
+    def _al_cambiar_descripcion(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> CierreDescripcionView:
+        """Según el propio escritor. De las otras, las que quien ordena vería cambiar: ni las que ve igual aunque cambien, ni las que no ve."""
+        suya = cx.p.la_que_cambiaria(e, cx.ambito_id, n)
+        with _sin_detalles():
+            a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [e.id], {
+                "nivel": n.value, "elementos": [e.model_dump(mode="json")], "ambito_id": cx.ambito_id})
+        if a.codigo is not None:
+            raise _rechazo([a.codigo])
+        otras = sorted(x.antes["texto"] for x in a.elementos if x.etiqueta == M.DESCRIPCION and x.antes is not None and x.id != suya["id"]
+                       and cx.p.ve_registro(x.etiqueta, x.id) and x.nivel_visto_antes != x.nivel_visto_despues)
+        return CierreDescripcionView(
+            huella=M.huella("descripcion", clave_elemento(e), cx.ambito_id, n.value, cx.p.nivel_visto(M.DESCRIPCION, suya), suya["texto"], *otras),
+            texto_es=suya["texto"], otras=[ElementoVisible(elemento=e, texto_es=x) for x in otras])
 
     # ............................................................. un nombre y todo aquello en lo que se lee
     def _alcances(self, cx: _Contexto) -> Iterator[tuple[Any, Proyeccion]]:
