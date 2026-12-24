@@ -24,8 +24,13 @@ Lo nuevo respecto a la V3:
   (`no_antes`) SIN gastar intentos, con un tope visible (`MAX_REINTENTOS_PASAJEROS`); al agotarlo, `fallido`
   y pendiente de decisión;
 - un trabajo con la cancelación pedida cuyo worker muere queda `cancelado`, no vuelve a la cola;
-- las decisiones sobre la cola (reanudar, resolver, levantar la parada) se registran con autor y motivo en la
-  MISMA transacción que las aplica (tabla `decisiones_cola`, sin UPDATE ni DELETE).
+- las decisiones sobre la cola (reanudar, resolver, levantar la parada, pausar y quitar la pausa) se registran con
+  autor y motivo en la MISMA transacción que las aplica (tabla `decisiones_cola`, sin UPDATE ni DELETE);
+- PAUSA (tabla `pausas`), distinta de la parada de emergencia: la decide una persona, global o por bóveda; nadie
+  reclama un trabajo en pausa y el que está en marcha cede entre fragmentos (vuelve a la cola sin gastar intento ni
+  pedir decisión; lo confirmado se queda). Quitar la pausa no levanta ninguna parada, ni al revés;
+- un documento entra en la cola una sola vez por revisión (`encolar_documento`): pedir procesarlo otra vez, o la
+  bóveda entera, no duplica nada; `resumenes` da su progreso real (fragmentos confirmados en el checkpoint).
 
 La base vive fuera del repositorio y fuera de las bóvedas (la ruta la da el despliegue).
 """
@@ -104,6 +109,12 @@ CREATE TABLE IF NOT EXISTS historial_paradas (
     autor TEXT NOT NULL,
     motivo_decision TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pausas (
+    ambito TEXT PRIMARY KEY,
+    autor TEXT NOT NULL,
+    motivo TEXT NOT NULL,
+    momento REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS decisiones_cola (
     n INTEGER PRIMARY KEY AUTOINCREMENT,
     momento REAL NOT NULL,
@@ -130,6 +141,10 @@ DE_VUELTA = (f"estado=CASE WHEN cancelacion_pedida=1 THEN '{JobState.cancelado.v
              f" etapa=CASE WHEN cancelacion_pedida=1 THEN '{Stage.terminado.value}' ELSE '{Stage.en_cola.value}' END,"
              " terminado=CASE WHEN cancelacion_pedida=1 THEN ? END")
 CONTADORES = ("entities_extracted", "entities_written", "claims_extracted", "claims_written")
+#: Ámbito de la pausa global en la tabla `pausas` (un id de bóveda nunca lo es).
+PAUSA_GLOBAL = "*"
+#: Un trabajo en pausa no se reclama: ni con la pausa global ni con la de su bóveda.
+SIN_PAUSA = f"NOT EXISTS (SELECT 1 FROM pausas WHERE pausas.ambito IN ('{PAUSA_GLOBAL}', trabajos.vault_id))"
 
 
 def _iso(t: float | None) -> datetime | None:
@@ -301,7 +316,7 @@ class Cola:
                     c.execute("COMMIT")
                     return None
                 f = c.execute("SELECT job_id FROM trabajos WHERE estado=? AND cancelacion_pedida=0 AND"
-                              " requiere_decision=0 AND (no_antes IS NULL OR no_antes <= ?)"
+                              f" requiere_decision=0 AND (no_antes IS NULL OR no_antes <= ?) AND {SIN_PAUSA}"
                               " ORDER BY creado, job_id LIMIT 1", (JobState.pendiente.value, ahora)).fetchone()
                 if f is None:
                     c.execute("COMMIT")
@@ -472,8 +487,8 @@ class Cola:
                 raise
 
     def ceder(self, job_id: str, reclamacion: str) -> bool:
-        """Otro worker ha detenido la cola: este deja su trabajo donde iba, sin gastar intento ni pedir decisión. Nadie lo
-        reclama hasta que se levante la parada."""
+        """Otro worker ha detenido la cola, o una persona ha pausado el trabajo: este lo deja donde iba (lo confirmado se
+        queda), sin gastar intento ni pedir decisión. Nadie lo reclama hasta que se levante la parada o la pausa."""
         with self._con() as c:
             return self._del_dueno(c, job_id, reclamacion, f"UPDATE trabajos SET {DE_VUELTA}, bloqueado_por=NULL, latido=NULL,"
                                    " actualizado=?", (self.reloj(), self.reloj()))
@@ -512,6 +527,107 @@ class Cola:
                 c.execute("ROLLBACK")
                 raise
         return en_pie
+
+    # ------------------------------------------------------------------ pausa (decisión humana; no es una parada)
+    def pausar(self, *, autor: str, motivo: str, vault_id: str | None = None) -> bool:
+        """Pausa global (sin `vault_id`) o de una bóveda. Lo pendiente no se reclama y lo que está en marcha cede entre
+        fragmentos. Registrada con autor y motivo en la misma transacción. False si ya estaba en pausa."""
+        return self._pausa(autor, motivo, vault_id, poner=True)
+
+    def quitar_pausa(self, *, autor: str, motivo: str, vault_id: str | None = None) -> bool:
+        """Quita la pausa global (sin `vault_id`) o la de una bóveda; no quita la otra ni levanta ninguna parada de
+        emergencia. Registrada con autor y motivo. False si no había esa pausa."""
+        return self._pausa(autor, motivo, vault_id, poner=False)
+
+    def _pausa(self, autor: str, motivo: str, vault_id: str | None, *, poner: bool) -> bool:
+        ambito = PAUSA_GLOBAL if vault_id is None else str(vault_id)
+        if vault_id is not None and (not ambito.strip() or ambito == PAUSA_GLOBAL):
+            raise ValueError("bóveda no válida para una pausa")
+        with self._con() as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                if poner:
+                    n = c.execute("INSERT OR IGNORE INTO pausas (ambito, autor, motivo, momento) VALUES (?,?,?,?)",
+                                  (ambito, (autor or "").strip(), (motivo or "").strip(), self.reloj())).rowcount
+                else:
+                    n = c.execute("DELETE FROM pausas WHERE ambito=?", (ambito,)).rowcount
+                self._registrar(c, autor, "pausar" if poner else "quitar_pausa",
+                                "cola" if vault_id is None else ambito, motivo, cambio=bool(n))
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+        return n > 0
+
+    def pausas(self) -> list[dict[str, Any]]:
+        """Las pausas en pie: `vault_id` (None si es la global), autor, motivo y momento."""
+        with self._con() as c:
+            return [{"vault_id": None if f["ambito"] == PAUSA_GLOBAL else f["ambito"], "autor": f["autor"],
+                     "motivo": f["motivo"], "momento": f["momento"]}
+                    for f in c.execute("SELECT * FROM pausas ORDER BY momento, ambito")]
+
+    def en_pausa(self, vault_id: str) -> bool:
+        """¿Está en pausa esta bóveda, por la suya o por la global?"""
+        with self._con() as c:
+            return c.execute("SELECT 1 FROM pausas WHERE ambito IN (?, ?)", (PAUSA_GLOBAL, vault_id)).fetchone() is not None
+
+    # ------------------------------------------------------------------ por documento y por bóveda
+    def encolar_documento(self, vault_id: str, directorio: str, ruta: str, source_hash: str, *, document_id: str,
+                          revision: int) -> tuple[str, bool]:
+        """Una revisión de un documento entra en la cola UNA vez: si ya tiene algún trabajo (en cola, en marcha o
+        terminado, o una continuación), devuelve (el último, False) y no encola nada; si no, (el nuevo, True)."""
+        with self._con() as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                f = c.execute("SELECT job_id FROM trabajos WHERE vault_id=? AND document_id=? AND source_hash=? AND"
+                              " revision=? ORDER BY creado DESC, rowid DESC LIMIT 1",
+                              (vault_id, document_id, source_hash, int(revision))).fetchone()
+                if f is not None:
+                    c.execute("COMMIT")
+                    return f["job_id"], False
+                job = self._encolar(c, vault_id, directorio, ruta, source_hash, JobOperation.procesar, None, 3,
+                                    document_id, revision)
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+        return job, True
+
+    def resumenes(self, vault_id: str, document_id: str | None = None) -> dict[tuple[str, str, int], dict[str, Any]]:
+        """Progreso REAL de cada revisión de documento con trabajos, por (document_id, source_hash, revision): el
+        estado y la etapa del último trabajo (una continuación incluida) y los fragmentos del checkpoint, que cuentan
+        lo confirmado por el escritor en toda la cadena. Sin fragmentar aún: total y pendientes None."""
+        sql, params = "SELECT * FROM trabajos WHERE vault_id=? AND document_id IS NOT NULL", [vault_id]
+        if document_id is not None:
+            sql, params = sql + " AND document_id=?", [*params, document_id]
+        with self._con() as c:
+            filas = [dict(f) for f in c.execute(sql + " ORDER BY creado, rowid", params)]
+            hechos = {(f["document_id"], f["source_hash"], f["chunking_version"]): f["n"] for f in c.execute(
+                "SELECT document_id, source_hash, chunking_version, COUNT(*) AS n FROM fragmentos_hechos WHERE vault_id=?"
+                " GROUP BY document_id, source_hash, chunking_version", (vault_id,))}
+        grupos: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+        for f in filas:
+            grupos.setdefault((f["document_id"], f["source_hash"], int(f["revision"])), []).append(f)
+        out = {}
+        for clave, fs in grupos.items():
+            ultimo = fs[-1]
+            # La última que llegó a fragmentar: la que dice el total, la versión del checkpoint y lo que falló.
+            ref = next((f for f in reversed(fs) if f["chunking_version"] and f["fragmentos_total"] is not None), None)
+            n_hechos = hechos.get((clave[0], clave[1], ref["chunking_version"]), 0) if ref else 0
+            total = fallidos = pendientes = None
+            if ref is not None:
+                sin_leer = int(ref["paginas_sin_leer"] or 0)
+                total = int(ref["fragmentos_total"]) + sin_leer
+                fallidos = min(len(json.loads(ref["fallidos_json"])), max(0, total - sin_leer - n_hechos)) + sin_leer
+                pendientes = max(0, total - n_hechos - fallidos)
+            inc = json.loads(ultimo["incidencias_json"])
+            out[clave] = {"document_id": clave[0], "source_hash": clave[1], "revision": clave[2],
+                          "job_id": ultimo["job_id"], "ruta": ultimo["ruta"], "estado": ultimo["estado"],
+                          "etapa": ultimo["etapa"], "requiere_decision": bool(ultimo["requiere_decision"]),
+                          "ultima_incidencia": inc[-1]["code"] if inc else None, "trabajos": len(fs),
+                          "fragmentos_total": total, "fragmentos_confirmados": n_hechos,
+                          "fragmentos_fallidos": fallidos, "fragmentos_pendientes": pendientes}
+        return out
 
     # ------------------------------------------------------------------ decisiones (atómicas, con autor)
     def _registrar(self, c, autor: str, accion: str, objeto: str, motivo: str, **detalle: Any) -> None:

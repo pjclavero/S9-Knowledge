@@ -26,6 +26,8 @@ latido en un hilo aparte y recuperación de huérfanos antes de cada reclamació
   comprueba al publicarlo y, si una persona los cambió entre medias, el lote se rehace. Un documento nuevo va a la
   raíz y queda pendiente de clasificación;
 - otra parada de emergencia, de cualquier worker, se mira entre fragmentos: el trabajo vuelve a la cola como estaba;
+- la PAUSA (global o de su bóveda, `Cola.pausar`) también se mira entre fragmentos: el trabajo cede y vuelve a la
+  cola sin gastar intento ni pedir decisión; lo confirmado se queda y no se repite al quitar la pausa;
 - un fallo del código (al consultar el escritor, trocear o preparar la búsqueda) es un `error_interno`, nunca un
   documento ilegible, y no deja el trabajo a medias en la cola;
 - contadores acumulados entre ejecuciones y continuaciones: el cierre no depende de lo hecho en la última.
@@ -307,6 +309,9 @@ class Worker:
                 if self.cola.cancelacion_pedida(job):
                     return self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición")
                 if self.cola.parada() is not None:      # otro worker ha parado la cola: no se manda nada más al motor
+                    self.cola.ceder(job, t["bloqueado_por"])
+                    return JobState.pendiente
+                if self.cola.en_pausa(vault):           # una persona lo ha pausado: cede, lo confirmado se queda
                     self.cola.ceder(job, t["bloqueado_por"])
                     return JobState.pendiente
                 if i and self.reloj() - inicio >= self.plazo_s:     # al menos un lote por ejecución

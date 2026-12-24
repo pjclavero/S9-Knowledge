@@ -836,6 +836,16 @@ MUTACIONES = [
     ('DO111', 'la consulta no dice que algo quedaría esperando', 'escritor/alcance.py',
      'espera = _espera(cx, clave, despues) if motivo is None else esperaba', 'espera = esperaba',
      'tests/test_escritor_ocultacion.py::test_la_consulta_dice_lo_mismo_que_luego_hace_la_orden'),
+    # Control del worker para la web (procesar sin duplicar, pausa).
+    ('DO112', 'la pausa no frena al que está en marcha', 'worker.py',
+     'if self.cola.en_pausa(vault):',
+     'if False:', 'tests/test_control_worker.py::test_la_pausa_cede_entre_fragmentos_conserva_lo_hecho_y_no_es_una_parada'),
+    ('DO113', 'se reclama un trabajo en pausa', 'cola.py',
+     ' AND {SIN_PAUSA}"',
+     '"', 'tests/test_control_worker.py::test_la_pausa_cede_entre_fragmentos_conserva_lo_hecho_y_no_es_una_parada'),
+    ('DO114', 'procesar otra vez lo ya encolado lo da por nuevo', 'cola.py',
+     '                if f is not None:\n                    c.execute("COMMIT")\n                    return f["job_id"], False\n',
+     '', 'tests/test_control_worker.py::test_procesar_una_boveda_encola_solo_lo_nuevo_o_cambiado_y_el_progreso_es_el_real'),
 ]
 
 
