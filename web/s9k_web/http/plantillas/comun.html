@@ -194,7 +194,7 @@
 {% elif p.descripcion %}
   <p>Cambia la descripción «<bdi>{{ p.descripcion.texto_es }}</bdi>».</p>
   {% if p.descripcion.otras %}
-  <h3>También se {{ "cierra esta otra descripción" if p.descripcion.otras|length == 1 else "cierran estas otras descripciones" }}</h3>
+  <h3>También {{ "cambia esta otra descripción" if p.descripcion.otras|length == 1 else "cambian estas otras descripciones" }}</h3>
   <ul>{% for x in p.descripcion.otras %}<li>{{ x.texto_es }}</li>{% endfor %}</ul>
   {% endif %}
   <p>Sus citas y el documento del que sale conservan su nivel.</p>

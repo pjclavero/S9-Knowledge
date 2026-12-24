@@ -13,7 +13,7 @@ from escritor_fabrica import decision, grupo, membresia
 
 from mundo import (ANA, BRUNO, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
-from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, cuaderno, dama, dos_nombres, ocultar_pasaje
+from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, dos_nombres, ocultar_pasaje
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
@@ -1517,6 +1517,25 @@ def test_el_motivo_de_lo_que_se_decide_de_un_apodo_personal_no_le_llega_a_quien_
         q = w.abrir("directora", ambito_id=P1_)
         for suyas in (q.historial(elemento("entidad", EVA)), q.correcciones()):
             assert [x.motivo_es for x in suyas][-n - 1:] == [f"Eva se llama así, {i}" for i in range(n + 1)]
+
+
+@pytest.mark.parametrize("que, veces", [("descripcion", 2), ("identidad", 2), ("hecho", 1)])
+def test_el_motivo_de_abrir_lo_que_solo_sale_de_una_nota_personal_no_le_llega_a_quien_dirige(w, que, veces):
+    """La pieza dice ya «partida», pero lo único que la sostiene sigue siendo de su dueño. La segunda vez no cambia ningún nivel."""
+    suyas = abierta_de_una_nota(w.mundo, que, veces)
+    q = w.abrir("directora", ambito_id=P1_)
+    assert not {*suyas} & {x.correction_id for x in (*q.auditoria(), *q.correcciones())} and b"Pelusa" not in q.exportar()
+
+
+def test_el_motivo_de_abrir_una_nota_no_le_llega_a_quien_dirige_aunque_despues_lo_cuente_otra_fuente(w, monkeypatch):
+    suya, = abierta_de_una_nota(w.mundo, "identidad", 1)
+    monkeypatch.setattr(w.mundo.esc, "_reloj", lambda: T + timedelta(minutes=1))
+    l = Lote("pregón", ambito=P1, nivel="partida", doc="pregón")
+    l.opera("equivalencia", [l.referir(EVA), l.referir(BRUNO)], l.frase("Sépase que Eva y Bruno son la misma persona"))
+    w.mundo.lote(l)
+    q = w.abrir("directora", ambito_id=P1_)
+    assert BRUNO in str(q.equivalencias(EVA))                                                              # si no, no se prueba nada
+    assert suya not in [x.correction_id for x in (*q.auditoria(), *q.correcciones())] and b"Pelusa" not in q.exportar()
 
 
 def test_lo_que_no_ve_de_una_entidad_no_impide_retirarla_ni_se_le_dice(w):

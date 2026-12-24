@@ -10,7 +10,7 @@ import pytest
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
-from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, cuaderno, dama, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -167,6 +167,13 @@ def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_qui
     assert nivel() == "partida"
     assert d.enviar(f"{B}{deshacer}{DE_P1}", {**campos(p, deshacer), "motivo": "me equivoqué"}).estado == 303 and nivel() == "general"
     assert deshacer not in d.ver(f"{B}/correcciones{DE_P1}").texto
+
+
+def test_por_que_se_abrio_lo_de_una_nota_personal_no_sale_en_correcciones(w):
+    abierta_de_una_nota(w.mundo, "descripcion")
+    corregir(w.mundo, "cambiar_visibilidad", [derive_id("clm", V, "rumor")], {"nivel": "general"}, "lo abre otra persona")
+    p = dentro(montar(w), "directora").ver(f"{B}/correcciones{DE_P1}").texto
+    assert "lo abre otra persona" in p and "Pelusa" not in p
 
 
 def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:

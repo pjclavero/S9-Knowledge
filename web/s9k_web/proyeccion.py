@@ -1143,7 +1143,7 @@ class Proyeccion:
         if r is None:
             return False
         if etiqueta in ETIQUETA_DE.values():
-            llega = self._por_sus_apoyos(r) if etiqueta in M.CON_APOYOS and libre(r) else self._decidir(etiqueta, r).visible
+            llega = self._por_sus_apoyos(r) if etiqueta in M.CON_APOYOS else self._decidir(etiqueta, r).visible
             return self._dirige(r["ambito_id"]) and llega and all(
                 self._tocado_visible(M.AFIRMACION if prefijo_de(i) == "clm" else M.ENTIDAD, i) for i in r.get("referidos") or []
                 if i != ident)
@@ -1158,6 +1158,16 @@ class Proyeccion:
                 self._texto_elemento(ElementoRef.model_validate(json.loads(x) if isinstance(x, str) else x)) is not None for x in e)
         return False
 
+    def _a_ciegas(self, r: Registro) -> bool:
+        """¿Cambió el nivel de algo que antes o después no veía quien mira? Como en `_correcciones`: el motivo le hablaría de ello."""
+        for e, i, props in json.loads(r["cambios"])["cambios"]:
+            hoy = self._b.nodo(e, i) if e in _ELEMENTOS else None
+            for n, lado in zip(props.get("nivel") or (), ("antes", "despues")):
+                if hoy is not None and n and (e, i) not in self._calculadas(r, lado) \
+                        and not decidir_visibilidad(estado_de(self._b, {**hoy, "nivel": n}), self._ctx).visible:
+                    return True
+        return bool(self._no_llegaba.get(r["id"]))
+
     @cached_property
     def auditoria(self) -> list[AuditEntry]:
         """El motivo es texto libre: solo lo ve quien dirige y ve TODO lo que la corrección tocó (§5.8.6). Las que podría haber dado
@@ -1171,7 +1181,8 @@ class Proyeccion:
             tocados = {(_POR_PREFIJO.get(prefijo_de(i) or ""), i) for i in r["objetivos"]}
             tocados |= {(e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]] if e not in _INTERNAS}
             tocados |= self._nombraba(r)
-            visibles[r["id"]] = r["id"] in suyas or not self._sin_nombrar(r) and all(e is not None and self._tocado_visible(e, i) for e, i in tocados)
+            visibles[r["id"]] = r["id"] in suyas or not self._sin_nombrar(r) and all(
+                e is not None and self._tocado_visible(e, i) for e, i in tocados) and not self._a_ciegas(r)
         return [AuditEntry(correction_id=r["id"], op=r["op"], author=r["autor"], reason_es=r["motivo_es"],
                            created_at=r["registrado_en"], undone=r["estado"] == "deshecha")
                 for r in rs if visibles[r["id"]] and (not r.get("deshace") or visibles.get(r["deshace"], False))]
