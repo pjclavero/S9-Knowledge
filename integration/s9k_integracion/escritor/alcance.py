@@ -21,6 +21,8 @@ from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
 from .lectura import la_abre, registros_del_elemento
+from .niveles import apoyos_de, con_el_nivel_de, de_lectura
+from .ocultacion import libre
 from .reclasificacion import reproyectar
 from .quien import DE_CONTROL, DE_OTRAS, QuienOrdena, avisar_de_lo_que_no_ve, puede_nombrarse, quien_ordena
 from .revelaciones import Efecto
@@ -138,11 +140,17 @@ def sustituidas(cx: Contexto) -> list[str]:
 
 def quedan_sin_clasificar(cx: Contexto) -> list[str]:
     """Lo que ve quien ordena y, con la orden, deja de verse: dos restricciones que no se pueden comparar."""
-    quien, sin = quien_ordena(cx), N.pendiente_clasificacion.value
-    plan = cx.b.plan()
-    return sorted(i for e, filas in plan.cambiar.items() if e in _DE_LEER for i, props in filas
-                  if props.get("nivel") == sin and plan.antes[e][i]["nivel"] != sin
-                  and cx.b.nodo(e, i)["estado"] in _PUBLICADO and quien.ve(e, i))                      # type: ignore[index]
+    quien, sin, antes = quien_ordena(cx), N.pendiente_clasificacion.value, cx.b.publicado()
+
+    def queda(etiqueta: str, r: Registro) -> str | None:
+        """Con lo que sostienen las citas que ve: si además la sostiene algo que no ve, el nivel de la pieza puede ser otro."""
+        if etiqueta not in M.CON_APOYOS or not quien.consta or not libre(r):
+            return r["nivel"]
+        suyos = [a for a in apoyos_de(de_lectura(cx.b), r) if all(quien.ve(M.EVIDENCIA, i) for i in a.citas)]
+        return (con_el_nivel_de(r, suyos) or {}).get("nivel")
+    return sorted(i for e, filas in cx.b.plan().cambiar.items() if e in _DE_LEER for i, _ in filas
+                  if (r := cx.b.nodo(e, i))["estado"] in _PUBLICADO and quien.ve(e, i)                  # type: ignore[index]
+                  and queda(e, r) == sin and quien.nivel_visto(e, antes.nodo(e, i)) != sin)             # type: ignore[arg-type]
 
 
 def deshacer_de(cx: Contexto, correccion_id: str, copias: Iterable[str] = ()) -> Correction:
@@ -179,11 +187,11 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         motivo = e
         if c.op != CorrectionOp.deshacer:                    # de lo que nombraba
             tocado = [(POR_PREFIJO[p], i, []) for i in c.target_ids if (p := prefijo_de(i)) in POR_PREFIJO]   # type: ignore[index]
-    tocado += [(e, i, []) for e, i in escritos]
+    quienes = [QuienOrdena(b, cx.lectores) for b in ([hoy.b] if motivo is not None else [hoy.b, cx.b])]
+    tocado += [(e, i, []) for e, i in escritos if not _solo_lo_que_no_ve(e, hoy.b.nodo(e, i), cx.b.nodo(e, i), quienes)]
     for e, i in escritos:                                    # y lo que empieza o deja de esperar, aunque no cambie él mismo
         if e == M.AVISO:
             tocado += [(*x, []) for x in sorted(_piezas(hoy.b.nodo(e, i)) ^ _piezas(cx.b.nodo(e, i)))]
-    quienes = [QuienOrdena(b, cx.lectores) for b in ([hoy.b] if motivo is not None else [hoy.b, cx.b])]
     if motivo is None:
         tocado += [(*x, []) for x in _con_otros_apoyos(cx, quienes, escritos)]
 
@@ -304,14 +312,32 @@ def _cambio(etiqueta: str, antes: Registro | None, despues: Registro | None, de_
         return "cierra" if tendra is None or (tenia is not None and _mas_reservado(tendra, tenia)) else "abre"
     if de_paso:
         return next(x for x in ("abre", "cierra", "cambia") if x in de_paso)
-    def lee(r: Registro) -> Registro:
-        """Lo que se le enseña de la pieza: ni la contabilidad, ni las citas que no ve, ni lo que cambia por otra que no ve."""
-        if not quienes[0].consta:
-            return {k: v for k, v in r.items() if k not in DE_CONTROL}
-        r = quienes[0 if r is antes else -1].como_se_le_ensena(etiqueta, r)                           # type: ignore[assignment]
-        citas = [i for i in r.get("evidencias") or [] if any(q.ve(M.EVIDENCIA, i) for q in quienes)]
-        return {**{k: v for k, v in r.items() if k not in DE_CONTROL | DE_OTRAS | {"nivel"}}, "evidencias": citas}
-    return "cambia" if lee(antes) != lee(despues) else "igual"
+    return "cambia" if _lee(etiqueta, antes, quienes[0], quienes) != _lee(etiqueta, despues, quienes[-1], quienes) else "igual"
+
+
+def _lee(etiqueta: str, r: Registro, quien: QuienOrdena, quienes: list[QuienOrdena]) -> Registro:
+    """Lo que se le enseña de la pieza: ni la contabilidad, ni las citas que no ve, ni lo que cambia por otra que no ve."""
+    if not quien.consta:
+        return {k: v for k, v in r.items() if k not in DE_CONTROL}
+    r = quien.como_se_le_ensena(etiqueta, r)                                                          # type: ignore[assignment]
+    return {**{k: v for k, v in r.items() if k not in DE_CONTROL | DE_OTRAS | {"nivel"}}, **_citas_que_ve(r, quienes)}
+
+
+def _citas_que_ve(r: Registro, quienes: list[QuienOrdena]) -> dict[str, list[str]]:
+    def ve(citas: Iterable[str]) -> bool:
+        return all(any(q.ve(M.EVIDENCIA, i) for q in quienes) for i in citas)
+    return {"evidencias": [i for i in r.get("evidencias") or [] if ve([i])], "tipo_apoyos": [a for a in r.get("tipo_apoyos") or [] if ve(a.split())]}
+
+
+def _solo_lo_que_no_ve(etiqueta: str, antes: Registro | None, despues: Registro | None, quienes: list[QuienOrdena]) -> bool:
+    """¿Solo gana o pierde citas que no ve quien ordena, o cambia por ellas? Ni se nombra: que saliera, aunque sea «igual», diría que las hay."""
+    if antes is None or despues is None or not quienes[0].consta:
+        return False
+    cambian = {k for k in {*antes, *despues} if antes.get(k) != despues.get(k)}
+    suyas = {"nivel", "niveles_origen", "contenido", "predicado_es"} if etiqueta in M.CON_APOYOS else set()
+    return bool(cambian) and cambian <= {"evidencias", "tipo_apoyos", "aportes", *suyas} and (
+        _lee(etiqueta, antes, quienes[0], quienes) == _lee(etiqueta, despues, quienes[-1], quienes)
+        and quienes[0].nivel_visto(etiqueta, antes) == quienes[-1].nivel_visto(etiqueta, despues))
 
 
 def _mas_reservado(nuevo: str, viejo: str) -> bool:

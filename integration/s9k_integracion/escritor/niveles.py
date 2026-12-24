@@ -74,14 +74,28 @@ def de_lectura(b: Borrador) -> Contexto:
     return Contexto(b, _EPOCA)
 
 
-def con_las_suyas(b: Borrador, r: Registro, aparte: bool = False) -> Iterator[tuple[Registro, bool]]:
-    """La equivalencia y las que una fusión unió a ella, que conservan sus apoyos."""
-    yield r, aparte
+def con_las_suyas(b: Borrador, r: Registro, camino: tuple[Registro, ...] = ()) -> Iterator[tuple[Registro, tuple[Registro, ...]]]:
+    """La equivalencia y las que una fusión unió a ella, que conservan sus apoyos; de cada una, por cuáles llegó (la última, ella)."""
+    yield r, camino
     if not r.get("entidades"):
         return
     for q in b.buscar(M.EQUIVALENCIA, "entidades", r["entidades"]):
         if q.get("absorbida_en") == r["id"] and q["estado"] != ANULADA and not q.get("union_retirada"):
-            yield from con_las_suyas(b, q, aparte or bool(q.get("union_aparte")))
+            yield from con_las_suyas(b, q, (*camino, q))
+
+
+def _aparte(camino: Iterable[Registro]) -> bool:
+    return any(q.get("union_aparte") for q in camino)
+
+
+def _por_el_camino(cx: Contexto, camino: tuple[Registro, ...]) -> list[N]:
+    """Lo que cierra un apoyo por las equivalencias por las que pasó: lo que alguien decidió sobre una vale para todo lo que ya tenía dentro,
+    aunque después acabe en otra. Lo demás que la restringe, para lo que se le unió sin quedar aparte."""
+    res = [N(q["nivel"]) for q in camino if not libre(q)]
+    for n, q in enumerate(camino):
+        if not _aparte(camino[n + 1:]):
+            res += [*([N(q["nivel_propio"])] if q.get("nivel_propio") else []), *cx.unidas(M.EQUIVALENCIA, q)]
+    return res
 
 
 def _nivel_cita(e: Registro) -> N:
@@ -129,11 +143,21 @@ def _de_afirmacion(cx: Contexto, r: Registro, citas: Mapping[str, N] | None) -> 
 
     def cierran(camino: list[Registro]) -> list[N]:
         return [N(n) for q in camino for n in (q.get("nivel_propio"), None if libre(q) else q["nivel"]) if n]
-    encima = [*([N(r["nivel_propio"])] if r.get("nivel_propio") else []),
-              *(n for camino in caminos.values() if not aparte(camino) for n in cierran(camino))]
+    unidas = {q["id"]: q for camino in caminos.values() for q in camino}
+
+    def juntas(i: str) -> set[str]:
+        """Ella y aquellas de las que ha pasado a ser parte sin quedar aparte."""
+        res = {i}
+        while (q := unidas.get(i)) is not None and not q.get("union_aparte"):
+            i = q["unida_a"]
+            res.add(i)
+        return res
     for origen, suyos in sorted(grupos.items()):
         camino = caminos[origen]
-        de_su_camino = cierran(camino) + ([] if aparte(camino) else encima)
+        # Lo que cierra a las de su camino y a las que se le unieron por él; de la que queda, si no está aparte, lo suyo.
+        con = juntas(origen)
+        de_su_camino = cierran([*camino, *(q for i, q in unidas.items() if q not in camino and con & juntas(i))])
+        de_su_camino += [N(r["nivel_propio"])] if r.get("nivel_propio") and not aparte(camino) else []
         # Lo que publicó otra versión no dice qué restringe a cada cita: lo que consta de la pieza.
         dichas = [(x, a["id"]) for a in suyos for x in a.get("aportes") or [aporte(a["evidencias_conjuntas"], N(r["nivel"]), ())]]
         sabidas = {e["id"] for e in cx.absorbidas(i for x, _ in dichas for i in partes(x)[2])}
@@ -153,10 +177,9 @@ def apoyos_de(cx: Contexto, r: Registro, citas: Mapping[str, N] | None = None) -
         return _de_afirmacion(cx, r, citas)
     b, res = cx.b, []
     encima = [*([N(r["nivel_propio"])] if r.get("nivel_propio") else []), *(cx.unidas(M.EQUIVALENCIA, r) if r.get("entidades") else [])]
-    for q, aparte in con_las_suyas(b, r):
-        suyos = encima
-        if q is not r:
-            suyos = [N(n) for n in (q.get("nivel_propio"), None if libre(q) else q["nivel"]) if n] + ([] if aparte else encima)
+    for q, camino in con_las_suyas(b, r):
+        aparte = _aparte(camino)
+        suyos = _por_el_camino(cx, camino) + ([] if aparte else encima)
         dichas = [partes(a) for a in q.get("aportes") or []]
         sabidas = {e["id"] for e in cx.absorbidas(i for *_, entidades in dichas for i in entidades)}
         otras = [e for e in cx.fundidas(q) if e["id"] not in sabidas]      # de las que habla porque alguien lo decidió, no su fuente
@@ -241,13 +264,14 @@ def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = ()
     return min(registros, key=orden, default=None)
 
 
-def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> list[Apoyo]:
+def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool],
+                  citas: Mapping[str, N] | None = None) -> list[Apoyo]:
     """Los que ve quien mira, con todas sus citas. `alcanza`: si ve una pieza de ese nivel. Si el nivel lo decidió alguien, hace falta
-    además verla con ese."""
+    además verla con ese. `citas`, como en `apoyos_de`."""
     decidida = not libre(r)
     if decidida and not alcanza(r):
         return []
-    return [a for a in apoyos_de(de_lectura(b), r) if all(map(ve_cita, a.citas)) and (decidida or
+    return [a for a in apoyos_de(de_lectura(b), r, citas) if all(map(ve_cita, a.citas)) and (decidida or
             alcanza({**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)}))]
 
 
