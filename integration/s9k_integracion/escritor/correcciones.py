@@ -61,6 +61,7 @@ from .identidad import (
     absorber,
     apartar,
     comprobar_fusion,
+    con_sus_palabras,
     enlazar_precision,
     fusionar,
     llevar,
@@ -71,7 +72,7 @@ from .identidad import (
     recordar_clave,
     reemplazar,
 )
-from .niveles import asentar, elegir_descripcion
+from .niveles import apoyos_en_texto, asentar, de_lectura
 from .ocultacion import en_otras_versiones, expreso, heredado, libre, nombra, restringe
 from .quien import QuienOrdena, avisar_de_lo_que_no_ve, quien_ordena
 from .recalculo import Recalculo, impedimento, tapados
@@ -164,11 +165,17 @@ def _calculados(b: Borrador, plan: Plan) -> dict[str, list[str]]:
     """De lo que cambia la orden, aquello cuyo nivel era antes, o es después, el de sus apoyos: «etiqueta id», como `nombradas`. Ese nivel
     puede venir de una fuente que no ve quien ordena: con esto se sabe que no lo decidió nadie y no hay que contarlo. Cada lado por
     separado, porque la orden puede ser justo la que lo decide, o la que deshace esa decisión. Van siempre, aunque estén vacías: sin
-    ellas, no consta."""
+    ellas, no consta. Y los apoyos que tenía cada una (`niveles.apoyos_en_texto`), que después no se pueden reconstruir: es contabilidad con
+    niveles ocultos, y no sale en el recibo, el alcance ni un rechazo."""
     antes = b.publicado()                                    # el registro entero: `plan.antes` solo lleva lo que cambia
     suyas = [(e, i) for e in M.CON_APOYOS for i, _ in plan.cambiar.get(e, ())]
+
+    def apoyos(x: Borrador) -> list[str]:
+        cx = de_lectura(x)
+        return sorted(a for e, i in suyas if libre(r := x.nodo(e, i)) for a in apoyos_en_texto(cx, e, r))      # type: ignore[arg-type]
     return {"niveles_calculados_antes": sorted(f"{e} {i}" for e, i in suyas if libre(antes.nodo(e, i))),      # type: ignore[arg-type]
-            "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i)))}      # type: ignore[arg-type]
+            "niveles_calculados_despues": sorted(f"{e} {i}" for e, i in suyas if libre(b.nodo(e, i))),      # type: ignore[arg-type]
+            "apoyos_calculados_antes": apoyos(antes), "apoyos_calculados_despues": apoyos(b)}
 
 
 def _leer_de_una_vez(cx: Contexto, c: Correction) -> None:
@@ -380,7 +387,8 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
             cx.sin_unir |= {(etiqueta, r["id"]) for r in rs if suyos and r not in suyos}
             rs = suyos or [r for r in rs if quien_ordena(cx).ve(etiqueta, r["id"])]      # del que no ve, como si no estuviera
             if etiqueta == M.DESCRIPCION:                    # la que se le enseña; al cerrar, también las otras que ve con ese nivel
-                rs = [r for r in rs if r == elegir_descripcion(rs) or restringe(nivel, N(r["nivel"]))]
+                quien = quien_ordena(cx)                     # siempre con el que tienen para quien ordena
+                rs = [r for r in rs if r is quien.descripcion(rs) or ((n := quien.nivel_visto(etiqueta, r)) and restringe(nivel, N(n)))]
             if not rs:
                 raise _no("el elemento no está publicado en ese ámbito", ref.id)
             for r in rs:
@@ -496,6 +504,8 @@ def _decidir_lo_pendiente(cx: Contexto, documento_id: str, nivel: N, por: str) -
             cx.clasificar_humano(M.EVIDENCIA, i, N(b.nodo(M.FRAGMENTO, e["chunk_id"])["nivel"]), por, en_bloque=True)
     for etiqueta, r, nuevo in siguen_a_sus_citas(cx, documento_id, antes):
         cx.clasificar_humano(etiqueta, r["id"], nuevo, por, en_bloque=True)
+        if etiqueta == M.AFIRMACION:
+            asentar(cx, etiqueta, r["id"], tambien_cerrar=True)
 
 
 def _adoptar_version(cx: Contexto, documento_id: str, nivel: N) -> None:
@@ -685,12 +695,16 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     if absorbidas:
         equivalencias.recolocar(cx, [*absorbidas, *(cx.resolver(s) for s in absorbidas.values())])
         equivalencias.vuelven(cx, absorbidas)
-    for e, i in sorted(x for x in conocidos if x[0] in M.CON_APOYOS and x not in cx.sin_restaurar):
+    for e, i in sorted(x for x in conocidos if x[0] in M.CON_APOYOS and x[0] != M.AFIRMACION and x not in cx.sin_restaurar):
         asentar(cx, e, i, tambien_cerrar=i in por_sus_apoyos or i in decididas)
     afectadas = {i for e, i in conocidos if e == M.AFIRMACION}
-    _recolocar_apoyos(cx, afectadas | {r["id"] for s in absorbidas.values() for r in
-                                       cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}, afectadas, desde, quien)
+    suyas = afectadas | {r["id"] for s in absorbidas.values() for r in cx.b.buscar(M.AFIRMACION, "referidos", [cx.resolver(s)])}
+    suyas |= _recolocar_apoyos(cx, suyas, afectadas, desde, quien)
+    suyas |= {i for i in por_sus_apoyos if cx.b.nodo(M.AFIRMACION, i) is not None}
     _apartar_lo_que_no_ve(cx, afectadas, quien)
+    for i in sorted(suyas):                                  # ya con los apoyos que le tocan a cada una
+        if (M.AFIRMACION, i) not in cx.sin_restaurar:
+            asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)
     cx.b.cambiar(M.CORRECCION, c.undo_of, estado="deshecha")
 
 
@@ -723,6 +737,8 @@ def _sin_lo_de_sus_apoyos(cx: Contexto, cambios: list[Any], previa: dict[str, An
                 puestos = {*props["aportes"][1]} - {*(props["aportes"][0] or [])}
                 props = {**props, "aportes": [[a for a in r["aportes"] if a not in puestos], r["aportes"]]}
                 suyas.add(ident)
+        if etiqueta == M.AFIRMACION and not r.get("corregida"):       # otra fuente la dice con otras palabras: no es otro hecho
+            props = {k: [v[0], r.get(k)] if k in ("contenido", "predicado_es") else v for k, v in props.items()}
         if props:
             res.append([etiqueta, ident, props])
     return res, suyas
@@ -822,9 +838,9 @@ def _devolver(cx: Contexto, absorbida: str, superviviente: str, conocidos: set[t
             b.cambiar(M.PARTICIPACION, p["id"], entidad_id=absorbida)
 
 
-def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], desde: int, quien: QuienOrdena) -> None:
-    """Cada apoyo registrado después de la corrección va a la afirmación que dice su fuente, ya sin ella."""
-    b = cx.b
+def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], desde: int, quien: QuienOrdena) -> set[str]:
+    """Cada apoyo registrado después de la corrección va a la afirmación que dice su fuente, ya sin ella. Devuelve a cuáles."""
+    b, destinos = cx.b, set()
     for i in sorted(afirmaciones):
         r = b.nodo(M.AFIRMACION, i)
         nuevos = [a for a in sorted(b.buscar(M.APOYO, "afirmacion_id", [i]), key=orden_apoyo) if a["revision"] > desde]
@@ -855,7 +871,8 @@ def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], d
             else:
                 destino = _parte(cx, r, a, props)
             libre = libre and destino != i
-            b.cambiar(M.APOYO, a["id"], afirmacion_id=destino, contenido=b.nodo(M.AFIRMACION, destino)["contenido"],
+            destinos.add(destino)
+            b.cambiar(M.APOYO, a["id"], afirmacion_id=destino, contenido=con_sus_palabras(cx, b.nodo(M.AFIRMACION, destino), cruda),
                       afirmacion_origen_id=destino if a["afirmacion_origen_id"] == i else a["afirmacion_origen_id"])
             for p in b.buscar(M.PARTICIPACION, "afirmacion_id", [i]):
                 if (p["lote_id"], p["afirmacion_lote_id"]) == (a["lote_id"], a["afirmacion_lote_id"]):
@@ -869,6 +886,7 @@ def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], d
                                     nota=r.get("nota_de"))
         if not b.buscar(M.APOYO, "afirmacion_id", [i]):
             b.cambiar(M.AFIRMACION, i, estado=ANULADA, clave_logica=None, motivo_estado="correccion_deshecha")
+    return destinos
 
 
 def _sin_correccion(cx: Contexto, a: dict[str, Any]) -> tuple[Claim, dict[str, Any]]:
@@ -883,12 +901,12 @@ def _sin_correccion(cx: Contexto, a: dict[str, Any]) -> tuple[Claim, dict[str, A
 
 def _parte(cx: Contexto, r: dict[str, Any], a: dict[str, Any], props: dict[str, Any]) -> str:
     """Afirmación propia para un apoyo que solo la corrección había juntado. No hereda concesiones; sí lo que la restringe: lo
-    que propuso el motor para ese apoyo y lo que decidió una persona sobre la que se parte."""
+    que decidió una persona sobre la que se parte. Lo que propuso el motor para ese apoyo va en él (`niveles`)."""
     ident = derive_id("clm", cx.vault, "separada", r["id"], props["clave_logica"], str(cx.revision + 1))
     niveles = [N(cx.b.nodo(M.EVIDENCIA, e)["nivel"]) for e in a["evidencias_conjuntas"]]
     propuesta = Claim.model_validate_json(a["afirmacion_lote"]).restriccion_propuesta
-    suyos = [*([propuesta.nivel] if propuesta else []), *([N(r["nivel"])] if expreso(r) else [])]
-    propio = combinar_restrictivo(*suyos) if suyos else None
+    propio = N(r["nivel"]) if expreso(r) else None
+    suyos = [*([propuesta.nivel] if propuesta else []), *([propio] if propio else [])]
     props = props_afirmacion(Claim.model_validate_json(props["contenido"]).model_copy(update={"claim_id": ident}), r["ambito_id"],
                              r.get("nota_de"))
     cx.crear_elemento(M.AFIRMACION, ident, ElementoRef(tipo=T.afirmacion, id=ident), r["ambito_id"], combinar_restrictivo(*niveles, *suyos),

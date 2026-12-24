@@ -12,6 +12,7 @@ Sin ellos no se sabe qué ve: cuenta todo, y el recibo y la corrección lo dicen
 """
 from __future__ import annotations
 
+import json
 from typing import Iterable, Sequence
 
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, combinar_restrictivo
@@ -24,7 +25,7 @@ from .apoyos import sin_notas
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import concedida, estado_de
-from .niveles import _ORDEN, apoyos_vistos, sostenida_para
+from .niveles import apoyos_vistos, como_la_ve, la_que_se_ensena, palabras, sostenida_para
 from .ocultacion import libre
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
@@ -77,16 +78,13 @@ class QuienOrdena:
         if etiqueta == M.CONTRADICCION:
             return all(self.ve(M.AFIRMACION, i) for i in r["afirmaciones"]) and self._alguna(r)
         if etiqueta in M.CON_APOYOS:                         # por cualquiera de sus apoyos
-            return self._referidos(r.get("entidades") or [r["titular_id"]]) and (
+            return self._referidos(r.get("entidades") or r.get("referidos") or [r["titular_id"]]) and (
                 any(concedida(self._b, r, x) for x in self._lectores or ())
                 or sostenida_para(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)))
         if etiqueta not in _ELEMENTOS or not self._alcanza(r):     # la contabilidad del escritor no se le enseña a nadie
             return False
         if etiqueta == M.ENTIDAD:
             return any(self._alcanza(n) for n in _nombres(self._b, r))
-        if etiqueta == M.AFIRMACION:
-            apoyos = self.apoyos(r)
-            return self._referidos(r["referidos"]) and (not apoyos or any(self._todas(a["evidencias_conjuntas"]) for a in apoyos))
         if etiqueta == M.NOMBRE:
             return self.ve(M.ENTIDAD, r["titular_id"])
         if etiqueta == M.EVENTO:
@@ -98,8 +96,18 @@ class QuienOrdena:
         es el del menos cerrado de los que ve; None, si no ve ninguno (se lo revelaron)."""
         if r is None or not self.consta or etiqueta not in M.CON_APOYOS or not libre(r):
             return (r or {}).get("nivel")
-        vistos = apoyos_vistos(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i))
-        return min((a.nivel for a in vistos), key=_ORDEN.index).value if vistos else None
+        return (como_la_ve(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)) or {}).get("nivel")
+
+    def como_se_le_ensena(self, etiqueta: str, r: Registro | None) -> Registro | None:
+        """Una afirmación, con las palabras de una fuente que ve: las de la pieza pueden ser de otra."""
+        if r is None or etiqueta != M.AFIRMACION or not self.consta:
+            return r
+        contenido = palabras(self._b, r, apoyos_vistos(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)))
+        return {**r, "contenido": contenido, "predicado_es": json.loads(contenido)["predicate"]["label_es"]}
+
+    def descripcion(self, rs: Iterable[Registro], cadena: Sequence[str] = ()) -> Registro | None:
+        """De esas, que ve, la que se le enseña."""
+        return la_que_se_ensena(rs, cadena, lambda r: {**r, "nivel": n} if (n := self.nivel_visto(M.DESCRIPCION, r)) else None)
 
     def ve_propuesta(self, p: Registro) -> bool:
         """Como se le enseña: todo lo que propone revelar, a quién y todas sus citas."""
@@ -117,9 +125,6 @@ class QuienOrdena:
                 return False
         a_quien = p.get("destinatario_id")
         return self._todas(p["evidencias"]) and (self._b.nodo(M.ENTIDAD, a_quien) is None or self.ve(M.ENTIDAD, a_quien))
-
-    def apoyos(self, r: Registro) -> list[Registro]:
-        return self._b.buscar(M.APOYO, "afirmacion_origen_id" if r["estado"] == "unida" else "afirmacion_id", [r["id"]])
 
     def _todas(self, citas: Iterable[str]) -> bool:
         return all(self.ve(M.EVIDENCIA, i) for i in citas)

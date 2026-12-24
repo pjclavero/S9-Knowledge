@@ -12,7 +12,8 @@ from s9k_integracion.escritor import migrar_claves as orden
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import NoAplicable
 from s9k_integracion.escritor.estado import Borrador
-from test_escritor import base_partida, corregir, esc, nodo, nodos, publicar, ve  # noqa: F401
+from s9k_integracion.escritor.lectura import ver_afirmacion
+from test_escritor import base_partida, corregir, esc, jugador, leer, nodo, nodos, publicar, ve  # noqa: F401
 
 
 def envejecer(esc, cambios):  # noqa: F811
@@ -98,8 +99,9 @@ def test_union_no_amplia(esc, tres):  # noqa: F811
                     *((M.AFIRMACION, c[n], {"clave_logica": f"v1-{n}", "clave_logica_version": 1}) for n in "ac")])
     assert migrar(esc).unidas == 1
     assert nodo(esc, M.AFIRMACION, c["c"])["unida_a"] == c["a"] and \
-        nodo(esc, M.AFIRMACION, c["a"])["nivel"] == "pendiente_clasificacion"       # grupo y secreto no son comparables
-    assert not ve(esc, c["a"], ana)
+        nodo(esc, M.AFIRMACION, c["a"])["nivel"] == "grupo"                       # cada fuente la sostiene por su lado
+    citas = leer(esc, lambda b: ver_afirmacion(b, c["a"], jugador(b, P1, ana, 99)))
+    assert citas.visible and apoyo_c["evidencia_id"] not in citas.evidencias_visibles
     assert [x["elemento_clave"] for x in nodos(esc, M.CONCESION)] == [f"afirmacion|{c['a']}|"]
     assert nodo(esc, M.EVIDENCIA, apoyo_c["evidencia_id"])["nivel"] == "secreto"
 

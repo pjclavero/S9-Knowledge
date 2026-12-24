@@ -42,7 +42,6 @@ from . import modelo as M
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, ambito_ref, clave_elemento, volcar
 from .estado import Borrador, Registro
 from .lectura import cierre_visible, contexto_lector, efectivas, registros_del_elemento, registros_propuestos, revelacion_de
-from .niveles import elegir_descripcion
 from .quien import QuienOrdena, quien_ordena
 
 INDEBIDA = C.REVELACION_INDEBIDA
@@ -201,7 +200,7 @@ def _comprobar_elementos(cx: Contexto, r: Revelacion, cadena: list[str], quien: 
         if etiqueta == M.DESCRIPCION:                        # la que propone su fuente o, si no, la que se le enseña a quien ordena
             de_la_propuesta = {x["id"] for x in registros_propuestos(cx.b, cx.b.nodo(M.PROPUESTA, r.propuesta_id) or {}, e)}
             propios = [x for x in propios if x["id"] in de_la_propuesta] if r.propuesta_id else [
-                elegir_descripcion(propios, cadena)]                                                  # type: ignore[list-item]
+                quien.descripcion(propios, cadena)]                                                   # type: ignore[list-item]
             if not propios:
                 raise NoAplicable(INDEBIDA, "el elemento no está publicado", e.id)
         if any(x["nivel"] in (NivelVisibilidad.pendiente_clasificacion.value, NivelVisibilidad.denegado.value)
@@ -225,7 +224,7 @@ def _ya_revelada(cx: Contexto, r: Revelacion, vigentes: list[Registro], quien: Q
     def pide(e: ElementoRef) -> list[Registro]:
         etiqueta = ETIQUETA_DE[e.tipo]
         rs = [x for x in registros_del_elemento(cx.b, e) if x["ambito_id"] in cadena and quien.ve(etiqueta, x["id"])]
-        return [x for x in [elegir_descripcion(rs, cadena)] if x is not None] if etiqueta == M.DESCRIPCION and not r.propuesta_id else rs
+        return [x for x in [quien.descripcion(rs, cadena)] if x is not None] if etiqueta == M.DESCRIPCION and not r.propuesta_id else rs
     if any(x["id"] not in concedidos[clave_elemento(e)] for e in r.elementos if clave_elemento(e) in concedidos for x in pide(e)):
         raise NoAplicable(INDEBIDA, "ya se reveló, pero no todo lo que ves con ese mismo nombre: revócala y vuelve a revelarlo", r.revelacion_id)
 

@@ -29,6 +29,7 @@ from . import modelo as M, resolucion
 from .contexto import Contexto, NoAplicable
 from .estado import Registro
 from .identidad import enlazar_precision, orden_apoyo, props_afirmacion, unir
+from .niveles import asentar
 from .lectura import efectivas
 from .revelaciones import guardar_concesion
 
@@ -89,6 +90,7 @@ def planificar_migracion(cx: Contexto, *, simulada: bool) -> InformeMigracion:
     for ident, _ in partes:
         if b.nodo(M.AFIRMACION, ident)["estado"] != "unida":
             enlazar_precision(b, ident)
+        asentar(cx, M.AFIRMACION, ident, tambien_cerrar=True)       # cada una, con los apoyos que le han quedado
     _historicas(cx, anteriores, inf, {i for i, _ in partes})
     _verificar(cx, antes, inf)
     return inf

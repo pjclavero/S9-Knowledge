@@ -591,6 +591,31 @@ def test_consta_de_que_lado_el_nivel_lo_decidio_alguien(esc):  # noqa: F811
     assert nodo(esc, M.EQUIVALENCIA, igual["id"])["nivel"] == "campana"
 
 
+def test_la_correccion_guarda_los_apoyos_de_entonces_y_no_los_cuenta(esc):  # noqa: F811
+    """Aunque después llegue otro, o cambie la cita de uno. Solo de la pieza cuyo nivel no decidió nadie, y de cada lado."""
+    generales(esc)
+    suyo, oculto = dicen(("partida", "Aldo es el Zorro"), ("secreto", "En secreto, Aldo es el Zorro"))
+    for l in (suyo, oculto):
+        publicar(esc, l)
+    igual, = nodos(esc, M.EQUIVALENCIA)
+
+    def guardados(op, n="1"):
+        r = nodo(esc, M.CORRECCION, derive_id("cor", V, op, n))
+        return [[x.removeprefix(f"{M.EQUIVALENCIA} {igual['id']} ") for x in r[f"apoyos_calculados_{lado}"]] for lado in ("antes", "despues")]
+    lectores = quien_dirige_sin_secretos(esc)
+    cierra = orden("cambiar_visibilidad", [suyo.doc], {"nivel": "director"})
+    alcance = esc.alcance_de(cierra, lectores=lectores)
+    r = esc.apply_correction(cierra, lectores=lectores)
+    assert r.state == "publicado" and "apoyos_calculados" not in f"{alcance} {r.model_dump()}"
+    dichos = [["partida partida", "secreto secreto"], ["director director", "secreto secreto"]]
+    assert guardados("cambiar_visibilidad") == dichos
+    publicar(esc, *dicen(("personaje", "Aldo es el Zorro, dice otra fuente")))
+    corregir(esc, "cambiar_visibilidad", [oculto.doc], {"nivel": "futuro"}, n="otra")
+    assert guardados("cambiar_visibilidad") == dichos
+    corregir(esc, "cambiar_visibilidad", [igual["id"]], {"nivel": "partida"}, n="decide")
+    assert [len(x) for x in guardados("cambiar_visibilidad", "decide")] == [3, 0]
+
+
 # ----------------------------------------------------------------- lo que nombra una orden
 def test_cambiar_el_nivel_de_un_nombre_que_no_ve_es_como_si_no_estuviera(esc):  # noqa: F811
     for doc, nivel, nombre in (("una", "director", "Dora"), ("aparte", "secreto", "el Zorro")):
@@ -623,6 +648,36 @@ def describe(esc, doc, nivel, texto, quien="Dora"):  # noqa: F811
     l.entidad(quien, e, description_es=texto, description_evidence_ids=[e])
     publicar(esc, l)
     return l
+
+
+@pytest.mark.parametrize("textos", [("Canta de noche", "Una cantante"), ("Una cantante", "Canta de noche")])
+def test_la_descripcion_que_se_cambia_no_depende_de_una_fuente_que_no_ve(textos):
+    """Dos descripciones que para quien ordena tienen el mismo nivel. La segunda la dice además otra fuente, que no ve: el nivel de la pieza
+    es el de esa, pero ni la elige ni la cierra con la otra."""
+    dichos = []
+    for de_ella in (True, False):
+        w, docs = _escritor_en_memoria(), {}
+        for doc, quien, texto in (("raiz", "Dora", None), ("raiz2", "Gil", None), ("una", "Dora", textos[0]), ("dos", "Dora", textos[1]),
+                                  ("oculto", "Dora" if de_ella else "Gil", textos[1])):
+            l = Lote(doc, ambito=RAIZ, nivel="general", doc=doc)
+            e = l.frase(f"{quien}, dice {doc}")
+            l.entidad(quien, e, **({"description_es": texto, "description_evidence_ids": [e]} if texto else {}))
+            publicar(w, l)
+            docs[doc] = l.doc
+        for doc, nivel in (("una", "referencia"), ("dos", "referencia"), ("oculto", "campana")):
+            corregir(w, "cambiar_visibilidad", [docs[doc]], {"nivel": nivel}, n=doc)
+        assert {r["texto"]: r["nivel"] for r in nodos(w, M.DESCRIPCION, titular_id=DORA)} == {
+            textos[0]: "referencia", textos[1]: "campana" if de_ella else "referencia"}
+        lectores = leer(w, lambda b: [contexto_lector(b, RAIZ.ambito_id, usuario_id=derive_id("usr", V, "p"), acceso_boveda=AccesoBoveda.miembro,
+                                                      permisos_por_ambito={RAIZ.ambito_id: {Permiso.clasificar, Permiso.ver_referencia}})])
+        ensena = leer(w, lambda b: [r["texto"] for r in descripciones_para(b, DORA, lectores[0])])
+        c = orden("cambiar_visibilidad", [DORA], {"nivel": "referencia", "ambito_id": RAIZ.ambito_id, "elementos": [
+            {"tipo": "descripcion", "id": DORA, "subclave": "general"}]})
+        assert w.apply_correction(c, lectores=lectores).state == "publicado"
+        decididas = [r["texto"] for r in nodos(w, M.DESCRIPCION, titular_id=DORA) if r["nivel_humano"]]
+        assert decididas == ensena[:1] == ["Canta de noche"]
+        dichos.append(ensena)
+    assert dichos[0] == dichos[1]
 
 
 def se_lee(esc, de, bruno):  # noqa: F811

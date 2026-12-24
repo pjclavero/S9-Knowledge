@@ -29,7 +29,7 @@ from s9k_contrato.web import (
 from . import modelo as M
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
-from .niveles import apoyos_vistos, elegir_descripcion, sostenida_para
+from .niveles import Apoyo, apoyos_vistos, como_la_ve, con_el_nivel_de, con_su_id, la_que_se_ensena, palabras, sostenida_para, sus_apoyos
 from .resolucion import ANULADA, RETIRADA, con_unidas, seguir
 
 
@@ -253,7 +253,9 @@ def evidencias_para(b: Borrador, r: Registro, ctx: ContextoLector) -> list[str]:
 def descripciones_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Registro]:
     """Todas las que ve este lector, primero la que se le enseña donde solo cabe una."""
     quedan, res = [r for r in b.buscar(M.DESCRIPCION, "titular_id", [entidad_id]) if visible(b, M.DESCRIPCION, r["id"], ctx)], []
-    while (r := elegir_descripcion(quedan, ctx.cadena())) is not None:
+    def la_ve(r: Registro) -> Registro | None:
+        return como_la_ve(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
+    while (r := la_que_se_ensena(quedan, ctx.cadena(), la_ve)) is not None:
         quedan.remove(r)
         res.append(r)
     return res
@@ -294,16 +296,28 @@ def eventos_para(b: Borrador, entidad_id: str, ctx: ContextoLector) -> list[Regi
             if visible(b, M.EVENTO, r["id"], ctx) and all(ve(i) for i in r["referidos"])]
 
 
-def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> list[ApoyoEvidencia]:
-    """Apoyos de una afirmación (o, si está `unida_a` otra, los de su origen)."""
+def _vistos(b: Borrador, r: Registro, ctx: ContextoLector) -> list[Apoyo]:
+    return apoyos_vistos(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda i: visible(b, M.EVIDENCIA, i, ctx))
+
+
+def texto_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> str:
+    """El contenido (`Claim`) de una afirmación que ve este lector, con las palabras de una fuente que ve; las que puso una persona, si la
+    editó. La que solo se le reveló, sin ver ninguna de sus citas, con las de la pieza."""
     r = b.nodo(M.AFIRMACION, afirmacion_id)
-    campo = "afirmacion_origen_id" if r is not None and r["estado"] == "unida" else "afirmacion_id"
+    return con_su_id(palabras(b, r, _vistos(b, r, ctx)), afirmacion_id)                              # type: ignore[arg-type]
+
+
+def apoyos_para(b: Borrador, afirmacion_id: str, ctx: ContextoLector, vistos: Iterable[Apoyo] | None = None) -> list[ApoyoEvidencia]:
+    """Apoyos de una afirmación (o, si está `unida_a` otra, los de su origen). Solo la sustentan los que ve enteros (`niveles`)."""
+    r = b.nodo(M.AFIRMACION, afirmacion_id)
+    if r is None:
+        return []
+    enteros = {a.registro for a in (_vistos(b, r, ctx) if vistos is None else vistos)}
     res = []
-    for a in b.buscar(M.APOYO, campo, [afirmacion_id]):
-        juntas = a["evidencias_conjuntas"]
+    for a in sus_apoyos(b, r):
         res.append(ApoyoEvidencia(evidence_id=a["evidencia_id"], estado=estado_de(b, b.nodo(M.EVIDENCIA, a["evidencia_id"])),
                                   anclada=a["anclada"],
-                                  sustenta=a["sustenta"] and all(visible(b, M.EVIDENCIA, i, ctx) for i in juntas)))
+                                  sustenta=a["sustenta"] and a["id"] in enteros))
     return res
 
 
@@ -323,8 +337,10 @@ def ver_afirmacion(b: Borrador, afirmacion_id: str, ctx: ContextoLector) -> Deci
     referidos: dict[str, EstadoElemento | None] = {}
     for i in set(r["referidos"]) - {r["sujeto_id"], r.get("objeto_id")}:
         af = b.nodo(M.AFIRMACION, i)
-        referidos[i] = estado_de(b, af) if af is not None and af["estado"] not in _RETIRADAS else entidad(i)
-    return mostrar_afirmacion(estado_de(b, r), sujeto, objeto, apoyos_para(b, afirmacion_id, ctx), ctx,
+        referidos[i] = estado_de(b, con_el_nivel_de(af, _vistos(b, af, ctx)) or af) \
+            if af is not None and af["estado"] not in _RETIRADAS else entidad(i)
+    vistos = _vistos(b, r, ctx)                              # con el nivel de la fuente que ve; el de la pieza puede ser el de otra
+    return mostrar_afirmacion(estado_de(b, con_el_nivel_de(r, vistos) or r), sujeto, objeto, apoyos_para(b, afirmacion_id, ctx, vistos), ctx,
                               referidos=referidos)
 
 
