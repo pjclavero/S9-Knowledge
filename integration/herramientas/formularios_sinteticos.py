@@ -27,7 +27,7 @@ descartarlo ni darlo por bueno), tabla con una celda en dos renglones (rejilla d
 celdas) y el formulario como imagen suelta PNG y JPEG (dibujada con `pdftoppm -png/-jpeg`, leída con
 `leer_imagen`). Las tablas pueden llevar una celda vacía, que debe seguir vacía.
 
-Conjuntos (1.5.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
+Conjuntos (1.6.0): AJUSTE es la plantilla A (la de siempre, con sus variantes). COMPROBACIÓN es independiente: otra
 plantilla (B: otros títulos, etiquetas, dos campos por fila con el valor en su recuadro, casillas DESPUÉS de la
 opción, tabla de cuatro columnas) y casos negativos que no tienen ni casillas ni campos: prosa a dos columnas con
 una línea acabada en «:» junto a la otra columna, dígitos en recuadros, viñetas «■» e iconos. Los umbrales solo
@@ -58,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -596,6 +596,34 @@ def _degradacion(nombre: str) -> Degradacion:
     return next(d for d in DEGRADACIONES if d.nombre == nombre)
 
 
+def dibujar_dos_pares(rng: random.Random, y0: float = 60.0) -> tuple[Lienzo, dict]:
+    """AJUSTE: dos pares «Etiqueta: valor» por renglón en una tabla con rayas verticales (el OCR suele leerlas como
+    «|»), valor justo tras la etiqueta y sin recuadro. Algunas celdas con hora o ruta (dos puntos que no abren
+    campo)."""
+    lz = Lienzo()
+    verdad: dict = {"campos": [], "casillas": [], "tabla": []}
+    lz.texto(60, y0, "REGISTRO DE SOCIOS", 13)
+    pares = [("Localidad", rng.choice(["Robledo", "Valdeolmos", "Peñalba", "Torrecilla"])),
+             ("Provincia", rng.choice(["Soria", "Teruel", "Ávila", "Cuenca"])),
+             ("Ocupación", rng.choice(["carpintera", "maestro", "enfermera", "pastor"])),
+             ("Teléfono", " ".join(str(rng.randint(100, 999)) for _ in range(3))),
+             ("Hora de alta", f"{rng.randint(8, 19):02d}:{rng.choice(['00', '15', '30', '45'])}"),
+             ("Carpeta", f"C:/socios/{rng.randint(10, 99)}"),
+             ("Matrícula", f"{rng.randint(1000, 9999)}-{rng.choice('BCDFGH')}"),
+             ("Cuota", f"{rng.randint(10, 60)} euros")]
+    y = y0 + 40
+    lz.linea(55, y - 16, 545, y - 16, 0.8)
+    for k in range(0, len(pares), 2):
+        for (etq, val), x in zip(pares[k:k + 2], (60.0, 310.0)):
+            lz.texto(x, y, f"{etq}: {val}", 10)
+            verdad["campos"].append({"etiqueta": etq, "valor": val, "y": (y - 8) / ALTO_PT})
+        for xv in (55.0, 300.0, 545.0):                 # rayas verticales de la tabla
+            lz.linea(xv, y - 16, xv, y + 8, 0.8)
+        lz.linea(55, y + 8, 545, y + 8, 0.8)
+        y += 24
+    return lz, verdad
+
+
 def casos(semilla: int = 7) -> list[Caso]:
     """Todos los casos, deterministas. AJUSTE: plantilla A. COMPROBACIÓN: plantilla B y negativos, con semillas y
     contenido propios (independiente de lo que se ajusta)."""
@@ -618,6 +646,11 @@ def casos(semilla: int = 7) -> list[Caso]:
         rng = random.Random(semilla * 1000 + 950 + j)
         lz, verdad = dibujar_formulario("separado", rng, celda_partida=True)
         out.append(Caso(f"tabla_dudosa-{nombre}", "separado", _degradacion(nombre), False,
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
+    # Dos pares por renglón con raya vertical entre ellos (cada etiqueta abre su campo).
+    for j, nombre in enumerate(("limpio", "ruido")):
+        lz, verdad = dibujar_dos_pares(random.Random(semilla * 1000 + 960 + j))
+        out.append(Caso(f"dos_pares-{nombre}", "dos_pares", _degradacion(nombre), False,
                         pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="ajuste"))
     # Imagen suelta (PNG y JPEG): casillas buscadas sin bibliotecas nuevas.
     for j, (formato, nombre) in enumerate((("png", "limpio"), ("png", "giro"), ("jpg", "ruido"), ("jpg", "limpio"))):
@@ -902,6 +935,12 @@ def ganancia(sin: dict, con: dict) -> dict:
             "filas_en_orden": con["tabla"]["filas_en_orden"] - sin["tabla"]["filas_en_orden"]}
 
 
+def empeora(g: dict) -> bool:
+    """La relectura de revisión empeoró la página: perdió aciertos, filas o texto obligatorio, o inventó campos."""
+    return (g.get("campos_acierto", 0) < 0 or g.get("casillas_acierto", 0) < 0 or g.get("filas_en_orden", 0) < 0
+            or g.get("campos_invencion", 0) > 0 or g.get("obligatorios_perdidos", 0) > 0)
+
+
 def resumen(resultados: list[dict]) -> dict:
     """Totales por tipo de campo y por degradación (con relectura, que es la lectura del producto)."""
     tot: dict = {}
@@ -909,7 +948,9 @@ def resumen(resultados: list[dict]) -> dict:
         for clave in ("todas", f"conjunto:{r.get('conjunto', 'ajuste')}", r["degradacion"]):
             t = tot.setdefault(clave, {"paginas": 0, "errores": 0, "campos": {}, "casillas": {}, "tabla": {},
                                        "ganancia_relectura": {}, "paginas_senaladas": 0, "paginas_releidas": 0,
-                                       "paginas_texto_dudoso": 0, "negativo": {}, "rejillas": {}})
+                                       "paginas_texto_dudoso": 0, "negativo": {}, "rejillas": {},
+                                       "revision": {"paginas": 0, "releidas": 0, "empeoran": 0, "ganancia": {},
+                                                    "segundos": 0.0, "segundos_normal": 0.0}})
             if "error" in r:              # un caso con error cuenta como error, no desaparece de los totales
                 t["errores"] += 1
                 continue
@@ -929,6 +970,15 @@ def resumen(resultados: list[dict]) -> dict:
                 t["negativo"][k] = t["negativo"].get(k, 0) + n
             for k, n in (con.get("rejillas") or {}).items():
                 t["rejillas"][k] = t["rejillas"].get(k, 0) + n
+            if "ganancia_revision" in r:
+                rv, g = t["revision"], r["ganancia_revision"]
+                rv["paginas"] += 1
+                rv["releidas"] += r["con_relectura_revision"]["pagina"].get("releida", False)
+                rv["empeoran"] += empeora(g)
+                for k, n in g.items():
+                    rv["ganancia"][k] = round(rv["ganancia"].get(k, 0) + n, 4)
+                rv["segundos"] = round(rv["segundos"] + r["segundos"].get("con_relectura_revision", 0), 2)
+                rv["segundos_normal"] = round(rv["segundos_normal"] + r["segundos"].get("con_relectura", 0), 2)
     return tot
 
 
@@ -1016,6 +1066,20 @@ def markdown(informe: dict) -> str:
                  f"{t['tabla'].get('filas_en_orden', 0)}/{t['tabla'].get('filas', 0)} | {t['paginas_senaladas']} | "
                  f"{t['paginas_texto_dudoso']} | {t['paginas_releidas']} | {g.get('campos_acierto', 0):+d} | "
                  f"{g.get('casillas_acierto', 0):+d} | {_rejillas(t.get('rejillas'))} |")
+    L += ["", "## Releer también las páginas de revisión humana (opción apagada en el producto)", "",
+          "Frente a la relectura normal; la página sigue marcada para revisión aunque gane.", "",
+          "| Grupo | Páginas | Releídas | Empeoran | Δ campos | Δ invención campos | Δ casillas | Δ filas | "
+          "Δ confianza media | Texto obligatorio perdido | s/página normal | s/página con revisión |",
+          "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for nombre, t in informe["totales"].items():
+        rv = t.get("revision") or {}
+        if not rv.get("paginas"):
+            continue
+        g, n = rv["ganancia"], rv["paginas"]
+        L.append(f"| {nombre} | {n} | {rv['releidas']} | {rv['empeoran']} | {g.get('campos_acierto', 0):+d} | "
+                 f"{g.get('campos_invencion', 0):+d} | {g.get('casillas_acierto', 0):+d} | {g.get('filas_en_orden', 0):+d} | "
+                 f"{g.get('confianza_media', 0):+.3f} | {g.get('obligatorios_perdidos', 0):+d} | "
+                 f"{rv['segundos_normal'] / n:.2f} | {rv['segundos'] / n:.2f} |")
     negativos = [r for r in informe["casos"] if "error" not in r and r["con_relectura"].get("negativo")]
     if negativos:
         L += ["", "## Casos negativos (comprobación): nada debe inventarse ni borrarse", "",
@@ -1203,11 +1267,17 @@ def medir_caso(caso: Caso, motor, semilla: int, motor_sin=None) -> dict:
             t1 = time.monotonic()
             con = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m, relectura=TopesRelectura())
             t2 = time.monotonic()
+            # Opción apagada en el producto: releer también las páginas de revisión humana (para decidir con cifras).
+            rev = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m, relectura=TopesRelectura(releer_revision=True))
+            t2b = time.monotonic()
+            t_rev = t2b - t2
             otro = (leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=con_carpeta(motor_sin, None), relectura=None)
                     if motor_sin is not None else None)
+            t2 = t2b
         else:           # imagen suelta: sin relectura (no la hay para imágenes)
             datos = imagen_suelta(pdf, caso.formato, caso.degradacion.dpi, Path(d))
             sin = con = leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor)
+            rev, t_rev = None, 0.0
             t1 = t2 = time.monotonic()
             otro = (leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor_sin)
                     if motor_sin is not None else None)
@@ -1215,7 +1285,18 @@ def medir_caso(caso: Caso, motor, semilla: int, motor_sin=None) -> dict:
     fila["sin_relectura"] = puntuar_documento(caso, sin)
     fila["con_relectura"] = puntuar_documento(caso, con)
     fila["ganancia_relectura"] = ganancia(fila["sin_relectura"], fila["con_relectura"])
-    fila["segundos"] = {"sin_relectura": round(t1 - t0, 2), "con_relectura": round(t2 - t0, 2)}
+    fila["segundos"] = {"sin_relectura": round(t1 - t0, 2), "con_relectura": round(t2 - t0 - t_rev, 2)}
+    if rev is not None:
+        p_rev = puntuar_documento(caso, rev)
+        fila["con_relectura_revision"] = p_rev
+        con_p = fila["con_relectura"]
+        fila["ganancia_revision"] = {
+            **ganancia(con_p, p_rev),
+            "confianza_media": round((p_rev["pagina"]["confianza_media"] or 0) - (con_p["pagina"]["confianza_media"] or 0), 4),
+            "obligatorios_perdidos": ((p_rev.get("negativo") or {}).get("obligatorios_ausentes", 0)
+                                      - (con_p.get("negativo") or {}).get("obligatorios_ausentes", 0))}
+        # Primera lectura completa más sus relecturas (la primera se recupera de disco: su tiempo es el medido).
+        fila["segundos"]["con_relectura_revision"] = round(t1 - t0 + t_rev, 2)
     if otro is not None:
         fila["sin_formularios"] = puntuar_documento(caso, otro)
         fila["segundos"]["sin_formularios"] = round(t3 - t2, 2)

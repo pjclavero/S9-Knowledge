@@ -148,6 +148,54 @@ def normalizar_casillas(texto: str) -> tuple[str, list[bool]]:
     return "".join(partes), estados
 
 
+#: Un trozo entre «|» que es solo una etiqueta («Nombre:») o empieza por una en mayúscula de 1 a 3 palabras
+#: («Nombre: Víctor»). Los dos puntos van seguidos de blanco o del final: ni horas (10:30) ni rutas (C:/…, http://).
+_ETIQUETA_SOLA = re.compile(r"^(?P<etiqueta>[^\W\d_][\w.'/()-]*(?: [\w.'/()-]+){0,2})\s*:$")
+_ETIQUETA_Y_VALOR = re.compile(r"^(?P<etiqueta>[^\W\d_a-zà-ÿ][\w.'/()-]*(?: [\w.'/()-]+){0,2})\s*:\s+(?P<valor>\S.*)$")
+
+
+def _campo_simple(texto: str) -> tuple[str, str | None] | None:
+    m = _CAMPO.match(texto)
+    hora = m and m.group("etiqueta")[-1:].isdigit() and m.group("valor")[:1].isdigit()   # «a las 10:30»
+    if m and not hora and any(c.isalpha() for c in m.group("etiqueta")):
+        valor = m.group("valor")
+        return " ".join(m.group("etiqueta").split()), None if _RELLENO.match(valor) else valor
+    return None
+
+
+def campos_de_linea(texto: str) -> list[tuple[str, str | None]]:
+    """Campos `etiqueta: valor` de una línea. Si la línea tiene trozos separados por «|» (una raya vertical que el
+    OCR lee así entre dos pares) y alguno, que no es el primero, es otra etiqueta, cada etiqueta abre su campo: el
+    primero no se traga al segundo. «Etiqueta:» sola toma como valor el trozo siguiente si no es otra etiqueta. Sin
+    «|», o sin otra etiqueta tras él, la regla de siempre (una línea, un campo)."""
+    trozos = [t.strip() for t in texto.split("|")]
+    trozos = [t for t in trozos if t]
+    def es_etiqueta(t: str) -> bool:
+        return bool(_ETIQUETA_SOLA.match(t) or _ETIQUETA_Y_VALOR.match(t))
+    if len(trozos) < 2 or not any(es_etiqueta(t) for t in trozos[1:]):
+        campo = _campo_simple(texto)
+        return [campo] if campo else []
+    out: list[tuple[str, str | None]] = []
+    i = 0
+    while i < len(trozos):
+        t = trozos[i]
+        sola, con_valor = _ETIQUETA_SOLA.match(t), _ETIQUETA_Y_VALOR.match(t)
+        if sola:
+            siguiente = trozos[i + 1] if i + 1 < len(trozos) else None
+            if siguiente is not None and not es_etiqueta(siguiente):
+                out.append((" ".join(sola.group("etiqueta").split()),
+                            None if _RELLENO.match(siguiente) else siguiente))
+                i += 2
+                continue
+            out.append((" ".join(sola.group("etiqueta").split()), None))
+        elif con_valor or (i == 0 and _campo_simple(t)):
+            campo = _campo_simple(t)
+            if campo:
+                out.append(campo)
+        i += 1
+    return out
+
+
 def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], list[dict[str, Any]]]:
     """Formulario escaneado: normaliza las casillas de las líneas OCR y lista casillas y campos `etiqueta: valor`.
 
@@ -166,11 +214,7 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
             etiqueta = " ".join(texto.replace(MARCADA, " ").replace(SIN_MARCAR, " ").split())
             campos += [{"tipo": "casilla", "marcada": e, "etiqueta": etiqueta or None, **base} for e in estados]
         else:
-            m = _CAMPO.match(texto)
-            hora = m and m.group("etiqueta")[-1:].isdigit() and m.group("valor")[:1].isdigit()   # «a las 10:30»
-            if m and not hora and any(c.isalpha() for c in m.group("etiqueta")):
-                valor = m.group("valor")
-                campos.append({"tipo": "campo", "etiqueta": " ".join(m.group("etiqueta").split()),
-                               "valor": None if _RELLENO.match(valor) else valor, **base})
+            for etiqueta, valor in campos_de_linea(texto):
+                campos.append({"tipo": "campo", "etiqueta": etiqueta, "valor": valor, **base})
         out.append(x)
     return out, campos[:CAMPOS_MAX_POR_PAGINA]

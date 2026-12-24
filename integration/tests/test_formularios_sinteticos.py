@@ -261,7 +261,7 @@ def test_generador_verdad_y_puntuacion():
     todos = fs.casos(7)
     ajuste = [c for c in todos if c.conjunto == "ajuste"]
     comprobacion = [c for c in todos if c.conjunto == "comprobacion"]
-    assert len(ajuste) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 4
+    assert len(ajuste) == len(fs.DISPOSICIONES) * len(fs.DEGRADACIONES) + 2 + 2 + 2 + 4
     assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + 2 * len(fs.NEGATIVOS) == len(todos) - len(ajuste)
     # Comprobación independiente: otra plantilla (otra tabla) y negativos sin casillas ni campos que acertar.
     assert {c.disposicion for c in ajuste} <= set(fs.DISPOSICIONES)
@@ -482,7 +482,7 @@ def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacio
     assert caro in fs.reparto(todos, (1, 8)) and fs.coste_estimado(caro) > min(fs.coste_estimado(c) for c in todos)
 
     from s9k_integracion.ocr import ConfigOcr
-    usadas = []
+    usadas, revisiones = [], []
 
     class Doc:
         texto = ""
@@ -490,6 +490,7 @@ def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacio
 
     def leer_pdf(datos, *, nombre, ocr, relectura):
         usadas.append((nombre, ocr.config.formularios, ocr.config.dir_reanudacion, relectura is None))
+        revisiones.append(getattr(relectura, "releer_revision", None))
         return Doc()
     reloj = iter(range(0, 1000, 10))
     monkeypatch.setattr(fs, "dibujar", lambda *a: None)
@@ -505,11 +506,15 @@ def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacio
             self.config = ConfigOcr(formularios=formularios)
     pdfs = [c for c in todos if c.formato == "pdf"][:2]
     filas = [fs.medir_caso(c, Motor(True), 7, Motor(False)) for c in pdfs]
-    (a1, a2, a3), (b1, b2, b3) = usadas[:3], usadas[3:]
-    assert a1[2] is not None and a1[2] == a2[2] and a1[1] and not a1[2] == b1[2]     # propia del caso
-    assert (a1[3], a2[3]) == (True, False)                                      # sin y con relectura
+    (a1, a2, a_rev, a3), b1 = usadas[:4], usadas[4]
+    assert a1[2] is not None and a1[2] == a2[2] == a_rev[2] and a1[1] and not a1[2] == b1[2]   # propia del caso
+    assert (a1[3], a2[3], a_rev[3]) == (True, False, False)                     # sin, con y con revisión
     assert (a3[1], a3[2], a3[3]) == (False, None, True)                          # sin formularios: sin carpeta
-    assert filas[0]["segundos"]["con_relectura"] == 20 and filas[0]["segundos"]["sin_relectura"] == 10
+    seg = filas[0]["segundos"]
+    assert (seg["sin_relectura"], seg["con_relectura"], seg["con_relectura_revision"], seg["sin_formularios"]) == \
+        (10, 20, 20, 10)
+    assert "ganancia_revision" in filas[0] and "con_relectura_revision" in filas[0]
+    assert revisiones[:4] == [None, False, True, None]                           # solo la tercera relee revisión
     assert "sin_formularios" in filas[0]
     comp = fs.comparacion_sin_formularios([{"caso": c.nombre, "degradacion": "limpio", **f}
                                           for c, f in zip(pdfs, filas)])

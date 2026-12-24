@@ -204,3 +204,28 @@ def test_al_continuar_las_relecturas_recuperadas_cuentan_para_el_tope_y_el_plazo
         assert (r.cargar_relectura(1, repr(topes)) is not None) is guardada
     assert [v[:7] for v in _versiones_texto({1: {"diagnostico": "OCR_FUERA_DE_PLAZO"}}, "x")] == ["huella-"]
     assert _versiones_texto({1: {"diagnostico": None}}, "x") == []
+
+
+def test_releer_sin_mejora_se_senala_y_releer_revision_es_opcional_y_no_da_la_pagina_por_buena():
+    """Una página «releer» que se queda en «releer» (la relectura no mejora, se omite o no se hace) queda dudosa y
+    con aviso: no se pierde en silencio. Releer también las de revisión humana es opcional (apagado por defecto) y,
+    aunque gane, la página sigue marcada para revisión."""
+    malas = [_l("Rodnigo de Vivar parti0", 0.70), _l("hacia el destierr0", 0.72, ABAJO)]
+    for relectura, por_que in ((TopesRelectura(), "no mejoró"), (None, "sin relectura"),
+                               (TopesRelectura(plazo_total_s=0), "tope_de_tiempo_total")):
+        motor = MotorRelectura(malas, [_l("Rodrigo", 0.99)])          # pierde palabras: no gana
+        doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor, relectura=relectura)
+        (aviso,) = [a for a in doc.avisos_paginas if a["code"] == "pagina_releer_sin_mejora"]
+        assert por_que in aviso["message_es"] and doc.paginas_confianza_baja == [1]
+        assert all(t.dudoso for t in doc.tramos if t.ocr) and "Rodnigo" in doc.texto
+    # Revisión humana: por defecto no se relee; con la opción, se relee, gana y la página sigue marcada.
+    pobre = [_l("Rodnigo de Vivar parti0", 0.40), _l("hacia el destierr0", 0.42, ABAJO)]
+    buena = [_l("Rodrigo de Vivar partió", 0.95), _l("hacia el destierro", 0.94, ABAJO)]
+    motor = MotorRelectura(pobre, buena)
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor)
+    assert [ll[2] for ll in motor.llamadas] == [None] and "Rodnigo" in doc.texto
+    motor = MotorRelectura(pobre, buena)
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor, relectura=TopesRelectura(releer_revision=True))
+    assert [ll[2] for ll in motor.llamadas] == [None, 400] and "Rodrigo de Vivar partió" in doc.texto
+    assert doc.informe_paginas[1]["calidad_ocr"]["decision"] == "aceptar"
+    assert [a["code"] for a in doc.avisos_paginas] == ["pagina_confianza_baja"] and doc.paginas_confianza_baja == [1]

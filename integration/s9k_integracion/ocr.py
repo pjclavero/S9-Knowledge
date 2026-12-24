@@ -1273,6 +1273,9 @@ class TopesRelectura:
     #: `palabras_minimas` de sus palabras (más confianza perdiendo texto no es mejor lectura).
     mejora_minima: float = 0.02
     palabras_minimas: float = 0.8
+    #: Releer también las páginas o zonas que piden revisión humana (no solo las de «releer»). Apagado por defecto
+    #: hasta medirlo; aunque la relectura gane, la página sigue marcada para revisión humana.
+    releer_revision: bool = False
 
     def dpi_para(self, ancho_pt: float, alto_pt: float) -> int:
         """Resolución de la relectura respetando el lado máximo y los píxeles máximos (0 si no se puede)."""
@@ -1317,9 +1320,9 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
             continue
         zonas = {i: [x for x in previa.lineas if x.parrafo[0] == i] for i in range(len(t.regiones))}
         un_bloque = len(t.regiones) == 1
+        piden = {"releer_mayor_resolucion"} | ({"revision_humana"} if topes.releer_revision else set())
         malas = [i for i, lin in zonas.items()
-                 if calidad_ocr(lin, previa.dpi, previa.lineas_descartadas if un_bloque else 0)["decision"]
-                 == "releer_mayor_resolucion"]
+                 if calidad_ocr(lin, previa.dpi, previa.lineas_descartadas if un_bloque else 0)["decision"] in piden]
         if not malas:
             continue
         fila: dict = {"zonas_releidas": malas, "dpi_original": previa.dpi,

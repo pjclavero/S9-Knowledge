@@ -235,17 +235,36 @@ def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tupl
     """Páginas con texto OCR cuya calidad pide revisión humana: sus tramos OCR quedan `dudoso` y cada página da un
     aviso visible. El texto no se descarta ni se da por bueno en silencio. También avisa de las casillas que no se
     pudieron buscar en una imagen suelta."""
-    dudosas = sorted(n for n, f in informe.items()
-                     if (f.get("calidad_ocr") or {}).get("decision") == "revision_humana" and f.get("lineas_ocr", 1))
+    def decision(f: dict) -> str | None:
+        return (f.get("calidad_ocr") or {}).get("decision")
+
+    def revision_inicial(f: dict) -> bool:
+        # Una página que pedía revisión humana la sigue pidiendo aunque su relectura gane: releer no la da por buena.
+        return ((f.get("relectura") or {}).get("calidad_inicial") or {}).get("decision") == "revision_humana"
     con_texto = {t.pagina for t in tramos if t.ocr}
-    dudosas = [n for n in dudosas if n in con_texto]
+    revision = sorted(n for n, f in informe.items() if (decision(f) == "revision_humana" or revision_inicial(f))
+                      and f.get("lineas_ocr", 1) and n in con_texto)
+    # «Releer» que se queda en «releer» (la relectura no mejora, se omite o no se hace): tampoco se da por buena.
+    releer = sorted(n for n, f in informe.items() if decision(f) == "releer_mayor_resolucion"
+                    and f.get("lineas_ocr", 1) and n in con_texto and n not in revision)
+    dudosas = sorted(revision + releer)
     avisos = []
-    for n in dudosas:
+    for n in revision:
         c = informe[n]["calidad_ocr"]
         informe[n]["texto_dudoso"] = True
         avisos.append({"code": "pagina_confianza_baja", "pagina": n,
                        "message_es": f"página {n}: texto OCR dudoso (confianza media {c.get('confianza_media')}, "
                                      f"{c.get('motivo')}); se conserva para revisión humana"})
+    for n in releer:
+        f = informe[n]
+        rel = f.get("relectura") or {}
+        por_que = (f"relectura omitida ({rel['omitida']})" if rel.get("omitida")
+                   else f"relectura fallida ({rel['diagnostico_relectura']})" if rel.get("diagnostico_relectura")
+                   else "la relectura no mejoró" if rel.get("dpi_relectura") else "sin relectura")
+        f["texto_dudoso"] = True
+        avisos.append({"code": "pagina_releer_sin_mejora", "pagina": n,
+                       "message_es": f"página {n}: confianza baja (media {f['calidad_ocr'].get('confianza_media')}) "
+                                     f"y {por_que}; se conserva para revisión humana"})
     for n, f in sorted(informe.items()):
         motivo = f.get("casillas_no_buscadas")
         if motivo and motivo != "resolucion_supuesta":
