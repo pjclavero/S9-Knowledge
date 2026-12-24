@@ -13,7 +13,10 @@ qué mutaciones ya no se pueden aplicar (el CI lo comprueba en `tests/test_calib
 from __future__ import annotations
 
 import ast
+import contextlib
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -278,7 +281,10 @@ MUTACIONES = [
      "                                config_snapshot_id=snapshot", T_PRES),
     ("Q12", "nivel de candidata sin clasificar = pendiente", "comprobacion.py",
      "    if not niveles or any(n is None for n in niveles):", "    if not niveles:", T_FAS),
-    ("Q13", "un lote no mezcla ámbitos", "comprobacion.py", "    if len(ambitos) > 1:", "    if False:", T_FAS),
+    # Q13 apuntaba a `len(ambitos) > 1`, que es equivalente: dos ámbitos distintos dan siempre dos `refs` distintas
+    # (el id va en la tupla) y la comprobación siguiente rechaza el lote con el mismo código. Ahora apunta a esa.
+    ("Q13", "un lote no mezcla ámbitos ni cadenas de ámbito", "comprobacion.py", "    if len(refs) > 1:", "    if False:",
+     T_FAS),
     ("G1", "salida distinta de 0 = denegado", "vigilancia.py", "    if rc != 0:", "    if False:", T_GUA),
     ("G2", "la guarda se ejecuta sin shell", "vigilancia.py", "proc = subprocess.run(args,",
      "proc = subprocess.run(orden, shell=True,", T_GUA),
@@ -294,12 +300,12 @@ MUTACIONES = [
     ("G9", "la vigilancia real lee la guarda del entorno", "vigilancia.py",
      "guarda=os.environ.get(VARIABLE_GUARDA) or None)", "guarda=None)", T_GUA),
     ("G10", "corte de Ollama = pausa y repetición, no fallo", "generacion.py",
-     "                except (SinConexion, ErrorServidor) as exc:", "                except (ZeroDivisionError,) as exc:", T_GUA),
+     "                except _CAIDAS as exc:", "                except (ZeroDivisionError,) as exc:", T_GUA),
     ("G11", "un corte a mitad de respuesta se reconoce", "generacion.py",
      "        except (ConnectionError, http.client.HTTPException) as exc:",
      "        except (ZeroDivisionError,) as exc:", T_GUA),
     ("G12", "al menos 60 s entre reintentos", "generacion.py",
-     "    pausa_sin_conexion_s: float = PAUSA_S", "    pausa_sin_conexion_s: float = 1.0", T_GUA),
+     "PAUSA_CAIDO_S = PAUSA_S\n", "PAUSA_CAIDO_S = 1.0\n", T_GUA),
     ("G13", "guarda antes de cargar Stanza", "comprobacion.py",
      '    with carga_pesada(familia, f"motor {especificacion}"):', "    if True:", T_GUA),
     ("G14", "sin fichero de señal, la guarda basta", "vigilancia.py",
@@ -377,7 +383,7 @@ MUTACIONES = [
     ("PE13", "la variable de evaluación del proceso bloquea a los externos", "politica.py",
      'os.environ.get(VARIABLE_EVALUACION)', 'None', T_ADM),
     ("PE14", "la autorización vale para una evaluación concreta", "administracion_proveedores.py",
-     'if evaluacion in f["evaluaciones"]))', 'if f["evaluaciones"]))', T_ADM),
+     'if evaluacion in f["evaluaciones"]),', 'if f["evaluaciones"]),', T_ADM),
     ("PE15", "privado exige la aceptación registrada", "administracion_proveedores.py", "            if confirmacion != pid:",
      "            if False:", T_ADM),
     ("PE16", "cambiar el destino borra la credencial y los permisos", "administracion_proveedores.py",
@@ -657,8 +663,8 @@ MUTACIONES = [
      'if n > MAX_REINTENTOS_PASAJEROS:',
      'if False:', 'tests/test_cola_worker.py::test_un_fallo_pasajero_del_escritor_aplaza_sin_gastar_intentos_y_tiene_tope'),
     ('DO54', 'reclamar ignora la espera (T10b)', 'cola.py',
-     '" requiere_decision=0 AND (no_antes IS NULL OR no_antes <= ?)"',
-     '" requiere_decision=0 AND (no_antes IS NULL OR no_antes <= ? OR 1)"', 'tests/test_cola_worker.py::test_un_fallo_pasajero_del_escritor_aplaza_sin_gastar_intentos_y_tiene_tope'),
+     'requiere_decision=0 AND (no_antes IS NULL OR no_antes <= ?) AND {SIN_PAUSA}"',
+     'requiere_decision=0 AND (no_antes IS NULL OR no_antes <= ? OR 1) AND {SIN_PAUSA}"', 'tests/test_cola_worker.py::test_un_fallo_pasajero_del_escritor_aplaza_sin_gastar_intentos_y_tiene_tope'),
     ('DO55', 'bóveda ausente = fallo definitivo (T10c)', 'worker.py',
      'raise OrigenNoDisponible("la bóveda no está disponible (¿montaje caído?)")',
      'return self._terminar(t, JobState.fallido, "boveda_ausente")', 'tests/test_cola_worker.py::test_una_boveda_desmontada_aplaza_y_no_falla_el_trabajo'),
@@ -772,8 +778,8 @@ MUTACIONES = [
      '                        return self._fallo_de_codigo(t, exc, document_id, version, no_leidas + avisos)',
      '                        raise', 'tests/test_cola_worker.py::test_un_fallo_del_codigo_al_preparar_es_un_error_interno'),
     ('DO92', 'la parada de otro worker no se mira (H5)', 'worker.py',
-     'if self.cola.parada() is not None:',
-     'if False:', 'tests/test_cola_worker.py::test_la_parada_de_otro_worker_frena_al_que_esta_en_marcha'),
+     'if self.cola.parada() is not None:      # otro worker',
+     'if False:      # otro worker', 'tests/test_cola_worker.py::test_la_parada_de_otro_worker_frena_al_que_esta_en_marcha'),
     ('DO93', 'se levanta una parada sin haberla visto', 'cola.py',
      'if {f["n"] for f in en_pie} - set(vistas):',
      'if False:', 'tests/test_cola_worker.py::test_todas_las_paradas_se_guardan_y_solo_se_levantan_las_vistas'),
@@ -838,13 +844,13 @@ MUTACIONES = [
      'tests/test_escritor_ocultacion.py::test_la_consulta_dice_lo_mismo_que_luego_hace_la_orden'),
     # Control del worker para la web (procesar sin duplicar, pausa).
     ('CTL1', 'la pausa no frena al que está en marcha', 'worker.py',
-     'if self.cola.en_pausa(vault):',
-     'if False:', 'tests/test_control_worker.py::test_la_pausa_cede_entre_fragmentos_conserva_lo_hecho_y_no_es_una_parada'),
+     'if self.cola.en_pausa(vault):           # una persona',
+     'if False:           # una persona', 'tests/test_control_worker.py::test_la_pausa_cede_entre_fragmentos_conserva_lo_hecho_y_no_es_una_parada'),
     ('CTL2', 'se reclama un trabajo en pausa', 'cola.py',
      ' AND {SIN_PAUSA}"',
      '"', 'tests/test_control_worker.py::test_la_pausa_cede_entre_fragmentos_conserva_lo_hecho_y_no_es_una_parada'),
     ('CTL3', 'procesar otra vez lo ya encolado lo da por nuevo', 'cola.py',
-     '                if f is not None:\n                    c.execute("COMMIT")\n                    return f["job_id"], False\n',
+     '                if f is not None and f["estado"] != JobState.cancelado.value:\n                    c.execute("COMMIT")\n                    return f["job_id"], False\n',
      '', 'tests/test_control_worker.py::test_procesar_una_boveda_encola_solo_lo_nuevo_o_cambiado_y_el_progreso_es_el_real'),
     # Proveedores de IA: bóvedas autorizadas, historial de uso y caída del local.
     ('PRV1', 'un externo recibe material de una bóveda no autorizada', 'politica.py',
@@ -872,15 +878,76 @@ MUTACIONES = [
      "\"SELECT COALESCE(json_extract(i.value, '$.severidad'), 'error') AS sev,", "\"SELECT 'error' AS sev,", 'tests/test_metricas.py::test_metricas_por_boveda_separan_errores_de_avisos_y_suman_el_uso'),
     ('MET2', 'el uso de otras bóvedas entra en las métricas de una', 'control_worker.py',
      'por = self.historial.resumen(por="proveedor_id", vault_id=vault_id,', 'por = self.historial.resumen(por="proveedor_id",', 'tests/test_metricas.py::test_metricas_por_boveda_separan_errores_de_avisos_y_suman_el_uso'),
+    # Revisión de 2cdfb2c2 (M1-M4), relación con la regla de la configuración vigente y Nextcloud en Internet.
+    ('ESP1', 'un local caído no se repite sin fin dentro de la llamada (M1)', 'generacion.py',
+     '                    if intentos >= MAX_INTENTOS_CAIDO or motivo:', '                    if motivo:',
+     'tests/test_espera_y_cambios_en_marcha.py::test_un_local_caido_se_intenta_unas_pocas_veces_y_se_declara_pasajero'),
+    ('ESP2', 'sin ruta, plazo y 5xx también son caída pasajera (M1)', 'generacion.py',
+     '                except _CAIDAS as exc:', '                except SinConexion as exc:',
+     'tests/test_espera_y_cambios_en_marcha.py::test_un_local_caido_se_intenta_unas_pocas_veces_y_se_declara_pasajero'),
+    ('ESP3', 'la espera atiende la pausa (M1)', 'generacion.py',
+     '            if motivo := interrupcion():', '            if False:',
+     'tests/test_espera_y_cambios_en_marcha.py::test_mientras_espera_atiende_la_pausa_sin_agotar_los_intentos'),
+    ('ESP4', 'el worker dice al proveedor cuándo dejar de esperar (M1)', 'worker.py',
+     '        if self.cola.en_pausa(vault):\n            return "en_pausa"',
+     '        if False:\n            return "en_pausa"',
+     'tests/test_espera_y_cambios_en_marcha.py::test_el_worker_cede_si_lo_pausan_y_cancela_si_lo_cancelan_mientras_espera'),
+    ('ESP5', 'cancelado mientras espera = cancelado, no aplazado (M1)', 'worker.py',
+     '        if self.cola.cancelacion_pedida(t["job_id"]):', '        if False:',
+     'tests/test_espera_y_cambios_en_marcha.py::test_el_worker_cede_si_lo_pausan_y_cancela_si_lo_cancelan_mientras_espera'),
+    ('ESP6', 'un externo quitado de la selección no recibe nada más (M2)', 'administracion_proveedores.py',
+     '                if not cfg.local and funciones(elegido, cfg.provider_id)',
+     '                if False and funciones(elegido, cfg.provider_id)',
+     'tests/test_espera_y_cambios_en_marcha.py::test_un_externo_quitado_de_la_seleccion_no_recibe_nada_mas_ni_en_el_trabajo_en_curso'),
+    ('ESP7', 'el worker reconstruye el conjunto si cambió la configuración (M2)', 'worker.py',
+     '        if self.administracion.huella_configuracion() != self._huella_cfg:', '        if False:',
+     'tests/test_espera_y_cambios_en_marcha.py::test_el_worker_reconstruye_el_conjunto_entre_trabajos_si_cambio_la_configuracion'),
+    ('ESP8', 'un hilo sin bóveda declarada no hereda la de otro (M4)', 'uso.py',
+     '    return _USO.get()\n',
+     '    return _USO.get() or {"quien": "otro", "vault_id": "boveda-prueba", "job_id": None}\n',
+     'tests/test_espera_y_cambios_en_marcha.py::test_un_hilo_sin_boveda_declarada_falla_cerrado'),
+    ('ESP9', 'lo autorizado en la web vale ya: la copia del conjunto no lo tapa', 'politica.py',
+     '            return self.revalidar(privacy, cfg)\n',
+     '            if (m := self.revalidar(privacy, cfg)):\n                return m\n',
+     'tests/test_proveedores_uso.py::test_un_externo_solo_recibe_material_de_las_bovedas_autorizadas_y_el_uso_queda_sin_textos'),
+    ('CAN1', 'un documento cancelado se puede volver a procesar (M3)', 'cola.py',
+     '                if f is not None and f["estado"] != JobState.cancelado.value:', '                if f is not None:',
+     'tests/test_control_worker.py::test_un_documento_cancelado_se_puede_volver_a_procesar_sin_repetir_lo_confirmado'),
+    ('NC3', 'un servidor público se conecta solo a direcciones públicas', 'origenes.py',
+     '            abrir = http_seguro.abrir_externo if self.conexion.publica else http_seguro.abrir_local',
+     '            abrir = http_seguro.abrir_local', 'tests/test_conexion_nextcloud.py::test_un_servidor_en_internet_solo_con_https_confirmacion_expresa_y_a_direcciones_publicas'),
+    ('NC4', 'público exige la confirmación expresa (el nombre)', 'origenes.py',
+     '        if publica and confirmar_publica != nombre:', '        if False:', 'tests/test_conexion_nextcloud.py::test_un_servidor_en_internet_solo_con_https_confirmacion_expresa_y_a_direcciones_publicas'),
+    ('NC5', 'público no abre el propio equipo ni la red propia', 'origenes.py',
+     '        http_seguro.comprobar_destino(c.url_webdav, local=not publica)',
+     '        http_seguro.comprobar_destino(c.url_webdav, local=True)', 'tests/test_conexion_nextcloud.py::test_un_servidor_en_internet_solo_con_https_confirmacion_expresa_y_a_direcciones_publicas'),
+    ('NC6', 'público solo con https', 'origenes.py',
+     '        if self.publica and not self.url_webdav.startswith("https://"):', '        if False:', 'tests/test_conexion_nextcloud.py::test_un_servidor_en_internet_solo_con_https_confirmacion_expresa_y_a_direcciones_publicas'),
 ]
 
 
-def _pytest(dest: Path, prueba: str) -> int:
+#: Una prueba que no termina en este plazo se cuenta como colgada (la mutación la ha roto: detectada).
+PLAZO_PRUEBA_S = 180
+#: Lo que la suite del CI da a las pruebas y el calibrador también debe dar: el Neo4j efímero de pruebas y el OCR real.
+#: Sin ellas, las pruebas que los necesitan se omiten y la mutación parecería viva.
+VARIABLES_DE_PRUEBA = ("S9K_NEO4J_PRUEBAS_URL", "S9K_NEO4J_PRUEBAS_OBLIGATORIAS", "S9K_PRUEBAS_OCR_REAL")
+
+
+def _pytest(dest: Path, prueba: str) -> int | None:
+    """Código de salida de pytest; None si se cuelga (se mata a todo su grupo de procesos)."""
     env = {"PYTHONPATH": f"{dest / 'contracts'}:{dest / 'integration'}", "PATH": "/usr/bin:/bin",
-           "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", prueba],
-                       cwd=dest / "integration", env=env, capture_output=True, text=True, timeout=600)
-    return r.returncode
+           "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
+           **{k: os.environ[k] for k in VARIABLES_DE_PRUEBA if k in os.environ}}
+    p = subprocess.Popen([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", prueba],
+                         cwd=dest / "integration", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    try:
+        return p.wait(timeout=PLAZO_PRUEBA_S)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        return None
 
 
 def no_aplicables(mutaciones: list[tuple[str, ...]]) -> list[str]:
@@ -931,7 +998,8 @@ def main() -> int:
             shutil.copytree(RAIZ / d, base / d, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
         for prueba in sorted({m[5] for m in mutaciones}):
             rc = _pytest(base, prueba)
-            print(f"BASE {prueba}: rc={rc} {'OK' if rc == 0 else 'FALLO (la base debe estar verde)'}")
+            print(f"BASE {prueba}: rc={rc} {'OK' if rc == 0 else 'FALLO (la base debe estar verde)'}"
+                  f"{' (se cuelga)' if rc is None else ''}", flush=True)
             fallos += rc != 0
         for mid, garantia, fichero, orig, mut, prueba in mutaciones:
             dest = Path(tmp) / mid
@@ -946,7 +1014,9 @@ def main() -> int:
             rc = _pytest(dest, prueba)
             detectada = rc != 0
             fallos += not detectada
-            print(f"{mid} [{garantia}] {fichero}: rc={rc} -> {'DETECTADA' if detectada else 'NO DETECTADA'}")
+            veredicto = "DETECTADA (se cuelga)" if rc is None else "DETECTADA" if detectada else "NO DETECTADA"
+            print(f"{mid} [{garantia}] {fichero}: rc={rc} -> {veredicto}", flush=True)
+            shutil.rmtree(dest, ignore_errors=True)
     print(f"RESULTADO: {'todas detectadas' if fallos == 0 else f'{fallos} problema(s)'}")
     return 1 if fallos else 0
 

@@ -575,18 +575,20 @@ class Cola:
     def encolar_documento(self, vault_id: str, directorio: str, ruta: str, source_hash: str, *, document_id: str,
                           revision: int) -> tuple[str, bool]:
         """Una revisión de un documento entra en la cola UNA vez: si ya tiene algún trabajo (en cola, en marcha o
-        terminado, o una continuación), devuelve (el último, False) y no encola nada; si no, (el nuevo, True)."""
+        terminado, o una continuación), devuelve (el último, False) y no encola nada; si no, (el nuevo, True).
+        Cancelar no es terminar: si el último se canceló, pedirlo otra vez lo encola de nuevo, como continuación del
+        cancelado (lo ya confirmado no se repite)."""
         with self._con() as c:
             c.execute("BEGIN IMMEDIATE")
             try:
-                f = c.execute("SELECT job_id FROM trabajos WHERE vault_id=? AND document_id=? AND source_hash=? AND"
-                              " revision=? ORDER BY creado DESC, rowid DESC LIMIT 1",
+                f = c.execute("SELECT job_id, estado FROM trabajos WHERE vault_id=? AND document_id=? AND"
+                              " source_hash=? AND revision=? ORDER BY creado DESC, rowid DESC LIMIT 1",
                               (vault_id, document_id, source_hash, int(revision))).fetchone()
-                if f is not None:
+                if f is not None and f["estado"] != JobState.cancelado.value:
                     c.execute("COMMIT")
                     return f["job_id"], False
-                job = self._encolar(c, vault_id, directorio, ruta, source_hash, JobOperation.procesar, None, 3,
-                                    document_id, revision)
+                job = self._encolar(c, vault_id, directorio, ruta, source_hash, JobOperation.procesar,
+                                    f["job_id"] if f is not None else None, 3, document_id, revision)
                 c.execute("COMMIT")
             except BaseException:
                 c.execute("ROLLBACK")

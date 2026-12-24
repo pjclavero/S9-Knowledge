@@ -21,7 +21,11 @@ pruebas).
 Conexiones para la web (`AdministracionOrigenes`, desarrollo nuevo): alta de una conexión a Nextcloud (WebDAV),
 credencial cifrada que no vuelve a salir, prueba de conexión y listado de bóvedas. SIEMPRE solo lectura: el
 cliente (`ClienteWebDAV`) solo sabe hacer `PROPFIND` con profundidad 1 (ni subir, ni borrar, ni mover, ni crear
-carpetas) y no toca el montaje. Solo red propia (`http_seguro.abrir_local`): la credencial no sale de ella. La
+carpetas) y no toca el montaje. El producto no depende de una instalación concreta: por defecto, solo red propia
+(`http_seguro.abrir_local`, http o https); una dirección pública se admite solo si es https (certificado válido
+para su nombre, que se comprueba al conectar) y quien administra lo confirma expresamente al darla de alta
+(`confirmar_publica` = el nombre de la conexión); entonces se conecta solo a direcciones públicas
+(`http_seguro.abrir_externo`). En ningún caso se siguen redirecciones ni se conecta a enlace local o metadatos. La
 lectura de documentos sigue siendo la del montaje (`lector_bovedas`); la conexión real es de B08.
 """
 from __future__ import annotations
@@ -66,6 +70,8 @@ class ConexionDocumental:
     credencial_ref: str
     raiz: str = ""
     timeout_s: float = 30.0
+    #: Servidor en Internet, confirmado por quien administra: solo https y solo direcciones públicas.
+    publica: bool = False
 
     def __post_init__(self) -> None:
         if not self.nombre.strip() or len(self.nombre) > 60:
@@ -78,6 +84,8 @@ class ConexionDocumental:
         object.__setattr__(self, "raiz", normalizar_raiz(self.raiz))
         if not 1 <= float(self.timeout_s) <= 600:
             raise ConfiguracionInvalida("timeout de conexión fuera de 1-600 s")
+        if self.publica and not self.url_webdav.startswith("https://"):
+            raise ConfiguracionInvalida("un servidor en Internet solo se admite con https (certificado válido)")
 
     def __repr__(self) -> str:   # sin URL: puede nombrar un servidor interno
         return f"ConexionDocumental(nombre={self.nombre!r}, raiz={self.raiz!r})"
@@ -252,11 +260,14 @@ _CUERPO_PROPFIND = (b'<?xml version="1.0" encoding="utf-8"?>'
                     b'<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>')
 MAX_RESPUESTA_WEBDAV = 4 * 1024 * 1024
 AVISO_HTTP = "La conexión no va cifrada (http): la credencial viaja en claro por la red propia."
+AVISO_PUBLICA = ("El servidor está en Internet: la credencial y los nombres de las carpetas salen de la red propia "
+                 "(cifrados, https con certificado válido).")
 
 
 class ClienteWebDAV:
     """Lista carpetas de un servidor WebDAV (Nextcloud). Solo `PROPFIND` con `Depth: 1`, sin redirecciones ni
-    proxies, a una dirección de la red propia y con la respuesta acotada. Nunca escribe."""
+    proxies y con la respuesta acotada; a la red propia o, si la conexión es pública, solo a direcciones públicas
+    por https. Nunca escribe."""
 
     def __init__(self, conexion: ConexionDocumental, credencial: str) -> None:
         self.conexion = conexion
@@ -278,7 +289,8 @@ class ClienteWebDAV:
             "Depth": "1", "Authorization": self._auth, "Content-Type": "application/xml; charset=utf-8"})
         limite = time.monotonic() + self.conexion.timeout_s
         try:
-            with http_seguro.abrir_local(req, timeout=self.conexion.timeout_s) as resp:
+            abrir = http_seguro.abrir_externo if self.conexion.publica else http_seguro.abrir_local
+            with abrir(req, timeout=self.conexion.timeout_s) as resp:
                 crudo = http_seguro.leer_acotado(resp, MAX_RESPUESTA_WEBDAV, deadline=limite, que="respuesta WebDAV")
         except urllib.error.HTTPError as exc:
             codigo = {401: "autenticacion_rechazada", 403: "sin_permiso", 404: "raiz_no_encontrada"}.get(exc.code)
@@ -375,7 +387,7 @@ class AdministracionOrigenes:
     @staticmethod
     def _conexion(datos: dict[str, Any]) -> ConexionDocumental:
         return ConexionDocumental(**{k: datos[k] for k in ("nombre", "url_webdav", "usuario", "credencial_ref",
-                                                            "raiz", "timeout_s")})
+                                                            "raiz", "timeout_s")}, publica=datos.get("publica") is True)
 
     def _ficha(self, d: dict, nombre: str) -> dict[str, Any]:
         if nombre not in d:
@@ -392,21 +404,26 @@ class AdministracionOrigenes:
         c = self._conexion(f)
         existe = self.credenciales.existe(c.credencial_ref)
         return {"nombre": c.nombre, "url_webdav": c.url_webdav, "usuario": c.usuario, "raiz": c.raiz,
-                "timeout_s": c.timeout_s, "solo_lectura": True,
+                "timeout_s": c.timeout_s, "solo_lectura": True, "publica": c.publica,
                 "credencial": {"existe": existe,
                                "pista": self.credenciales.pista(c.credencial_ref, c.url_webdav) if existe else None},
                 "ultima_prueba": f.get("ultima_prueba"),
-                "avisos": [AVISO_HTTP] if c.url_webdav.startswith("http:") else []}
+                "avisos": [AVISO_HTTP] if c.url_webdav.startswith("http:") else [AVISO_PUBLICA] if c.publica else []}
 
     # ------------------------------------------------------------------ cambios
     def alta(self, actor: str, *, nombre: str, url_webdav: str, usuario: str, raiz: str = "",
-             timeout_s: float = 30.0) -> dict[str, Any]:
-        """Da de alta una conexión, sin credencial (va aparte). La dirección no puede llevar usuario ni clave."""
+             timeout_s: float = 30.0, confirmar_publica: str | None = None) -> dict[str, Any]:
+        """Da de alta una conexión, sin credencial (va aparte). La dirección no puede llevar usuario ni clave.
+        Por defecto, de la red propia (http o https). Un servidor en Internet exige https y la confirmación
+        expresa de quien administra: `confirmar_publica` igual al nombre de la conexión."""
         if not _NOMBRE_CONEXION.fullmatch(nombre or ""):
             raise ConfiguracionInvalida("el nombre de la conexión: minúsculas, cifras, «-» y «_» (≤41)")
+        publica = confirmar_publica is not None
+        if publica and confirmar_publica != nombre:
+            raise ConfiguracionInvalida("para un servidor en Internet, confirme escribiendo el nombre de la conexión")
         c = ConexionDocumental(nombre=nombre, url_webdav=url_webdav, usuario=usuario,
-                               credencial_ref=self._ref(nombre), raiz=raiz, timeout_s=timeout_s)
-        http_seguro.comprobar_destino(c.url_webdav, local=True)
+                               credencial_ref=self._ref(nombre), raiz=raiz, timeout_s=timeout_s, publica=publica)
+        http_seguro.comprobar_destino(c.url_webdav, local=not publica)
         if buscar_secretos({"url": c.url_webdav, "usuario": c.usuario, "raiz": c.raiz}):
             raise ConfiguracionInvalida("la configuración contiene algo con forma de credencial: guárdela aparte")
 
@@ -414,8 +431,10 @@ class AdministracionOrigenes:
             if nombre in d:
                 raise ConfiguracionInvalida("ya existe una conexión con ese nombre")
             d[nombre] = {"nombre": c.nombre, "url_webdav": c.url_webdav, "usuario": c.usuario,
-                         "credencial_ref": c.credencial_ref, "raiz": c.raiz, "timeout_s": float(c.timeout_s)}
-        self._cambiar(actor, "alta", nombre, cambio, {"url_webdav": c.url_webdav, "usuario": c.usuario, "raiz": c.raiz})
+                         "credencial_ref": c.credencial_ref, "raiz": c.raiz, "timeout_s": float(c.timeout_s),
+                         "publica": c.publica}
+        self._cambiar(actor, "alta", nombre, cambio, {"url_webdav": c.url_webdav, "usuario": c.usuario, "raiz": c.raiz,
+                                                      "publica": c.publica})
         self.credenciales.borrar(c.credencial_ref)          # restos de una baja interrumpida
         return self.ver(nombre)
 

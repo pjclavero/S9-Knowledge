@@ -96,3 +96,22 @@ def test_la_pausa_cede_entre_fragmentos_conserva_lo_hecho_y_no_es_una_parada(tmp
     assert [d["accion"] for d in cola.registro_decisiones()] == ["pausar", "pausar", "quitar_pausa", "quitar_pausa",
                                                                  "levantar_parada"]
     assert doc_b["job_id"] != job
+
+
+def test_un_documento_cancelado_se_puede_volver_a_procesar_sin_repetir_lo_confirmado(tmp_path):
+    """Cancelar no es terminar: pedirlo otra vez lo encola (como continuación del cancelado); repetir la petición
+    no duplica, y lo que ya estaba confirmado no se vuelve a mandar al motor."""
+    raiz, cola, lector, control = _montaje(tmp_path)
+    uno = next(d for d in lector.documentos("boveda-a").values() if d["ruta"] == "notas/uno.md")["document_id"]
+    primero = control.procesar_documento("boveda-a", uno)["job_id"]
+    motor = MotorDoble(lambda n: cola.pedir_cancelacion(primero) if n == 2 else None)
+    _worker(raiz, cola, motor, EscritorDoble()).una_vuelta()
+    assert cola.trabajo(primero)["estado"] == "cancelado" and len(motor.llamadas) == 2
+    r = control.procesar_documento("boveda-a", uno)
+    assert r["resultado"] == "encolado" and r["job_id"] != primero and r["estado"] == "pendiente"
+    assert cola.trabajo(r["job_id"])["continuacion_de"] == primero
+    assert control.procesar_documento("boveda-a", uno) == {**r, "resultado": "ya_en_cola"}       # sin duplicar
+    motor2 = MotorDoble()
+    _worker(raiz, cola, motor2, EscritorDoble()).ejecutar(espera_s=0)
+    assert cola.trabajo(r["job_id"])["estado"] == "completo_sin_hechos"
+    assert len(motor2.llamadas) == cola.progreso(r["job_id"]).chunks_total - 1     # el confirmado no se repite

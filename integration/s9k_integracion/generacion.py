@@ -16,8 +16,10 @@ Cambios respecto a la V3:
   posible truncado de la entrada; nunca `stop` para algo incompleto;
 - concurrencia global por servidor (un semáforo compartido por todas las
   instancias que apuntan al mismo servidor: generación y verificación);
-- sin reintentos propios: los reintentos de transporte, si se configuran, los
-  hace una sola capa (`trazas.ProveedorTrazado`), para no anidarlos;
+- servidor caído (conexión rechazada o cortada, sin ruta, plazo agotado o 5xx): la misma petición se repite
+  como mucho `MAX_INTENTOS_CAIDO` veces, con pausas que atienden a pausa, cancelación o parada
+  (`uso.interrupcion`); después sale `ServidorLocalCaido`, que se declara pasajera: el motor la deja salir
+  sin envolver y el worker aplaza el trabajo (lo confirmado se queda). En carga única, parada final;
 - conserva las duraciones crudas de Ollama (`ultima_metrica`): la inferencia
   es `prompt_eval_duration + eval_duration` y la carga (`load_duration`) va
   aparte, que es lo que cuenta el presupuesto de inferencia;
@@ -49,10 +51,12 @@ from s9k_contrato.proveedores import (
     puede_enviar,
 )
 
-from .errores import DestinoNoPermitido, EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ParadaFinal, ProveedorNoDisponible
+from .errores import (DestinoNoPermitido, EntradaDemasiadoLarga, EnvioNoPermitido, ErrorIntegracion, ParadaFinal, PlazoAgotado,
+                      ProveedorNoDisponible)
 from .http_seguro import abrir_local, leer_acotado
 from .politica import PoliticaSalida
 from .recursos import RecursosInsuficientes, carga_pesada, parada_definitiva
+from .uso import en_curso, interrupcion
 from .vigilancia import PAUSA_S
 
 #: Modo de carga única (`S9K_CARGA_UNICA=1`): el modelo lo carga otro; este proceso no puede provocar una carga.
@@ -71,6 +75,33 @@ class SinConexion(ProveedorNoDisponible):
     """Ollama no acepta o corta la conexión: se pausa y se repite la petición (no es un fallo de la llamada)."""
 
     pasajero = True       # disponibilidad: el trabajo espera (`errores.es_pasajero`), no falla
+
+
+class SinRuta(ProveedorNoDisponible):
+    """No se llega al servidor (sin ruta, nombre que no resuelve): disponibilidad, como `SinConexion`."""
+
+    pasajero = True
+
+
+class PlazoAgotadoOllama(PlazoAgotado):
+    """El servidor no respondió a tiempo: disponibilidad, no un fallo del documento."""
+
+    codigo = "plazo_agotado"
+    pasajero = True
+
+
+class ServidorLocalCaido(ProveedorNoDisponible):
+    """El servidor local sigue caído tras los reintentos de la llamada (o alguien pidió dejar de esperar): el
+    trabajo espera en la cola. Nunca en carga única (allí es parada final)."""
+
+    codigo = "proveedor_no_disponible"
+    pasajero = True
+
+
+#: Intentos de UNA petición con el servidor caído antes de devolver el trabajo a la cola, y pausa entre ellos.
+MAX_INTENTOS_CAIDO = 3
+PAUSA_CAIDO_S = PAUSA_S
+_CAIDAS = (SinConexion, SinRuta, PlazoAgotadoOllama, ErrorServidor)
 
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
 #: `/api/tags` no ejecuta nada: plazo propio y corto, y unos pocos reintentos (solo de esa consulta).
@@ -177,7 +208,7 @@ class OllamaGenerativo:
     ultima_metrica: dict[str, Any] | None = field(default=None, init=False)
     plazo_maximo_s: float | None = field(default=None, init=False)
     #: Pausa entre reintentos cuando Ollama no responde (al menos 60 s: sin reintentos agresivos).
-    pausa_sin_conexion_s: float = PAUSA_S
+    pausa_sin_conexion_s: float = field(default_factory=lambda: PAUSA_CAIDO_S)
 
     def _ref(self, modelo: str | None = None) -> ModelRef:
         return ModelRef(provider_id=self.proveedor.provider_id, capability=self.capability.value,
@@ -215,6 +246,7 @@ class OllamaGenerativo:
         sem = semaforo_de(self.conexion.base_url, self.conexion.concurrencia)
         t_cola = time.monotonic()
         unica = carga_unica()
+        intentos = 0
         with sem:
             while True:
                 espera = time.monotonic() - t_cola
@@ -231,17 +263,17 @@ class OllamaGenerativo:
                         self._exigir_politica(request)
                         espera = time.monotonic() - t_cola
                         datos = self._post("/api/chat", cuerpo)
-                except (SinConexion, ErrorServidor) as exc:
+                except _CAIDAS as exc:
                     if unica:     # conexión, 5xx o respuesta cortada: parada final, nunca otra carga
                         raise parada_definitiva(f"{type(exc).__name__}: {exc}") from exc
-                    if isinstance(exc, ErrorServidor):
-                        return self._fallo(f"{exc.codigo}: {exc}",
-                                           usage=Usage(calls=1, failures=1, queue_seconds=espera))
-                    # Ollama parado o cortado a mitad (p. ej. por el vigilante del hipervisor): pausa sin perder
-                    # nada; lo ya respondido está guardado y esta petición se repite, nunca cuenta como fallo.
-                    print(f"ollama: sin conexión ({exc}); pausa {self.pausa_sin_conexion_s:.0f} s",
-                          file=sys.stderr, flush=True)
-                    time.sleep(self.pausa_sin_conexion_s)
+                    # Ollama parado, cortado a mitad (p. ej. por el vigilante del hipervisor), sin ruta, lento o
+                    # con 5xx: la petición se repite unas pocas veces; después, o si alguien pide dejar de esperar,
+                    # el trabajo vuelve a la cola sin perder nada (nunca cuenta como fallo del documento).
+                    intentos += 1
+                    motivo = None if intentos >= MAX_INTENTOS_CAIDO else self._esperar_caido(exc)
+                    if intentos >= MAX_INTENTOS_CAIDO or motivo:
+                        raise ServidorLocalCaido(f"{exc.codigo}: tras {intentos} intento(s)"
+                                                 f"{'; ' + motivo if motivo else ''}") from exc
                     continue
                 except (RecursosInsuficientes, EnvioNoPermitido):
                     raise                 # sin coordinador o sin permiso no se pide nada: no es un fallo de la llamada
@@ -249,6 +281,22 @@ class OllamaGenerativo:
                     return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1, queue_seconds=espera))
                 break
         return self._interpretar(datos, request, espera)
+
+    def _esperar_caido(self, exc: BaseException) -> str | None:
+        """Pausa antes de repetir. Si quien llama dijo cómo saber si hay que dejar de esperar (pausa, cancelación,
+        parada: `uso.con_uso(interrumpir=…)`), se mira cada segundo; si no, una sola pausa entera."""
+        print(f"ollama: no disponible ({type(exc).__name__}); pausa {self.pausa_sin_conexion_s:.0f} s",
+              file=sys.stderr, flush=True)
+        atento = (en_curso() or {}).get("interrumpir") is not None
+        restante = float(self.pausa_sin_conexion_s)
+        while True:
+            if motivo := interrupcion():
+                return motivo
+            if restante <= 0:
+                return None
+            paso = min(1.0, restante) if atento else restante
+            time.sleep(paso)
+            restante -= paso
 
     def _residencia(self) -> str | None:
         from .recursos import Ollama, motivo_no_residente
@@ -289,6 +337,8 @@ class OllamaGenerativo:
                                      data=None if cuerpo is None else json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"),
                                      headers={"Content-Type": "application/json"}, method="GET" if cuerpo is None else "POST")
         plazo = self.conexion.timeout_s if tope_s is None else min(self.conexion.timeout_s, tope_s)
+        # Acotado por el presupuesto que queda: agotarlo no es que el servidor no esté (no se espera por ello).
+        por_presupuesto = self.plazo_maximo_s is not None and float(self.plazo_maximo_s) < plazo
         if self.plazo_maximo_s is not None:
             plazo = max(1.0, min(plazo, float(self.plazo_maximo_s)))
         limite = time.monotonic() + plazo
@@ -300,12 +350,15 @@ class OllamaGenerativo:
             if exc.code >= 500:
                 raise ErrorServidor(f"Ollama HTTP {exc.code}") from exc
             raise ProveedorNoDisponible(f"Ollama HTTP {exc.code}") from exc
-        except (socket.timeout, TimeoutError) as exc:
-            raise ErrorIntegracion("tiempo agotado contra Ollama", codigo="plazo_agotado") from exc
+        except (socket.timeout, TimeoutError, PlazoAgotado) as exc:      # sin respuesta, o a medias, a tiempo
+            if por_presupuesto:
+                raise ErrorIntegracion("tiempo agotado contra Ollama (plazo del presupuesto)",
+                                       codigo="plazo_agotado") from exc
+            raise PlazoAgotadoOllama("tiempo agotado contra Ollama") from exc
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, ConnectionError):
                 raise SinConexion(f"Ollama inalcanzable ({type(exc.reason).__name__})") from exc
-            raise ProveedorNoDisponible(f"Ollama inalcanzable ({type(exc.reason).__name__})") from exc
+            raise SinRuta(f"Ollama inalcanzable ({type(exc.reason).__name__})") from exc
         except (ConnectionError, http.client.HTTPException) as exc:     # cortado a mitad de la respuesta
             raise SinConexion(f"conexión con Ollama cortada ({type(exc).__name__})") from exc
         try:

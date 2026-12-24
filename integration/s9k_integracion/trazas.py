@@ -347,6 +347,7 @@ class ProveedorTrazado:
         ultimo: GenerationResult | None = None
         rechazos: list[str] = []
         anterior: str | None = None
+        caido: ErrorIntegracion | None = None
         for o in self.opciones:
             motivo = self.politica.motivo_rechazo(request.privacy, o.cfg)
             if motivo:
@@ -356,14 +357,24 @@ class ProveedorTrazado:
             cambio = f"{anterior}->{o.cfg.provider_id}" if anterior else None
             reintentos = int(o.cfg.params.get("max_retries", 0))
             for intento in range(1, reintentos + 2):
-                ultimo = self._una(o, request, entrada, intento, cambio)
+                try:
+                    ultimo = self._una(o, request, entrada, intento, cambio)
+                except ErrorIntegracion as exc:
+                    # Un local caído (se declara pasajero, tras sus propios reintentos): relevo al siguiente local; si
+                    # no queda ninguno que responda, sale la excepción y el trabajo espera en la cola.
+                    if not (o.cfg.local and getattr(exc, "pasajero", False)):
+                        raise
+                    caido = exc
+                    break
                 err = getattr(o.modelo, "ultimo_error", None) or ""
                 if (ultimo.finish_reason != FinishReason.error or not err.startswith(_TRANSPORTE)
                         or "autenticacion_rechazada" in err):
                     break
-            if ultimo.finish_reason != FinishReason.error:
+            if ultimo is not None and ultimo.finish_reason != FinishReason.error:
                 return ultimo
             anterior = o.cfg.provider_id
+        if ultimo is None and caido is not None:
+            raise caido
         if ultimo is None:
             raise EnvioNoPermitido("ningún proveedor admite esta petición: " + "; ".join(rechazos))
         return ultimo

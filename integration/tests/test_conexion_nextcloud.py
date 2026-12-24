@@ -1,5 +1,5 @@
 """Conexión a Nextcloud para la web: alta, credencial protegida, prueba y listado de bóvedas, en SOLO LECTURA.
-Solo un servidor WebDAV simulado en `localhost`; ninguna clave real."""
+Solo un servidor WebDAV simulado en `localhost` (y ninguna conexión a Internet); ninguna clave real."""
 from __future__ import annotations
 
 import base64
@@ -10,9 +10,10 @@ from urllib.parse import quote
 
 import pytest
 
+from s9k_integracion import http_seguro
 from s9k_integracion.credenciales import ENV_CLAVE_MAESTRA
-from s9k_integracion.errores import ConfiguracionInvalida
-from s9k_integracion.origenes import AVISO_HTTP, AdministracionOrigenes
+from s9k_integracion.errores import ConfiguracionInvalida, DestinoNoPermitido
+from s9k_integracion.origenes import AVISO_HTTP, AVISO_PUBLICA, AdministracionOrigenes
 
 CLAVE = "clave-falsa-de-nube-9876"
 YO = "admin@prueba"
@@ -106,3 +107,39 @@ def test_alta_credencial_prueba_y_listado_de_bovedas_en_solo_lectura(nube, tmp_p
     adm.baja(YO, "nube-casa")
     assert adm.listar() == [] and not adm.credenciales.existe("origen-nube-casa")
     assert [a["accion"] for a in adm.auditoria()][:2] == ["baja", "prueba_de_conexion"]
+
+
+def test_un_servidor_en_internet_solo_con_https_confirmacion_expresa_y_a_direcciones_publicas(tmp_path, monkeypatch):
+    """El producto no depende de una instalación concreta: un Nextcloud en Internet se admite si es https y quien
+    administra lo confirma (escribiendo el nombre de la conexión); se conecta entonces solo a direcciones públicas,
+    con el certificado validado y sin redirecciones. http, solo en la red propia; enlace local y metadatos, nunca."""
+    adm = AdministracionOrigenes(tmp_path / "origenes", env={ENV_CLAVE_MAESTRA: "m" * 40})
+    pub = "https://nube.example.org/remote.php/dav/files/lector"
+    with pytest.raises(ConfiguracionInvalida):                     # http hacia Internet: nunca
+        adm.alta(YO, nombre="fuera", url_webdav="http://nube.example.org/dav", usuario="lector",
+                 confirmar_publica="fuera")
+    with pytest.raises(ConfiguracionInvalida):                     # la confirmación es expresa: el nombre
+        adm.alta(YO, nombre="fuera", url_webdav=pub, usuario="lector", confirmar_publica="si")
+    for interna in ("https://127.0.0.1/dav", "https://169.254.169.254/dav", "https://[fd00:ec2::254]/dav"):
+        with pytest.raises(DestinoNoPermitido):                    # «pública» no abre el propio equipo ni metadatos
+            adm.alta(YO, nombre="fuera", url_webdav=interna, usuario="lector", confirmar_publica="fuera")
+    with pytest.raises(DestinoNoPermitido):                        # sin confirmar: solo la red propia
+        adm.alta(YO, nombre="fuera", url_webdav="https://8.8.8.8/dav", usuario="lector")
+    assert adm.listar() == []
+
+    v = adm.alta(YO, nombre="fuera", url_webdav=pub, usuario="lector", confirmar_publica="fuera")
+    assert v["publica"] and v["avisos"] == [AVISO_PUBLICA] and adm.auditoria()[0]["detalle"]["publica"] is True
+    adm.guardar_credencial(YO, "fuera", CLAVE)
+    usados = []
+
+    def abridor(cual):
+        def abrir(req, timeout=None):
+            usados.append((cual, req.full_url, req.get_method(), req.get_header("Depth")))
+            raise OSError("sin red en las pruebas")
+        return abrir
+    monkeypatch.setattr(http_seguro, "abrir_externo", abridor("publica"))
+    monkeypatch.setattr(http_seguro, "abrir_local", abridor("red_propia"))
+    r = adm.probar(YO, "fuera")
+    assert not r["ok"] and r["error"].startswith("origen_no_disponible") and CLAVE not in json.dumps(r)
+    assert usados == [("publica", pub + "/", "PROPFIND", "1")]
+    assert any(isinstance(h, http_seguro._SinRedirecciones) for h in http_seguro._ABRIDORES[False].handlers)

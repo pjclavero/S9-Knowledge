@@ -8,46 +8,52 @@ UPDATE ni DELETE.
 
 Contexto (`con_uso`): quien procesa una bóveda (el worker) declara quién es, la bóveda y el trabajo antes de
 llamar al motor. La política de salida lo usa para exigir que un proveedor externo esté autorizado para ESA
-bóveda. Se guarda en una `ContextVar` y, para los hilos que abra el motor (no heredan la `ContextVar`), también
-en una pila del proceso: un proceso del worker procesa un trabajo cada vez.
+bóveda. Se guarda SOLO en una `ContextVar`: un hilo que no la herede no tiene bóveda declarada y, para un
+proveedor externo, falla cerrado (sin pila ni «último contexto» del proceso, que otro hilo podría tomar prestado).
+Quien abra un hilo para llamar a un proveedor le pasa el contexto con `contextvars.copy_context().run`.
+
+`interrumpir` (opcional): lo consulta un proveedor mientras espera a que vuelva un servidor caído; devuelve el
+motivo para dejar de esperar (pausa, cancelación, parada de la cola) o None.
 """
 from __future__ import annotations
 
 import contextlib
 import os
 import sqlite3
-import threading
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 _USO: ContextVar[dict[str, Any] | None] = ContextVar("s9k_uso_ia", default=None)
-_PILA: list[dict[str, Any]] = []
-_CERROJO = threading.Lock()
 
 
 @contextlib.contextmanager
-def con_uso(*, quien: str, vault_id: str | None, job_id: str | None = None) -> Iterator[None]:
+def con_uso(*, quien: str, vault_id: str | None, job_id: str | None = None,
+            interrumpir: Callable[[], str | None] | None = None) -> Iterator[None]:
     """Declara quién llama a los proveedores y con material de qué bóveda, mientras dura el bloque."""
-    datos = {"quien": str(quien), "vault_id": vault_id, "job_id": job_id}
-    marca = _USO.set(datos)
-    with _CERROJO:
-        _PILA.append(datos)
+    marca = _USO.set({"quien": str(quien), "vault_id": vault_id, "job_id": job_id, "interrumpir": interrumpir})
     try:
         yield
     finally:
         _USO.reset(marca)
-        with _CERROJO:
-            _PILA.remove(datos)
 
 
 def en_curso() -> dict[str, Any] | None:
-    """El contexto declarado: el de este hilo o, en un hilo abierto dentro del bloque, el último del proceso."""
-    propio = _USO.get()
-    if propio is not None:
-        return propio
-    with _CERROJO:
-        return _PILA[-1] if _PILA else None
+    """El contexto declarado en ESTE contexto de ejecución; en un hilo que no lo heredó, None."""
+    return _USO.get()
+
+
+def interrupcion() -> str | None:
+    """Motivo para dejar de esperar a un proveedor caído (pausa, cancelación, parada) o None. Si la consulta
+    falla, se deja de esperar: el trabajo vuelve a la cola y nada se pierde."""
+    c = _USO.get()
+    f = None if c is None else c.get("interrumpir")
+    if f is None:
+        return None
+    try:
+        return f()
+    except Exception as exc:  # noqa: BLE001
+        return f"interrupcion_no_comprobable: {type(exc).__name__}"
 
 
 def boveda_en_curso() -> str | None:

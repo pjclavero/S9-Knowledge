@@ -32,6 +32,7 @@ mismo identificador no pone el gasto a cero.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import http.client
 import json
 import math
@@ -511,9 +512,29 @@ class AdministracionProveedores:
             autorizados_en_evaluacion=frozenset(p for p, f in fichas.items() if evaluacion in f["evaluaciones"]),
             bovedas_autorizadas={p: frozenset(f.get("bovedas", [])) for p, f in fichas.items()})
 
+    def huella_configuracion(self) -> str:
+        """Cambia con cualquier cambio guardado de la configuración: quien tiene un conjunto construido sabe así que
+        debe construirlo otra vez (el worker, entre trabajos)."""
+        try:
+            return hashlib.sha256(self._estado.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            return ""
+
+    def _seleccion(self, d: dict) -> dict[str, list[str]]:
+        """Selección efectiva por función: la explícita o, si no la hay, los locales activos por prioridad."""
+        cfgs = [self._cfg(f) for f in d["proveedores"].values()]
+        locales = sorted((c for c in cfgs if c.local and c.enabled), key=lambda c: (c.priority, c.provider_id))
+        return {f.value: d["seleccion"].get(f.value) or [c.provider_id for c in locales if CAPACIDAD[f] in c.capabilities]
+                for f in Funcion}
+
     def _revalidador(self, d: dict, evaluacion: str) -> Callable[[PrivacyClass, ProviderConfig], str | None]:
-        """Para cada envío de un conjunto ya construido: ¿sigue siendo el mismo proveedor y está permitido?"""
+        """Para cada envío de un conjunto ya construido: ¿sigue siendo el mismo proveedor, sigue elegido (un externo
+        quitado de una función que tenía no recibe nada más, ni en el trabajo en curso) y está permitido?"""
         construido = {p: _huella(f) for p, f in d["proveedores"].items()}
+        elegido = self._seleccion(d)
+
+        def funciones(sel: dict[str, list[str]], pid: str) -> set[str]:
+            return {k for k, ids in sel.items() if pid in ids}
 
         def revalidar(privacy: PrivacyClass, cfg: ProviderConfig) -> str | None:
             try:
@@ -521,6 +542,9 @@ class AdministracionProveedores:
                 ficha = actual["proveedores"].get(cfg.provider_id)
                 if ficha is None or _huella(ficha) != construido.get(cfg.provider_id):
                     return "proveedor_cambiado_hay_que_volver_a_construir"
+                if not cfg.local and funciones(elegido, cfg.provider_id) - funciones(self._seleccion(actual),
+                                                                                     cfg.provider_id):
+                    return "proveedor_quitado_de_la_seleccion"
                 return self._politica(actual, evaluacion).motivo_rechazo(privacy, self._cfg(ficha))
             except (ConfiguracionInvalida, ValidationError, KeyError, TypeError):
                 return "configuracion_ilegible"
@@ -539,10 +563,8 @@ class AdministracionProveedores:
         for c in cfgs:
             if c.enabled:
                 self._exigir_modelo_propio(c, d["proveedores"][c.provider_id]["base_url"])
-        locales = sorted((c for c in cfgs if c.local and c.enabled), key=lambda c: (c.priority, c.provider_id))
         # Selección explícita para todas las funciones: un externo activo pero no elegido nunca entra por prioridad.
-        seleccion = {f.value: d["seleccion"].get(f.value) or [c.provider_id for c in locales if CAPACIDAD[f] in c.capabilities]
-                     for f in Funcion}
+        seleccion = self._seleccion(d)
         return construir_proveedores(
             cfgs, endpoints={p: f["base_url"] for p, f in d["proveedores"].items() if f["base_url"]},
             politica=politica, seleccion=seleccion, credenciales=self.credenciales,

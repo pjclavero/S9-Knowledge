@@ -15,6 +15,7 @@ from s9k_contrato.ids import derive_id
 from s9k_contrato.motor import EntityCandidate, EntityProfile, RetrievalRoute
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, ProviderConfig
 
+from s9k_integracion.generacion import MAX_INTENTOS_CAIDO
 from s9k_integracion.busqueda import BusquedaCandidatos
 from s9k_integracion.credenciales import AlmacenCredenciales, ENV_CLAVE_MAESTRA, cifrar, descifrar
 from s9k_integracion.errores import (ConfiguracionInvalida, CredencialNoDisponible, EnvioNoPermitido,
@@ -102,7 +103,10 @@ def test_sin_caida_automatica_a_externos_y_relevo_local_trazado(ollama):
         ps = construir_proveedores(cfgs, endpoints={"loc-a": ollama.url, "ext": otro.url, "loc-b": ollama.url},
                                    politica=pol)
         assert [o.cfg.provider_id for o in ps.generation.opciones] == ["loc-a", "loc-b"]
-        ollama.programar({"error": "caído"}, estado=500)
+        for o in ps.generation.opciones:
+            o.modelo.pausa_sin_conexion_s = 0
+        for _ in range(MAX_INTENTOS_CAIDO):              # loc-a caído: sus intentos y, después, el relevo local
+            ollama.programar({"error": "caído"}, estado=500)
         ollama.programar({"model": "m", "message": {"content": "hola"}, "done": True, "done_reason": "stop",
                           "prompt_eval_count": 5, "eval_count": 1})
         r = ps.generation.generate(_req())

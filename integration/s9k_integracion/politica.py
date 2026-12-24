@@ -92,8 +92,10 @@ class PoliticaSalida:
     def motivo_rechazo(self, privacy: PrivacyClass, cfg: ProviderConfig) -> str | None:
         """None si se permite; si no, el motivo (sin datos del documento)."""
         privacy = PrivacyClass(privacy)
-        if self.revalidar is not None and (motivo := self.revalidar(privacy, cfg)):
-            return motivo
+        if self.revalidar is not None:
+            # La configuración GUARDADA manda (la de la web, leída en este momento, con su política completa): ni lo
+            # retirado sigue valiendo, ni lo autorizado después queda tapado por la copia de cuando se construyó.
+            return self.revalidar(privacy, cfg)
         if not puede_enviar(privacy, cfg):
             if not cfg.enabled:
                 return "proveedor_deshabilitado"
