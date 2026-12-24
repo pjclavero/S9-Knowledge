@@ -30,11 +30,12 @@ import uvicorn  # noqa: E402
 
 from escritor_fabrica import decision  # noqa: E402
 from http_cliente import ORIGEN, Navegador  # noqa: E402
-from mundo import BRUNO, P1_, R, T, V, Lote, Mundo, derive_id, ent  # noqa: E402
+from mundo import ANA, BRUNO, P1_, R, T, V, Lote, Mundo, derive_id, ent  # noqa: E402
 from ocultaciones import COMPRA, DAMA, cuaderno, dama, ocultar_pasaje  # noqa: E402
 from puesto import CLAVE, Puesto  # noqa: E402
 from s9k_contrato.comun import subclave_texto  # noqa: E402
 from s9k_web.http import Ajustes, Servicios, crear_aplicacion  # noqa: E402
+from s9k_web.http.nucleo import personajes_de  # noqa: E402
 from s9k_web.http.sesion import COOKIE  # noqa: E402
 from test_http_lectura import con, rutas  # noqa: E402
 
@@ -133,6 +134,11 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("aviso-otro-dato", "general", B + "/avisos/{aviso_id}", ids=aviso("general", "contradiccion", R)),
         Pagina("aviso-espera", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "por_decidir", P1_)),
         Pagina("personas", "directora", B + "/personas", DE_P1),
+        Pagina("ver-como", "directora", B + "/ver-como", DE_P1),
+        Pagina("mirando-como", "directora", entidad, f"{DE_P1}&como={w['jugador']}&sesion=2"),
+        Pagina("con-su-personaje", "jugador", entidad, f"{DE_P1}&personaje={ANA}"),
+        Pagina("administrar-bovedas", "raíz", "/administracion/bovedas"),
+        Pagina("publicar-boveda", "raíz", "/administracion/bovedas/{vault_id}/publica"),
         Pagina("cuentas", "raíz", "/administracion/cuentas"), Pagina("cuenta-ajena", "raíz", "/administracion/cuentas/{persona_id}"),
         Pagina("accesos", "raíz", "/administracion/accesos/{persona_id}"),
         Pagina("accesos-ninguno", "raíz", "/administracion/accesos/{persona_id}", ids={"persona_id": w["ajena"]}),
@@ -173,7 +179,7 @@ def en_marcha(w: Puesto, cuentas: list[str | None]):
         puertas[c] = (s, f"http://127.0.0.1:{s.getsockname()[1]}")
     app = crear_aplicacion(
         Servicios(cuentas=w.cuentas, lectura=w.lectura, ordenes=w.ordenes, accesos=w.accesos, bovedas_de=w.directorio.bovedas_de,
-                  bovedas=lambda: w.lector.bovedas()[0]), Ajustes.de_textos(",".join([ORIGEN, *(d for _, d in puertas.values())])))
+                  bovedas=lambda: w.lector.bovedas()[0], personajes_de=personajes_de(w.directorio)), Ajustes.de_textos(",".join([ORIGEN, *(d for _, d in puertas.values())])))
     servidores = []
     try:
         for c, (s, _) in puertas.items():

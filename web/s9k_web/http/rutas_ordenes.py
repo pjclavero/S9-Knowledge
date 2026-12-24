@@ -72,16 +72,13 @@ class Propuesta:
 
 
 def registrar(app: FastAPI, web: Web) -> None:
-    o = web.s.ordenes
-
     def proponer(b: Boveda, e: ElementoRef, nivel: NivelVisibilidad) -> Propuesta:
-        a = (b.exigir_clasificar(b.activo), b.id, b.activo)
         if e.tipo == T.documento:
-            c = o.que_cierra(*a, e.id, nivel.value)
+            c = b.ordenar("que_cierra", e.id, nivel.value)
             return Propuesta(nivel, cierre=c, vista=c.huella or "")
         if e.tipo in NOMBRES:
             try:
-                v = o.donde_se_lee(*a, e, nivel.value)
+                v = b.ordenar("donde_se_lee", e, nivel.value)
             except NoEncontrado:                              # el nombre lo está viendo en la ficha: no se le descubre nada
                 raise NombreEnOtroAmbito from None
             return Propuesta(nivel, lectura=v, vista=huella(x.model_dump_json() for x in v.piezas))
@@ -140,7 +137,7 @@ def registrar(app: FastAPI, web: Web) -> None:
             return " es la misma identidad que ".join(i.nombres), None, f"/entidades/{i.entidades[0]}"
         if e.tipo == T.evidencia:
             doc = request.query_params.get("documento") or ""
-            for v in o.fragmentos(b.exigir_clasificar(b.activo), b.id, b.activo, doc):
+            for v in b.ordenar("fragmentos", doc):
                 for x in v.citas:
                     if x.elemento == e:
                         return x.texto_es, x.nivel, f"/documentos/{doc}/fragmentos/{v.fragmento.elemento.id}"
@@ -164,21 +161,21 @@ def registrar(app: FastAPI, web: Web) -> None:
     @app.get(BASE + "/clasificar/{tipo}/{elemento_id}", response_model=None)
     def que_cambiaria(request: Request, vault_id: str, tipo: str, elemento_id: str) -> Response:
         b = Boveda(web, request, vault_id)
-        b.exigir_clasificar(b.activo)                         # antes de mirar qué se pide
+        b.exigir_clasificar()                                 # antes de mirar qué se pide
         nivel = request.query_params.get("nivel")
         return pantalla(request, b, elemento(request, tipo, elemento_id), nivel_valido(nivel) if nivel else None)
 
     @app.post(BASE + "/clasificar/{tipo}/{elemento_id}", response_model=None)
     def clasificar(request: Request, vault_id: str, tipo: str, elemento_id: str) -> Response:
         b, f = Boveda(web, request, vault_id), formulario(request)
-        quien = b.exigir_clasificar(b.activo)
+        b.exigir_clasificar()
         e, nivel, motivo = elemento(request, tipo, elemento_id), nivel_valido(f.texto("nivel")), f.texto("motivo")
         if errores := falta_motivo(motivo):
             return pantalla(request, b, e, nivel, PeticionInvalida.estado, errores)
 
         def orden() -> Response:
             texto, _, volver = como_se_lee(request, b, e)
-            r = o.clasificar(quien, b.id, b.activo, e, nivel.value, motivo, **argumentos(proponer(b, e, nivel), f))
+            r = b.ordenar("clasificar", e, nivel.value, motivo, **argumentos(proponer(b, e, nivel), f))
             return hecho(request, b, f"{texto}: ahora es {etiquetas.es(nivel)}.", r, volver)
         return intentar(orden, lambda estado, errores: pantalla(request, Boveda(web, request, vault_id), e, nivel, estado, errores, motivo))
 
@@ -193,16 +190,15 @@ def registrar(app: FastAPI, web: Web) -> None:
     @app.get(BASE + "/documentos/{document_id}/fragmentos", response_model=None)
     def fragmentos(request: Request, vault_id: str, document_id: str) -> Response:
         b = Boveda(web, request, vault_id)
-        quien = b.exigir_clasificar(b.activo)
+        b.exigir_clasificar()
         d, solo = b.q.documento(document_id).documento, request.query_params.get("solo") == "por-decidir"
-        vs = o.fragmentos(quien, b.id, b.activo, document_id)
+        vs = b.ordenar("fragmentos", document_id)
         esperan = [v for v in vs if any(x.por_decidir for x in (v.fragmento, *v.citas, *v.afirmaciones))]
         return web.pagina(request, "fragmentos.html", boveda=b, d=d, solo=solo, esperan=len(esperan), todos=len(vs),
                           pagina=paginar(esperan if solo else vs, entero(request, "desde"), FRAGMENTOS))
 
     def fragmento(b: Boveda, document_id: str, fragmento_id: str) -> FragmentoView:
-        quien = b.exigir_clasificar(b.activo)
-        v = next((v for v in o.fragmentos(quien, b.id, b.activo, document_id) if v.fragmento.elemento.id == fragmento_id), None)
+        v = next((v for v in b.ordenar("fragmentos", document_id) if v.fragmento.elemento.id == fragmento_id), None)
         if v is None:
             raise NoEncontrado
         return v
@@ -238,7 +234,7 @@ def registrar(app: FastAPI, web: Web) -> None:
                 raise VistaCambiada
             niveles = {x.elemento.id: nivel_valido(f.texto(f"pieza-{i}" if len(piezas) <= UNA_A_UNA else "todas")).value
                        for i, x in enumerate(piezas)}
-            r = o.decidir_fragmento(b.exigir_clasificar(b.activo), b.id, b.activo, fragmento_id, niveles, motivo)
+            r = b.ordenar("decidir_fragmento", fragmento_id, niveles, motivo)
             return hecho(request, b, "Fragmento decidido, con sus citas y sus afirmaciones.", r, f"/documentos/{document_id}/fragmentos")
         return intentar(orden, otra_vez)
 
@@ -246,11 +242,11 @@ def registrar(app: FastAPI, web: Web) -> None:
     @app.get(BASE + "/avisos", response_model=None)
     def avisos(request: Request, vault_id: str) -> Response:
         b = Boveda(web, request, vault_id)
-        b.exigir_clasificar(b.activo)
+        b.exigir_clasificar()
         return web.pagina(request, "avisos.html", boveda=b, avisos=[a for a in b.q.avisos() if a.clase != "por_decidir"], esperas=b.q.esperas())
 
     def el_aviso(b: Boveda, aviso_id: str) -> AvisoView:
-        b.exigir_clasificar(b.activo)
+        b.exigir_clasificar()
         a = next((x for x in b.q.avisos() if x.aviso_id == aviso_id and x.ambito_id == b.activo), None)
         if a is None:
             raise NoEncontrado
@@ -262,16 +258,12 @@ def registrar(app: FastAPI, web: Web) -> None:
     def un_aviso(request: Request, b: Boveda, aviso_id: str, nivel: NivelVisibilidad | None, estado: int = 200, errores: list[str] | None = None,
                  motivo: str = "") -> Response:
         a = el_aviso(b, aviso_id)
-        documento_id, piezas = None, []
+        documento_id, piezas = a.document_id, []
         if a.clase == "por_decidir":
-            documento_id = a.elemento.id
             esperan = {x.id: x for x in (*a.elementos, *a.uno_a_uno)}
-            for v in o.fragmentos(b.exigir_clasificar(b.activo), b.id, b.activo, documento_id):
+            for v in b.ordenar("fragmentos", documento_id):
                 suyo = v.fragmento.elemento.id
                 piezas += [(x, suyo, x.elemento in a.uno_a_uno) for x in (v.fragmento, *v.citas) if x.elemento.id in esperan]
-        elif a.elemento.tipo == T.fragmento:
-            rutas = {c.vault_path for c in a.evidences}
-            documento_id = next((d.document_id for d in b.q.documentos(0, 200).elementos if d.ruta in rutas), None)
         decide_aqui = a.clase == "nivel" and a.elemento.tipo != T.fragmento
         return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui,
                           propuesta=proponer(b, a.elemento, nivel) if nivel and decide_aqui else None, vista=huella(esperados(a)),
@@ -286,7 +278,6 @@ def registrar(app: FastAPI, web: Web) -> None:
     def resolver(request: Request, vault_id: str, aviso_id: str) -> Response:
         b, f = Boveda(web, request, vault_id), formulario(request)
         a, motivo = el_aviso(b, aviso_id), f.texto("motivo")
-        quien = b.exigir_clasificar(b.activo)
         nivel = None if a.clase == "contradiccion" else nivel_valido(f.texto("nivel"))
 
         def otra_vez(estado: int, errores: list[str]) -> Response:
@@ -296,7 +287,7 @@ def registrar(app: FastAPI, web: Web) -> None:
 
         def orden() -> Response:
             if nivel is None:
-                o.resolver_aviso(quien, b.id, b.activo, aviso_id, None, motivo)
+                b.ordenar("resolver_aviso", aviso_id, None, motivo)
                 b.al_dia()
                 return ir(b.enlace("/avisos", aviso="aviso_visto"))
             if a.clase == "por_decidir":
@@ -305,7 +296,7 @@ def registrar(app: FastAPI, web: Web) -> None:
                 mas: dict[str, Any] = {"vistos": esperados(a)}
             else:
                 mas = argumentos(proponer(b, a.elemento, nivel), f)
-            r = o.resolver_aviso(quien, b.id, b.activo, aviso_id, nivel.value, motivo, **mas)
+            r = b.ordenar("resolver_aviso", aviso_id, nivel.value, motivo, **mas)
             return hecho(request, b, f"{a.texto_es}: decidido, {etiquetas.es(nivel)}.", r, "/avisos")
         return intentar(orden, otra_vez)
 
@@ -313,14 +304,15 @@ def registrar(app: FastAPI, web: Web) -> None:
     @app.get(BASE + "/correcciones", response_model=None)
     def correcciones(request: Request, vault_id: str) -> Response:
         b = Boveda(web, request, vault_id)
+        deshacibles = {x.correction_id for x in b.q.correcciones() if x.deshacible}
         propias = [(x, CorrectionOp(x.op)) for x in reversed(b.q.auditoria())]
         return web.pagina(request, "correcciones.html", boveda=b, pagina=paginar(propias, entero(request, "desde"), LIMITE),
-                          otras=(CorrectionOp.deshacer, CorrectionOp.revelar, CorrectionOp.revocar_revelacion))
+                          deshacibles=deshacibles)
 
     def deshaciendo(request: Request, b: Boveda, correction_id: str, estado: int = 200, errores: list[str] | None = None, motivo: str = "") -> Response:
-        quien, antes = b.exigir_ordenes(), []
+        antes: list[str] = []
         try:
-            v = o.que_deshace(quien, b.id, b.activo, correction_id)
+            v = b.ordenar("que_deshace", correction_id)
         except DeshacerAntesOtra as e:                        # solo la recibe quien ve también esas
             v, estado, antes, errores = None, e.estado, e.antes, [e.mensaje_es]
         suya = next((x for x in b.q.auditoria() if x.correction_id == correction_id), None)
@@ -334,12 +326,11 @@ def registrar(app: FastAPI, web: Web) -> None:
     @app.post(BASE + "/correcciones/{correction_id}/deshacer", response_model=None)
     def deshacer(request: Request, vault_id: str, correction_id: str) -> Response:
         b, f = Boveda(web, request, vault_id), formulario(request)
-        quien = b.exigir_ordenes()
         motivo = f.texto("motivo")
         if errores := falta_motivo(motivo):
             return deshaciendo(request, b, correction_id, PeticionInvalida.estado, errores)
         try:
-            o.deshacer(quien, b.id, b.activo, correction_id, motivo, huella=f.texto("huella"))
+            b.ordenar("deshacer", correction_id, motivo, huella=f.texto("huella"))
         except (DeshacerSinVer, VistaCambiada, DeshacerAntesOtra) as e:      # lo demás no tiene lista que enseñar: su página de error
             return deshaciendo(request, Boveda(web, request, vault_id), correction_id, e.estado, [e.mensaje_es], motivo)
         b.al_dia()

@@ -24,7 +24,7 @@ from ..ordenes import ServicioOrdenes
 from ..servicio import ServicioLectura
 from ..trabajos import Trabajos
 from .aplicacion import crear_aplicacion
-from .nucleo import Ajustes, Servicios
+from .nucleo import Ajustes, Servicios, personajes_de
 
 
 def _exigir(env: Mapping[str, str], nombre: str) -> str:
@@ -54,7 +54,7 @@ def construir(env: Mapping[str, str]) -> tuple[FastAPI, Callable[[], None]]:
         app = crear_aplicacion(Servicios(
             cuentas=Autenticacion(base), lectura=lectura, accesos=AdministracionAccesos(base, lectura),
             ordenes=ServicioOrdenes(lectura, escritor, base, trabajos=Trabajos(cola, lector, escritor), proveedores=proveedores),
-            bovedas_de=directorio.bovedas_de, bovedas=lambda: lector.bovedas()[0]), ajustes)
+            bovedas_de=directorio.bovedas_de, bovedas=lambda: lector.bovedas()[0], personajes_de=personajes_de(directorio)), ajustes)
     except BaseException:
         escritor.cerrar()
         raise

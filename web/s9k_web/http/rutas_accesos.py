@@ -22,19 +22,8 @@ EXCEPCIONAL = "/administracion/excepcional/{vault_id}/{ambito_id}"
 DURACIONES = {1800: "Media hora", 3600: "1 hora", 7200: "2 horas", EXCEPCIONAL_S: "4 horas"}
 
 
-class ListaNoDisponible(ErrorLectura):
-    estado = 503
-    mensaje_es = "Ahora mismo no se puede leer la lista de bóvedas. Vuelve a intentarlo en unos segundos."
-
-
 def registrar(app: FastAPI, web: Web) -> None:
-    a = web.s.accesos
-
-    def todas() -> set[str]:
-        try:
-            return set(web.s.bovedas())
-        except OSError:                                       # el montaje no contesta
-            raise ListaNoDisponible from None
+    a = web.accesos()
 
     def administra(yo: str, vault_id: str, ambito_id: str) -> bool:
         """Quien solo dirige un ámbito gestiona menos cosas en él."""
@@ -62,7 +51,7 @@ def registrar(app: FastAPI, web: Web) -> None:
     def de_persona(request: Request, persona_id: str, estado: int = 200, errores: list[str] | None = None) -> Response:
         yo = web.exigir_persona(request)
         suyas, sistema = a.accesos_de(yo, persona_id), web.administra(yo)
-        faltan = sorted(todas() - {v.vault_id for v in suyas}) if sistema else []
+        faltan = sorted(web.todas() - {v.vault_id for v in suyas}) if sistema else []
         return web.pagina(request, "accesos.html", estado, persona_id=persona_id, para=web.s.cuentas.nombre_de(persona_id), suyas=suyas,
                           sistema=sistema, faltan=faltan, propia=persona_id == yo, errores=errores or [])
 
@@ -81,7 +70,7 @@ def registrar(app: FastAPI, web: Web) -> None:
         vault_id, motivo = f.texto("vault_id"), f.texto("motivo")
         if errores := falta_motivo(motivo):
             return de_persona(request, persona_id, PeticionInvalida.estado, errores)
-        if dar and vault_id not in todas():
+        if dar and vault_id not in web.todas():
             raise NoEncontrado
         try:
             a.fijar_acceso(yo, vault_id, persona_id, dar, motivo)
@@ -92,9 +81,10 @@ def registrar(app: FastAPI, web: Web) -> None:
     # ------------------------------------------------------------- las personas de un ámbito
     @app.get(BASE + "/personas", response_model=None)
     def personas(request: Request, vault_id: str) -> Response:
-        b, yo = Boveda(web, request, vault_id), web.exigir_persona(request)
-        return web.pagina(request, "personas.html", boveda=b, yo=yo, miembros=a.miembros(yo, vault_id, b.activo),
-                          excepcionales=a.excepcionales(yo, vault_id, b.activo))
+        b = Boveda(web, request, vault_id)
+        yo = b.exigir_ordenes()
+        return web.pagina(request, "personas.html", boveda=b, yo=yo, miembros=b.accesos().miembros(yo, vault_id, b.activo),
+                          excepcionales=b.accesos().excepcionales(yo, vault_id, b.activo))
 
     # ------------------------------------------------------------- una persona en un ámbito
     def en_ambito(request: Request, persona_id: str, vault_id: str, ambito_id: str, estado: int = 200, errores: list[str] | None = None) -> Response:

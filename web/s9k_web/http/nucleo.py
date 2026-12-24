@@ -5,7 +5,7 @@ import ipaddress
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote, urlencode, urlsplit
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -20,11 +20,11 @@ from .. import textos
 from ..acceso import Seleccion
 from ..autenticacion import Autenticacion
 from ..consultas import Consultas
-from ..directorio import GESTION, AdministracionAccesos
-from ..errores import ErrorLectura, NoEncontrado, PeticionInvalida, SesionNoValida, SinPermiso
+from ..directorio import GESTION, AdministracionAccesos, DirectorioPersistente
+from ..errores import ErrorLectura, NoEncontrado, PeticionInvalida, SesionNoValida, SinPermiso, SoloLectura
 from ..ordenes import ServicioOrdenes
 from ..servicio import ServicioLectura
-from ..vistas import AccesoExcepcionalView
+from ..vistas import AccesoExcepcionalView, PerspectivaView
 from . import etiquetas
 from .sesion import COOKIE, Formulario, Red, token
 
@@ -46,7 +46,22 @@ AVISOS = {
     "tope_cambiado": "Última sesión cambiada. Vale desde ahora.",
     "excepcional_cerrado": "Acceso excepcional cerrado.",
     "aviso_visto": "Aviso dado por visto. Lo publicado sigue igual.",
+    "boveda_publicada": "La bóveda es pública desde ahora. Se ha avisado a quienes dirigen algo en ella.",
+    "boveda_no_publicada": "La bóveda ya no es pública. Se ha avisado a quienes dirigen algo en ella.",
 }
+
+
+class ListaNoDisponible(ErrorLectura):
+    estado = 503
+    mensaje_es = "Ahora mismo no se puede leer la lista de bóvedas. Vuelve a intentarlo en unos segundos."
+
+
+def personajes_de(directorio: DirectorioPersistente) -> Callable[[str, str], list[tuple[str, str]]]:
+    """(personaje, ámbito en que se juega) de los que encarna una persona en una bóveda."""
+    def suyos(persona: str, vault_id: str) -> list[tuple[str, str]]:
+        c = directorio.cuenta(vault_id, persona)
+        return [(i, p.ambito_id) for i in sorted(c.personajes) if (p := directorio.perspectiva(vault_id, i)) is not None] if c is not None else []
+    return suyos
 
 
 @dataclass(frozen=True)
@@ -59,6 +74,8 @@ class Servicios:
     bovedas_de: Callable[[str | None], Iterable[str]]
     #: Todas las que hay, para darles acceso. Solo se enseñan a quien administra el sistema.
     bovedas: Callable[[], Iterable[str]]
+    #: Los que encarna una persona en una bóveda, con el ámbito de cada uno: véase `personajes_de`.
+    personajes_de: Callable[[str, str], Iterable[tuple[str, str]]]
 
 
 @dataclass(frozen=True)
@@ -121,6 +138,19 @@ class Web:
             return False
         return True
 
+    def accesos(self, seleccion: Seleccion = Seleccion()) -> AdministracionAccesos:
+        """El ÚNICO paso a los accesos y personajes: sin `seleccion`, desde el panel; desde una bóveda, con la de su vista. Va por `en` en
+        cuanto el servicio lo ofrezca, igual que las órdenes."""
+        a = self.s.accesos
+        return a.en(seleccion) if hasattr(a, "en") else a
+
+    def todas(self) -> set[str]:
+        """Las bóvedas que hay, para quien administra el sistema."""
+        try:
+            return set(self.s.bovedas())
+        except OSError:                                       # el montaje no contesta
+            raise ListaNoDisponible from None
+
     # ------------------------------------------------------------- respuestas
     def html(self, plantilla: str, estado: int = 200, **datos: Any) -> HTMLResponse:
         base = {"nombre": None, "administra": False, "csrf": "", "aviso": None, "boveda": None, "avisos_cuenta": []}
@@ -139,9 +169,14 @@ class Web:
         return self.pagina(request, "error.html", estado, mensaje=mensaje, aviso=None)
 
 
+def consulta(q: Mapping[str, Any]) -> str:
+    """La parte de la dirección que sigue a la ruta. Los identificadores llevan «:», que ahí vale tal cual."""
+    return f"?{urlencode(q, safe=':')}" if q else ""
+
+
 def ir(ruta: str, **q: str) -> Response:
     """Tras una escritura, a una página de lectura: recargar no la repite."""
-    return RedirectResponse(ruta + (f"?{urlencode(q)}" if q else ""), 303)
+    return RedirectResponse(ruta + consulta(q), 303)
 
 
 def formulario(request: Request) -> Formulario:
@@ -168,8 +203,19 @@ class Boveda:
         self.ambito = request.query_params.get("ambito") or None
         #: Leer con el acceso excepcional abierto en ese ámbito. Se pide en cada página, y cada una queda en el registro.
         self.excepcional = request.query_params.get("excepcional") == "si"
-        self.eleccion = {k: v for k, v in {"ambito": self.ambito, "excepcional": "si" if self.excepcional else None}.items() if v}
-        self.q: Consultas = web.s.lectura.abrir(vault_id, self.persona, Seleccion(ambito_id=self.ambito, excepcional=self.excepcional))
+        #: Mirar como otro, y hasta qué sesión del ámbito elegido; o con un personaje propio.
+        self.como, self.personaje = (request.query_params.get(k) or None for k in ("como", "personaje"))
+        self.sesion = entero(request, "sesion") if request.query_params.get("sesion") else None
+        if (self.ambito is None and (self.como or self.personaje)) or (self.sesion is not None and self.como is None):
+            raise PeticionInvalida
+        #: Quien no mira con sus propios ojos no da órdenes.
+        self.solo_lectura = self.excepcional or self.como is not None or self.personaje is not None
+        self.eleccion = {k: v for k, v in {
+            "ambito": self.ambito, "excepcional": "si" if self.excepcional else None, "como": self.como, "personaje": self.personaje,
+            "sesion": str(self.sesion) if self.sesion is not None else None}.items() if v}
+        self.q: Consultas = web.s.lectura.abrir(vault_id, self.persona, Seleccion(
+            ambito_id=self.ambito, personaje_id=self.personaje, ver_como=self.como, excepcional=self.excepcional,
+            sesiones={self.ambito: self.sesion} if self.ambito and self.sesion is not None else {}))
         self.resumen: VaultSummary = self.q.resumen()
         self.nombre, self.ambitos = self.resumen.name, self.q.ambitos()
         self.activo = self.ambito or ambito_raiz(vault_id)
@@ -177,52 +223,101 @@ class Boveda:
         self._clasifica: dict[str, bool] = {}
         self.ruta = f"/bovedas/{quote(vault_id, safe='')}"
 
-    def exigir_clasificar(self, ambito_id: str) -> str:
-        """Quien pide, si puede clasificar en ese ámbito. Lo decide el servicio, antes de mirar qué se pide."""
+    # ------------------------------------------------------------- órdenes
+    def ordenar(self, orden: str, *datos: Any, ambito: str | None = None, **mas: Any) -> Any:
+        """El ÚNICO paso a las órdenes de una bóveda, y a sus consultas de trabajo: de quien pide, en el ámbito elegido (o `ambito`) y desde
+        la vista que tiene abierta. Ninguna ruta llama a `ServicioOrdenes` por su cuenta."""
         quien = self.exigir_ordenes()
-        self._web.s.ordenes.fragmentos(quien, self.id, ambito_id, "")             # de ningún documento: solo comprueba el permiso
-        return quien
+        return getattr(self._web.s.ordenes.en(self.q.seleccion), orden)(quien, self.id, ambito or self.activo, *datos, **mas)
+
+    def accesos(self) -> AdministracionAccesos:
+        """Los accesos y personajes, desde la vista que tiene abierta."""
+        self.exigir_ordenes()
+        return self._web.accesos(self.q.seleccion)
 
     def exigir_ordenes(self) -> str:
-        """Quien pide. Mientras se lee con un acceso excepcional no se da ninguna orden, aunque se tenga permiso para ella."""
+        """Quien pide. Mientras se lee con un acceso excepcional, como otro o con un personaje no se da ninguna orden, aunque se tenga
+        permiso."""
         if self.persona is None:
             raise SesionNoValida
-        if self.excepcional:
-            raise SinPermiso
+        if self.solo_lectura:
+            raise SoloLectura
         return self.persona
+
+    def exigir_clasificar(self, ambito_id: str | None = None) -> None:
+        """Lo decide el servicio, antes de mirar qué se pide."""
+        self.ordenar("fragmentos", "", ambito=ambito_id)      # de ningún documento: solo comprueba el permiso
+
+    def exigir_dirigir(self) -> str:
+        """Igual, para lo que pide dirigir el ámbito elegido."""
+        quien = self.exigir_ordenes()
+        if not self.dirige():
+            raise SinPermiso
+        return quien
 
     def puede_clasificar(self, ambito_id: str | None = None) -> bool:
         """Para enseñar o no el enlace a una orden: la orden lo vuelve a comprobar."""
         a = ambito_id or self.activo
+        if a == self.activo:
+            return self.tiene(Permiso.clasificar)
         if a not in self._clasifica:
             try:
-                self._clasifica[a] = bool(self.exigir_clasificar(a))
+                self.exigir_clasificar(a)
+                self._clasifica[a] = True
             except (SinPermiso, NoEncontrado, SesionNoValida):
                 self._clasifica[a] = False
         return self._clasifica[a]
 
     def gestiona(self) -> bool:
         """Administra o dirige el ámbito elegido. Igual que arriba: solo para enseñar el enlace."""
-        if self.persona is None or self.excepcional:
+        if self.persona is None or self.solo_lectura:
             return False
         try:
-            self._web.s.accesos.exigir(self.persona, self.id, self.activo, GESTION)
+            self.accesos().exigir(self.persona, self.id, self.activo, GESTION)
         except (SinPermiso, NoEncontrado):
             return False
         return True
 
+    def dirige(self) -> bool:
+        """El ámbito elegido."""
+        return self.tiene(Permiso.dirigir)
+
+    def tiene(self, permiso: Permiso) -> bool:
+        """En el ámbito elegido, para dar órdenes: ninguno si solo se mira."""
+        return self.persona is not None and not self.solo_lectura and permiso in self.q.permisos()
+
+    # ------------------------------------------------------------- mirar como otro, o con un personaje propio
+    def mirado(self) -> PerspectivaView | None:
+        """Como quién se mira. Sale de los ámbitos que dirige quien mira, no de la dirección."""
+        for a in sorted((a.ambito_id for a in self.ambitos), key=lambda a: a != self.activo):
+            try:
+                if v := next((v for v in self._web.s.lectura.perspectivas(self.id, self.persona or "", a) if v.id == self.como), None):
+                    return v
+            except (SinPermiso, NoEncontrado):
+                continue
+        return None
+
+    def mis_personajes(self) -> list[tuple[str, str, str | None]]:
+        """(personaje, su ámbito, su nombre si se ve desde aquí)."""
+        if self.persona is None or self.excepcional or self.como is not None:
+            return []
+        return [(i, a, self.nombrar(i)) for i, a in self._web.s.personajes_de(self.persona, self.id)]
+
+    def propia(self, ruta: str = "") -> str:
+        """Una página de esta bóveda y de este ámbito, mirando otra vez con los propios ojos."""
+        return self.ruta + ruta + consulta({"ambito": self.ambito} if self.ambito else {})
+
     def al_dia(self) -> None:
         """Tras una orden: la lectura admite unos segundos de retraso, y quien la dio tiene que ver ya el resultado."""
-        self._clasifica.clear()
         try:
-            self.puede_clasificar()
-        except ErrorLectura:                                  # la orden ya está hecha; se verá un poco después
+            self.exigir_clasificar()                          # cualquier orden parte de lo último publicado, y lo deja leído
+        except ErrorLectura:                                  # la orden ya está hecha; si no, se verá un poco después
             pass
 
     def enlace(self, ruta: str = "", **q: Any) -> str:
         """Una página de esta bóveda, con la misma elección."""
         datos = {k: v for k, v in {**self.eleccion, **q}.items() if v not in (None, "")}
-        return self.ruta + ruta + (f"?{urlencode(datos)}" if datos else "")
+        return self.ruta + ruta + consulta(datos)
 
     def nombre_ambito(self, ambito_id: str | None) -> str | None:
         return next((a.nombre for a in self.ambitos if a.ambito_id == ambito_id), None)
@@ -235,5 +330,4 @@ class Boveda:
         """El que se está usando, para decir hasta cuándo vale y poder cerrarlo."""
         if not self.excepcional or self.persona is None:
             return None
-        yo = self._web.s.cuentas.nombre_de(self.persona)
-        return next((x for x in self._web.s.accesos.excepcionales(self.persona, self.id, self.activo) if x.persona == yo), None)
+        return next((x for x in self._web.accesos().excepcionales(self.persona, self.id, self.activo) if x.persona_id == self.persona), None)

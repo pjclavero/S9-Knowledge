@@ -93,10 +93,9 @@ def registrar(app: FastAPI, web: Web) -> None:
     def documentos(request: Request, vault_id: str) -> Response:
         b = Boveda(web, request, vault_id)
         cola: dict = {"disponible": False, "trabajos": [], "desaparecidos": [], "regresos": []}
-        if b.persona is not None and not b.excepcional:
+        if b.persona is not None and not b.solo_lectura:
             try:
-                o, a = web.s.ordenes, (b.persona, vault_id, b.activo)
-                cola = {"disponible": True, "trabajos": o.trabajos(*a), "desaparecidos": o.desaparecidos(*a), "regresos": o.regresos(*a)}
+                cola = {"disponible": True, **{x: b.ordenar(x) for x in ("trabajos", "desaparecidos", "regresos")}}
             except OrdenNoAplicable:                          # este servidor no tiene cola: se dice
                 pass
         return web.pagina(request, "documentos.html", boveda=b, pagina=b.q.documentos(entero(request, "desde"), LIMITE), **cola)

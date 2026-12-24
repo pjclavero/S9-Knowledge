@@ -36,7 +36,7 @@
 {% if avisos %}
 <details class="orden">
   <summary>Avisos sobre tu cuenta ({{ avisos|length }}): {{ avisos[0].texto_es }}</summary>
-  <ul>{% for a in avisos %}<li>{{ a.instante|instante }}: {{ a.texto_es }}{% if a.por %} Lo hizo {{ a.por }}.{% endif %}</li>{% endfor %}</ul>
+  <ul>{% for a in avisos %}<li>{{ a.instante|instante }}: {{ a.texto_es }}{% if a.vault_id %} Es <a href="/bovedas/{{ a.vault_id }}" class="ruta">{{ a.vault_id }}</a>.{% endif %}{% if a.por %} Lo hizo {{ a.por }}.{% endif %}</li>{% endfor %}</ul>
 </details>
 {% endif %}
 {% endmacro %}
@@ -115,7 +115,7 @@
 <ul class="lisa">
   {% for x in correcciones %}
   <li><strong>{{ x.op_es }}</strong>, {{ x.author }}, {{ x.created_at|fecha }}{% if x.motivo_es %}. Motivo: {{ x.motivo_es }}{% endif +%}
-  {% if x.undone %}<span class="marca-estado">Deshecha</span>{% elif x.deshacible and not boveda.excepcional %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer</a>{% endif %}</li>
+  {% if x.undone %}<span class="marca-estado">Deshecha</span>{% elif x.deshacible and not boveda.solo_lectura %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer</a>{% endif %}</li>
   {% endfor %}
 </ul>
 </section>

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from urllib.parse import unquote, urlencode, urlsplit
 
 from s9k_web.http import Ajustes, Servicios, crear_aplicacion
+from s9k_web.http.nucleo import personajes_de
 
 ORIGEN = "https://web.prueba"
 
@@ -15,7 +16,8 @@ ORIGEN = "https://web.prueba"
 def montar(w, **cambios):
     """La aplicación sobre el `Puesto` de las demás pruebas."""
     s = dict(cuentas=w.cuentas, lectura=w.lectura, ordenes=w.ordenes, accesos=w.accesos,
-             bovedas_de=w.directorio.bovedas_de, bovedas=lambda: w.lector.bovedas()[0])
+             bovedas_de=w.directorio.bovedas_de, bovedas=lambda: w.lector.bovedas()[0],
+             personajes_de=personajes_de(w.directorio))
     return crear_aplicacion(Servicios(**{**s, **cambios}), Ajustes.de_textos(ORIGEN))
 
 

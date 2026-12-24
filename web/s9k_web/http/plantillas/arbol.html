@@ -3,7 +3,7 @@
 {% block contenido %}
 <h1>Árbol de conocimiento</h1>
 <form method="get" action="{{ boveda.enlace("/buscar") }}" class="en-linea" role="search">
-  {% if boveda.ambito %}<input type="hidden" name="ambito" value="{{ boveda.ambito }}">{% endif %}
+  {% for k, v in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
   <label for="q">Buscar en esta bóveda</label>
   <input id="q" name="q" type="search" maxlength="500" required>
   <button>Buscar</button>

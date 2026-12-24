@@ -14,7 +14,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..errores import ErrorLectura, NoEncontrado, PeticionInvalida, SesionNoValida
-from . import rutas_acceso, rutas_accesos, rutas_boveda, rutas_cuentas, rutas_grafo, rutas_ordenes
+from . import rutas_acceso, rutas_accesos, rutas_boveda, rutas_bovedas, rutas_cuentas, rutas_direccion, rutas_grafo, rutas_ordenes
 from .nucleo import AQUI, Ajustes, Servicios, Web, ir
 from .sesion import ENTRAR, leer_formulario
 
@@ -108,7 +108,7 @@ def crear_aplicacion(servicios: Servicios, ajustes: Ajustes) -> FastAPI:
     app.add_exception_handler(ErrorLectura, error_nuestro)    # type: ignore[arg-type]
     app.add_exception_handler(HTTPException, error_http)      # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, mal_formada)
-    for rutas in (rutas_acceso, rutas_cuentas, rutas_accesos, rutas_boveda, rutas_grafo, rutas_ordenes):
+    for rutas in (rutas_acceso, rutas_cuentas, rutas_accesos, rutas_bovedas, rutas_boveda, rutas_grafo, rutas_ordenes, rutas_direccion):
         rutas.registrar(app, web)
     app.mount(ESTATICOS, StaticFiles(directory=AQUI / "estaticos"), name="estaticos")
     return app
