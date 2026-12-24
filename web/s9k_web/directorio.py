@@ -8,7 +8,7 @@ import re
 import sqlite3
 import uuid
 from dataclasses import replace
-from typing import Iterable
+from typing import Collection, Iterable
 
 from s9k_contrato.ids import VAULT_ID_PATTERN, ambito_raiz, derive_id
 from s9k_contrato.web import AccesoBoveda, Permiso
@@ -318,6 +318,29 @@ class AdministracionAccesos(DesdeUnaVista):
                             "permisos": sorted(v.value for v in x.permisos.get(ambito_id, ())), "tope": x.topes.get(ambito_id),
                             "personajes": sorted(x.personajes & aqui) if dirige else None})
             return res
+
+    @interna
+    def personajes_de(self, vault_id: str, ambitos: Collection[str]) -> frozenset[str]:
+        """Los que se juegan en alguno de esos ámbitos."""
+        with self._b.leer() as c:
+            return frozenset(r["personaje_id"] for r in c.execute("SELECT personaje_id, ambito_id FROM personajes WHERE vault_id=?", (vault_id,))
+                             if r["ambito_id"] in ambitos)
+
+    @de_una_boveda
+    def personajes(self, actor: str, vault_id: str, ambito_id: str) -> list[dict]:
+        """Los que se juegan en ese ámbito y ve quien pregunta, la última sesión que alcanza cada uno en él y quién lo encarna. Solo para quien
+        lo dirige: que exista uno ya es contenido."""
+        with self._b.leer() as c:
+            self._autorizar(c, actor, vault_id, ambito_id, {Permiso.dirigir}, sistema=False)
+        _, _, p, _ = self._lectura.perspectiva(vault_id, actor, Seleccion(ambito_id=ambito_id))
+        with self._b.leer() as c:
+            quienes: dict[str, list[str]] = {}
+            for r in c.execute("SELECT personaje_id, persona_id FROM vinculos JOIN accesos USING (vault_id, persona_id) JOIN personas USING (persona_id)"
+                               " WHERE vault_id=? AND activa=1 ORDER BY persona_id", (vault_id,)):
+                quienes.setdefault(r["personaje_id"], []).append(r["persona_id"])
+            suyos = [r[0] for r in c.execute("SELECT personaje_id FROM personajes WHERE vault_id=? AND ambito_id=? ORDER BY personaje_id",
+                                             (vault_id, ambito_id)).fetchall() if r[0] in p.entidades]
+            return [{"personaje_id": i, "tope": _topes(c, vault_id, i).get(ambito_id), "personas": quienes.get(i, [])} for i in suyos]
 
     @de_una_boveda
     def accesos_de(self, actor: str, persona_id: str) -> list[AccesoBovedaView]:

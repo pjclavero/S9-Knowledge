@@ -335,9 +335,12 @@ class Proyeccion:
         for r in self._b.todos(M.SESION):
             if self._ve_sesion(r):
                 s = Sesion.model_validate_json(r["contenido"])
-                quienes = sorted(self.entidades[i].label for i in s.participantes_autorizados if i in self.entidades)
+                quienes = sorted((self.entidades[i].label, i) for i in s.participantes_autorizados if i in self.entidades)
+                dirige = self._dirige(s.ambito_id)
                 res.append(SesionView(session_id=s.session_id, ambito_id=s.ambito_id, orden=s.orden, titulo=s.titulo,
-                                      fecha_juego=s.fecha_juego, participantes=quienes if self._dirige(s.ambito_id) else None))
+                                      fecha_juego=s.fecha_juego, compartida=s.compartida if dirige else None,
+                                      participantes=[n for n, _ in quienes] if dirige else None,
+                                      participantes_ids=[i for _, i in quienes] if dirige else None))
         return sorted(res, key=lambda s: (self._cadena.index(s.ambito_id), s.orden))
 
     # ------------------------------------------------------------- entidades
