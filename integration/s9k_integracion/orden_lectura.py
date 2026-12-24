@@ -454,10 +454,12 @@ def rejilla(lineas: Sequence[Elemento], bordes: Sequence[tuple[float, float]]) -
     alturas = [median(e.yc for _, e in f) for f in out]
     pasos = [d1 - d0 for d0, d1 in zip(alturas, alturas[1:])]
     completas = [d for d, f in zip(pasos, out[1:]) if len(f) == len(bordes)]
-    if completas:
-        normal = median(completas)
-        if any(len(f) < len(bordes) and d < FILA_PEGADA * normal for d, f in zip(pasos, out[1:])):
-            return None
+    # Sin filas completas bajo la cabecera, el paso normal es la mediana de todos. Límite declarado: una tabla sin
+    # relleno vertical (proporción 1,0) no se distingue de una fila partida.
+    referencia = completas or pasos
+    normal = median(referencia)
+    if any(len(f) < len(bordes) and d < FILA_PEGADA * normal for d, f in zip(pasos, out[1:])):
+        return None
     if any(f[0][0] != 0 for f in out[1:]):         # fila sin primera celda: continuación probable de la anterior
         return None
     return out
