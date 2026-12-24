@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import cached_property
 from types import SimpleNamespace
 from typing import Any, Callable, Collection, Iterable, Mapping, NamedTuple
@@ -60,7 +61,7 @@ from s9k_contrato.web import (
 )
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import Alcance
-from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, Contexto, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     avisos_para,
@@ -79,7 +80,7 @@ from s9k_integracion.escritor.lectura import (
     tipo_visible,
     ver_afirmacion,
 )
-from s9k_integracion.escritor.quien import DE_CONTROL
+from s9k_integracion.escritor.quien import DE_CONTROL, DE_OTRAS
 
 from . import textos
 from .instantanea import ETIQUETAS, Instantanea, Registro
@@ -1112,6 +1113,7 @@ class Proyeccion:
             cambios = json.loads(r["cambios"])
             tocados = {(_POR_PREFIJO.get(prefijo_de(i) or ""), i) for i in r["objetivos"]}
             tocados |= {(e, i) for e, i, *_ in [*cambios["altas"], *cambios["cambios"]] if e not in _INTERNAS}
+            tocados |= self._por_no_constar(r, cambios)
             visibles[r["id"]] = r["id"] in suyas or all(e is not None and self._tocado_visible(e, i) for e, i in tocados)
         return [AuditEntry(correction_id=r["id"], op=r["op"], author=r["autor"], reason_es=r["motivo_es"],
                            created_at=r["registrado_en"], undone=r["estado"] == "deshecha")
@@ -1201,10 +1203,12 @@ class Proyeccion:
         return replace(a, elementos=elementos, registros=registros), une
 
     def _le_restringe(self, antes: Registro, a: Alcance, notas: Collection[Clave]) -> list[str]:
-        """Los niveles que recibe al fusionar una afirmación, sin contar notas: los de las entidades absorbidas de las que habla y los de las
-        demás que se le unen."""
-        return [self._b.nodo(*k)["nivel"] for k, r in a.registros.items()
-                if k[0] == M.ENTIDAD and r.get("estado") == "fusionada" and k[1] in (antes.get("referidos") or ())] + [
+        """Los niveles que recibe al fusionar una afirmación, sin contar notas: los de las entidades absorbidas de las que habla, si la cierran
+        (lo dice el escritor, que solo mira para ello el catálogo de ámbitos), y los de las demás que se le unen."""
+        absorbidas = [self._b.nodo(*k) for k, r in a.registros.items()
+                      if k[0] == M.ENTIDAD and r.get("estado") == "fusionada" and k[1] in (antes.get("referidos") or ())]
+        cierran = Contexto(self._b, datetime.min).que_cierran(NivelVisibilidad(antes["nivel"]), absorbidas)      # type: ignore[arg-type]
+        return [n.value for n in cierran] + [
             r["nivel"] for k, r in a.registros.items() if k not in notas and r.get("estado") == "unida" and r.get("unida_a") == antes["id"]]
 
     @staticmethod
@@ -1283,6 +1287,9 @@ class Proyeccion:
             cambios = json.loads(r["cambios"])
             niveles: dict[Clave, set[str]] = {(_POR_PREFIJO.get(prefijo_de(i) or "", ""), i): set() for i in r["objetivos"]}
             objetivos, propios = set(niveles), set()
+            cuentan = {*objetivos}                           # lo demás solo cambia en la contabilidad del escritor, que no avisa de ello
+            # De un nombre, una descripción o un evento, el objetivo es su entidad: lo que consta que cambió es lo que nombraba la orden.
+            nombra = op == CorrectionOp.cambiar_visibilidad and any(e == M.ENTIDAD for e, _ in objetivos)
             for e, i, props in [*((e, i, {}) for e, i in cambios["altas"]), *cambios["cambios"]]:
                 if e in _INTERNAS or e == M.REVELACION:      # de una revelación hablan sus concesiones
                     continue
@@ -1291,13 +1298,26 @@ class Proyeccion:
                     continue
                 propios |= {(e, i)} if e in _ELEMENTOS else set()
                 for x in self._habla_de(e, i):
+                    cuentan |= {x} if nombra or not props or {*props} - DE_CONTROL - DE_OTRAS else set()
                     niveles.setdefault(x, set()).update(n for n in props.get("nivel") or () if n)
-            sobran = {x for x in sin_verlas.get(r["id"], ()) if x in niveles and not self._alcanza(x, None, niveles[x], {})}
+            suyas = self._por_no_constar(r, cambios)
+            cuentan |= suyas
+            niveles = {**{x: set() for x in suyas}, **niveles}
+            sobran = {x for x, ns in niveles.items() if (x not in cuentan or x in sin_verlas.get(r["id"], ())) and not self._alcanza(x, None, ns, {})}
             niveles = {x: ns for x, ns in niveles.items() if x not in sobran}
             propios = (propios - sobran) or objetivos
             if all(self._alcanza(x, permiso if x in propios else None, ns, {}) for x, ns in niveles.items()):
                 res[r["id"]] = _Correccion(r, frozenset(niveles), permiso, all(self._dirige(self._b.nodo(*x)["ambito_id"]) for x in propios))
         return res
+
+    def _por_no_constar(self, r: Registro, cambios: Mapping[str, Any]) -> set[Clave]:
+        """Si la orden nombraba algo de una entidad que ya estaba así, no consta qué: puede ser cualquiera de sus nombres, sus descripciones o
+        su evento. De lo que consta, ninguna."""
+        suyas = [i for i in r["objetivos"] if prefijo_de(i) == "ent"] if r["op"] == CorrectionOp.cambiar_visibilidad.value else []
+        if sum(e == M.CLASIFICACION for e, _ in cambios["altas"]) <= sum(e in _ELEMENTOS for e, *_ in cambios["cambios"]):
+            return set()
+        return {(e, x["id"]) for e in (M.NOMBRE, M.DESCRIPCION) for x in self._b.buscar(e, "titular_id", suyas)} | {
+            (M.EVENTO, i) for i in suyas if self._b.nodo(M.EVENTO, i) is not None}
 
     def correccion(self, ident: str) -> tuple[Registro, Permiso] | None:
         """El registro y el permiso que exige deshacerla: el de la orden original."""

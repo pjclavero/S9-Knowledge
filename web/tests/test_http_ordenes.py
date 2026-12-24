@@ -12,6 +12,7 @@ from mundo import ANA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
+from s9k_integracion.escritor import modelo as M
 from test_http_lectura import dentro
 
 B = f"/bovedas/{V}"
@@ -137,11 +138,17 @@ def orden_a_ciegas(w) -> str:
 
 def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_quien_la_dio(w):
     doc, app = orden_a_ciegas(w), montar(w)
-    d, g, ruta = dentro(app, "directora"), dentro(app, "general"), f"/clasificar/documento/{doc}"
+    d, g, j, ruta = dentro(app, "directora"), dentro(app, "general"), dentro(app, "jugador"), f"/clasificar/documento/{doc}"
+    de_quien_juega = a_la_vista(j.ver(f"{B}/correcciones{DE_P1}").texto)
     p = d.ver(f"{B}{ruta}{DE_P1}&nivel=partida").texto
     hecho = d.enviar(f"{B}{ruta}{DE_P1}", {**campos(p, ruta), "motivo": "es de la partida"})
     suyas = d.ver(f"{B}/correcciones{DE_P1}").texto
-    assert hecho.estado == 200 and "es de la partida" in suyas
+    # Su orden le consta, aunque cambiara algo que no ve. El motivo, texto libre, solo lo lee quien dirige: tampoco ella, que ya no dirige.
+    assert hecho.estado == 200 and "es de la partida" not in suyas
+    suya, = (x for x in w.abrir("directora", ambito_id=P1_).correcciones() if x.author == "directora")
+    deshacer = f"/correcciones/{suya.correction_id}/deshacer"
+    assert (suya.op, suya.motivo_es) == ("cambiar_visibilidad", None) and suyas.count(deshacer) == 1
+    assert a_la_vista(j.ver(f"{B}/correcciones{DE_P1}").texto) == de_quien_juega and "/deshacer" not in j.ver(f"{B}/correcciones{DE_P1}").texto
     for x in (p, hecho.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
         assert not any(y in x for y in ("gremio", "quien la dio", "que no ves"))
     a = next(a for a in w.abrir("general", ambito_id=P1_).avisos() if a.clase == "sin_verlo")
@@ -153,3 +160,9 @@ def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_qui
     antes, datos = w.mundo.almacen.escrituras, {**campos(p, aviso), "motivo": "está bien así"}
     assert g.enviar(f"{B}{aviso}{DE_P1}", {**datos, "motivo": " "}).estado == 400 and w.mundo.almacen.escrituras == antes
     assert g.enviar(f"{B}{aviso}{DE_P1}", datos).estado == 303 and g.ver(f"{B}{aviso}{DE_P1}").estado == 404
+    p = d.ver(f"{B}{deshacer}{DE_P1}").texto
+    assert "de directora," in p and "es de la partida" not in p and "gremio" not in p
+    nivel = lambda: w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["nivel"]  # noqa: E731
+    assert nivel() == "partida"
+    assert d.enviar(f"{B}{deshacer}{DE_P1}", {**campos(p, deshacer), "motivo": "me equivoqué"}).estado == 303 and nivel() == "general"
+    assert deshacer not in d.ver(f"{B}/correcciones{DE_P1}").texto

@@ -142,7 +142,8 @@ class EscritorCanonico:
 
     def apply_revelation(self, revelacion: Revelacion) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:
-            return self._recibo_efecto(cx, revelacion.revelacion_id, aplicar(cx, revelacion))
+            efecto = aplicar(cx, revelacion)
+            return self._recibo_efecto(cx, efecto.guardada or revelacion.revelacion_id, efecto)
         return self._orden(revelacion.vault_id, revelacion.revelacion_id, planificar)
 
     # ------------------------------------------------------------- catálogo
@@ -166,10 +167,17 @@ class EscritorCanonico:
                           a.ambito_id)
         return a
 
-    def registrar_sesion(self, sesion: Sesion, *, vista: Mapping[str, Any] | None = None) -> PublicationReceipt:
+    def registrar_sesion(self, sesion: Sesion, *, vista: Mapping[str, Any] | None = None,
+                         lectores: Sequence[ContextoLector] | None = None) -> PublicationReceipt:
         """`vista={"revision": n}`: la que tenía delante quien la registra. Si desde entonces han cambiado la sesión o sus propuestas,
-        no se registra (`visto.VISTA_CAMBIADA`)."""
-        return self._catalogo(sesion.session_id, lambda cx: catalogo.registrar_sesion(cx, sesion, vista=vista))
+        no se registra (`visto.VISTA_CAMBIADA`). `lectores`, como en `apply_correction`: ni eso ni el recibo cuentan las propuestas que
+        no ve; la regla se aplica igual a todas."""
+        quien = _lectores(sesion.vault_id, lectores)
+
+        def registrar(cx: Contexto) -> Efecto:
+            cx.lectores = quien
+            return catalogo.registrar_sesion(cx, sesion, vista=vista)
+        return self._catalogo(sesion.session_id, registrar)
 
     def registrar_grupo(self, grupo: Grupo) -> PublicationReceipt:
         return self._catalogo(grupo.grupo_id, lambda cx: catalogo.registrar_grupo(cx, grupo))

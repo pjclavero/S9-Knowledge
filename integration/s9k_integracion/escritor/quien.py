@@ -14,13 +14,13 @@ from __future__ import annotations
 
 from typing import Iterable, Sequence
 
-from s9k_contrato.comun import NivelVisibilidad as N, combinar_restrictivo
+from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, combinar_restrictivo
 from s9k_contrato.ids import prefijo_de
 from s9k_contrato.publicacion import Correction, CorrectionOp
 from s9k_contrato.web import ContextoLector, decidir_visibilidad
 
 from . import modelo as M
-from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, mas_permisivo
+from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import estado_de
 
@@ -71,7 +71,7 @@ class QuienOrdena:
         if etiqueta not in _ELEMENTOS or not self._alcanza(r):     # la contabilidad del escritor no se le enseña a nadie
             return False
         if etiqueta == M.ENTIDAD:
-            return any(self._alcanza(n) for n in self._b.buscar(M.NOMBRE, "titular_id", [r["id"]]))
+            return any(self._alcanza(n) for n in _nombres(self._b, r))
         if etiqueta == M.AFIRMACION:
             apoyos = self.apoyos(r)
             return self._referidos(r["referidos"]) and (not apoyos or any(self._todas(a["evidencias_conjuntas"]) for a in apoyos))
@@ -80,6 +80,22 @@ class QuienOrdena:
         if etiqueta in (M.EVENTO, M.EQUIVALENCIA):
             return self._referidos(r["referidos" if etiqueta == M.EVENTO else "entidades"]) and self._alguna(r)
         return True
+
+    def ve_propuesta(self, p: Registro) -> bool:
+        """Como se le enseña: todo lo que propone revelar, a quién y todas sus citas."""
+        if not self.consta:
+            return True
+        for x in p["elementos"]:
+            e = ElementoRef.model_validate_json(x)
+            etiqueta = ETIQUETA_DE.get(e.tipo)
+            if etiqueta is None:
+                return False
+            ids = [r["id"] for r in self._b.buscar(etiqueta, "elemento_clave", [clave_elemento(e)])] \
+                if etiqueta in (M.NOMBRE, M.DESCRIPCION) else [e.id]
+            if not any(self.ve(etiqueta, i) for i in ids):
+                return False
+        a_quien = p.get("destinatario_id")
+        return self._todas(p["evidencias"]) and (self._b.nodo(M.ENTIDAD, a_quien) is None or self.ve(M.ENTIDAD, a_quien))
 
     def apoyos(self, r: Registro) -> list[Registro]:
         return self._b.buscar(M.APOYO, "afirmacion_origen_id" if r["estado"] == "unida" else "afirmacion_id", [r["id"]])
@@ -115,6 +131,15 @@ def quien_ordena(cx: Contexto, vio: int | None = None) -> QuienOrdena:
     return cx.quienes[vio]
 
 
+def _nombres(b: Borrador, r: Registro) -> list[Registro]:
+    """Los de una entidad. Los de una absorbida cuelgan ya de la que queda, pero siguen diciendo de quién eran."""
+    queda = r
+    while queda["estado"] == "fusionada":
+        queda = b.nodo(M.ENTIDAD, queda["fusionada_en"])     # type: ignore[assignment]
+    rs = b.buscar(M.NOMBRE, "titular_id", [queda["id"]])
+    return rs if queda is r else [n for n in rs if n["elemento_clave"].split("|")[1] == r["id"]]
+
+
 def _reserva(b: Borrador, etiqueta: str, r: Registro) -> N:
     """El de la pieza y el de todo aquello por lo que puede no verse: el aviso no lo alcanza quien no ve la pieza."""
     niveles, entidades = [N(r["nivel"])], [r["titular_id"]] if r.get("titular_id") else [*(r.get("referidos") or []), *(r.get("entidades") or [])]
@@ -125,9 +150,10 @@ def _reserva(b: Borrador, etiqueta: str, r: Registro) -> N:
         entidades, citas = [r["id"]], []
     niveles += [N(x["nivel"]) for i in citas if (x := b.nodo(M.EVIDENCIA, i)) is not None]
     for i in entidades:
-        if (x := b.nodo(M.ENTIDAD, i) or b.nodo(M.AFIRMACION, i)) is not None:
+        entidad = b.nodo(M.ENTIDAD, i)
+        if (x := entidad or b.nodo(M.AFIRMACION, i)) is not None:
             niveles.append(N(x["nivel"]))
-        if nombres := b.buscar(M.NOMBRE, "titular_id", [i]):
+        if entidad is not None and (nombres := _nombres(b, entidad)):
             niveles.append(mas_permisivo(N(n["nivel"]) for n in nombres))
     return combinar_restrictivo(*niveles)
 

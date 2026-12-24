@@ -878,3 +878,11 @@ def test_una_version_nueva_no_vuelve_a_trocear_las_citas_publicadas(monkeypatch)
     primera, segunda = coste(40, False)
     assert segunda == primera
     assert coste(40, True)[1] < 6 * coste(10, True)[1]                        # al cuadrado serían 16
+    # Se ocultó algo y se deshizo: ya no consta que nunca hubo nada oculto, pero las de antes se siguen comparando letra a letra.
+    e, frases, troceadas, de_cita = _escritor_en_memoria(), [[CANTA], [MAR]], [], ocultacion.Seguimiento._de_cita
+    publicar(e, l := version(1, frases))
+    corregir(e, "cambiar_visibilidad", [l.frases[0]["id"]], {"nivel": "secreto"})
+    corregir(e, "deshacer", [l.frases[0]["id"]], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"))
+    monkeypatch.setattr(ocultacion.Seguimiento, "_de_cita", lambda self, r: troceadas.append(r["id"]) or de_cita(self, r))
+    publicar(e, version(2, frases))
+    assert not troceadas and len(nodos(e, M.EVIDENCIA)) == 4 and not nodos(e, M.EVIDENCIA, nivel="secreto")

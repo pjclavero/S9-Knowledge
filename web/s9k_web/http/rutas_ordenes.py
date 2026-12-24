@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Callable, Iterable
 
 from fastapi import FastAPI
@@ -125,6 +126,27 @@ def como_se_lee(request: Request, b: Boveda, e: ElementoRef) -> tuple[str, Nivel
     if nombre is None:
         raise NoEncontrado
     return nombre, nivel(), f"/entidades/{e.id}"
+
+
+@dataclass(frozen=True)
+class Hecha:
+    """Una corrección como se cuenta aquí. El motivo, solo si lo da `auditoria`: es texto libre, y solo lo lee quien dirige."""
+
+    correction_id: str
+    op: CorrectionOp
+    author: str
+    created_at: datetime
+    undone: bool
+    motivo: str = ""
+
+
+def hechas(b: Boveda) -> list[Hecha]:
+    """De la primera a la última: las de `auditoria`, que exige dirigir, y las demás de `correcciones`, que quien solo clasifica también deshace."""
+    res = [Hecha(x.correction_id, CorrectionOp(x.op), x.author, x.created_at, x.undone, x.reason_es) for x in b.q.auditoria()]
+    ya = {x.correction_id for x in res}
+    res += [Hecha(x.correction_id, CorrectionOp(x.op), x.author, datetime.fromisoformat(x.created_at), x.undone)
+            for x in b.q.correcciones() if x.correction_id not in ya]
+    return sorted(res, key=lambda x: (x.created_at, x.correction_id))
 
 
 def registrar(app: FastAPI, web: Web) -> None:
@@ -330,8 +352,7 @@ def registrar(app: FastAPI, web: Web) -> None:
     def correcciones(request: Request, vault_id: str) -> Response:
         b = Boveda(web, request, vault_id)
         deshacibles = {x.correction_id for x in b.q.correcciones() if x.deshacible}
-        propias = [(x, CorrectionOp(x.op)) for x in reversed(b.q.auditoria())]
-        return web.pagina(request, "correcciones.html", boveda=b, pagina=paginar(propias, entero(request, "desde"), LIMITE),
+        return web.pagina(request, "correcciones.html", boveda=b, pagina=paginar(hechas(b)[::-1], entero(request, "desde"), LIMITE),
                           deshacibles=deshacibles)
 
     def deshaciendo(request: Request, b: Boveda, correction_id: str, estado: int = 200, errores: list[str] | None = None, motivo: str = "") -> Response:
@@ -340,9 +361,9 @@ def registrar(app: FastAPI, web: Web) -> None:
             v = b.ordenar("que_deshace", correction_id)
         except DeshacerAntesOtra as e:                        # solo la recibe quien ve también esas
             v, estado, antes, errores = None, e.estado, e.antes, [e.mensaje_es]
-        suya = next((x for x in b.q.auditoria() if x.correction_id == correction_id), None)
+        suya = next((x for x in hechas(b) if x.correction_id == correction_id), None)
         return web.pagina(request, "deshacer.html", estado, boveda=b, v=v, antes=antes, correction_id=correction_id, errores=errores or [], motivo=motivo,
-                          suya=suya, op=CorrectionOp(suya.op) if suya else None)
+                          suya=suya)
 
     @app.get(BASE + "/correcciones/{correction_id}/deshacer", response_model=None)
     def que_deshace(request: Request, vault_id: str, correction_id: str) -> Response:

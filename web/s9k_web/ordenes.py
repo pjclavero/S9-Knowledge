@@ -43,7 +43,7 @@ from s9k_contrato.publicacion import (
     membresia_id,
     revelacion_id,
 )
-from s9k_contrato.web import Permiso
+from s9k_contrato.web import ContextoLector, Permiso
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
@@ -54,11 +54,11 @@ from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, SIN_VERL
 from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EDITABLES, EN_OTRO_AMBITO
 from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
-from s9k_integracion.escritor.lectura import registros_del_elemento
+from s9k_integracion.escritor.lectura import registros_del_elemento, revelacion_de
 from s9k_integracion.escritor.quien import QuienOrdena
 from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
 from s9k_integracion.escritor.resolucion import RECLASIFICADO
-from s9k_integracion.escritor.revelaciones import INDEBIDA, destinatario_de
+from s9k_integracion.escritor.revelaciones import INDEBIDA, destinatario_de, generacion_libre, las_suyas
 from s9k_integracion.escritor.visto import VISTA_CAMBIADA
 from s9k_integracion.origenes import AdministracionOrigenes
 
@@ -1069,11 +1069,12 @@ class ServicioOrdenes(DesdeUnaVista):
                         TipoDestinatario.participantes_sesion: lambda: True}.get(d.tipo, lambda: False)
             if not conocido():
                 raise NoEncontrado
-            objetivos, (generacion, cita, hecha) = sorted({e.id for e in elementos}), self._generacion(cx, elementos, d, session_id)
-            if hecha:                                        # si no abrió todo lo que ve quien la repite, no está hecha: lo dice el escritor
-                r = self._revelacion(cx, elementos, d, sesion, motivo, generacion, cita)
+            objetivos, lectores = sorted({e.id for e in elementos}), self._lectura.lectores(cx.b, cx.persona_id)
+            generacion, cita = generacion_libre(cx.b, cx.ambito_id, elementos, d, session_id, lectores)
+            if generacion is None:                           # si no abrió todo lo que ve quien la repite, no está hecha: lo dice el escritor
+                r = self._revelacion(cx, elementos, d, sesion, motivo, *self._la_vigente(cx, elementos, d, session_id, lectores))
                 self._exige_que_se_pueda(cx, objetivos, {"revelacion": r.model_dump(mode="json")})
-            r, v = self._revelado(cx, elementos, d, sesion, motivo, None if hecha else generacion, cita)
+            r, v = self._revelado(cx, elementos, d, sesion, motivo, generacion, cita)
             if r is None:
                 return _PorMandar([], {}, v, cx.b.revision, v.huella)
             payload = {"revelacion": r.model_dump(mode="json")}
@@ -1101,25 +1102,18 @@ class ServicioOrdenes(DesdeUnaVista):
             return self._manda(cx, CorrectionOp.revelar, mirar, motivo, huella)
 
     @staticmethod
-    def _generacion(cx: _Contexto, elementos: Sequence[ElementoRef], d: Destinatario, session_id: str | None) \
-            -> tuple[int, str | None, bool]:
-        """La primera generación libre y la revocación que cita; o la vigente que ya concede algo, y True."""
-        b, cita, n = cx.b, None, 0
-        while (r := b.nodo(M.REVELACION, i := revelacion_id(cx.vault_id, cx.ambito_id, elementos, d, session_id, generacion=n))):
-            concesiones = b.buscar(M.CONCESION, "revelacion_id", [i])
-            revocadas = [x for x in (b.nodo(M.REVOCACION, M.huella("revocacion", k["id"])) for k in concesiones) if x is not None]
-            if r["estado"] == "vigente" and len(revocadas) < len(concesiones):
-                return n, cita, True
-            registros = b.buscar(M.REVELACION, "revoca_a", [i])
-            cita = registros[0]["id"] if registros else revocadas[0]["revocacion_id"] if revocadas else None
-            if cita is None:
-                raise OrdenNoAplicable
+    def _la_vigente(cx: _Contexto, elementos: Sequence[ElementoRef], d: Destinatario, session_id: str | None,
+                    lectores: Sequence[ContextoLector]) -> tuple[int, str | None]:
+        """Generación y cita de la suya que sigue en pie. Solo si `generacion_libre` dice que la hay."""
+        quien, n, res = QuienOrdena(cx.b, lectores), 0, (0, None)
+        while hay := las_suyas(cx.b, elementos, revelacion_id(cx.vault_id, cx.ambito_id, elementos, d, session_id, generacion=n), quien):
+            res = next(((n, revelacion_de(x).tras_revocacion) for x in hay if x["estado"] == "vigente"), res)
             n += 1
-        return n, cita, False
+        return res
 
     @de_una_boveda
     def revocar(self, persona_id: str, vault_id: str, ambito_id: str, revelacion: str, motivo: str) -> None:
-        """Revoca una revelación entera. El historial se conserva."""
+        """Revoca una revelación entera, si se ve algo de cada cosa que reveló. El historial se conserva."""
         motivo = motivo_valido(motivo)
 
         def mirar(cx: _Contexto) -> _PorMandar:
@@ -1129,7 +1123,12 @@ class ServicioOrdenes(DesdeUnaVista):
             return _PorMandar([revelacion], {}, None, cx.b.revision, r.model_dump_json())
 
         with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, "revocar", revelacion, motivo=motivo) as cx:
-            self._manda(cx, CorrectionOp.revocar_revelacion, mirar, motivo, con_huella=False)
+            try:
+                self._manda(cx, CorrectionOp.revocar_revelacion, mirar, motivo, con_huella=False)
+            except RevelacionNoAdmitida as e:                # su texto es para quien revela
+                no = OrdenNoAplicable()
+                no.codigos = getattr(e, "codigos", [])       # type: ignore[attr-defined]
+                raise no from None
 
     def _por_resolver(self, propuesta_id: str, aceptar: bool) -> Callable[[_Contexto], _PorMandar]:
         def mirar(cx: _Contexto) -> _PorMandar:
@@ -1423,7 +1422,7 @@ class ServicioOrdenes(DesdeUnaVista):
 
     # ............................................................. sesiones y grupos
     def _registra(self, persona_id: str, vault_id: str, ambito_id: str, accion: str, objeto: str, etiqueta: str, preparar: _PorRegistrar,
-                  registrar: Callable[[Contexto, Any], Any], mandar: Callable[[Any], PublicationReceipt], motivo: str, huella: str | None,
+                  registrar: Callable[[Contexto, Any], Any], mandar: Callable[..., PublicationReceipt], motivo: str, huella: str | None,
                   aviso: Callable[[_Contexto], str]) -> RegistrarView:
         """Sin `huella`, solo dice qué se abriría y a quién; para registrarlo se repite con la suya. Si entretanto otra persona cambió lo que se
         vio (participantes, «compartida», la membresía), no se registra."""
@@ -1435,10 +1434,11 @@ class ServicioOrdenes(DesdeUnaVista):
                 nuevo, v = self._al_registrar(cx, preparar, registrar, aviso)
                 if v.huella != huella:
                     raise VistaCambiada
+                lectores = self._lectura.lectores(cx.b, cx.persona_id)
                 cx.solicitar()
                 try:
                     with _sin_detalles():
-                        self._ejecutar(cx, lambda: mandar(nuevo, vista={"revision": cx.b.revision}), etiqueta, objeto, volcar(nuevo))
+                        self._ejecutar(cx, lambda: mandar(nuevo, {"revision": cx.b.revision}, lectores), etiqueta, objeto, volcar(nuevo))
                     return v
                 except VistaCambiada:                        # se vuelve a mirar: solo se reenvía si quien ordena vería lo mismo
                     ahora = self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir)
@@ -1523,7 +1523,7 @@ class ServicioOrdenes(DesdeUnaVista):
         def aviso(cx: _Contexto) -> str:
             return AL_REGISTRAR_SESION if cx.b.buscar(M.SESION, "ambito_id", [ambito_id]) else f"{PRIMERA_SESION} {AL_REGISTRAR_SESION}"
         return self._registra(persona_id, vault_id, ambito_id, "registrar_sesion", ident, M.SESION, preparar, catalogo.registrar_sesion,
-                              self._escritor.registrar_sesion, motivo, huella, aviso)
+                              lambda s, vista, lectores: self._escritor.registrar_sesion(s, vista=vista, lectores=lectores), motivo, huella, aviso)
 
     @de_una_boveda
     def registrar_grupo(self, persona_id: str, vault_id: str, ambito_id: str, nombre: str, motivo: str) -> GrupoView:
@@ -1566,7 +1566,7 @@ class ServicioOrdenes(DesdeUnaVista):
                                desde_sesion_orden=desde, hasta_sesion_orden=hasta, registrada_por=cx.nombre, registrada_en=self._reloj())
             return ya, (g.nombre, suyas, ident, hasta)
         return self._registra(persona_id, vault_id, ambito_id, "registrar_membresia", ident, M.MEMBRESIA, preparar, catalogo.registrar_membresia,
-                              self._escritor.registrar_membresia, motivo, huella, lambda cx: AL_REGISTRAR_MIEMBRO)
+                              lambda m, vista, _: self._escritor.registrar_membresia(m, vista=vista), motivo, huella, lambda cx: AL_REGISTRAR_MIEMBRO)
 
     def _es_destino(self, b: Instantanea, persona_id: str, ambito_id: str) -> bool:
         """Registrado, a su alcance, y clasifica en él viendo todo lo que dependa de permisos."""

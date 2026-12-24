@@ -22,6 +22,7 @@ from s9k_contrato.web import ContextoLector
 
 from . import modelo as M
 from .contexto import Contexto, NoAplicable, ambito_ref, volcar
+from .quien import quien_ordena
 from .revelaciones import Efecto, membresias_de, reevaluar_sesion
 from .visto import comprobar_registro
 
@@ -70,7 +71,9 @@ def registrar_sesion(cx: Contexto, s: Sesion, *, vista: Mapping[str, Any] | None
     """Alta o edición. Después se reevalúan las propuestas pendientes de esa sesión (§5.6.3)."""
     _boveda(cx, s.vault_id, s.session_id)
     comprobar_registro(cx, vista, s.session_id, lambda: [
-        cx.b.nodo(M.SESION, s.session_id), *cx.b.buscar(M.PROPUESTA, "session_id", [s.session_id])])
+        cx.b.nodo(M.SESION, s.session_id),
+        *(p for p in cx.b.buscar(M.PROPUESTA, "session_id", [s.session_id])
+          if quien_ordena(cx, vista["revision"]).ve_propuesta(p))])                                   # type: ignore[index]
     cadena = _particular(cx, s.ambito_id)
     for p in s.participantes_autorizados:
         motivo = cx.disponible(p, cadena)

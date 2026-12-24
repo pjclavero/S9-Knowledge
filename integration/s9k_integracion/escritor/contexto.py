@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Iterable
 
 from s9k_contrato.comun import (
+    AMBITOS_PARTICULARES,
     AmbitoRef,
     ElementoRef,
     NivelAmbito,
@@ -149,17 +150,17 @@ class Contexto:
     def crear_elemento(self, etiqueta: str, ident: str, ref: ElementoRef, ambito_id: str,
                        nivel: NivelVisibilidad, origenes: Iterable[NivelVisibilidad], *,
                        origen: OrigenClasificacion = OrigenClasificacion.fuente, por: str = ESCRITOR,
-                       por_fusion: Iterable[NivelVisibilidad] = (), propio: NivelVisibilidad | None = None,
+                       por_fusion: Iterable[Registro] = (), propio: NivelVisibilidad | None = None,
                        **props: Any) -> Registro:
         """`propio`: lo que la restringe a ella y no a lo que cita (`reabrir`).
-        `por_fusion`: niveles de las entidades absorbidas a las que se refería la fuente. Lo que cuelga de la
+        `por_fusion`: las entidades absorbidas a las que se refería la fuente. Lo que cuelga de la
         superviviente por una fusión solo lo ve quien veía a la absorbida; `nivel_sin_fusion` permite deshacerlo."""
-        por_fusion, origenes = list(por_fusion), list(origenes)
-        if por_fusion:
+        cierran, origenes = self.que_cierran(nivel, por_fusion), list(origenes)
+        if cierran:
             props["nivel_sin_fusion"] = nivel.value
-            nivel = combinar_restrictivo(nivel, *por_fusion)
+            nivel = combinar_restrictivo(nivel, *cierran)
         todas = dict(elemento_clave=clave_elemento(ref), ambito_id=ambito_id, nivel=nivel.value,
-                     niveles_origen=sorted({n.value for n in [*origenes, *por_fusion]}), nivel_humano=False,
+                     niveles_origen=sorted({n.value for n in [*origenes, *cierran]}), nivel_humano=False,
                      **{"estado": "vigente", "registrado_en": self.instante, **props})
         if propio is not None:
             todas["nivel_propio"] = propio.value
@@ -234,10 +235,24 @@ class Contexto:
         absorbida o se le ha unido otra pieza, que el de ellas (`fusiones_desde`: solo las posteriores a esa revisión)."""
         propio = [NivelVisibilidad(r["nivel_propio"])] if r.get("nivel_propio") else []
         unidas = self.unidas(etiqueta, r, fusiones_desde) if con_unidas else []
-        return combinar_restrictivo(nivel, *propio, *self.por_sus_fusiones(etiqueta, r, fusiones_desde), *unidas)
+        return combinar_restrictivo(nivel, *propio, *self.que_cierran(nivel, self.por_sus_fusiones(etiqueta, r, fusiones_desde)), *unidas)
 
-    def por_sus_fusiones(self, etiqueta: str, r: Registro, desde: int = -1) -> list[NivelVisibilidad]:
-        """Niveles de las entidades absorbidas de las que hablaba su fuente, o de las que hablaba cuando se absorbieron porque una
+    def que_cierran(self, nivel: NivelVisibilidad, absorbidas: Iterable[Registro]) -> list[NivelVisibilidad]:
+        """De esas entidades absorbidas, los niveles que cierran más una pieza de ese nivel. Dos no la cierran, y no se podrían comparar
+        con el suyo: el de una entidad de la partida a la nota de una persona, que ya solo ve ella y está en la partida; y el de una
+        entidad que se publicó antes por una nota a lo que dicen de ella las demás fuentes. Lo que cerró alguien cuenta siempre."""
+        def cierra(e: Registro) -> bool:
+            suyo, origenes = N(e["nivel"]), [N(n) for n in e.get("niveles_origen") or [e["nivel"]]]
+            if suyo == N.usuario and nivel != N.usuario:
+                return bool(e["nivel_humano"] or e.get("nivel_propio")) or set(origenes) != {N.usuario}
+            if nivel == N.usuario and suyo in (N.general, N.campana, N.partida):     # en su ámbito, quien escribe la nota está en la partida
+                ambito = ambito_ref(self.b, e["ambito_id"])
+                return ambito.nivel not in AMBITOS_PARTICULARES and any(restringe(suyo, n) for n in origenes)      # type: ignore[union-attr]
+            return True
+        return [N(e["nivel"]) for e in absorbidas if cierra(e)]
+
+    def por_sus_fusiones(self, etiqueta: str, r: Registro, desde: int = -1) -> list[Registro]:
+        """Las entidades absorbidas de las que hablaba su fuente, o de las que hablaba cuando se absorbieron porque una
         persona la editó o la separó. También cierran lo que alguien decidió por su nombre."""
         return [*self.absorbidas(self._de_ingesta(etiqueta, r), desde), *self._fundidas(r, desde)]
 
@@ -246,15 +261,15 @@ class Contexto:
         """Lo que hoy habla de la que se absorbe solo lo ve quien la veía. Queda apuntado con cuál y cuándo: si ya estaba cerrado
         por otro motivo, en el nivel no se nota, y su fuente puede no haberla nombrado nunca."""
         marcas = {*(self.b.nodo(etiqueta, ident).get("fundida_con") or []), f"{absorbida} {self.b.nodo(M.ENTIDAD, absorbida)['fusion_revision']}"}
-        self.b.cambiar(etiqueta, ident, fundida_con=sorted(marcas))
-        self.restringir(etiqueta, ident, [N(self.b.nodo(M.ENTIDAD, absorbida)["nivel"])], aunque_humano=True)
+        r = self.b.cambiar(etiqueta, ident, fundida_con=sorted(marcas))
+        self.restringir(etiqueta, ident, self.que_cierran(N(r["nivel"]), [self.b.nodo(M.ENTIDAD, absorbida)]), aunque_humano=True)
 
-    def _fundidas(self, r: Registro, desde: int) -> list[NivelVisibilidad]:
+    def _fundidas(self, r: Registro, desde: int) -> list[Registro]:
         res = []
         for ident, revision in (x.split() for x in r.get("fundida_con") or []):
             e = self.b.nodo(M.ENTIDAD, ident)
             if int(revision) > desde and e["estado"] == "fusionada" and e.get("fusion_revision") == int(revision):
-                res.append(N(e["nivel"]))
+                res.append(e)
         return res
 
     def unidas(self, etiqueta: str, r: Registro, desde: int = -1) -> list[NivelVisibilidad]:
@@ -269,7 +284,7 @@ class Contexto:
         for u in suyas:
             if (u.get("union_revision") or 0) > desde and not u.get("union_aparte"):
                 res += [N(n) for n in (u["nivel"], u.get("nivel_propio")) if n]
-                res += [*self.por_sus_fusiones(etiqueta, u), *self.unidas(etiqueta, u)]
+                res += [*self.que_cierran(N(u["nivel"]), self.por_sus_fusiones(etiqueta, u)), *self.unidas(etiqueta, u)]
         return res
 
     @staticmethod
@@ -373,13 +388,13 @@ class Contexto:
         self.b.crear(M.MIGRACION, M.huella("aviso_resuelto", aviso_id, str(self.revision + 1)), clase="aviso_resuelto",
                      aviso_id=aviso_id, autor=autor, motivo_es=motivo, revision=self.revision + 1, registrado_en=self.instante)
 
-    def absorbidas(self, ids: Iterable[str | None], desde: int = -1) -> list[NivelVisibilidad]:
-        """Niveles de las entidades fusionadas (después de la revisión `desde`) por las que hay que pasar desde los ids de ingesta."""
+    def absorbidas(self, ids: Iterable[str | None], desde: int = -1) -> list[Registro]:
+        """Las entidades fusionadas (después de la revisión `desde`) por las que hay que pasar desde los ids de ingesta."""
         res = []
         for i in dict.fromkeys(ids):
             while (r := self.b.nodo(M.ENTIDAD, i)) is not None and r["estado"] == "fusionada":
                 if (r.get("fusion_revision") or 0) > desde:
-                    res.append(NivelVisibilidad(r["nivel"]))
+                    res.append(r)
                 i = r["fusionada_en"]
         return res
 

@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import pytest
 
-from escritor_fabrica import CAMPANA, P1, T0, V, Lote, elemento, ent, revelacion
+from escritor_fabrica import CAMPANA, P1, P2, T0, V, Lote, elemento, ent, revelacion, sesion
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction, Destinatario
 from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion, decidir_visibilidad
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, SIN_VERLO
 from s9k_integracion.escritor.estado import Borrador
+from s9k_integracion.escritor.revelaciones import generacion_libre
 from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, estado_de, estado_para, evidencias_para, ver_afirmacion, visible
-from test_escritor import base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
+from test_escritor import _activar, _lote_revelado, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar, ve  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
 from test_escritor_ocultacion import MAR, NUEVA, OTRA, V1, CANTA, avisados, cita_de, revision, version
 from test_escritor_reingesta import clasificador
@@ -307,6 +308,94 @@ def test_una_nota_personal_nunca_se_une_con_lo_que_dice_la_partida(esc, notas_an
             assert publicar(esc, n).claims_written == 0
 
 
+def test_fundir_la_entidad_que_nacio_en_una_nota_no_cierra_lo_que_dicen_los_demas():
+    """Lo que la partida decía de ella y lo que diga después se ve igual se publicara antes la nota o el documento."""
+    res = []
+    for nota_antes in (True, False):
+        w = _escritor_en_memoria()
+
+        def dice(doc, nivel, frase, verbo, alias=None):
+            l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+            e = l.frase(frase)
+            de_ella = dict(alias=[(alias, [e])], description_es=f"La del {doc}", description_evidence_ids=[e]) if alias else {}
+            l.afirma(l.entidad("Eva", e, **de_ella), verbo, "de noche", e, clave=doc)
+            publicar(w, l)
+        una = Lote("una", ambito=P1, nivel="partida", doc="una")
+        dora = una.entidad("Dora", una.frase("Dora calla"))
+        publicar(w, una)
+        pasos = [("nota", "usuario", "Eva canta de noche", "canta"), ("cuento", "partida", "Eva, la Garza, rie de noche", "rie", "la Garza")]
+        for p in pasos if nota_antes else pasos[::-1]:
+            dice(*p)
+        assert nodo(w, M.ENTIDAD, ent("Eva"))["nivel"] == ("usuario" if nota_antes else "partida")
+        corregir(w, "fusionar", [ent("Eva")], {"superviviente": dora})
+        dice("relato", "partida", "Eva, la Grulla, baila de noche", "baila", "la Grulla")
+        res.append(sorted((r["nivel"], r["estado"], r.get("texto") or r["predicado_codigo"], r.get("titular_id") or r["sujeto_id"])
+                          for e in (M.AFIRMACION, M.NOMBRE, M.DESCRIPCION) for r in nodos(w, e) if r.get("texto") not in ("Dora", "Eva")))
+    assert res[0] == sorted([("usuario", "vigente", "canta", dora)] + [("partida", "vigente", x, dora) for x in (
+        "rie", "baila", "la Garza", "la Grulla", "La del cuento", "La del relato")])
+    assert res[1] == res[0]
+
+
+@pytest.mark.parametrize("nacio", ["partida", "usuario"])
+@pytest.mark.parametrize("funde", ["una persona", "un documento general"])
+def test_fundir_una_entidad_que_alguien_cerro_para_una_persona_no_abre_lo_suyo(esc, funde, nacio):  # noqa: F811
+    """También si nació en una nota y alguien confirmó después que se quedara así."""
+    def dice(doc, verbo, nivel="partida"):
+        l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+        e = l.frase(f"Eva {verbo} de noche")
+        l.afirma(l.entidad("Eva", e), verbo, "de noche", e, clave=doc)
+        publicar(esc, l)
+        return derive_id("clm", V, doc)
+    una = Lote("una", ambito=P1, nivel="partida", doc="una")
+    dora = una.entidad("Dora", una.frase("Dora calla"))
+    publicar(esc, una)
+    if nacio == "usuario":
+        dice("nota", "canta", "usuario")
+    hechos = [dice("cuento", "rie")]
+    assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == nacio
+    corregir(esc, "cambiar_visibilidad", [ent("Eva")], {"nivel": "usuario"})
+    if funde == "una persona":
+        corregir(esc, "fusionar", [ent("Eva")], {"superviviente": dora})
+    else:
+        l = Lote("dos", ambito=P1, nivel="general", doc="dos")
+        e = l.frase("Eva es Dora")
+        l.opera("fusionar", [l.entidad("Dora", e), l.entidad("Eva", e)], e, resultado=dora)
+        publicar(esc, l)
+    assert nodo(esc, M.ENTIDAD, ent("Eva"))["estado"] == "fusionada"
+    hechos.append(dice("relato", "baila"))
+    assert [(r["sujeto_id"], r["nivel"]) for r in (nodo(esc, M.AFIRMACION, i) for i in hechos)] == [(dora, "pendiente_clasificacion")] * 2
+    if funde == "una persona":
+        corregir(esc, "deshacer", [ent("Eva")], undo_of=derive_id("cor", V, "fusionar", "1"))
+        assert [(r["sujeto_id"], r["nivel"]) for r in (nodo(esc, M.AFIRMACION, i) for i in hechos)] == [(ent("Eva"), "partida")] * 2
+        assert nodo(esc, M.ENTIDAD, ent("Eva"))["nivel"] == "usuario"
+
+
+@pytest.mark.parametrize("cerrada", [False, True])
+def test_fundir_una_entidad_general_que_alguien_cerro_a_la_partida_cierra_la_nota(esc, cerrada):  # noqa: F811
+    l = Lote("una", doc="una")
+    e = l.frase("Dora y Eva viajan juntas")
+    dora, eva = l.entidad("Dora", e), l.entidad("Eva", e)
+    publicar(esc, l)
+    if cerrada:
+        corregir(esc, "cambiar_visibilidad", [eva], {"nivel": "partida"})     # quien no está en ella deja de ver también lo que anotó
+    n = Lote("nota", ambito=P1, nivel="usuario", doc="nota")
+    canta = n.afirma(n.entidad("Eva", e := n.frase("Eva canta de noche")), "canta", "de noche", e)
+    publicar(esc, n)
+    corregir(esc, "fusionar", [eva], {"superviviente": dora})
+    assert nodo(esc, M.AFIRMACION, canta)["nivel"] == ("pendiente_clasificacion" if cerrada else "usuario")
+
+
+def test_el_recibo_de_una_revelacion_dice_el_id_con_el_que_se_revoca(esc):  # noqa: F811
+    _, bruno = base_partida(esc)
+    l = Lote("una", ambito=P1, nivel="director", doc="una")
+    dora = l.entidad("Dora", l.frase("Dora canta de noche"))
+    publicar(esc, l)
+    rev = revelacion(P1, [elemento("nombre", dora, "Dora")], Destinatario(tipo="personaje", id=bruno), 3)
+    ids = [esc.apply_revelation(rev).batch_id for _ in range(2)]                       # también al repetirla
+    assert ids == [nodos(esc, M.REVELACION)[0]["id"]] * 2 and ids[0] != rev.revelacion_id
+    assert corregir(esc, "revocar_revelacion", ids[:1]).concesiones_revocadas == 1
+
+
 @pytest.mark.parametrize("de_la_nota", ["Eva", "Dora"])
 def test_fusionar_no_cierra_una_equivalencia_por_lo_que_dice_una_nota_personal(esc, de_la_nota):  # noqa: F811
     poblar(esc)
@@ -363,7 +452,7 @@ def test_revelar_un_nombre_no_revela_el_mismo_que_no_ve_ni_se_nota_que_esta(esc,
         corregir(esc, "cambiar_visibilidad", [s.doc], {"nivel": "denegado"})
         assert nodo(esc, M.NOMBRE, oculto["id"])["nivel"] == "denegado"
     rev = revelacion(P1, [elemento("nombre", dora, "el Zorro")], Destinatario(tipo="personaje", id=bruno), 3)
-    datos = {"revelacion": rev.model_dump(mode="json")}
+    datos = {"revelacion": {**rev.model_dump(mode="json"), "concedida_por": "p"}}
 
     def abiertos():
         return leer(esc, lambda b: {i for i in (suyo["id"], oculto["id"]) if decidir_visibilidad(
@@ -374,8 +463,103 @@ def test_revelar_un_nombre_no_revela_el_mismo_que_no_ve_ni_se_nota_que_esta(esc,
     assert abiertos() == {suyo["id"]}
     r = esc.apply_correction(orden("revelar", [dora], datos, n="otra vez"), lectores=lectores)
     assert (r.state, r.concesiones_creadas) == ("publicado", 0)
-    r = corregir(esc, "revelar", [dora], datos, n="quien lo ve todo", estado="rechazado")      # no se le dice que sí sin haberlo hecho
+    todo = {"revelacion": rev.model_dump(mode="json")}
+    r = corregir(esc, "revelar", [dora], todo, n="quien lo ve todo", estado="rechazado")       # no se le dice que sí sin haberlo hecho
     assert codigos(r) == {"REVELACION_INDEBIDA"} and abiertos() == {suyo["id"]}
+
+
+def test_revelar_un_nombre_no_avisa_a_la_partida_que_tambien_lo_dice(esc):  # noqa: F811
+    ana, bruno = base_partida(esc)
+    for ambito in (P1, P2):
+        l = Lote(ambito.ambito_id, ambito=ambito, nivel="partida", doc=ambito.ambito_id)
+        l.entidad("Ana", e := l.frase("Ana es el Zorro"), alias=[("el Zorro", [e])])
+        publicar(esc, l)
+    assert len(nodos(esc, M.NOMBRE, texto="el Zorro")) == 2
+    rev = revelacion(P1, [elemento("alias", ana, "el Zorro")], Destinatario(tipo="personaje", id=bruno), 3, concedida_por="p")
+    r = esc.apply_correction(orden("revelar", [ana], {"revelacion": rev.model_dump(mode="json")}), lectores=quien_dirige_sin_secretos(esc))
+    assert (r.state, r.concesiones_creadas) == ("publicado", 1), r.rejected
+    assert not [a for a in nodos(esc, M.AVISO) if a["clase"] == SIN_VERLO]
+
+
+def test_revelar_un_nombre_no_delata_que_otra_persona_ya_revelo_el_mismo_que_no_ve():
+    """El mismo nombre, destinatario y sesión: con y sin que lo haya revelado antes quien ve el de un documento secreto."""
+    res = []
+    for quien in ("Dora", "Zoe"):
+        w = _escritor_en_memoria()
+        _, bruno = base_partida(w)
+        l = Lote("una", ambito=P1, nivel="director", doc="una")
+        dora = l.entidad("Dora", l.frase("Dora canta de noche"))
+        publicar(w, l)
+        s = Lote("aparte", ambito=P1, nivel="secreto", doc="aparte")
+        s.entidad("el Zorro", s.frase(f"{quien} es el Zorro"), clave=quien)
+        publicar(w, s)
+        oculto, = nodos(w, M.NOMBRE, texto="el Zorro")
+        lectores, visto = quien_dirige_sin_secretos(w), {"revision": revision(w)}
+        a_bruno = Destinatario(tipo="personaje", id=bruno)
+
+        def revela(de, **kw):
+            return {"revelacion": revelacion(P1, [elemento("nombre", de, "el Zorro")], a_bruno, 3, **kw).model_dump(mode="json")}
+
+        def libre():
+            sid = sesion(P1, 3).session_id
+            return leer(w, lambda b: generacion_libre(b, P1.ambito_id, [elemento("nombre", dora, "el Zorro")], a_bruno, sid, lectores))
+
+        def abiertos():
+            return leer(w, lambda b: {i for i in (suyo["id"], oculto["id"]) if decidir_visibilidad(
+                estado_de(b, b.nodo(M.NOMBRE, i)), jugador(b, P1, bruno, 99)).visible})
+
+        def da(op, objetivo, payload, n):
+            o = orden(op, [objetivo], payload, n=n)
+            a = w.alcance_de(o, lectores=lectores)
+            r = w.apply_correction(o, lectores=lectores)
+            assert r.state == "publicado", r.rejected
+            return a.codigo, r.model_dump(exclude={"published_at", "receipt_id"})
+        corregir(w, "revelar", [ent(quien)], revela(ent(quien)))                       # quien lo ve
+        ajena, = nodos(w, M.REVELACION)
+        pasos = [da("editar", dora, {"nombre": "el Zorro"}, "suyo")]
+        suyo, = (n for n in nodos(w, M.NOMBRE, texto="el Zorro") if n["id"] != oculto["id"])
+        assert libre() == (0, None) and abiertos() == {oculto["id"]}
+        vista = {"vista": {**visto, "tras": [derive_id("cor", V, "editar", "suyo")]}}
+        pasos.append(da("revelar", dora, {**revela(dora, concedida_por="p"), **vista}, "una"))
+        assert abiertos() == {suyo["id"], oculto["id"]} and libre() == (None, None)
+        pasos.append(da("revelar", dora, revela(dora, concedida_por="p"), "repetida"))
+        propia, = (r["id"] for r in nodos(w, M.REVELACION) if r["id"] != ajena["id"])
+        r = w.apply_correction(orden("revocar_revelacion", [ajena["id"]], n="ajena"), lectores=lectores)
+        assert codigos(r) == {"REVELACION_INDEBIDA"} and abiertos() == {suyo["id"], oculto["id"]}
+        r = da("revocar_revelacion", propia, {}, "fuera")
+        assert r[1]["concesiones_revocadas"] == 1 and abiertos() == {oculto["id"]}
+        n, cita = libre()
+        assert n == 1
+        pasos.append(da("revelar", dora, revela(dora, concedida_por="p", generacion=n, tras_revocacion=cita), "otra vez"))
+        assert abiertos() == {suyo["id"], oculto["id"]}                                 # la segunda suya no apaga la primera de otra
+        corregir(w, "revocar_revelacion", [ajena["id"]])
+        assert abiertos() == {suyo["id"]} and libre() == (None, None)
+        res.append(pasos)
+    for n, (con, sin) in enumerate(zip(*res)):
+        assert con == sin, f"paso {n}"
+
+
+def test_registrar_una_sesion_no_cuenta_las_propuestas_que_no_ve(esc):  # noqa: F811
+    ana, bruno = base_partida(esc)
+    mia, visto = sesion(P1, 3, [ana, bruno], compartida=True), {"revision": revision(esc)}
+    publicar(esc, _lote_revelado(ana, nivel="secreto")[0])
+    r = esc.registrar_sesion(mia, vista=visto, lectores=[leer(esc, clasificador)])      # quien la ve
+    assert codigos(r) == {"VISTA_CAMBIADA"}
+    assert esc.registrar_sesion(mia, vista=visto, lectores=quien_dirige_sin_secretos(esc)).state == "publicado"
+    with pytest.raises(ValueError, match="lectores"):
+        esc.registrar_sesion(mia, vista=visto, lectores=[])
+
+
+def test_la_regla_revela_lo_mismo_la_registre_quien_la_registre(esc):  # noqa: F811
+    """La aplica el escritor a todo lo publicado; el recibo solo cuenta lo que ve quien registra la sesión."""
+    ana, bruno = base_partida(esc)
+    l, c = _lote_revelado(ana)
+    publicar(esc, l)
+    _activar(esc)
+    lectores = quien_dirige_sin_secretos(esc)
+    r = esc.registrar_sesion(sesion(P1, 3, [ana, bruno], compartida=True), lectores=lectores)
+    assert (r.state, r.revelaciones_aplicadas, r.concesiones_creadas) == ("publicado", 0, 0)
+    assert ve(esc, c, bruno) and len(nodos(esc, M.CONCESION)) == 2
 
 
 def test_un_rechazo_por_duplicado_no_nombra_lo_que_no_ve(esc, monkeypatch):  # noqa: F811

@@ -571,7 +571,7 @@ def _deshacer(cx: Contexto, c: Correction) -> Efecto | None:
             r = cx.b.nodo(etiqueta, ident)
             nivel = N(r["nivel"])                            # y lo que la restringió mientras estaba cerrada
             if expreso(r):                                   # lo decidido por su nombre solo cede ante una fusión posterior
-                nivel = combinar_restrictivo(nivel, *cx.por_sus_fusiones(etiqueta, r, desde))
+                nivel = combinar_restrictivo(nivel, *cx.que_cierran(nivel, cx.por_sus_fusiones(etiqueta, r, desde)))
             else:
                 nivel = cx.reabrir(etiqueta, r, nivel, fusiones_desde=desde, con_unidas=False)
             cx.b.cambiar(etiqueta, ident, nivel=nivel.value)
