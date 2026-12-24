@@ -64,9 +64,9 @@ class MotorPorParrafos:
                         "wall_seconds": 0, "mentions": len(ids), "entities_new": len(ents), "entities_linked": 0}})
 
 
-def lo_que_ve_un_jugador(esc) -> list[str]:
+def lo_que_ve_un_jugador(esc, ambito) -> list[str]:
     def mirar(b):
-        ctx = jugador(b, P1, None, 99)
+        ctx = jugador(b, ambito, None, 99)
         return sorted(r["contenido"].split('"original_text": "')[1].split('"')[0] for r in b.listar(M.AFIRMACION)
                       if ver_afirmacion(b, r["id"], ctx).visible and estado_para(b, r["id"], ctx) == "vigente")
     return leer(esc, mirar)
@@ -87,7 +87,7 @@ def test_del_disco_a_lo_que_ve_un_jugador(almacen, tmp_path):
         (base / nombre).write_text("\n\n".join(parrafos), encoding="utf-8")
         os.utime(base / nombre, (hace_una_hora + t, hace_una_hora + t))
 
-    def paso(nombre, visto):
+    def paso(nombre, visto, ambito=P1):
         lector.pasada()
         lector.pasada()                                      # un documento se lee cuando lleva dos pasadas igual
         assert worker.ejecutar(espera_s=0) == 0, nombre
@@ -98,11 +98,11 @@ def test_del_disco_a_lo_que_ve_un_jugador(almacen, tmp_path):
         assert {ruta: h for ruta, h, _ in inventario.values()} == disco, nombre
         assert {d.document_id: (d.vault_path, d.source_hash, d.revision) for d in esc.documentos_publicados(V)
                 if not d.retirado} == inventario, nombre
-        assert lo_que_ve_un_jugador(esc) == sorted(visto), nombre
+        assert lo_que_ve_un_jugador(esc, ambito) == sorted(visto), nombre
 
     escribir("uno.md", A, 0)
     escribir("dos.md", TIA, 0)
-    paso("alta: sin clasificar, nadie que juegue lo ve", [])
+    paso("alta: sin clasificar, nadie que juegue lo ve", [], RAIZ)              # aún no hay ninguna partida registrada
     for ambito in (CAMPANA, P1):
         assert esc.registrar_ambito(ambito, "x", "dirección").state == "publicado"
     ids = {ruta: f["document_id"] for ruta, f in lector.documentos(V).items()}

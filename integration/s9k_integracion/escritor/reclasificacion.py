@@ -159,8 +159,10 @@ def planificar(cx: Contexto, documento_id: str, destino_id: str, nivel: N | None
                simulada: bool) -> InformeReclasificacion:
     b = cx.b
     d, destino = b.nodo(M.DOCUMENTO, documento_id), ambito_ref(b, destino_id)
-    if d is None or destino is None:
-        raise _no("el documento o el ámbito de destino no están registrados", documento_id if d is None else destino_id)
+    if d is None:
+        raise _no("el documento no está publicado", documento_id)
+    if destino is None:
+        raise _no("el ámbito de destino no está registrado en el catálogo: regístralo antes (`registrar_ambito`)", destino_id)
     inf = InformeReclasificacion(simulada, documento_id, d["ambito_id"], destino_id, revision=cx.revision)
     if d["ambito_id"] == destino_id and d["nivel"] != N.pendiente_clasificacion.value:
         return inf                                           # ya está: repetir la orden no hace nada

@@ -2,14 +2,16 @@
 el de haberlo ingerido solo en el nuevo. También combinado con cada corrección, antes y después."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from escritor_almacen_memoria import AlmacenMemoria
-from escritor_fabrica import CAMPANA, P1, P2, RAIZ, V, Lote, Reloj, elemento, ent, revelacion
+from escritor_fabrica import CAMPANA, P1, P2, R, RAIZ, V, Lote, Reloj, elemento, ent, revelacion
 from s9k_contrato.comun import NivelVisibilidad as N
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
-from s9k_integracion.escritor import EscritorCanonico, modelo as M
+from s9k_integracion.escritor import EscritorCanonico, modelo as M, registrar_ambito
 from s9k_integracion.escritor.contexto import NoAplicable, sustituir_ids
 from test_escritor import corregir, esc, jugador, nodo, nodos, publicar  # noqa: F401
 from test_escritor_reingesta import (  # noqa: F401
@@ -205,7 +207,7 @@ def test_todas_las_versiones_y_la_vuelta_atras(mundo):  # noqa: F811
 def test_lo_que_no_se_puede_separar_se_rechaza_sin_escribir(mundo):  # noqa: F811
     personajes = Lote("personajes", doc="personajes")
     volcado = mundo.almacen.volcado(V)
-    for l, destino, motivo in ((personajes, P2, "personaje registrado"), (traspapelado(), P2, "no están registrados")):
+    for l, destino, motivo in ((personajes, P2, "personaje registrado"), (traspapelado(), P2, "regístralo antes")):
         with pytest.raises(NoAplicable, match=motivo):
             mover(mundo, l, destino)
     publicar(mundo, l)
@@ -408,3 +410,25 @@ def test_la_descripcion_que_tambien_da_otro_documento_se_conserva_con_su_cita(mu
     assert [nodo(mundo, M.EVIDENCIA, i)["document_id"] for i in queda["evidencias"]] == [otro.doc]
     assert ("Una bruja" in str(lectores(mundo)["ana P1"]["descripciones"])) is not oculta
     estable(mundo, otro)
+
+
+def test_registrar_una_partida_y_pasarle_un_documento(almacen, capsys):
+    """En una bóveda sin catálogo: el error dice qué falta, y la orden que lo registra da el id que se necesita."""
+    esc = EscritorCanonico(almacen, Reloj())
+    l = Lote("suelto", nivel="general", doc="suelto")
+    l.entidad("Dora", l.frase("Dora canta"))
+    assert esc.publish(*l.lote()).state == "publicado"
+    with pytest.raises(NoAplicable, match="regístralo antes"):
+        esc.reclasificar_ambito(V, l.doc, P1.ambito_id, "a", "m")
+
+    def registrar(*args):
+        rc = registrar_ambito.ejecutar(esc, registrar_ambito.argumentos(["--boveda", V, "--autor", "dirección", *args]))
+        return rc, json.loads(capsys.readouterr().out)
+    _, campana = registrar("--nivel", "campana", "--nombre", "La campaña")
+    orden = ("--nivel", "partida", "--nombre", "Los martes", "--padre", campana["ambito_id"])
+    rc, partida = registrar(*orden)
+    assert (rc, partida["cadena"]) == (0, [R, campana["ambito_id"]]) and registrar(*orden) == (0, partida)
+    assert registrar("--nivel", "partida", "--nombre", "x", "--padre", P1.ambito_id)[0] == 1
+    s = esc.reclasificar_ambito(V, l.doc, partida["ambito_id"], "a", "m")
+    esc.reclasificar_ambito(V, l.doc, partida["ambito_id"], "a", "m", simular=False, huella_simulada=s.huella)
+    assert esc.ambito_y_nivel(V, l.doc)[0].ambito_id == partida["ambito_id"]

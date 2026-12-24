@@ -10,7 +10,7 @@ import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, TypeVar
 
-from s9k_contrato.comun import AmbitoRef, NivelVisibilidad
+from s9k_contrato.comun import AmbitoRef, NivelAmbito, NivelVisibilidad, subclave_texto
 from s9k_contrato.conocimiento import KnowledgeBatch
 from s9k_contrato.errores import CodigoError
 from s9k_contrato.fuente import SourceChunk
@@ -28,7 +28,7 @@ from s9k_contrato.publicacion import (
 )
 
 from . import catalogo, fuentes, modelo as M, reclasificacion, resolucion
-from .contexto import Contexto, NoAplicable
+from .contexto import Contexto, NoAplicable, ambito_ref
 from .correcciones import aplicar_correccion
 from .estado import Borrador, LecturaEstado, Plan
 from .lote import PlanificadorLote, motivos_de_rechazo, rechazado, recibo
@@ -111,6 +111,21 @@ class EscritorCanonico:
     # ------------------------------------------------------------- catálogo
     def registrar_ambito(self, ambito: AmbitoRef, nombre: str, por: str) -> PublicationReceipt:
         return self._catalogo(ambito.ambito_id, lambda cx: catalogo.registrar_ambito(cx, ambito, nombre, por))
+
+    def crear_ambito(self, vault_id: str, nivel: NivelAmbito, nombre: str, por: str, padre_id: str | None = None) -> AmbitoRef:
+        """Registra una campaña, una partida… dentro de otro ámbito (la raíz, si no se dice) y devuelve su referencia. El id
+        sale del padre y del nombre: repetir la orden no crea otro. Lanza `NoAplicable` si no se puede."""
+        nombre, raiz = " ".join(nombre.split()), ambito_raiz(vault_id)
+        padre_id = padre_id or raiz
+        if not nombre or not por.strip():
+            raise NoAplicable(catalogo.CATALOGO, "registrar un ámbito exige su nombre y quién lo registra")
+        padre = self._almacen.leer_con(vault_id, lambda tx: ambito_ref(Borrador(tx), padre_id))
+        if padre is None and padre_id != raiz:
+            raise NoAplicable(catalogo.CATALOGO, "el ámbito padre no está registrado en el catálogo", padre_id)
+        a = AmbitoRef(ambito_id=derive_id("amb", vault_id, "catalogo", padre_id, subclave_texto(nombre)), nivel=nivel,
+                      cadena=[*(padre.cadena if padre else []), padre_id])
+        self._o_excepcion(self.registrar_ambito(a, nombre, por), a.ambito_id)
+        return a
 
     def registrar_sesion(self, sesion: Sesion) -> PublicationReceipt:
         return self._catalogo(sesion.session_id, lambda cx: catalogo.registrar_sesion(cx, sesion))
