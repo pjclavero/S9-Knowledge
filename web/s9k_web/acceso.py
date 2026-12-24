@@ -245,6 +245,9 @@ def _recortar(b: Instantanea, cuenta: Cuenta, l: Lector) -> Lector:
     suyos, mios, cambios = permisos(l.ctx), permisos(mira), {}
     if any(s - m for s, m in zip(suyos, mios)):
         cambios["permisos_por_ambito"] = {a: s & m for a, s, m in zip(cadena, suyos, mios) if s & m}
+    elif fuera := {a for a in l.ctx.permisos_por_ambito if a not in cadena}:         # dicen de dónde puede saber lo que vino de allí
+        cambios["permisos_por_ambito"] = {a: ps if a not in fuera else ps & {
+            p for x in _cadena(b, a) for p in mira.permisos_por_ambito.get(x, ())} for a, ps in l.ctx.permisos_por_ambito.items()}
     ctx = l.ctx.model_copy(update={
         **cambios, "pertenencias": [a for a in l.ctx.pertenencias if a not in cadena or a in mira.pertenencias],
         "topes": {a: menor(t, mira.topes.get(a, TopeSesion(estado="ausente"))) for a, t in l.ctx.topes.items()}})
