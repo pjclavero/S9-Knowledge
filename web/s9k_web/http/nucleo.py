@@ -140,12 +140,10 @@ class Web:
 
     def accesos(self, seleccion: Seleccion = Seleccion()) -> AdministracionAccesos:
         """El ÚNICO paso a los accesos y personajes: sin `seleccion`, desde el panel; desde una bóveda, con la de su vista. Al mirar como
-        otro, con un personaje o con un acceso excepcional se niega AQUÍ, lo compruebe o no el servicio. El excepcional propio se cierra
-        desde el panel."""
-        if seleccion.ver_como is not None or seleccion.personaje_id is not None or seleccion.excepcional is not False:
+        otro o con un acceso excepcional los niega el servicio, salvo ver y cerrar los excepcionales propios; con un personaje, aquí."""
+        if seleccion.personaje_id is not None:
             raise SoloLectura
-        a = self.s.accesos
-        return a.en(seleccion) if hasattr(a, "en") else a
+        return self.s.accesos.en(seleccion)
 
     def todas(self) -> set[str]:
         """Las bóvedas que hay, para quien administra el sistema."""
@@ -333,4 +331,4 @@ class Boveda:
         """El que se está usando, para decir hasta cuándo vale y poder cerrarlo."""
         if not self.excepcional or self.persona is None:
             return None
-        return next((x for x in self._web.accesos().excepcionales(self.persona, self.id, self.activo) if x.persona_id == self.persona), None)
+        return next((x for x in self._web.accesos(self.q.seleccion).excepcionales(self.persona, self.id, self.activo) if x.persona_id == self.persona), None)

@@ -71,11 +71,11 @@ def test_toda_orden_lleva_la_vista_desde_la_que_se_da(w):
     for p in HTTP.glob("*.py"):
         t = p.read_text(encoding="utf-8")
         assert not re.search(r"s\.(ordenes|accesos)\b", t) or p.name == "nucleo.py", p.name
-    w.ordenes._vista = None
+    w.ordenes._vista = w.accesos._vista = None
     d = dentro(montar(w), "directora")
     rumor = f"/clasificar/afirmacion/{derive_id('clm', V, 'rumor')}"
     datos = {**campos(d.ver(f"{B}{rumor}{DE_P1}&nivel=secreto").texto, rumor), "motivo": "m"}
-    assert d.enviar(B + rumor + DE_P1, datos).estado == 200
+    assert d.enviar(B + rumor + DE_P1, datos).estado == 200 and d.ver(f"{B}/personas{DE_P1}").estado == 200
 
 
 def test_los_accesos_no_se_tocan_con_la_vista_de_otro(w):
@@ -85,7 +85,7 @@ def test_los_accesos_no_se_tocan_con_la_vista_de_otro(w):
     assert web.accesos().miembros(w["directora"], V, P1_)
     for x in ({"ver_como": ANA}, {"personaje_id": ANA}, {"excepcional": True}):
         with pytest.raises(SoloLectura):
-            web.accesos(Seleccion(ambito_id=P1_, **x))
+            web.accesos(Seleccion(ambito_id=P1_, **x)).miembros(w["directora"], V, P1_)
     a, ruta = dentro(montar(w), "administradora"), f"/administracion/excepcional/{V}/{P1_}"
     assert a.enviar(ruta, {**campos(a.ver(ruta).texto, ruta), "motivo": "m", "clave": CLAVE}).estado == 303
     p = a.ver(f"{B}{DE_P1}&excepcional=si")
