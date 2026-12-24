@@ -46,3 +46,31 @@ no se reclama y el trabajo en marcha cede entre fragmentos, vuelve a la cola sin
 conserva lo confirmado, que no se repite al quitar la pausa. La parada de emergencia (guarda de recursos) detiene la
 cola entera, deja el trabajo parcial y pendiente de decisión y solo se levanta con `levantar_parada`. Quitar una
 pausa no levanta una parada, ni al revés.
+
+## Proveedores de IA (`administracion_proveedores.AdministracionProveedores`)
+
+`AdministracionProveedores(directorio)`; el directorio es del despliegue (0700, fuera del repositorio). Todo cambio
+pide `actor` (quien lo hace, ya autenticado por la web) y queda en `auditoria()`. Si no se puede anotar, no se hace.
+
+| Función | Para qué |
+| --- | --- |
+| `listar() -> list[dict]` / `ver(pid) -> dict` | configuración sin secretos: `credencial` (`existe`, `pista`), `privado`, `evaluaciones`, `bovedas`, `coste` (tope, gastado, restante, llamadas), `funciones`, `avisos` |
+| `alta(actor, datos, *, base_url="") -> dict` | nace desactivado, sin privado y sin bóvedas |
+| `editar(actor, pid, cambios, *, base_url=None) -> dict` | cambiar el destino anula credencial, privado, evaluaciones y bóvedas |
+| `baja(actor, pid) -> None` | conserva el libro de coste |
+| `activar(actor, pid, activo: bool) -> dict` | |
+| `guardar_credencial(actor, pid, valor) -> dict` / `borrar_credencial(actor, pid)` | cifrada para su dirección; nunca vuelve a salir (solo `pista`) |
+| `seleccionar(actor, {funcion: [pid, …]})` | modelo por tarea (funciones de `proveedores.Funcion`); un externo nunca es relevo |
+| `permitir_externos(actor, permitir: bool)` | `False` = modo «solo local»; `ajustes()["solo_local"]` lo dice |
+| `aceptar_privado(actor, pid, *, confirmacion=pid)` / `retirar_privado(actor, pid)` | `reservado` no sale nunca |
+| `autorizar_boveda(actor, pid, vault_id)` / `retirar_boveda(actor, pid, vault_id)` | un externo solo recibe material de las bóvedas autorizadas (por defecto, ninguna) |
+| `autorizar_en_evaluacion(actor, pid, evaluacion, *, referencia)` / `retirar_de_evaluacion(actor, pid, evaluacion)` | |
+| `coste_maximo_prueba(pid) -> dict` / `probar(actor, pid, *, coste_aceptado_eur) -> dict` | prueba de conexión con texto fijo propio, a petición y con el importe aceptado |
+| `uso(*, vault_id=None, proveedor_id=None, quien=None, desde=None, hasta=None, limite=200) -> list[dict]` | historial: momento, quién, bóveda, trabajo, función, tarea, proveedor, local, modelo, privacidad, estado, código, tokens, coste, tiempo; nunca textos |
+| `resumen_uso(*, por="proveedor_id", vault_id=None, proveedor_id=None, desde=None, hasta=None) -> dict` | totales por proveedor, modelo, bóveda, tarea, función, quién o estado: enviadas, errores, no enviadas, tokens, coste |
+| `auditoria(limite=100) -> list[dict]` | cambios de configuración, el más reciente primero |
+
+El worker llama al motor dentro de `uso.con_uso(quien=…, vault_id=…, job_id=…)`. Con eso, la política exige que el
+externo esté autorizado para esa bóveda y el historial la anota. Si el proveedor local cae, el trabajo espera
+(`proveedor_no_disponible`, con espera creciente y tope) o, agotado el tope, falla pendiente de decisión. Nunca
+pasa a la nube: el relevo es solo hacia locales y, sin selección, cada función usa solo locales.

@@ -70,6 +70,8 @@ def carga_unica() -> bool:
 class SinConexion(ProveedorNoDisponible):
     """Ollama no acepta o corta la conexión: se pausa y se repite la petición (no es un fallo de la llamada)."""
 
+    pasajero = True       # disponibilidad: el trabajo espera (`errores.es_pasajero`), no falla
+
 MAX_RESPUESTA_BYTES = 4 * 1024 * 1024
 #: `/api/tags` no ejecuta nada: plazo propio y corto, y unos pocos reintentos (solo de esa consulta).
 PLAZO_ETIQUETAS_S = 10.0

@@ -30,7 +30,11 @@ latido en un hilo aparte y recuperación de huérfanos antes de cada reclamació
   cola sin gastar intento ni pedir decisión; lo confirmado se queda y no se repite al quitar la pausa;
 - un fallo del código (al consultar el escritor, trocear o preparar la búsqueda) es un `error_interno`, nunca un
   documento ilegible, y no deja el trabajo a medias en la cola;
-- contadores acumulados entre ejecuciones y continuaciones: el cierre no depende de lo hecho en la última.
+- contadores acumulados entre ejecuciones y continuaciones: el cierre no depende de lo hecho en la última;
+- el motor trabaja dentro de `uso.con_uso` (quién, bóveda y trabajo): la política exige que un externo esté
+  autorizado para esa bóveda y el historial de uso la anota. Si el proveedor (local) no está disponible, el
+  trabajo ESPERA (`Cola.aplazar`, `proveedor_no_disponible`) y, agotado el tope, falla pendiente de decisión:
+  nunca se pasa a otro proveedor que no estuviera elegido, y menos a uno externo.
 """
 from __future__ import annotations
 
@@ -53,6 +57,7 @@ from .administracion_proveedores import NO_ES_EVALUACION
 from .cola import Cola
 from .errores import ConfiguracionInvalida, ErrorIntegracion, OrigenNoDisponible, ParadaFinal, es_pasajero
 from .politica import EVALUACIONES
+from .uso import con_uso
 
 SALIDA_PARADA = 7
 #: Código con el que el escritor rechaza un lote construido con un ámbito o un nivel que ya no son los del documento.
@@ -336,8 +341,11 @@ class Worker:
                         return self._fallo_de_codigo(t, exc, document_id, version, no_leidas + avisos)
                     previo = {k: v for k, v in todos.items() if k not in ids}
                     try:
-                        res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
+                        with con_uso(quien=self.worker_id, vault_id=vault, job_id=job):
+                            res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
                     except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
+                        if es_pasajero(exc):             # proveedor caído: se espera; lo confirmado se queda
+                            return self._aplazar(t, "proveedor_no_disponible", "el proveedor de IA no está disponible")
                         return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
                     batch = res.batch if res.valido else None
                     if batch is None:

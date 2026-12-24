@@ -11,6 +11,9 @@ restringir, nunca ampliar:
 - `publico` a un externo solo si el despliegue habilita externos
   (`externos_permitidos`, apagado por defecto) y el proveedor está habilitado;
 - los proveedores locales reciben todo;
+- con material de una bóveda (la que declara quien llama, `uso.con_uso`), un externo solo recibe algo si está
+  autorizado para ESA bóveda (`bovedas_autorizadas`; por defecto, ninguna). La caída de un local nunca abre
+  la puerta a un externo: el relevo es solo hacia locales (`trazas.ProveedorTrazado`);
 - en una evaluación (`modo_evaluacion`, o la variable `S9K_EVALUACION` del proceso con el nombre de la
   evaluación, `EVALUACIONES`; presente pero vacía o desconocida también cuenta) ningún externo recibe nada, salvo autorización expresa del
   propietario para ese proveedor y esa evaluación concreta.
@@ -26,10 +29,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Mapping
 
 from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import ProviderConfig, puede_enviar
+
+from .uso import boveda_en_curso
 
 #: Indicador de evaluación de todo el proceso: basta con que quien lanza la evaluación la fije.
 VARIABLE_EVALUACION = "S9K_EVALUACION"
@@ -65,6 +70,8 @@ class PoliticaSalida:
     #: Nombre de la evaluación en curso y proveedores que el propietario autorizó expresamente para ELLA.
     evaluacion: str = ""
     autorizados_en_evaluacion: frozenset[str] = field(default_factory=frozenset)
+    #: Bóvedas cuyo material puede recibir cada externo (provider_id → bóvedas). Sin entrada: ninguna.
+    bovedas_autorizadas: Mapping[str, frozenset[str]] = field(default_factory=dict, hash=False)
     #: Consulta de la configuración VIGENTE antes de cada envío (motivo de rechazo o None). Un conjunto de
     #: proveedores vive horas: lo que se retira desde la web debe valer para la petición siguiente.
     revalidar: Callable[[PrivacyClass, ProviderConfig], str | None] | None = field(default=None, repr=False)
@@ -97,6 +104,9 @@ class PoliticaSalida:
             return "externos_no_habilitados_en_el_despliegue"
         if privacy == PrivacyClass.privado and cfg.provider_id not in self.privado_autorizado:
             return "privado_sin_autorizacion_expresa"
+        boveda = boveda_en_curso()
+        if boveda is not None and boveda not in self.bovedas_autorizadas.get(cfg.provider_id, frozenset()):
+            return "boveda_sin_autorizacion_para_el_proveedor"
         return None
 
     def permite(self, privacy: PrivacyClass, cfg: ProviderConfig) -> bool:

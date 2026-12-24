@@ -846,6 +846,19 @@ MUTACIONES = [
     ('CTL3', 'procesar otra vez lo ya encolado lo da por nuevo', 'cola.py',
      '                if f is not None:\n                    c.execute("COMMIT")\n                    return f["job_id"], False\n',
      '', 'tests/test_control_worker.py::test_procesar_una_boveda_encola_solo_lo_nuevo_o_cambiado_y_el_progreso_es_el_real'),
+    # Proveedores de IA: bóvedas autorizadas, historial de uso y caída del local.
+    ('PRV1', 'un externo recibe material de una bóveda no autorizada', 'politica.py',
+     '        if boveda is not None and boveda not in self.bovedas_autorizadas.get(cfg.provider_id, frozenset()):',
+     '        if False:', 'tests/test_proveedores_uso.py::test_un_externo_solo_recibe_material_de_las_bovedas_autorizadas_y_el_uso_queda_sin_textos'),
+    ('PRV2', 'el proveedor caído hace fallar el trabajo en vez de esperar', 'worker.py',
+     '                        if es_pasajero(exc):             # proveedor caído: se espera; lo confirmado se queda',
+     '                        if False:', 'tests/test_proveedores_uso.py::test_la_caida_del_local_no_autoriza_la_nube_el_trabajo_espera'),
+    ('PRV3', 'sin selección entra un externo', 'administracion_proveedores.py',
+     'locales = sorted((c for c in cfgs if c.local and c.enabled)',
+     'locales = sorted((c for c in cfgs if c.enabled)', 'tests/test_proveedores_uso.py::test_la_caida_del_local_no_autoriza_la_nube_el_trabajo_espera'),
+    ('PRV4', 'el uso no queda en el historial', 'trazas.py',
+     '        if self.historial is not None and cfg is not None:',
+     '        if False:', 'tests/test_proveedores_uso.py::test_un_externo_solo_recibe_material_de_las_bovedas_autorizadas_y_el_uso_queda_sin_textos'),
 ]
 
 
