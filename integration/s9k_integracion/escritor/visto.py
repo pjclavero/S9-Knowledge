@@ -29,6 +29,7 @@ from .estado import Borrador, Registro
 from .ocultacion import nombra
 from .quien import DE_CONTROL, DE_ELLA, DE_OTRAS, QuienOrdena, quien_ordena
 from .resolucion import ANULADA
+from .revelaciones import las_suyas
 
 VISTA_CAMBIADA = "VISTA_CAMBIADA"
 #: Lo que no es un elemento, pero cambia lo que se lee de los elementos a los que se refiere.
@@ -109,7 +110,8 @@ def _que_se_revela(cx: Contexto, c: Correction, quien: QuienOrdena) -> tuple[dic
     else:
         r = Revelacion.model_validate(c.payload["revelacion"])
         elementos, sesion, a_quien = r.elementos, r.session_id, r.destinatario.id
-        otros = {x for x in (r.revelacion_id, r.corrige_a, r.propuesta_id) if x}
+        otros = {x for x in (r.corrige_a, r.propuesta_id) if x} | {
+            n["id"] for n in las_suyas(b, r.elementos, r.revelacion_id, quien)}      # la de otra persona que no ve, no
     piezas: dict[tuple[str, str], Registro] = {}
     for e in elementos:                                      # también los que ya no están vigentes: alguien los ha retirado
         etiqueta = ETIQUETA_DE.get(e.tipo)

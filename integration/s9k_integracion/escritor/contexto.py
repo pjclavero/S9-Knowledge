@@ -51,6 +51,12 @@ def volcar(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
 
 
+def que_cierran(nivel: NivelVisibilidad, de_fusion: Iterable[NivelVisibilidad]) -> list[NivelVisibilidad]:
+    """De los niveles de las entidades absorbidas, los que cierran más una pieza de ese nivel. La nota de una persona ya solo la ve
+    ella, que está en la partida: que la entidad fuera de la partida no la cierra, y los dos niveles no se pueden comparar."""
+    return [n for n in de_fusion if nivel != N.usuario or n not in (N.general, N.campana, N.partida)]
+
+
 def clave_elemento(e: ElementoRef) -> str:
     return f"{e.tipo.value}|{e.id}|{e.subclave or ''}"
 
@@ -154,7 +160,7 @@ class Contexto:
         """`propio`: lo que la restringe a ella y no a lo que cita (`reabrir`).
         `por_fusion`: niveles de las entidades absorbidas a las que se refería la fuente. Lo que cuelga de la
         superviviente por una fusión solo lo ve quien veía a la absorbida; `nivel_sin_fusion` permite deshacerlo."""
-        por_fusion, origenes = list(por_fusion), list(origenes)
+        por_fusion, origenes = que_cierran(nivel, por_fusion), list(origenes)
         if por_fusion:
             props["nivel_sin_fusion"] = nivel.value
             nivel = combinar_restrictivo(nivel, *por_fusion)
@@ -234,7 +240,7 @@ class Contexto:
         absorbida o se le ha unido otra pieza, que el de ellas (`fusiones_desde`: solo las posteriores a esa revisión)."""
         propio = [NivelVisibilidad(r["nivel_propio"])] if r.get("nivel_propio") else []
         unidas = self.unidas(etiqueta, r, fusiones_desde) if con_unidas else []
-        return combinar_restrictivo(nivel, *propio, *self.por_sus_fusiones(etiqueta, r, fusiones_desde), *unidas)
+        return combinar_restrictivo(nivel, *propio, *que_cierran(nivel, self.por_sus_fusiones(etiqueta, r, fusiones_desde)), *unidas)
 
     def por_sus_fusiones(self, etiqueta: str, r: Registro, desde: int = -1) -> list[NivelVisibilidad]:
         """Niveles de las entidades absorbidas de las que hablaba su fuente, o de las que hablaba cuando se absorbieron porque una
@@ -246,8 +252,8 @@ class Contexto:
         """Lo que hoy habla de la que se absorbe solo lo ve quien la veía. Queda apuntado con cuál y cuándo: si ya estaba cerrado
         por otro motivo, en el nivel no se nota, y su fuente puede no haberla nombrado nunca."""
         marcas = {*(self.b.nodo(etiqueta, ident).get("fundida_con") or []), f"{absorbida} {self.b.nodo(M.ENTIDAD, absorbida)['fusion_revision']}"}
-        self.b.cambiar(etiqueta, ident, fundida_con=sorted(marcas))
-        self.restringir(etiqueta, ident, [N(self.b.nodo(M.ENTIDAD, absorbida)["nivel"])], aunque_humano=True)
+        r = self.b.cambiar(etiqueta, ident, fundida_con=sorted(marcas))
+        self.restringir(etiqueta, ident, que_cierran(N(r["nivel"]), [N(self.b.nodo(M.ENTIDAD, absorbida)["nivel"])]), aunque_humano=True)
 
     def _fundidas(self, r: Registro, desde: int) -> list[NivelVisibilidad]:
         res = []
@@ -269,7 +275,7 @@ class Contexto:
         for u in suyas:
             if (u.get("union_revision") or 0) > desde and not u.get("union_aparte"):
                 res += [N(n) for n in (u["nivel"], u.get("nivel_propio")) if n]
-                res += [*self.por_sus_fusiones(etiqueta, u), *self.unidas(etiqueta, u)]
+                res += [*que_cierran(N(u["nivel"]), self.por_sus_fusiones(etiqueta, u)), *self.unidas(etiqueta, u)]
         return res
 
     @staticmethod
