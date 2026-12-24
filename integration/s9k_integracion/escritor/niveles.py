@@ -232,6 +232,13 @@ def apoyos_de(cx: Contexto, r: Registro, citas: Mapping[str, N] | None = None, *
     return res
 
 
+def se_dice_con(cx: Contexto, r: Registro) -> list[tuple[tuple[str, ...], N | None]]:
+    """Con qué citas se dice hoy, y con qué nivel cada vez: puede ser más cerrado que la cita. None: el de la cita."""
+    if se_apoya(cx.b, r):
+        return [(a.citas, a.nivel) for a in apoyos_de(cx, r) if not a.aparte]
+    return [((i,), None) for i in r.get("evidencias") or []]
+
+
 def apoyos_en_texto(cx: Contexto, etiqueta: str, r: Registro) -> list[str]:
     """Uno por apoyo: «etiqueta id nivel origen1,origen2», para guardarlos. Llevan niveles que quizá no vea quien ordena."""
     return [f"{etiqueta} {r['id']} {a.nivel.value} {','.join(a.origenes)}" for a in apoyos_de(cx, r)]

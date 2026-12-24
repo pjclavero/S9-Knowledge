@@ -199,7 +199,12 @@ def test_fundir_sin_ver_lo_que_alguien_cerro_no_lo_abre_a_la_siguiente_fuente(es
 
 @pytest.mark.parametrize("op, payload", [("cambiar_visibilidad", {"nivel": "secreto"}), ("retractar", {})])
 def test_lo_que_alguien_cerro_sigue_cerrado_aunque_acabe_dentro_de_otra_que_acabo_dentro_de_otra(esc, op, payload):  # noqa: F811
+    """También lo que otra fuente diga de Fío, que ya era Dora cuando se cerró: de esa pareja no hay ninguna equivalencia que lo diga."""
     bruno = tres(esc)
+    l = Lote("fio", ambito=P1, nivel="partida", doc="fio")
+    l.entidad("Fío", l.frase("Fío calla"))
+    publicar(esc, l)
+    corregir(esc, "fusionar", [ent("Fío")], {"superviviente": DORA, "revela_identidad": True}, n="fio")
     dice(esc, "uno", "Dora", "Eva", nivel="secreto")
     vieja, = nodos(esc, M.EQUIVALENCIA)
     corregir(esc, op, [vieja["id"]], payload)
@@ -210,6 +215,7 @@ def test_lo_que_alguien_cerro_sigue_cerrado_aunque_acabe_dentro_de_otra_que_acab
     queda = nodo(esc, M.EQUIVALENCIA, suya)["absorbida_en"]
     assert nodo(esc, M.EQUIVALENCIA, vieja["id"])["absorbida_en"] == suya and nodo(esc, M.EQUIVALENCIA, queda)["estado"] == "vigente"
     dice(esc, "tres", "Dora", "Eva")
+    dice(esc, "cuatro", "Fío", "Eva")
     assert lo_que_ve(esc, bruno) == set()
 
 
@@ -342,7 +348,7 @@ def test_lo_que_se_sumo_a_otra_pareja_sigue_cerrado_con_ella(op, payload, otro):
 
 
 def test_lo_cerrado_manda_tambien_sobre_una_fuente_de_su_mismo_nivel():
-    """Si naciera aparte, bastaría con abrir después la cita para que se viera, con el cierre en pie."""
+    """Si naciera aparte, bastaría con deshacer después lo que cerraba su cita para que se viera, con el otro cierre en pie."""
     w = _escritor_en_memoria()
     bruno, no_la_ve = tres(w), quien_dirige_sin_secretos(w, Permiso.dirigir)
     dice(w, "uno", "Dora", "Eva")
@@ -351,9 +357,12 @@ def test_lo_cerrado_manda_tambien_sobre_una_fuente_de_su_mismo_nivel():
     for o in (*(orden("fusionar", [quien], {"superviviente": GIL, "revela_identidad": True}, n=quien) for quien in (DORA, EVA)),
               orden("deshacer", [DORA], undo_of=derive_id("cor", V, "fusionar", DORA))):
         assert w.apply_correction(o, lectores=no_la_ve).state == "publicado"
-    dice(w, "dos", "Dora", "Eva", nivel="secreto")
-    cita, = nodos(w, M.EVIDENCIA, nivel="secreto")
-    corregir(w, "cambiar_visibilidad", [cita["id"]], {"nivel": "partida"}, n="cita")
+    l = Lote("antes", ambito=P1, nivel="partida", doc="dos")
+    l.afirma(l.referir(DORA), "firma", "la carta", l.frase("Dora es Eva, según dos"))
+    publicar(w, l)
+    corregir(w, "cambiar_visibilidad", list(l.evs), {"nivel": "secreto"}, n="cita")
+    dice(w, "dos", "Dora", "Eva")                            # la misma cita: hoy, tan cerrada como la vieja
+    corregir(w, "deshacer", list(l.evs), undo_of=derive_id("cor", V, "cambiar_visibilidad", "cita"), n="cita")
     assert lo_que_ve(w, bruno) == set()
 
 
@@ -536,10 +545,11 @@ def test_lo_que_estaba_dentro_de_la_que_alguien_cerro_sigue_cerrado_si_otro_fund
 
 def test_lo_que_se_quedo_aparte_dentro_de_la_que_alguien_cerro_sigue_cerrado_si_acaba_en_otra(esc):  # noqa: F811
     """Quien funde Dora en Eva no ve «uno», que se queda aparte dentro de «dos». Alguien cierra «dos», con las dos, y otra fusión a ciegas la
-    deja dentro de una tercera: aunque se abra la cita de «uno», el cierre sigue valiendo para ella."""
+    deja dentro de una tercera: aunque se deshaga lo que cerraba la cita de «uno», ese cierre sigue valiendo para ella."""
     bruno, no_la_ve = tres(esc), quien_dirige_sin_secretos(esc)
-    dice(esc, "uno", "Dora", "Gil", nivel="secreto")
+    dice(esc, "uno", "Dora", "Gil")
     una, = nodos(esc, M.EQUIVALENCIA)
+    corregir(esc, "cambiar_visibilidad", una["evidencias"], {"nivel": "secreto"}, n="cita")
     dice(esc, "dos", "Eva", "Gil")
     funde = orden("fusionar", [DORA], {"superviviente": EVA, "revela_identidad": True}, n="1")
     assert esc.apply_correction(funde, lectores=no_la_ve).state == "publicado"
@@ -548,8 +558,20 @@ def test_lo_que_se_quedo_aparte_dentro_de_la_que_alguien_cerro_sigue_cerrado_si_
     corregir(esc, "cambiar_visibilidad", [dentro["absorbida_en"]], {"nivel": "secreto"})
     r = esc.apply_correction(orden("fusionar", [EVA], {"superviviente": GIL}, n="2"), lectores=no_la_ve)
     assert r.state == "publicado" and nodo(esc, M.EQUIVALENCIA, dentro["absorbida_en"])["absorbida_en"] == r.equivalencias[0]
-    corregir(esc, "cambiar_visibilidad", una["evidencias"], {"nivel": "partida"}, n="cita")
+    corregir(esc, "deshacer", una["evidencias"], undo_of=derive_id("cor", V, "cambiar_visibilidad", "cita"), n="cita")
     assert lo_que_ve(esc, bruno) == set()
+
+
+def test_lo_que_alguien_cerro_y_se_queda_aparte_no_cierra_la_que_se_ve(esc):  # noqa: F811
+    """Si la cerrara, quien ordenó la fusión sabría que había otra."""
+    bruno = tres(esc)
+    dice(esc, "uno", "Dora", "Gil")
+    una, = nodos(esc, M.EQUIVALENCIA)
+    corregir(esc, "cambiar_visibilidad", [una["id"]], {"nivel": "secreto"})
+    dice(esc, "dos", "Eva", "Gil")
+    funde = orden("fusionar", [DORA], {"superviviente": EVA, "revela_identidad": True})
+    assert esc.apply_correction(funde, lectores=quien_dirige_sin_secretos(esc)).state == "publicado"
+    assert nodo(esc, M.EQUIVALENCIA, una["id"])["union_aparte"] and lo_que_ve(esc, bruno) == {"Eva es Gil, según dos"}
 
 
 def test_la_que_ya_es_parte_de_otra_no_vuelve_a_ocupar_su_lugar_en_la_siguiente_fusion(esc):  # noqa: F811
@@ -966,6 +988,16 @@ def test_al_trasladar_se_dice_que_se_queda_lo_que_alguien_habia_abierto(esc):  #
     inf = mover(esc, l, P2)
     alli, = nodos(esc, M.DESCRIPCION, estado="vigente")
     assert inf.aperturas_sin_trasladar == [alli["id"]] and alli["nivel"] == "director"
+
+
+def test_lo_que_sostenia_solo_un_documento_trasladado_lo_puede_decir_otro(esc):  # noqa: F811
+    """La equivalencia se va con él, pero no se queda con el sitio de esa pareja: si no, el lote que la vuelve a decir se rechazaría."""
+    bruno = tres(esc)
+    _, una = sostiene(esc, "equivalencia", "una", "partida", None)
+    mover(esc, una, P2)
+    assert lo_que_ve(esc, bruno) == set()
+    sostiene(esc, "equivalencia", "dos", "partida", None)
+    assert lo_que_ve(esc, bruno) == {"Dora es Eva, y canta, según dos"}
 
 
 def test_el_alcance_no_da_la_cita_a_la_vista_de_lo_que_dice_en_secreto(esc):  # noqa: F811
