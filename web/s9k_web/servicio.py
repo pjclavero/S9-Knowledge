@@ -62,7 +62,8 @@ class ServicioLectura:
 
         def cabe(persona: str) -> bool:
             try:
-                return bool(resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=ambito_id, ver_como=persona), self._reloj()))
+                return bool(resolver(b, self._directorio, usuario_id, Seleccion(ambito_id=ambito_id, ver_como=persona), self._reloj(),
+                                     recortar=False))
             except NoEncontrado:
                 return False
         personajes = sorted((p.entidades[i].label, i) for i in s.personajes if i in p.entidades)

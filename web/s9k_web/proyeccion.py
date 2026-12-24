@@ -530,6 +530,20 @@ class Proyeccion:
         citas = [i for i in r.get("evidencias") or [] if self._citable(i)]
         return citas if self._ve(etiqueta, r["id"]) and (citas or self._por_concesion(etiqueta, r)) else None
 
+    def muestra(self, etiqueta: str, r: Registro) -> bool:
+        """¿Sale en lo que lee? No basta alcanzarlo por su nivel: sin ninguna cita a la vista, solo sale lo que se le concedió."""
+        if etiqueta == M.AFIRMACION:
+            return self._cruda(r["id"]) is not None
+        if etiqueta in (M.EVENTO, M.EQUIVALENCIA):
+            return self._con_cita(etiqueta, r) is not None
+        if etiqueta == M.NOMBRE:
+            return any(n["id"] == r["id"] for n in self._nombres(r["titular_id"]))
+        if etiqueta == M.DESCRIPCION:
+            return self._legible(r)
+        if etiqueta == M.EVIDENCIA:
+            return self._citable(r["id"])
+        return self._ve(etiqueta, r["id"])
+
     def _datos_evento(self, de: Iterable[str] | None = None) -> dict[str, list[tuple[Registro, list[str], Any]]]:
         """Por evento, lo que ve de él: el propio registro y el lugar o la fecha que aportaron otras fuentes. `de`: solo de esas entidades."""
         res: dict[str, list[tuple[Registro, list[str], Any]]] = {}

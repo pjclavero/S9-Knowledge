@@ -67,7 +67,12 @@ SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo 
 SIN_NADIE_CONCESION = "Alguno no lo abre ningún permiso, así que nadie puede decidirlo desde la web."
 #: Siempre la misma, haya o no algo que no salga: así no engaña y no delata nada.
 VER_COMO = "Estás viendo la bóveda como otro. Puede haber cosas que ve y tú no: aquí no salen, y no se dice si las hay."
-EXCEPCIONAL = "Estás usando un acceso excepcional: es de solo lectura, caduca y cada consulta queda en el registro."
+EXCEPCIONAL = ("Estás usando un acceso excepcional: es de solo lectura, caduca y cada consulta queda en el registro. Enseña lo de este ámbito y "
+               "lo general de la bóveda y del mundo; de la campaña que lo contiene, nada.")
+#: Para la pantalla que lo abre.
+ABRIR_EXCEPCIONAL = ("Vas a leer, sin poder cambiar nada, lo de este ámbito, también lo secreto, y lo general de la bóveda y del mundo. No verás lo de "
+                     "la campaña que lo contiene ni lo de otras partidas. Caduca, cada consulta queda en el registro y lo ven quienes dirigen o "
+                     "administran el ámbito, que pueden revocarlo.")
 #: Para la pantalla que concede `dirigir`.
 CONCEDER_DIRIGIR = ("Quien dirige ve todo lo de ese ámbito y de lo que cuelga de él: secretos, futuro y lo que sabe cada personaje. Si además "
                     "juega en una de esas partidas, verá lo de los demás personajes salvo que mire con el suyo o use «ver como».")

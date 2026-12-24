@@ -11,7 +11,8 @@ from __future__ import annotations
 import copy
 import threading
 import time
-from typing import Any, Callable, Iterable, Protocol, TypeVar
+from collections import OrderedDict
+from typing import Any, Callable, Hashable, Iterable, Protocol, TypeVar
 
 from s9k_contrato.conocimiento import Claim
 from s9k_integracion.escritor import modelo as M
@@ -36,6 +37,8 @@ ETIQUETAS = tuple(e for e in M.ETIQUETAS if e not in _SIN_USO)
 
 
 class Instantanea:
+    RECUERDOS = 32
+
     def __init__(self, vault_id: str, revision: int, registros: dict[str, list[Registro]]) -> None:
         self.vault_id, self.revision = vault_id, revision
         self._por_id: dict[str, dict[str, Registro]] = {}
@@ -46,12 +49,29 @@ class Instantanea:
         self._rutas: dict[str, list[Registro]] | None = None
         self._indices: dict[tuple[str, str], dict[str, list[str]]] = {}
         self._claims: dict[str, Claim] = {}
+        self._recuerdos: OrderedDict[Hashable, Any] = OrderedDict()
+        self._turno = threading.Lock()
+
+    def recordar(self, clave: Hashable, hacer: Callable[[], T]) -> T:
+        """Lo que cuesta recorrer la bóveda, una vez por `clave`. Vive lo que esta instantánea: con otra revisión se hace de nuevo. La clave
+        tiene que llevar todo lo demás de lo que dependa."""
+        with self._turno:
+            if clave in self._recuerdos:
+                self._recuerdos.move_to_end(clave)
+                return self._recuerdos[clave]
+        hecho = hacer()                                       # dos a la vez lo hacen dos veces, con el mismo resultado
+        with self._turno:
+            self._recuerdos[clave] = hecho
+            while len(self._recuerdos) > self.RECUERDOS:
+                self._recuerdos.popitem(last=False)
+        return hecho
 
     def con(self, cambios: dict[str, list[Registro]]) -> Instantanea:
         """Otra igual, con esos registros en lugar de los suyos."""
         otra = copy.copy(self)
         otra._por_id = {**self._por_id, **{e: {r["id"]: r for r in sorted(rs, key=lambda r: r["id"])} for e, rs in cambios.items()}}
         otra._indices = {k: v for k, v in dict(self._indices).items() if k[0] not in cambios}
+        otra._recuerdos, otra._turno = OrderedDict(), threading.Lock()
         return otra
 
     def claim(self, contenido: str) -> Claim:
