@@ -143,11 +143,21 @@ def _de_afirmacion(cx: Contexto, r: Registro, citas: Mapping[str, N] | None) -> 
 
     def cierran(camino: list[Registro]) -> list[N]:
         return [N(n) for q in camino for n in (q.get("nivel_propio"), None if libre(q) else q["nivel"]) if n]
-    encima = [*([N(r["nivel_propio"])] if r.get("nivel_propio") else []),
-              *(n for camino in caminos.values() if not aparte(camino) for n in cierran(camino))]
+    unidas = {q["id"]: q for camino in caminos.values() for q in camino}
+
+    def juntas(i: str) -> set[str]:
+        """Ella y aquellas de las que ha pasado a ser parte sin quedar aparte."""
+        res = {i}
+        while (q := unidas.get(i)) is not None and not q.get("union_aparte"):
+            i = q["unida_a"]
+            res.add(i)
+        return res
     for origen, suyos in sorted(grupos.items()):
         camino = caminos[origen]
-        de_su_camino = cierran(camino) + ([] if aparte(camino) else encima)
+        # Lo que cierra a las de su camino y a las que se le unieron por él; de la que queda, si no está aparte, lo suyo.
+        con = juntas(origen)
+        de_su_camino = cierran([*camino, *(q for i, q in unidas.items() if q not in camino and con & juntas(i))])
+        de_su_camino += [N(r["nivel_propio"])] if r.get("nivel_propio") and not aparte(camino) else []
         # Lo que publicó otra versión no dice qué restringe a cada cita: lo que consta de la pieza.
         dichas = [(x, a["id"]) for a in suyos for x in a.get("aportes") or [aporte(a["evidencias_conjuntas"], N(r["nivel"]), ())]]
         sabidas = {e["id"] for e in cx.absorbidas(i for x, _ in dichas for i in partes(x)[2])}
@@ -254,13 +264,14 @@ def elegir_descripcion(registros: Iterable[Registro], cadena: Sequence[str] = ()
     return min(registros, key=orden, default=None)
 
 
-def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool]) -> list[Apoyo]:
+def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], ve_cita: Callable[[str], bool],
+                  citas: Mapping[str, N] | None = None) -> list[Apoyo]:
     """Los que ve quien mira, con todas sus citas. `alcanza`: si ve una pieza de ese nivel. Si el nivel lo decidió alguien, hace falta
-    además verla con ese."""
+    además verla con ese. `citas`, como en `apoyos_de`."""
     decidida = not libre(r)
     if decidida and not alcanza(r):
         return []
-    return [a for a in apoyos_de(de_lectura(b), r) if all(map(ve_cita, a.citas)) and (decidida or
+    return [a for a in apoyos_de(de_lectura(b), r, citas) if all(map(ve_cita, a.citas)) and (decidida or
             alcanza({**r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes)}))]
 
 

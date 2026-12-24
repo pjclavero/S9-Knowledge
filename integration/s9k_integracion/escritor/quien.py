@@ -13,7 +13,7 @@ Sin ellos no se sabe qué ve: cuenta todo, y el recibo y la corrección lo dicen
 from __future__ import annotations
 
 import json
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, combinar_restrictivo
 from s9k_contrato.ids import prefijo_de
@@ -25,7 +25,7 @@ from .apoyos import sin_notas
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
 from .lectura import concedida, estado_de
-from .niveles import apoyos_vistos, como_la_ve, la_que_se_ensena, palabras, sostenida_para
+from .niveles import apoyos_de, apoyos_vistos, como_la_ve, con_el_nivel_de, de_lectura, la_que_se_ensena, palabras, sostenida_para
 from .ocultacion import libre
 
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
@@ -97,6 +97,48 @@ class QuienOrdena:
         if r is None or not self.consta or etiqueta not in M.CON_APOYOS or not libre(r):
             return (r or {}).get("nivel")
         return (como_la_ve(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)) or {}).get("nivel")
+
+    def le_cambia_el_nivel(self, etiqueta: str, r: Registro, ajenas: set[int]) -> bool:
+        """De una pieza que tiene el nivel de sus apoyos: ¿es otro, para quien ordena, por algo de esas revisiones? Se compara el que ve
+        hoy con el que vería sin ellas: el de la pieza puede cambiar por una fuente que no ve, y decírselo la delataría."""
+        b, sin, nuevas = self._b, {}, set()
+
+        def suyas(x: Registro) -> list[Registro]:
+            return sorted((c for c in b.buscar(M.CLASIFICACION, "elemento_clave", [x["elemento_clave"]]) if c["registro_id"] == x["id"]),
+                          key=lambda c: (c["revision"], c["orden"]))
+        hoy, apoyos = self.nivel_visto(etiqueta, r), apoyos_de(de_lectura(b), r)
+        if (historia := suyas(r)) and historia[0]["revision"] in ajenas:
+            return hoy is not None                           # acaba de nacer
+        for i in {i for a in apoyos for i in a.citas}:
+            historia = suyas(b.nodo(M.EVIDENCIA, i))                                                   # type: ignore[arg-type]
+            otras = [c for c in historia if c["revision"] not in ajenas]
+            if not otras:
+                nuevas.add(i)
+            elif len(otras) < len(historia):
+                sin[i] = N(otras[-1]["nivel"])
+        nuevos = {a.registro for a in apoyos if a.registro and b.nodo(M.APOYO, a.registro)["revision"] in ajenas}    # type: ignore[index]
+        if not (sin or nuevas or nuevos):
+            return False
+
+        def veia(i: str) -> bool:
+            e = b.nodo(M.EVIDENCIA, i)
+            return self._alcanza({**e, "nivel": sin[i].value}) if i in sin else self.ve(M.EVIDENCIA, i)       # type: ignore[dict-item]
+        antes = con_el_nivel_de(r, [a for a in apoyos_vistos(b, r, self._alcanza, veia, sin)
+                                    if a.registro not in nuevos and nuevas.isdisjoint(a.citas)])
+        return (antes or {}).get("nivel") != hoy
+
+    def se_nota(self, etiqueta: str, ident: str, props: Mapping[str, list], calculada: bool) -> bool:
+        """De lo que otra orden le cambió a una pieza (`props`: antes y después), ¿hay algo que vea? `calculada`: el nivel era y es el de sus
+        apoyos, y se mira aparte (`le_cambia_el_nivel`); con él pueden cambiar las palabras con que se guarda un hecho."""
+        quedan = set(props) - DE_CONTROL - DE_OTRAS - ({"nivel"} if calculada else set())
+        palabras_de_otra = etiqueta == M.AFIRMACION and not (self.registro(etiqueta, ident) or {}).get("corregida")
+        if palabras_de_otra and quedan <= {"contenido", "predicado_es"}:
+            return False
+        for campo in {"evidencias", "tipo_apoyos"} & quedan:
+            antes, despues = (set(x or []) for x in props[campo])
+            if not any(self._todas(x.split()) for x in antes ^ despues):
+                quedan.discard(campo)
+        return bool(quedan)
 
     def como_se_le_ensena(self, etiqueta: str, r: Registro | None) -> Registro | None:
         """Una afirmación, con las palabras de una fuente que ve: las de la pieza pueden ser de otra."""

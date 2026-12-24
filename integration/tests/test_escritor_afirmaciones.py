@@ -11,11 +11,11 @@ from escritor_fabrica import P1, V, Lote
 from s9k_contrato.ids import derive_id
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.lectura import texto_para, ver_afirmacion
-from test_escritor import base_partida, corregir, jugador, leer, nodos, publicar
+from test_escritor import base_partida, corregir, jugador, leer, nodo, nodos, publicar
 from test_escritor_ambito import _escritor_en_memoria
 from test_escritor_ocultacion import MOTOR
-from test_escritor_orden import LECTORES
-from test_escritor_quien import quien_dirige_sin_secretos
+from test_escritor_orden import DORA, EVA, GIL, LECTORES, tres
+from test_escritor_quien import orden, quien_dirige_sin_secretos, revision
 
 
 def fuente(ana, doc, nivel, palabras, restriccion=None, valor="la llave", lote=None, nombre="Ana"):
@@ -193,5 +193,59 @@ def test_deshacerlo_todo_deja_lo_que_dicen_las_fuentes():
         for x in (w, control):
             for l in lotes:
                 publicar(x, l)
-        quedan = [(lo_que_leen(x, bruno), sorted((r["sujeto_id"], r["nivel"]) for r in nodos(x, M.AFIRMACION, estado="vigente"))) for x in (w, control)]
+        quedan = [(lo_que_leen(x, bruno), sorted((r["sujeto_id"], r["nivel"]) for r in nodos(x, M.AFIRMACION, estado="vigente")))
+                  for x in (w, control)]
         assert quedan[0] == quedan[1], (semilla, historia)
+
+
+@pytest.mark.parametrize("cual", [DORA, EVA])                # se cierra el que recibe al otro, o el que se le une
+def test_lo_que_alguien_cerro_sigue_cerrado_si_otro_funde_sin_verlo(cual):
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    for ella, doc, nombre in ((DORA, "uno", "Dora"), (EVA, "dos", "Eva"), (GIL, "tres", "Gil")):
+        publicar(w, fuente(ella, doc, "partida", "guarda", nombre=nombre))
+    cerrado, = nodos(w, M.AFIRMACION, sujeto_id=cual)
+    corregir(w, "cambiar_visibilidad", [cerrado["id"]], {"nivel": "secreto"})
+    corregir(w, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    solo_gil = [("la llave", "guarda", ["Gil guarda la llave, dice tres"])]
+    assert lo_que_leen(w, bruno)["juega"] == solo_gil
+    r = w.apply_correction(orden("fusionar", [DORA], {"superviviente": GIL, "revela_identidad": True}, n="2"), lectores=quien_dirige_sin_secretos(w))
+    assert r.state == "publicado" and lo_que_leen(w, bruno)["juega"] == solo_gil
+
+
+@pytest.mark.parametrize("pasa", ["llega", "se cierra"])
+@pytest.mark.parametrize("clase", [M.EQUIVALENCIA, M.AFIRMACION])
+def test_no_se_dice_que_ha_cambiado_por_una_fuente_que_no_ve_y_por_una_que_ve_si(clase, pasa):
+    """Lo mismo, hable la fuente que no ve de esa pieza o de otra: si «lo publicado ha cambiado» saltara, diría que la sostiene algo más."""
+    dichos = []
+    for de_ella in (True, False):
+        w = _escritor_en_memoria()
+        tres(w)
+
+        def dice(doc, nivel, suya=True):
+            l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+            e = l.frase(f"Dora, dice {doc}")
+            if clase == M.AFIRMACION:
+                l.afirma(l.referir(DORA), "guarda", "la llave" if suya else "el anillo", e, predicate_original=f"guarda, dice {doc}")
+            else:
+                l.opera("equivalencia", [l.referir(DORA), l.referir(EVA if suya else GIL)], e)
+            publicar(w, l)
+            return l.doc
+        dice("propia", "futuro")
+        pieza, = nodos(w, clase)
+        oculta = dice("aparte", "secreto", de_ella) if pasa == "se cierra" else None
+        antes, vista = nodo(w, clase, pieza["id"])["nivel"], {"vista": {"revision": revision(w)}}
+        if oculta is None:
+            dice("aparte", "secreto", de_ella)
+        else:
+            corregir(w, "cambiar_visibilidad", [oculta], {"nivel": "denegado"}, n="otra")
+        assert (nodo(w, clase, pieza["id"])["nivel"] != antes) == de_ella
+
+        def codigos():
+            lectores = quien_dirige_sin_secretos(w, *LECTORES["futuro"])
+            return [w.alcance_de(orden(op, [pieza["id"]], {**payload, **vista}), lectores=lectores).codigo
+                    for op, payload in (("cambiar_visibilidad", {"nivel": "director"}), ("retractar", {}))]
+        dichos.append(codigos())
+        dice("cuento", "partida")
+        dichos.append(codigos())
+    assert dichos == [[None, None], ["VISTA_CAMBIADA"] * 2] * 2
