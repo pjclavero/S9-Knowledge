@@ -128,6 +128,11 @@ class ResultadoCasillas(list):
 
     motivo: str | None = None
     descartadas: dict | None = None
+    #: Recuadros vistos y quitados (peines): con su caja y su tinta, para avisar si tenían contenido que no se leyó.
+    quitadas: list | None = None
+
+    def quitar(self, c: "CasillaDibujada") -> None:
+        self.quitadas = [*(self.quitadas or []), c]
 
     def descartar(self, motivo: str, n: int = 1) -> None:
         if n:
@@ -175,6 +180,8 @@ class CasillaDibujada:
     #: Regla que decidió su estado (diagnóstico): `tinta_marcada`, `sin_tinta`, `tinta_intermedia`, `palabra_toca`,
     #: `lectura_ambigua`.
     regla: str = ""
+    #: Palabras leídas que tocan el recuadro (diagnóstico de `palabra_toca`).
+    toca: str = ""
 
 
 def leer_pgm(ruta: Path):
@@ -302,19 +309,28 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
         if not any(_solape_px(c, f) >= SOLAPE_MISMO_RECUADRO for f in finales):
             finales.append(c)
     n_antes = len(finales)
+    todas = list(finales)
     finales, parejas = _sin_peines(finales)
     out.descartar("peine", n_antes - len(finales))
-    for x0, y0, x1, y1 in sorted(finales, key=lambda c: (c[1], c[0])):
+
+    def tinta_interior(x0: int, y0: int, x1: int, y1: int) -> float:
         m = max(2, (x1 - x0) // 5)
         interior = tinta[y0 + m:y1 - m + 1, x0 + m:x1 - m + 1]
-        f = float(interior.mean()) if interior.size else 0.0
+        return float(interior.mean()) if interior.size else 0.0
+
+    def caja_n(x0: int, y0: int, x1: int, y1: int) -> Caja:
+        return Caja(x0 / ancho_n, y0 / alto_n, (x1 - x0) / ancho_n, (y1 - y0) / alto_n)
+    for x0, y0, x1, y1 in sorted(set(todas) - set(finales), key=lambda c: (c[1], c[0])):
+        out.quitar(CasillaDibujada(caja_n(x0, y0, x1, y1), None, round(tinta_interior(x0, y0, x1, y1), 4), 0, "peine"))
+    for x0, y0, x1, y1 in sorted(finales, key=lambda c: (c[1], c[0])):
+        f = tinta_interior(x0, y0, x1, y1)
         if f >= CASILLA_RELLENA_MIN:              # viñeta «■» o icono relleno: no se escribe, se avisa
             out.descartar("rellena")
             continue
         marcada = True if f >= CASILLA_MARCADA_MIN else False if f <= CASILLA_VACIA_MAX else None
         regla = "tinta_marcada" if marcada else "sin_tinta" if marcada is False else "tinta_intermedia"
-        out.append(CasillaDibujada(Caja(x0 / ancho_n, y0 / alto_n, (x1 - x0) / ancho_n, (y1 - y0) / alto_n),
-                                   marcada, round(f, 4), parejas.get((x0, y0, x1, y1), 0), regla))
+        out.append(CasillaDibujada(caja_n(x0, y0, x1, y1), marcada, round(f, 4), parejas.get((x0, y0, x1, y1), 0),
+                                   regla))
     return _en_original(out, img0, dpi0, k) if k > 1 else out
 
 
@@ -326,6 +342,7 @@ def _en_original(cs: ResultadoCasillas, img0, dpi0: float, k: int) -> ResultadoC
     res = ResultadoCasillas()
     res.motivo = cs.motivo
     res.descartadas = dict(cs.descartadas or {}) or None
+    res.quitadas = list(cs.quitadas or []) or None
     margen = 2 * k + 2
     vistas: list[Caja] = []
     for c in cs:
@@ -397,6 +414,17 @@ def _toca(p: Caja, c: Caja) -> bool:
     return _solape(p, c) >= CASILLA_TOQUE_MIN or _solape(c, p) >= CASILLA_TOQUE_MIN
 
 
+def _interior(c: Caja) -> Caja:
+    """El interior de un recuadro sin su borde (el mismo margen, un quinto del lado, con que se mide su tinta)."""
+    return Caja(c.x + c.w / 5, c.y + c.h / 5, c.w * 3 / 5, c.h * 3 / 5)
+
+
+def _sigue_fuera(p: Caja, c: Caja) -> bool:
+    """La palabra sigue fuera del recuadro, a un lado, más de un lado de recuadro: es texto pegado (la etiqueta), no
+    lo escrito dentro."""
+    return p.x + p.w >= c.x + 2 * c.w or p.x <= c.x - c.w
+
+
 def _una_por_recuadro(casillas: Sequence[CasillaDibujada]) -> list[CasillaDibujada]:
     """Un recuadro físico, una casilla: las cajas que se cubren (`SOLAPE_MISMO_RECUADRO`) se juntan en la mayor. Si
     sus contornos dicen estados distintos, dudosa (`contornos_contradicen`), nunca [X]."""
@@ -428,6 +456,7 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
     out = ResultadoCasillas(lista)
     out.motivo = getattr(casillas, "motivo", None)
     out.descartadas = dict(getattr(casillas, "descartadas", None) or {}) or None
+    out.quitadas = list(getattr(casillas, "quitadas", None) or []) or None
     if not lista:
         return out
     filas = list(csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE))
@@ -442,6 +471,7 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
     if not ancho or not alto:
         return out
     palabras: list[tuple[Caja, bool]] = []          # (caja, es glifo de casilla)
+    textos: list[str] = []
     marcas: list[tuple[Caja, bool]] = []            # (caja, es una marca leída: X, ✓…)
     ambiguas: list[tuple[Caja, bool]] = []          # (caja, es una lectura que puede ser un dígito: O, |…)
     piezas: list[tuple[Caja, str]] = []             # (caja, texto) de lo que es solo trozos de un recuadro
@@ -457,6 +487,7 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
         if texto and conf >= 0:
             caja = Caja(x / ancho, y / alto, w / ancho, h / alto)
             palabras.append((caja, texto in GLIFOS_DE_CASILLA or not _sin_glifos(texto)))
+            textos.append(texto)
             marcas.append((caja, texto in MARCAS_DE_PAREJA))
             ambiguas.append((caja, texto in LECTURAS_AMBIGUAS))
             if not _sin_glifos(texto):
@@ -484,8 +515,18 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
     for c in lista:
         if c.pareja in peines:
             out.descartar("peine")
+            out.quitar(replace(c, marcada=None, regla="peine"))
             continue
-        if c.marcada is not None and any(not g and _toca(p, c.caja) for p, g in palabras):
+        tocan = [k for k, (p, g) in enumerate(palabras) if not g and _toca(p, c.caja)]
+        dentro = _interior(c.caja)
+        # Solo cuenta la palabra que entra en el interior (lo que decide el estado); la que toca solo el borde (la
+        # etiqueta pegada) no cambia la tinta de dentro. Si entra pero es la etiqueta pegada al recuadro (sigue más
+        # de un lado fuera de él) y dentro no hay tinta, el recuadro está vacío: [ ].
+        entran = [k for k in tocan if _solape(dentro, palabras[k][0]) > 0]
+        pegada = [k for k in entran if _sigue_fuera(palabras[k][0], c.caja)]
+        if c.marcada is not None and tocan:
+            c = replace(c, toca=" ".join(textos[k] for k in tocan))
+        if c.marcada is not None and entran and not (c.marcada is False and entran == pegada):
             c = replace(c, marcada=None, regla="palabra_toca")
         elif c.marcada is not None and leido(c) - {c.marcada}:
             c = replace(c, marcada=None, regla="glifo_contradice")
@@ -498,13 +539,92 @@ def conciliar_casillas(tsv: str, casillas: Sequence[CasillaDibujada], pagina_tsv
     return out
 
 
+def _con_estados(base: Sequence[CasillaDibujada], casillas: list[CasillaDibujada]) -> ResultadoCasillas:
+    out = ResultadoCasillas(casillas)
+    out.motivo = getattr(base, "motivo", None)
+    out.descartadas = getattr(base, "descartadas", None)
+    out.quitadas = getattr(base, "quitadas", None)
+    return out
+
+
+def casillas_en_lineas(tsv: str, casillas: Sequence[CasillaDibujada], *, region: Caja = PAGINA_ENTERA,
+                       confianza_minima: float = 0.0, pagina_tsv: int | None = None, dpi: int | None = None
+                       ) -> tuple[ResultadoCasillas, tuple[list[LineaOcr], int, int | None, int | None]]:
+    """Casillas dibujadas conciliadas con lo leído (`conciliar_casillas`) y escritas en las líneas
+    (`lineas_de_tsv`), sin afirmar un estado que no se puede sostener:
+
+    - una casilla sin etiqueta propia (ningún texto suyo por posición) queda dudosa (`sin_etiqueta`): un recuadro
+      suelto, un icono o un contorno fantasma no es una casilla de formulario;
+    - en una lectura dudosa (calidad que no es «aceptar», o media por debajo de `RELEER_SI_MEDIA_MENOR`), todas
+      quedan dudosas (`pagina_dudosa`): no se afirma [X] ni [ ] sobre un texto que no se da por bueno.
+
+    Devuelve las casillas (con su regla) y lo que devuelve `lineas_de_tsv`."""
+    from .estructura import RELEER_SI_MEDIA_MENOR, calidad_ocr
+
+    def lineas(cs):
+        return lineas_de_tsv(tsv, region=region, confianza_minima=confianza_minima, pagina_tsv=pagina_tsv,
+                             casillas=cs, _etiquetas=etiquetas)
+    cc = conciliar_casillas(tsv, casillas, pagina_tsv=pagina_tsv)
+    etiquetas: dict = {}
+    res = lineas(cc)
+    if any(c.marcada is not None and not etiquetas.get(k) for k, c in enumerate(cc)):
+        cc = _con_estados(cc, [replace(c, marcada=None, regla="sin_etiqueta")
+                               if c.marcada is not None and not etiquetas.get(k) else c for k, c in enumerate(cc)])
+        res = lineas(cc)
+    if any(c.marcada is not None for c in cc):
+        cal = calidad_ocr(res[0], dpi, res[1])
+        media = cal.get("confianza_media")
+        if cal["decision"] != "aceptar" or media is None or media < RELEER_SI_MEDIA_MENOR:
+            cc = _con_estados(cc, [replace(c, marcada=None, regla="pagina_dudosa") if c.marcada is not None else c
+                                   for c in cc])
+            res = lineas(cc)
+    return cc, res
+
+
+def recuadros_sin_leer(tsv: str, casillas: Sequence[CasillaDibujada], *, todas: bool = False,
+                       pagina_tsv: int | None = None) -> int:
+    """Recuadros con contenido (tinta dentro, sin estar rellenos) en los que Tesseract no leyó nada: los dígitos de
+    un código en recuadros, una fecha… que se pierden del texto. Se miran los quitados (peines) y los dudosos; con
+    `todas` (sin formularios: ninguna casilla se escribe) también los demás. Una casilla escrita no cuenta (su
+    contenido es su [X]). Solo cuenta: no se inventa lo que no se leyó, se avisa."""
+    cand = list(getattr(casillas, "quitadas", None) or []) + [c for c in casillas if todas or c.marcada is None]
+    con_tinta = [c for c in cand if CASILLA_VACIA_MAX < c.tinta < CASILLA_RELLENA_MIN]
+    if not con_tinta:
+        return 0
+    filas = list(csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE))
+    ancho = alto = None
+    for f in filas:
+        if f.get("level") == "1" and (pagina_tsv is None or f.get("page_num") == str(pagina_tsv)):
+            try:
+                ancho, alto = int(f["width"]), int(f["height"])
+            except (KeyError, TypeError, ValueError):
+                pass
+            break
+    if not ancho or not alto:
+        return len(con_tinta)
+    leidas: list[Caja] = []
+    for f in filas:
+        if f.get("level") != "5" or (pagina_tsv is not None and f.get("page_num") != str(pagina_tsv)):
+            continue
+        texto = (f.get("text") or "").strip()
+        try:
+            conf = float(f["conf"])
+            x, y, w, h = (int(f[k]) for k in ("left", "top", "width", "height"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if conf >= 0 and any(ch.isalnum() for ch in texto):
+            leidas.append(Caja(x / ancho, y / alto, w / ancho, h / alto))
+    return sum(1 for c in con_tinta if not any(_solape(_interior(c.caja), p) > 0 for p in leidas))
+
+
 def casillas_contadas(casillas: Sequence[CasillaDibujada], region: Caja = PAGINA_ENTERA) -> dict:
     """Contadores de formularios de una zona: casillas escritas, dudosas (incluidas las descartadas, con motivo), y
     el detalle de cada casilla vista (caja sobre la página, estado, tinta, pareja y regla que la decidió)."""
     descartadas = dict(getattr(casillas, "descartadas", None) or {})
     detalle = [{"caja": [round(region.x + c.caja.x * region.w, 4), round(region.y + c.caja.y * region.h, 4),
                          round(c.caja.w * region.w, 4), round(c.caja.h * region.h, 4)],
-                "marcada": c.marcada, "tinta": c.tinta, "pareja": c.pareja, "regla": c.regla} for c in casillas]
+                "marcada": c.marcada, "tinta": c.tinta, "pareja": c.pareja, "regla": c.regla,
+                **({"toca": c.toca} if c.toca else {})} for c in casillas]
     return {"casillas": sum(1 for c in casillas if c.marcada is not None),
             "casillas_dudosas": sum(1 for c in casillas if c.marcada is None) + sum(descartadas.values()),
             "casillas_descartadas": descartadas, "casillas_detalle": detalle}
@@ -802,8 +922,8 @@ class PaginaOcr:
 
 
 def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: float = 0.0,
-                  pagina_tsv: int | None = None, casillas: Sequence[CasillaDibujada] = ()
-                  ) -> tuple[list[LineaOcr], int, int | None, int | None]:
+                  pagina_tsv: int | None = None, casillas: Sequence[CasillaDibujada] = (),
+                  _etiquetas: dict | None = None) -> tuple[list[LineaOcr], int, int | None, int | None]:
     """TSV de Tesseract -> (líneas, descartadas, ancho_px, alto_px).
 
     Las cajas salen normalizadas sobre la imagen leída y se proyectan sobre la
@@ -855,7 +975,7 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         if clave not in grupos:
             grupos[clave] = []
             orden.append(clave)
-        grupos[clave].append((texto, conf / 100.0, caja, True, "t"))
+        grupos[clave].append((texto, conf / 100.0, caja, True, "t", None))
     proyectadas = [Caja(region.x + c.caja.x * region.w, region.y + c.caja.y * region.h, c.caja.w * region.w,
                         c.caja.h * region.h) for c in casillas]
     # Un recuadro, una casilla: el glifo o los trozos que Tesseract leyó de un recuadro dibujado («☐», «[X]», «[» y
@@ -877,14 +997,14 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         destino = min(fila, key=lambda g: min(abs(p[2].x - caja.x) for p in grupos[g])) if fila else None
         if c.marcada is None:                      # dudosa: no se escribe, pero separa etiquetas (posición)
             if destino is not None:
-                grupos[destino].append(("", 0.0, caja, False, "d"))
+                grupos[destino].append(("", 0.0, caja, False, "d", k))
                 grupos[destino].sort(key=lambda p: (p[2].x, p[3]))
             continue
         if destino is None:
             destino = (0, -1, -1, k)
             grupos[destino] = []
             orden.append(destino)
-        grupos[destino].append(("[X]" if c.marcada else "[ ]", 0.0, caja, False, "c"))   # no es lectura de Tesseract
+        grupos[destino].append(("[X]" if c.marcada else "[ ]", 0.0, caja, False, "c", k))   # no es lectura de Tesseract
         grupos[destino].sort(key=lambda p: (p[2].x, p[3]))
         con_casilla.add(destino)
     if casillas:
@@ -892,6 +1012,9 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
     lineas: list[LineaOcr] = []
     descartadas = 0
     for clave in orden:
+        pos, por_indice = _etiquetas_de_grupo(grupos[clave])
+        if _etiquetas is not None:
+            _etiquetas.update(por_indice)
         pal = [p for p in grupos[clave] if p[4] != "d"]
         if not pal:
             continue
@@ -907,11 +1030,16 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         y1 = max(p[2].y + p[2].h for p in pal)
         caja = Caja(x0, y0, max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)).recortada() or Caja(x0, y0, 1e-6, 1e-6)
         lineas.append(LineaOcr(texto, round(conf, 4), caja, len(leidas), clave[:3],
-                               casillas_pos=casillas_por_posicion(grupos[clave])))
+                               casillas_pos=pos))
     return lineas, descartadas, ancho, alto
 
 
 def casillas_por_posicion(grupo: Sequence[tuple]) -> tuple:
+    """Ver `_etiquetas_de_grupo`: `(etiqueta|None, x, y, w, h)` por cada casilla escrita, en el orden del texto."""
+    return _etiquetas_de_grupo(grupo)[0]
+
+
+def _etiquetas_de_grupo(grupo: Sequence[tuple]) -> tuple[tuple, dict]:
     """Etiqueta de cada casilla de una línea por POSICIÓN, no por orden en la línea: un error (una casilla de más o
     de menos) no desplaza las etiquetas de las demás.
 
@@ -920,23 +1048,24 @@ def casillas_por_posicion(grupo: Sequence[tuple]) -> tuple:
     dos casillas, el texto va a la más cercana (si hay un hueco grande dentro, se parte: el trozo izquierdo a la
     izquierda, el derecho a la derecha); antes de la primera, lo que sigue al último «Etiqueta:» (el título del grupo
     no es etiqueta de la casilla); tras la última, a ella. Nada más lejos de `ETIQUETA_HUECO_MAX` anchos de casilla.
-    Devuelve `(etiqueta|None, x, y, w, h)` por cada casilla escrita, en el orden del texto."""
+    Devuelve `(etiqueta|None, x, y, w, h)` por cada casilla escrita, en el orden del texto, y la etiqueta de cada
+    casilla dibujada por su índice (sexto elemento de su entrada), escrita o dudosa."""
     from .estructura import normalizar_casillas
 
-    toks: list[list] = []                          # [caja, tipo, texto propio, casillas que escribe]
+    toks: list[list] = []                          # [caja, tipo, texto propio, casillas que escribe, índice]
     for p in grupo:
         if p[4] in ("c", "d"):
-            toks.append([p[2], "a", "", 1 if p[4] == "c" else 0])
+            toks.append([p[2], "a", "", 1 if p[4] == "c" else 0, p[5] if len(p) > 5 else None])
             continue
         _, est = normalizar_casillas(p[0])
         if est:
             resto = _GLIFO_EN_PALABRA.sub(" ", p[0]).strip()
-            toks.append([p[2], "a", resto if any(ch.isalnum() for ch in resto) else "", len(est)])
+            toks.append([p[2], "a", resto if any(ch.isalnum() for ch in resto) else "", len(est), None])
         else:
-            toks.append([p[2], "t", p[0], 0])
+            toks.append([p[2], "t", p[0], 0, None])
     anclas = [i for i, t in enumerate(toks) if t[1] == "a"]
-    if not any(toks[i][3] for i in anclas):
-        return ()
+    if not anclas:
+        return (), {}
     anchos = sorted(toks[i][0].w for i in anclas)
     hueco_max = ETIQUETA_HUECO_MAX * anchos[len(anchos) // 2]
 
@@ -975,12 +1104,14 @@ def casillas_por_posicion(grupo: Sequence[tuple]) -> tuple:
         else:
             asigna(izq, ts[0], hueco(toks[izq][0], toks[ts[0][0]][0]))
             asigna(der, ts[-1], hueco(toks[ts[-1][-1]][0], toks[der][0]))
-    out = []
+    out, por_indice = [], {}
     for i in anclas:
-        caja, _, propio, n = toks[i]
+        caja, _, propio, n, k = toks[i]
         etiqueta = propio or (" ".join(toks[j][2] for j in elegida[i][1]) if i in elegida else None)
         out += [(etiqueta, round(caja.x, 4), round(caja.y, 4), round(caja.w, 4), round(caja.h, 4))] * n
-    return tuple(out)
+        if k is not None:
+            por_indice[k] = etiqueta
+    return tuple(out), por_indice
 
 
 def texto_de_lineas(lineas: Sequence[LineaOcr]) -> tuple[str, list[tuple[int, int, int]]]:
