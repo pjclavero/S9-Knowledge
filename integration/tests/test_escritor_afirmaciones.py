@@ -781,6 +781,7 @@ def test_retirar_un_hecho_que_se_dice_de_demasiadas_maneras_deniega_los_que_podr
 def test_al_cerrar_un_hecho_se_dice_a_quien_se_revelo_el_que_ya_es_parte_de_el():
     w = _escritor_en_memoria()
     bruno = tres(w)
+    publicar(w, fuente(DORA, "cero", "partida", "guarda", nombre="Dora"))      # queda el que se dijo primero
     publicar(w, fuente(EVA, "antes", "partida", "guarda", nombre="Eva"))
     suyo, = nodos(w, M.AFIRMACION, sujeto_id=EVA)
     revela(w, suyo["id"], bruno)
