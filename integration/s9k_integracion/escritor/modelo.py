@@ -143,6 +143,9 @@ FORMATO = 11
 CON_APOYOS = (EQUIVALENCIA, DESCRIPCION, AFIRMACION, EVENTO)
 #: Las clases de las que una pieza puede pasar a ser parte de otra, y dónde consta de cuál. Lo que alguien cierra o retira mientras lo es vale
 #: también para ella cuando vuelve: de entidades y hechos se ocupa `fundidas`; de equivalencias, `equivalencias.cerradas_mientras`.
+#: La prueba que lo comprueba (`test_lo_cerrado_siendo_uno_vale_para_todo_lo_que_era_parte_de_otra_pieza`) solo ve las clases que se unen al
+#: fundir dos entidades que tienen piezas de esa clase, y que dejan de estar vigentes al unirse. No ve una clase nueva sin piezas en ese ejemplo,
+#: ni la que se una por otro camino (al editar, al trasladar) o sin cambiar de estado: esa hay que añadirla aquí a mano.
 SE_UNEN = {ENTIDAD: "fusionada_en", AFIRMACION: "unida_a", EQUIVALENCIA: "absorbida_en"}
 #: Las que siguen siendo dos registros, pero se leen como uno mientras lo son sus entidades: con su lugar y su fecha, también `fundidas`.
 SE_LEEN_JUNTAS = (EVENTO,)

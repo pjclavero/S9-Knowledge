@@ -17,7 +17,7 @@ from s9k_contrato.web import AccesoBoveda, Permiso, TopeSesion
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, NoAplicable
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.correcciones import POR_PREFIJO
-from s9k_integracion.escritor.lectura import contexto_lector, nombres_para
+from s9k_integracion.escritor.lectura import avisos_para, contexto_lector, nombres_para
 from test_escritor import _vista, base_partida, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_migracion import envejecer, migrar
 
@@ -269,6 +269,17 @@ def test_de_cada_clase_que_alguien_puede_cerrar_consta_si_pasa_a_ser_parte_de_ot
     """Una clase nueva tiene que decir en cuál de las tres está: si se une, lo que se cierra siendo una vale para la otra."""
     dicho = [*M.SE_UNEN, *M.SE_LEEN_JUNTAS, *M.NUNCA_SE_UNEN]
     assert sorted(dicho) == sorted({*POR_PREFIJO.values(), *ETIQUETA_DE.values()})
+
+
+def test_lo_que_llega_de_una_fundida_no_avisa_otra_vez_de_lo_mismo(mundo):
+    """Que «oculto» dice en secreto que El Cuervo teme al mar ya consta en el hecho de El Cuervo, hoy unido al de Dora."""
+    corregir(mundo, "fusionar", [CUERVO], {"superviviente": DORA, "revela_identidad": True})
+
+    def suyos():
+        return sorted(leer(mundo, lambda b: [a["id"] for a in avisos_para(b, clasificador(b)) if a["clase"] == "nivel"]))
+    antes = suyos()
+    publicar(mundo, lote_cuervo("tarde"))
+    assert antes and suyos() == antes
 
 
 @pytest.mark.parametrize("nombre", [*(n for n in OPERACIONES if n != "migrar_claves"), *DE_EVENTOS])

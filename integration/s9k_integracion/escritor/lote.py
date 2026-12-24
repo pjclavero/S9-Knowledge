@@ -425,7 +425,7 @@ class PlanificadorLote:
         b.precargar(M.CLAVE_HISTORICA, claves)
         b.buscar(M.AFIRMACION, "clave_logica", claves)
         b.buscar(M.AFIRMACION, "clave_sin_tiempo", claves)
-        b.buscar(M.CORRECCION, "vale_para", claves | {c.claim_id for c in claims})      # lo que alguien cerró siendo uno con otro (`fundidas`)
+        b.buscar(M.CORRECCION, "vale_para", claves | fundidas.por_mirar(self.cx, claims))      # lo que alguien cerró siendo uno con otro (`fundidas`)
         siguen = {c.claim_id for c in claims} | citados | {h["registro_id"] for i in claves if (h := b.nodo(M.CLAVE_HISTORICA, i)) is not None}
         while siguen:                                        # y aquellas a las que se unieron
             b.precargar(M.AFIRMACION, siguen)

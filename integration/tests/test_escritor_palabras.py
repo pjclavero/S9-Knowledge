@@ -1,5 +1,6 @@
 """Ningún lector recibe las PALABRAS, el papel ni la contradicción que dice una fuente que no alcanza ni se le contó, aunque vea su cita: ni al
-leer ni en el alcance de una orden. Tampoco lo que alguien cerró o retiró de una persona, ni de la que entonces era una con ella. Al azar,
+leer ni en el alcance de una orden. Tampoco lo que alguien cerró o retiró de una persona, ni de la que entonces era una con ella; tampoco
+lo que se contó, si después se denegó o se retiró el hecho. Al azar,
 moviendo, fundiendo, revelando a dos, revocando, cerrando y deshaciendo cualquier orden, y leyendo en dos sesiones, contra una cuenta aparte."""
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from escritor_fabrica import P1, P2, V, Lote, elemento, ent, revelacion
+from s9k_contrato.comun import NivelVisibilidad as N
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_integracion.escritor import fundidas, lectura, modelo as M
@@ -43,6 +45,8 @@ GUIONES = (
     [("llega", DORA, None), ("llega", EVA, None), ("funde",), ("cierra_hecho", "retractar"), ("deshace", "fusionar"), ("funde",),
      ("deshace", "retractar")],
 )
+#: Aparte, para que las demás sean las mismas historias: se cuenta algo y después se deniega.
+SE_DENIEGA = [("llega", DORA, "director"), ("revela", "guarda"), ("cierra_hecho", "cambiar_visibilidad", "guarda", "denegado")]
 
 
 class Historia:
@@ -103,11 +107,11 @@ class Historia:
     def abierto(self, quien, doc, que, apoyos, cierre=None):
         f, nivel = self.fuentes[doc], self.propio(doc, que)
         cierre = self.cierre(f["de"], que) if cierre is None else cierre
-        return f["esta"] and cierre != RETIRADO and (max(nivel, cierre) <= LLEGA.get(quien, 0) or any(
+        return f["esta"] and cierre != RETIRADO and (max(nivel, cierre) <= LLEGA.get(quien, 0) or cierre < RANGO["denegado"] and any(
             nivel <= x["hasta"] for x in self.vale(quien, doc, que, apoyos)))
 
     def contado(self, quien, doc, cosa, apoyos):
-        return cosa in ("guarda", "va_a") and self.cierre(self.fuentes[doc]["de"], cosa) != RETIRADO and any(
+        return cosa in ("guarda", "va_a") and self.cierre(self.fuentes[doc]["de"], cosa) < RANGO["denegado"] and any(
             (doc, cosa) in x["contado"] for x in self.revelado.values() if x["persona"] == JUEGAN.get(quien, (None,))[0]
             and x["sesion"] <= JUEGAN[quien][1])
 
@@ -165,12 +169,13 @@ class Historia:
         docs = [d for d, f in self.fuentes.items() if f["esta"] and f["cierre"] is None]
         return None if not docs else docs[n] if n is not None else self.azar.choice(docs)
 
-    def hechos(self):
-        return sorted((r for r in nodos(self.w, M.AFIRMACION, ambito_id=P1.ambito_id, estado="vigente") if r["sujeto_id"] in (DORA, EVA)),
+    def hechos(self, que=None):
+        return sorted((r for r in nodos(self.w, M.AFIRMACION, ambito_id=P1.ambito_id, estado="vigente") if r["sujeto_id"] in (DORA, EVA)
+                       and que in (None, r["predicado_codigo"])),
                       key=lambda r: r["id"])
 
-    def revela(self):
-        if not (hechos := self.hechos()):
+    def revela(self, que=None):
+        if not (hechos := self.hechos(que)):
             return
         r, persona, sesion = self.azar.choice(hechos), self.azar.choice(("Bruno", "Bruno", "Ana")), self.azar.choice((3, 7, 9))
         habia = {x["id"] for x in nodos(self.w, M.CONCESION)}
@@ -189,17 +194,17 @@ class Historia:
             del self.revelado[i]
             self.cuenta["revoca"] += 1
 
-    def cierra_hecho(self, op=None):
+    def cierra_hecho(self, op=None, que=None, nivel=None):
         """Alguien cierra o retira un hecho que no lo está: vale para esa persona y para la que hoy es una con ella."""
         una = {DORA, EVA} if any(o.op == "fusionar" for o, *_ in self.ordenes) else set()
-        hechos = [(r, {r["sujeto_id"]} | (una if r["sujeto_id"] in una else set())) for r in self.hechos()]
+        hechos = [(r, {r["sujeto_id"]} | (una if r["sujeto_id"] in una else set())) for r in self.hechos(que)]
         hechos = [(r, de) for r, de in hechos if not any(self.cierre(i, r["predicado_codigo"]) for i in de)]
         if not hechos:
             return
         (r, de), op = self.azar.choice(hechos), op or self.azar.choice(("cambiar_visibilidad", "retractar"))
         que = r["predicado_codigo"]
         # Por encima de todas sus fuentes: si no, ponerle ese nivel sería abrirlo.
-        nivel = "denegado" if any(self.propio(doc, que) > RANGO["director"] for doc in self.fuentes) else "secreto"
+        nivel = nivel or ("denegado" if any(self.propio(doc, que) > RANGO["director"] for doc in self.fuentes) else "secreto")
         suyo = {self.fuentes[doc]["de"] for (doc, q), ids in self.apoyos().items() if r["id"] in ids}
         if self.ordena(op, [r["id"]], {"nivel": nivel} if op == "cambiar_visibilidad" else {}):
             self.decidido[self.ordenes[-1][0].correction_id] = dict(
@@ -259,6 +264,8 @@ def test_ningun_lector_lee_las_palabras_el_papel_ni_la_contradiccion_de_una_fuen
     cuenta: Counter = Counter()
     for semilla in range(21):
         Historia(semilla, cuenta).correr(GUIONES[semilla % len(GUIONES)], 7)
+    for semilla in range(21, 24):
+        Historia(semilla, cuenta).correr(SE_DENIEGA, 7)
     # Que lo comprobado ocurre: se leen de todas las maneras, algo solo porque se contó, y hay fuentes que no se leen aunque se vea su cita.
     assert not {x for x in ("juega lee palabras", "juega lee nota o papel", "dirige lee nota o papel", "secretos alcance palabras",
                             "dirige alcance palabras", "solo contado", "oculto con la cita a la vista", "cerrado sin nombrarlo", "revoca",
@@ -270,14 +277,18 @@ def test_ningun_lector_lee_las_palabras_el_papel_ni_la_contradiccion_de_una_fuen
     (lectura, "los_que_lee", lambda b, r, *_: apoyos_de(de_lectura(b), r), "lee «(guarda|va_a)» de doc[0-9]+, que no alcanza"),
     (lectura, "palabras_reveladas", lambda b, r, _: r["contenido"], "lee «(guarda|va_a)» de doc[0-9]+, que (no alcanza|alguien cerró)"),
     (lectura, "lo_dicho", lambda r, _: (r["evidencias"], r.get("rol_es") or r.get("nota_es")), "lee «(papel|nota)» de doc[0-9]+, que no alcanza"),
-    ], ids=["cierres", "palabras", "reveladas", "papeles"])
+    (lectura, "_retirada", lambda b, r: r["estado"] in lectura._RETIRADAS, "«(guarda|va_a|papel|nota)» de doc[0-9]+, que alguien cerró"),
+    (lectura, "estado_de", lambda b, r, real=lectura.estado_de: (e := real(b, r)).model_copy(
+        update={"nivel": N.secreto} if e.nivel == N.denegado else {}), "juega[^«]* lee «guarda» de doc[0-9]+, que alguien cerró"),
+    ], ids=["cierres", "palabras", "reveladas", "papeles", "retirado", "denegado"])
 def test_la_propiedad_ve_cada_garantia_rota(monkeypatch, donde, que, roto, dice):
     """Calibración: sin una de las garantías, alguna historia tiene que leer ESO. Cualquier otro error se ve como lo que es."""
     monkeypatch.setattr(donde, que, roto)
     dichos = []
     for semilla in range(28):
         try:
-            Historia(semilla, Counter()).correr(GUIONES[semilla % len(GUIONES)], 4)
+            Historia(semilla, Counter()).correr([*GUIONES, SE_DENIEGA][semilla % (len(GUIONES) + 1)] if semilla >= 21 else
+                                                GUIONES[semilla % len(GUIONES)], 4)
         except AssertionError as e:
             dichos.append(str(e))
             if re.search(dice, dichos[-1].split("\n")[0]):
