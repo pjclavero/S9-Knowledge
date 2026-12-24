@@ -636,6 +636,36 @@ def test_la_regla_no_revela_secretos_ni_lo_que_no_se_puede_mostrar(esc, cambio, 
     assert nodo(esc, M.PROPUESTA, p)["estado"] == "aplicada" and ve(esc, c, bruno)
 
 
+@pytest.mark.parametrize("caso", ["hecho", "sesión", "grupo"])
+def test_no_se_revela_ni_se_revoca_lo_que_ha_cambiado_desde_que_se_miro(esc, caso):
+    ana, bruno = base_partida(esc)
+    c, g = secreto_en(esc, ana), grupo(P1)
+    assert esc.registrar_grupo(g).state == esc.registrar_membresia(membresia(g, ana, 1)).state == "publicado"
+    d = Destinatario(tipo="grupo", id=g.grupo_id) if caso == "grupo" else Destinatario(tipo="participantes_sesion")
+    rev = revelacion(P1, [elemento("afirmacion", c)], d, 3)
+    orden = {"revelacion": rev.model_dump(mode="json")}
+
+    def visto():
+        return {"vista": {"revision": nodo(esc, M.BOVEDA, V)["revision"]}}
+    mirado = visto()
+    if caso == "hecho":
+        secreto_en(esc, ana, "otra")                              # otra fuente dice lo mismo
+    elif caso == "sesión":
+        assert esc.registrar_sesion(sesion(P1, 3, [bruno], compartida=True)).state == "publicado"
+    else:
+        assert esc.registrar_membresia(membresia(g, bruno, 1)).state == "publicado"
+    r = corregir(esc, "revelar", [c], {**orden, **mirado}, n="tarde", estado="rechazado")
+    assert codigos(r) == {"VISTA_CAMBIADA"} and not nodos(esc, M.CONCESION)
+    mirado = visto()
+    secreto_en(esc, ana, "ajeno", cosa="un mapa")                 # no va con esta orden
+    assert corregir(esc, "revelar", [c], {**orden, **mirado}, n="vista").concesiones_creadas == (2 if caso != "sesión" else 1)
+    mirado = visto()
+    corregir(esc, "revocar_revelacion", [nodos(esc, M.CONCESION)[0]["id"]], n="una")
+    r = corregir(esc, "revocar_revelacion", [rev.revelacion_id], mirado, n="tarde", estado="rechazado")
+    assert codigos(r) == {"VISTA_CAMBIADA"}
+    corregir(esc, "revocar_revelacion", [rev.revelacion_id], visto(), n="toda")
+
+
 # ----------------------------------------------------------------- correcciones (temporal 13) y tiempo
 def test_13_corregir_prevalece_sobre_la_reingesta_y_se_deshace(esc):
     l = Lote()

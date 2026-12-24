@@ -7,6 +7,9 @@ base (sin mutación) debe estar verde. Uso:
 
     python integration/herramientas/calibrar_mutaciones.py [PREFIJO …]
 
+Una mutación es (id, garantía, archivo, original, mutado, prueba[, mensaje]); con `mensaje`, la prueba tiene que fallar
+diciendo eso. Solo cuentan las mutaciones cuya prueba está verde sin mutar.
+
 Con prefijos (p. ej. `K`) solo se aplican las mutaciones cuyo id empieza por ellos. `--comprobar` no ejecuta nada: dice
 qué mutaciones ya no se pueden aplicar (el CI lo comprueba en `tests/test_calibracion_aplicable.py`).
 """
@@ -15,6 +18,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -810,23 +814,27 @@ MUTACIONES = [
     ('DO102', 'deshacer una apertura no cierra lo publicado después', 'escritor/recalculo.py',
      '                self._marcar(etiqueta, i, hereda, cautela, niveles)',
      '                pass',
-     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre',
+     'se lee lo que no debería: '),
     ('DO103', 'deshacer una ocultación deja cerrado y callado lo que la heredó', 'escritor/recalculo.py',
      '            self._abrir(d)\n',
      '            pass\n',
-     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+     'tests/test_escritor_ocultacion.py::test_deshacer_una_ocultacion_abre_lo_que_la_heredo_despues'),
     ('DO104', 'lo nuevo no espera aunque falte lo ocultado', 'escritor/ocultacion.py',
      'elif es_nuevo is not None and not visto and',
      'elif False and',
-     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre',
+     'lo nuevo no espera'),
     ('DO105', 'lo retocado se abre de una vez', 'escritor/ocultacion.py',
      '            if literal or self._retoca(o, dichas):',
      '            if literal:',
-     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre',
+     'se lee lo que no debería: '),
     ('DO106', 'lo que ya se veía se cierra al reingerir', 'escritor/ocultacion.py',
      'h.ya_visible = bool(ultimos) and not',
      'h.ya_visible = False and not',
-     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre'),
+     'tests/test_escritor_ocultacion_propiedad.py::test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre',
+     'deja de verse lo que nadie ocultó'),
     ('DO107', 'el alcance de deshacer solo dice lo que la orden tocó en su día', 'escritor/alcance.py',
      '    tocado += [(e, i, []) for e, i in escritos]\n', '    tocado = [x for x in tocado if x[2]]\n',
      'tests/test_escritor_reingesta.py::test_el_alcance_de_deshacer_dice_todo_lo_que_cambia_y_no_escribe'),
@@ -838,7 +846,7 @@ MUTACIONES = [
      'tests/test_escritor_ocultacion.py::test_no_se_deshace_sobre_lo_que_ha_cambiado_desde_que_se_miro'),
     ('DO110', 'deshacer publica lo que dijo una fuente posterior a la vista', 'escritor/visto.py',
      '[*b.buscar(M.LOTE, "documentos", esperaban), *(x for x in antes if x is not None)]', '[x for x in antes if x is not None]',
-     'tests/test_escritor.py::test_lo_retirado_no_vuelve_con_otra_fuente_ni_sostiene_nada'),
+     'tests/test_escritor_ocultacion.py::test_deshacer_una_retirada_no_publica_lo_que_dijo_una_fuente_que_no_se_ha_visto'),
     ('DO111', 'la consulta no dice que algo quedaría esperando', 'escritor/alcance.py',
      'espera = _espera(cx, clave, despues) if motivo is None else esperaba', 'espera = esperaba',
      'tests/test_escritor_ocultacion.py::test_la_consulta_dice_lo_mismo_que_luego_hace_la_orden'),
@@ -1003,14 +1011,50 @@ MUTACIONES = [
      'tests/test_pruebas_sin_ocr_real.py::test_sin_marca_no_hay_tesseract_ni_motor_real'),
     ('RET8', 'la retención relee el documento entero en cada pasada', 'worker.py',
      '        if previa is not None and previa[0] == firma:', '        if False:', 'tests/test_espera_y_cambios_en_marcha.py::test_los_intermedios_con_texto_no_se_quedan_para_siempre'),
+    ('DO117', 'una fusión posterior no cierra lo abierto por su nombre', 'escritor/correcciones.py',
+     'nivel = combinar_restrictivo(nivel, *cx.por_sus_fusiones(etiqueta, r, desde))', 'pass',
+     'tests/test_escritor_ocultacion.py::test_una_fusion_posterior_cierra_tambien_lo_que_alguien_abrio_por_su_nombre'),
+    ('DO118', 'al reabrir se olvida lo que se le unió mientras estaba cerrado', 'escritor/correcciones.py',
+     '(unidas := cx.unidas(etiqueta, cx.b.nodo(etiqueta, ident), desde))', '(unidas := [])',
+     'tests/test_escritor_ocultacion.py::test_lo_que_se_le_unio_mientras_estaba_cerrado_no_se_olvida_al_reabrirlo'),
+    ('DO119', 'se escribe en una bóveda publicada con otra versión del escritor', 'escritor/contexto.py',
+     'if self.revision and self._formato != M.FORMATO:', 'if False:',
+     'tests/test_escritor_ocultacion.py::test_lo_publicado_con_otra_version_del_escritor_solo_se_lee'),
+    ('DO120', 'el alcance promete lo que la orden rechaza en una bóveda de otra versión', 'escritor/alcance.py',
+     '    cx.comprobar_formato()', '    pass',
+     'tests/test_escritor_ocultacion.py::test_lo_publicado_con_otra_version_del_escritor_solo_se_lee'),
+    ('DO121', 'la búsqueda da una equivalencia cuya cita no se ve', 'escritor/candidatas.py',
+     'if not r.get("evidencias") or any(map(ve_cita, r["evidencias"])))', ')',
+     'tests/test_escritor_candidatas.py::test_una_equivalencia_no_se_da_a_quien_no_ve_ninguna_de_sus_citas'),
+    ('DO122', 'editar un hecho no mira si otra fuente lo ha dicho entretanto', 'escritor/visto.py',
+     'if any(x["revision"] in ajenas for x in llegados) or', 'if',
+     'tests/test_escritor_ocultacion.py::test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO123', 'editar una entidad no mira sus nombres nuevos', 'escritor/visto.py',
+     'for x in b.buscar(M.NOMBRE, "titular_id", [i])', 'for x in ()',
+     'tests/test_escritor_ocultacion.py::test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO124', 'retractar una entidad no mira lo que se ha dicho de ella entretanto', 'escritor/visto.py',
+     'if c.op != CorrectionOp.editar:', 'if c.op == CorrectionOp.fusionar:',
+     'tests/test_escritor_ocultacion.py::test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO125', 'fusionar no mira la entidad que queda', 'escritor/visto.py',
+     'objetos.append(c.payload["superviviente"])', 'pass',
+     'tests/test_escritor_ocultacion.py::test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO126', 'las demás correcciones no comprueban la vista', 'escritor/correcciones.py',
+     '        finally:                                 ', '        except ZeroDivisionError:',
+     'tests/test_escritor_ocultacion.py::test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO127', 'se revela a quien ha entrado en el grupo sin que se haya visto', 'escritor/visto.py',
+     'return any(cx.b.nodo(M.RECIBO, x) is not None for x in recibos)', 'return False',
+     'tests/test_escritor.py::test_no_se_revela_ni_se_revoca_lo_que_ha_cambiado_desde_que_se_miro'),
+    ('DO128', 'revocar no mira lo que otra persona ya ha revocado', 'escritor/visto.py',
+     ' | {M.huella("revocacion", i) for i in concesiones}', '',
+     'tests/test_escritor.py::test_no_se_revela_ni_se_revoca_lo_que_ha_cambiado_desde_que_se_miro'),
     ('DO112', 'lo que nació cerrado pierde su propia restricción al reabrirse', 'escritor/contexto.py',
-     'combinar_restrictivo(nivel, *propio, *self.abs', 'combinar_restrictivo(nivel, *self.abs',
+     'combinar_restrictivo(nivel, *propio, *self.por', 'combinar_restrictivo(nivel, *self.por',
      'tests/test_escritor_ocultacion.py::test_lo_que_nace_cerrado_no_pierde_su_propia_restriccion_al_reabrirse'),
     ('DO113', 'la cita de una región pierde el nivel de su región', 'escritor/lote.py',
      'propio=region, clave_cita', 'clave_cita',
      'tests/test_escritor_ocultacion.py::test_lo_que_nace_cerrado_no_pierde_su_propia_restriccion_al_reabrirse'),
     ('DO114', 'deshacer abre lo que se fundió entretanto con algo reservado', 'escritor/correcciones.py',
-     '            if not expreso(r):  ', '            if False:  ',
+     'nivel = cx.reabrir(etiqueta, r, nivel, fusiones_desde=desde, con_unidas=False)', 'pass',
      'tests/test_escritor_ocultacion.py::test_lo_que_se_funde_con_algo_reservado_mientras_esta_cerrado_no_se_abre_al_deshacer'),
     ('DO115', 'cada versión vuelve a trocear las citas publicadas', 'escritor/ocultacion.py',
      'return texto if self._literal else', 'return texto if False else',
@@ -1023,26 +1067,31 @@ MUTACIONES = [
 
 #: Una prueba que no termina en este plazo se cuenta como colgada (la mutación la ha roto: detectada).
 PLAZO_PRUEBA_S = 180
+#: El de las que se ejecutan enteras, sin parar en el primer fallo.
+PLAZO_TODAS_S = 600
 #: Lo que la suite del CI da a las pruebas y el calibrador también debe dar: el Neo4j efímero de pruebas y el OCR real.
 #: Sin ellas, las pruebas que los necesitan se omiten y la mutación parecería viva.
 VARIABLES_DE_PRUEBA = ("S9K_NEO4J_PRUEBAS_URL", "S9K_NEO4J_PRUEBAS_OBLIGATORIAS", "S9K_PRUEBAS_OCR_REAL")
 
 
-def _pytest(dest: Path, prueba: str) -> int | None:
-    """Código de salida de pytest; None si se cuelga (se mata a todo su grupo de procesos)."""
+def _pytest(dest: Path, prueba: str, todas: bool = False) -> tuple[int | None, str]:
+    """Código de salida de pytest y lo que escribe; None si se cuelga (se mata a todo su grupo de procesos).
+
+    `todas`: sin parar en el primer fallo."""
     env = {"PYTHONPATH": f"{dest / 'contracts'}:{dest / 'integration'}", "PATH": "/usr/bin:/bin",
            "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
            **{k: os.environ[k] for k in VARIABLES_DE_PRUEBA if k in os.environ}}
-    p = subprocess.Popen([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", prueba],
-                         cwd=dest / "integration", env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+    p = subprocess.Popen([sys.executable, "-m", "pytest", "-q", *([] if todas else ["-x"]), "-p", "no:cacheprovider", prueba],
+                         cwd=dest / "integration", env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, start_new_session=True)
     try:
-        return p.wait(timeout=PLAZO_PRUEBA_S)
+        salida, _ = p.communicate(timeout=PLAZO_TODAS_S if todas else PLAZO_PRUEBA_S)
+        return p.returncode, salida
     except subprocess.TimeoutExpired:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(p.pid, signal.SIGKILL)
-        p.wait()
-        return None
+        salida, _ = p.communicate()
+        return None, salida
 
 
 def no_aplicables(mutaciones: list[tuple[str, ...]]) -> list[str]:
@@ -1055,7 +1104,7 @@ def no_aplicables(mutaciones: list[tuple[str, ...]]) -> list[str]:
             leidos[ruta] = ruta.read_text(encoding="utf-8") if ruta.is_file() else ""
         return leidos[ruta]
     res = []
-    for mid, _, fichero, orig, mut, prueba in mutaciones:
+    for mid, _, fichero, orig, mut, prueba, *_ in mutaciones:
         texto = leer(RAIZ / "integration" / "s9k_integracion" / fichero)
         if (n := texto.count(orig)) != 1:
             res.append(f"{mid}: el texto original aparece {n} veces en {fichero} (debe ser 1): mutación no aplicable")
@@ -1091,12 +1140,18 @@ def main() -> int:
         base = Path(tmp) / "base"
         for d in ("integration", "contracts", "evaluation"):
             shutil.copytree(RAIZ / d, base / d, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+        verdes = set()
         for prueba in sorted({m[5] for m in mutaciones}):
-            rc = _pytest(base, prueba)
+            rc, _ = _pytest(base, prueba)
+            verdes |= {prueba} if rc == 0 else set()
             print(f"BASE {prueba}: rc={rc} {'OK' if rc == 0 else 'FALLO (la base debe estar verde)'}"
                   f"{' (se cuelga)' if rc is None else ''}", flush=True)
             fallos += rc != 0
-        for mid, garantia, fichero, orig, mut, prueba in mutaciones:
+        for mid, garantia, fichero, orig, mut, prueba, *mensaje in mutaciones:
+            if prueba not in verdes:                         # con la base en rojo, que falle no demuestra nada
+                print(f"{mid} [{garantia}]: NO CUENTA, la base de {prueba} no está verde")
+                fallos += 1
+                continue
             dest = Path(tmp) / mid
             shutil.copytree(base, dest)
             f = dest / "integration" / "s9k_integracion" / fichero
@@ -1106,10 +1161,11 @@ def main() -> int:
                 fallos += 1
                 continue
             f.write_text(texto.replace(orig, mut), encoding="utf-8")
-            rc = _pytest(dest, prueba)
-            detectada = rc != 0
+            rc, salida = _pytest(dest, prueba, todas=bool(mensaje))
+            # Con mensaje, tiene que fallar la aserción que lo dice: cualquier otro error no demuestra la garantía.
+            detectada = rc != 0 and (not mensaje or bool(re.search(rf"AssertionError: semilla \d+: .*{mensaje[0]}", salida)))
             fallos += not detectada
-            veredicto = "DETECTADA (se cuelga)" if rc is None else "DETECTADA" if detectada else "NO DETECTADA"
+            veredicto = ("DETECTADA" if detectada else "NO DETECTADA") + (" (se cuelga)" if rc is None else "")
             print(f"{mid} [{garantia}] {fichero}: rc={rc} -> {veredicto}", flush=True)
             shutil.rmtree(dest, ignore_errors=True)
     print(f"RESULTADO: {'todas detectadas' if fallos == 0 else f'{fallos} problema(s)'}")
