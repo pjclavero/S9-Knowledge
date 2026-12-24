@@ -685,13 +685,15 @@ def test_nada_que_una_persona_oculto_vuelve_a_verse_sin_una_orden_que_lo_nombre(
     (Seguimiento, "_retoca", lambda *_: False, "se lee lo que no debería: .*dice lo ocultado"),           # se abre de una vez
     (Seguimiento, "_anterior", lambda *_: (Herencia(), -1), "deja de verse lo que nadie ocultó"),
     (Contexto, "reabrir", lambda _, e, r, nivel, **__: nivel, "se lee lo que es reservado por sí mismo"),
-    (Contexto, "por_sus_fusiones", lambda *_: [], "se abre lo que una fusión había cerrado"),
+    # Un hecho lo cierra dos veces: su nivel guardado (`por_sus_fusiones`) y el de sus apoyos al leerlo. Las dos salen de aquí.
+    (Contexto, "absorbidas fundidas", lambda *_: [], "se abre lo que una fusión había cerrado"),
     (Contexto, "que_cierran", lambda *_: [], "lo sostiene, a la vista, lo de alguien reservado"),
     ], ids=["marcar", "abrir", "falta", "retoca", "anterior", "propio", "fusiones", "cierran"])
 def test_la_propiedad_ve_cada_garantia_rota(monkeypatch, donde, que, roto, dice):
     """Calibración: sin una de las garantías, alguna historia tiene que incumplir la propiedad por ESO. Otro incumplimiento, un
     guion que no llega a su sitio o cualquier otro error no cuentan."""
-    monkeypatch.setattr(donde, que, roto)
+    for x in que.split():
+        monkeypatch.setattr(donde, x, roto)
     otros = Counter()
     for semilla in range(150):
         try:
