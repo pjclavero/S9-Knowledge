@@ -35,7 +35,8 @@ _ADEMAS = {M.APOYO: (("evidencia_id", M.EVIDENCIA),), M.PARTICIPACION: (("afirma
 _SE_LEEN = frozenset({M.APOYO, M.PARTICIPACION, M.CONTRADICCION})
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 _DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
-                         "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "motivo_estado"})
+                         "en_espera", "niveles_origen", "nivel_sin_fusion", "nivel_propio", "fusion_revision", "union_revision",
+                         "absorbida_en", "motivo_estado"})
 _ESPERAN = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}
 
 
@@ -99,6 +100,7 @@ class Alcance:
 
 def planificar_correccion(cx: Contexto, c: Correction) -> Efecto:
     """Todos los pasos de una corrección sobre el borrador, con sus comprobaciones. Repetir una ya aplicada no hace nada."""
+    cx.comprobar_formato()
     deshace = c.op == CorrectionOp.deshacer and cx.b.nodo(M.CORRECCION, c.correction_id) is None
     try:
         efecto = aplicar_correccion(cx, c)

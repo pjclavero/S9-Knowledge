@@ -785,15 +785,31 @@ class TrabajoPagina:
     confianza_minima: float = 0.0
 
 
+def escribir_privado(ruta: Path, texto: str) -> None:
+    """Escritura atómica de un intermedio con texto del documento: solo quien ejecuta lo lee (0600)."""
+    tmp = ruta.with_name(f".{ruta.name}.tmp")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(texto)
+    tmp.replace(ruta)
+
+
+def directorio_privado(d: Path) -> Path:
+    """Crea (o corrige) un directorio de intermedios: 0700."""
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    return d
+
+
 class Reanudacion:
-    """Una página terminada se guarda en `<dir>/<clave>/p<n>.json` (escritura atómica)."""
+    """Una página terminada se guarda en `<dir>/<clave>/p<n>.json` (escritura atómica, 0600 en un directorio 0700).
+    Contiene texto del documento: la retención la aplica el worker (`Worker.limpiar_intermedios`)."""
 
     def __init__(self, raiz: Path | None, source_hash: str, clave_config: str) -> None:
         self.dir = None
         if raiz is not None:
             h = hashlib.sha256(f"{source_hash}|{clave_config}".encode()).hexdigest()[:24]
-            self.dir = Path(raiz) / h
-            self.dir.mkdir(parents=True, exist_ok=True)
+            directorio_privado(Path(raiz))
+            self.dir = directorio_privado(Path(raiz) / h)
 
     def cargar(self, pagina: int) -> PaginaOcr | None:
         if self.dir is None:
@@ -812,9 +828,7 @@ class Reanudacion:
         # Solo lo definitivo: un tiempo agotado o un fallo se reintentan en la siguiente pasada.
         if self.dir is None or p.diagnostico not in (None, OCR_SIN_TEXTO):
             return
-        tmp = self.dir / f".p{p.pagina}.tmp"
-        tmp.write_text(json.dumps(p.a_json(), ensure_ascii=False), "utf-8")
-        tmp.replace(self.dir / f"p{p.pagina}.json")
+        escribir_privado(self.dir / f"p{p.pagina}.json", json.dumps(p.a_json(), ensure_ascii=False))
 
     def _ruta_relectura(self, pagina: int, clave: str) -> Path:
         return self.dir / f"r{pagina}-{hashlib.sha256(clave.encode()).hexdigest()[:16]}.json"
@@ -838,9 +852,8 @@ class Reanudacion:
         """Solo una relectura ejecutada (no una omitida por un tope, que se reintenta en la siguiente pasada)."""
         if self.dir is None:
             return
-        tmp = self.dir / f".r{pagina}.tmp"
-        tmp.write_text(json.dumps({"pagina": p.a_json(), "informe": informe}, ensure_ascii=False), "utf-8")
-        tmp.replace(self._ruta_relectura(pagina, clave))
+        escribir_privado(self._ruta_relectura(pagina, clave),
+                         json.dumps({"pagina": p.a_json(), "informe": informe}, ensure_ascii=False))
 
 
 def leer_paginas_pdf(motor: MotorOcr, pdf: Path, trabajos: Iterable[TrabajoPagina], *,
