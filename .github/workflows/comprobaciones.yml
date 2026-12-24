@@ -253,7 +253,7 @@ jobs:
           for f in engine/requirements.txt engine/requirements*.lock integration/requirements.txt web/requirements.txt; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
       # Las pruebas que se omiten si falta el motor aquí no pueden omitirse.
       - run: |
-          PYTHONPATH=engine:integration:contracts python -m pytest integration/tests -q -p no:cacheprovider -k motor_real -rs | tee salida.txt
+          PYTHONPATH=engine:integration:contracts python -m pytest integration/tests -q -p no:cacheprovider -k test_motor_real_ -rs | tee salida.txt
           ! grep -qE ' skipped|no tests ran' salida.txt
         shell: bash
       - run: PYTHONPATH=engine:integration:contracts python -m pytest engine -q -p no:cacheprovider
