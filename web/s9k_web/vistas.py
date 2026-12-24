@@ -457,6 +457,8 @@ class AvisoView(Modelo):
                                              "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
     copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad o hecho.")
     retirada: bool = Field(default=False, description="En «cierre_copiado»: no quedó cerrado, sino retirado.")
+    correccion_id: ObjId | None = Field(default=None, description="En «cierre_copiado», la orden que lo cerró o lo retiró, si consta y podría "
+                                                                  "deshacerla quien mira. Hay un aviso por orden.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
     uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
     campo: str | None = None

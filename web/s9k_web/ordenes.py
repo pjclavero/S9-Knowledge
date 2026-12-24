@@ -654,7 +654,7 @@ class ServicioOrdenes(DesdeUnaVista):
         return self._al_cambiar_descripcion(cx, elemento, n)
 
     def _al_cambiar_descripcion(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> CierreDescripcionView:
-        """Según el propio escritor. De las otras, las que quien ordena vería cambiar: ni las que ve igual aunque cambien, ni las que no ve."""
+        """Según el propio escritor, que solo cierra las que quien ordena ve más abiertas. De esas, tampoco las que no ve en este ámbito."""
         suya = cx.p.la_que_cambiaria(e, cx.ambito_id, n)
         with _sin_detalles():
             a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [e.id], {
@@ -662,7 +662,7 @@ class ServicioOrdenes(DesdeUnaVista):
         if a.codigo is not None:
             raise _rechazo([a.codigo])
         otras = sorted(x.antes["texto"] for x in a.elementos if x.etiqueta == M.DESCRIPCION and x.antes is not None and x.id != suya["id"]
-                       and cx.p.ve_registro(x.etiqueta, x.id) and x.nivel_visto_antes != x.nivel_visto_despues)
+                       and cx.p.ve_registro(x.etiqueta, x.id))
         sin_cita = cx.p.sin_cita(a.abiertas_sin_cita)
         return CierreDescripcionView(
             huella=M.huella("descripcion", clave_elemento(e), cx.ambito_id, n.value, cx.p.nivel_visto(M.DESCRIPCION, suya), suya["texto"], *otras,

@@ -134,11 +134,15 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 #: 6: qué abrió quien decidió el nivel de una pieza o la reveló (`nivel_abierto`, `CONCESION.niveles`); sin ello, ninguno de sus apoyos.
 #: 7: para qué entidades, de las que entonces eran una, vale lo que alguien decide nombrando a otra (`CORRECCION.vale_para`, `fundidas`).
 #: 8: las palabras con que se reveló un hecho (`CONCESION.palabras`; sin ellas, a quien ya no alcance ninguna de sus fuentes no se le dice
-#: nada), qué fuentes dicen cada papel y cada contradicción (`dicho_por`) y los apoyos de cada nombre.
-FORMATO = 8
+#: nada), qué fuentes dicen cada papel y cada contradicción (`dicho_por`) y los apoyos de cada nombre. 10 (9 es la de los acontecimientos):
+#: `CORRECCION.vale_para` también dice para qué hechos vale lo que alguien decide sobre otro del que son parte.
+FORMATO = 10
 
 #: Lo que se sostiene en sus apoyos: su nivel es el de ellos (`niveles`). Las afirmaciones los llevan en sus `APOYO`; las demás, en ellas.
 CON_APOYOS = (EQUIVALENCIA, DESCRIPCION, AFIRMACION)
+#: Las clases de las que una pieza puede pasar a ser parte de otra, y dónde consta de cuál. Lo que alguien cierra o retira mientras lo es vale
+#: también para ella cuando vuelve: de entidades y hechos se ocupa `fundidas`; de equivalencias, `equivalencias.cerradas_mientras`.
+SE_UNEN = {ENTIDAD: "fusionada_en", AFIRMACION: "unida_a", EQUIVALENCIA: "absorbida_en"}
 #: Llevan apoyos, y por tanto qué abrió quien decidió su nivel (`nivel_abierto`). El de un nombre no sale aún de ellos: dicen qué citas ve cada uno.
 SE_ABREN = (*CON_APOYOS, NOMBRE)
 

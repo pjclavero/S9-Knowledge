@@ -14,7 +14,7 @@ from escritor_fabrica import decision, grupo, membresia
 from mundo import (ANA, BRUNO, CAMPANA, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
 from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, dos_nombres
-from ocultaciones import enlaces_iguales, identidad_copiada, ocultar_pasaje
+from ocultaciones import enlaces_iguales, hecho_copiado, identidad_copiada, ocultar_pasaje
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
@@ -768,7 +768,7 @@ def test_quien_solo_conoce_un_hecho_porque_se_lo_revelaron_no_lo_edita(w):
     l, sello = Lote("carta", ambito=CAMPANA, nivel="secreto", doc="carta"), clm("sello")
     l.afirma(l.referir(ANA), "custodia", "el sello", l.frase("Ana custodia el sello"), clave="sello")
     w.mundo.lote(l)
-    w.mundo.ok(w.mundo.esc.apply_revelation(revelacion(P1, [af("sello")], Destinatario(tipo="usuario", id=w["directora"]), 2)))
+    w.mundo.ok(w.mundo.esc.apply_revelation(revelacion(P1, [af("sello")], Destinatario(tipo="usuario", id=usuario_de(V, w["directora"])), 2)))
     w.lectura.publicado(V)
     v = w.abrir("directora", ambito_id=P1_).afirmacion(sello)
     assert v.evidences == []
@@ -1058,7 +1058,8 @@ def test_de_las_descripciones_que_van_con_otra_se_dicen_las_que_vera_cambiar(w, 
 @pytest.mark.parametrize("despues", ["se abre la cita", "lo dice otra fuente"])
 def test_que_algo_era_secreto_por_su_fuente_solo_consta_a_quien_llegaba_a_verlo(w, monkeypatch, despues):
     """Alguien abre una identidad que solo daba una fuente secreta, y después abre la cita o lo cuenta también una fuente pública. Quien no
-    ve secretos ve hoy la identidad, y no que hubo que abrirla: con una afirmación tampoco lo sabría."""
+    ve secretos ve hoy la identidad, y no que hubo que abrirla: con una afirmación tampoco lo sabría. Ni que después se confirmó: esa
+    segunda orden no cambia ningún nivel, y que entonces no llegara a verla solo lo dice cuándo llegó cada cita."""
     d = w["directora"]
     w.accesos.fijar_permisos(w.raiz, V, d, R, ["clasificar"], "m")
     l = Lote("oficios", doc="oficios")
@@ -1070,6 +1071,7 @@ def test_que_algo_era_secreto_por_su_fuente_solo_consta_a_quien_llegaba_a_verlo(
     idn, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EQUIVALENCIA and set(r["entidades"]) == {una, otra})
     assert w.mundo.almacen.nodos[(M.EQUIVALENCIA, V, idn)]["nivel"] == "secreto"
     pone(w, idn, "general", "ya se sabe")
+    pone(w, idn, "general", "se queda como está")
     if despues == "se abre la cita":
         pone(w, cita, "general", "y lo que lo dice")
     else:
@@ -1229,6 +1231,27 @@ def test_una_sola_huella_para_los_que_dicen_lo_mismo_y_para_lo_que_no_se_vera(w)
     no_se_hace(sin_el.huella)
     r = o.clasificar(d, V, P1_, suyo, "partida", "m", vista=y_se_vera.huella)
     assert (r.iguales, r.sin_cita, nodo()["nivel"]) == ([], [], "partida")
+
+
+@pytest.mark.parametrize("nivel", ["partida", "secreto"])
+@pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
+def test_un_hecho_que_sigue_igual_por_lo_que_se_decidio_de_otro_le_sale_en_un_aviso_a_quien_lo_ve(w, orden, datos, nivel):
+    """Con la orden de la que le viene, si podría deshacerla. A quien clasifica y no lo ve no le sale; si lo ve y no dirige, no se le dice qué
+    orden lo retiró. Deshacerla cierra el aviso."""
+    copia, cierre = hecho_copiado(w.mundo, orden, datos, nivel)
+    ident = lambda a: (a.elemento.id, a.copiado_es, a.retirada, a.correccion_id)  # noqa: E731
+
+    def suyos(quien):
+        w.lectura.publicado(V)
+        return [a for a in w.abrir(quien, ambito_id=P1_).avisos() if a.clase == "cierre_copiado"]
+    a, = suyos("directora")
+    assert ident(a) == (copia, "hecho", orden == "retractar", cierre) and "la llave del patio" in a.texto_es and not suyos("jugador")
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
+    lo_ve = nivel == "partida" and orden == "retractar"
+    assert [ident(x) for x in suyos("directora")] == ([(copia, "hecho", True, None)] if lo_ve else [])
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, CASI, "m")
+    corregir(w.mundo, "deshacer", w.mundo.almacen.nodos[(M.CORRECCION, V, cierre)]["objetivos"], motivo="sí que consta", undo_of=cierre)
+    assert suyos("directora") == [] and copia in w.abrir("directora", ambito_id=P1_)._p.afirmaciones
 
 
 def test_si_se_ofrece_otra_descripcion_que_se_llama_igual_no_se_cambia_sin_verla(w):
@@ -1880,6 +1903,7 @@ def test_confirmar_un_hecho_que_solo_sale_de_una_nota_personal_no_le_consta_a_qu
     assert "Pelusa" in r["motivo_es"] and not any(props.get("nivel") for *_, props in json.loads(r["cambios"])["cambios"])      # si no, no se prueba nada
     q = w.abrir("directora", ambito_id=P1_)
     assert error(q.afirmacion, hecho)[0] is NoEncontrado
+    assert not q._p.ve_registro(M.AFIRMACION, hecho)         # con esto se decide qué se le dice de cada pieza antes y después de ordenar
     for suyas in (q.correcciones(), q.historial(elemento("afirmacion", hecho)), q.auditoria()):
         assert confirma not in [x.correction_id for x in suyas]
     assert b"Pelusa" not in q.exportar() and confirma.encode() not in q.exportar()

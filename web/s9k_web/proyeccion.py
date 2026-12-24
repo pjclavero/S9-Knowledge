@@ -322,8 +322,9 @@ class Proyeccion:
                 self._sostenidos[(etiqueta, r["id"])] = sostenido(self._b, etiqueta, r["id"], self._ctx)
             return self._sostenidos[(etiqueta, r["id"])]
         d = self._decidir(etiqueta, r)
-        return d.visible and con_fuente(self._b, r, lambda e: self._ve(M.EVIDENCIA, e["id"]),
-                                        revelado=d.revelada_desde_sesion is not None)
+        # De un nombre no basta ver la cita que le queda: tiene que ver lo que dice con ella.
+        return d.visible and con_fuente(self._b, r, lambda e: e["id"] in evidencias_para(self._b, r, self._ctx) if r.get("aportes") else self._ve(
+            M.EVIDENCIA, e["id"]), revelado=d.revelada_desde_sesion is not None)
 
     def _apoyos_vistos(self, r: Registro) -> list[Apoyo]:
         """De lo que sostiene una pieza, lo que ve. Lo dice el escritor, también de lo que solo lleva citas."""
@@ -943,10 +944,13 @@ class Proyeccion:
         return self._texto_elemento(ref_de(r)) if r["estado"] != "retractada" else self._sin_publicar(r)
 
     def _aviso_de_lo_que_paso(self, a: Registro) -> AvisoView:
-        """Qué cambió una orden de alguien que no lo ve, o qué sigue cerrado por lo que se decidió de otra cosa. Solo para quien lo ve."""
+        """Qué cambió una orden de alguien que no lo ve, o qué sigue cerrado por lo que se decidió de otra cosa. Solo para quien lo ve. Cuál
+        fue la orden de la que le viene, solo a quien podría darla: habla de otra pieza, que quizá no vea."""
         rs = [(x, self._b.nodo(*x)) for x in _afectadas(a)]
         suyas = {clave_elemento(ref_de(r)): ElementoVisible(elemento=ref_de(r), texto_es=self._con_sus_nombres(x, r)) for x, r in rs}
         e, copiado = ref_de(a), self._copiado(rs[0][1]) if a["clase"] == CIERRE_COPIADO else {"ocultacion_es": textos.ORDEN_SIN_VERLO}
+        if a["clase"] == CIERRE_COPIADO:
+            copiado["correccion_id"] = a["correccion_id"] if self.correccion(a.get("correccion_id")) is not None else None
         return AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=suyas[clave_elemento(e)].texto_es,
                          document_id=self._documento_del_aviso(e), nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
                          clase=a["clase"], afectados=[suyas[k] for k in sorted(suyas)], **copiado)

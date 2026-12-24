@@ -244,9 +244,28 @@ def test_ver_como_no_ensena_sin_cita_lo_que_a_quien_mira_no_se_le_muestra():
     assert x in como("director")                               # se ha revelado también a quien mira
 
 
-def lo_dice(w, doc, nivel, palabras):
+def test_ver_como_no_ensena_lo_que_quien_mira_solo_alcanza_por_un_documento_que_no_ve():
+    """La carta tiene algo secreto y nace secreta entera, con una cita suya a la vista. A quien dirige la partida no se le muestra lo que dice;
+    a Ana se le reveló. Mirar como ella no se lo da."""
+    w, x = Mundo(), clm("sello")
+    l = Lote("carta", doc="carta")
+    l.frase("Nadie más lo sabe", nivel="secreto", citada=False)
+    l.afirma(l.referir(ANA), "custodia", "el sello", l.frase("Ana custodia el sello"), clave="sello")
+    w.lote(l)
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", x)], Destinatario(tipo="personaje", id=ANA), 3)))
+    s = servicio(w.almacen)
+    mia = s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
+    assert mia._p.ve_registro(M.AFIRMACION, x) and x not in sabe(mia)                                      # si no, no se prueba nada
+    como = lambda quien: sabe(s.abrir(V, usr(quien), Seleccion(ver_como=ANA, ambito_id=P1_)))  # noqa: E731
+    assert x in sabe(s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA))) and x not in como("director") and x in como("general")
+
+
+def lo_dice(w, doc, nivel, palabras, solo=None):
+    """`solo`: el nivel que el motor propone para lo que dice esa fuente, con la cita a la vista de quien vea la fuente."""
     l = Lote(doc, nivel=nivel, doc=doc)
-    l.afirma(l.referir(ANA), "guarda", "el cofre", l.frase(f"Ana {palabras} el cofre"), clave="cofre", predicate_original=palabras)
+    motor = solo and {"nivel": solo, "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
+    l.afirma(l.referir(ANA), "guarda", "el cofre", l.frase(f"Ana {palabras} el cofre"), clave="cofre", predicate_original=palabras,
+             restriccion_propuesta=motor)
     w.lote(l)
 
 
@@ -289,6 +308,43 @@ def test_un_grupo_no_lee_lo_que_solo_se_le_abrio_a_uno(de_la_carta, del_manual):
     assert (lee(de_la_carta), lee(del_manual), lee(GRUPO)) == ("escamotea", "custodia", None)
     lo_dice(w, "bando", "general", "atesora")
     assert lee(GRUPO) == "atesora"
+
+
+def citas_que_lee(q):
+    return {c.quote for c in q.afirmacion(clm("cofre")).evidences}
+
+
+CARTA, BANDO = "Ana escamotea el cofre", "Ana atesora el cofre"
+
+
+def test_ver_como_no_dice_que_una_fuente_sostiene_un_hecho_si_no_lo_sabe_quien_mira():
+    """De la carta es secreto lo que dice, no la cita. A Bruno se le reveló cuando solo constaba en ella, y desde entonces sabe que lo dice. Quien
+    mira ve la cita y no eso: el hecho lo conoce por el bando."""
+    w, a = Mundo(), Accesos()
+    a.cuentas[usr("mira")] = Cuenta(usr("mira"), permisos={P1_: frozenset({Permiso.dirigir})})
+    lo_dice(w, "carta", "general", "escamotea", solo="secreto")
+    se_lo_revelan(w, BRUNO)
+    lo_dice(w, "bando", "general", "atesora")
+    s = servicio(w.almacen, a)
+    mia = s.abrir(V, usr("mira"), Seleccion(ambito_id=P1_))
+    carta, = (r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == CARTA)
+    assert mia._p.ve_registro(M.EVIDENCIA, carta) and citas_que_lee(mia) == {BANDO}                       # si no, no se prueba nada
+    assert citas_que_lee(s.abrir(V, usr("jugador"), Seleccion(personaje_id=BRUNO))) == {CARTA, BANDO}
+    como = lambda quien: citas_que_lee(s.abrir(V, usr(quien), Seleccion(ver_como=BRUNO, ambito_id=P1_)))  # noqa: E731
+    assert como("mira") == {BANDO} and como("general") == {CARTA, BANDO}
+
+
+@pytest.mark.parametrize("antes, despues", [(ANA, BRUNO), (BRUNO, ANA)])
+def test_un_grupo_no_sabe_que_lo_dice_una_fuente_que_solo_se_le_abrio_a_uno(antes, despues):
+    """A uno se le reveló cuando solo lo decía la carta; al otro, cuando ya constaba en el bando, y eso no abre lo que dice la carta."""
+    w = Mundo(sin={"correccion", "sesion9"})
+    lo_dice(w, "carta", "general", "escamotea", solo="secreto")
+    se_lo_revelan(w, antes)
+    lo_dice(w, "bando", "general", "atesora")
+    se_lo_revelan(w, despues)
+    s = servicio(w.almacen)
+    lee = lambda como: citas_que_lee(s.abrir(V, usr("general"), Seleccion(ver_como=como, sesiones={P1_: 3})))  # noqa: E731
+    assert (lee(antes), lee(despues), lee(GRUPO)) == ({CARTA, BANDO}, {BANDO}, {BANDO})
 
 
 def test_lo_que_se_revelo_a_uno_se_sigue_viendo_como_el_aunque_alguien_cambie_las_palabras_de_la_fuente():
