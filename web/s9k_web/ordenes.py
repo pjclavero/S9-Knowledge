@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import re
 import sqlite3
+import threading
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
@@ -245,6 +247,17 @@ class _PorCorregir(NamedTuple):
     une_nota: bool
 
 
+def _vista_de(orden: Callable[..., Any], revision: int) -> dict[str, Any]:
+    """La revisión que se vio, si esa orden del escritor ya sabe comprobarla."""
+    return {"vista": {"revision": revision}} if "vista" in inspect.signature(orden).parameters else {}
+
+
+def _es_la_que_vio(version: str | None, hay: bool, ahora: str | None) -> None:
+    """Antes de cambiar una sesión o una membresía: `version`, la que tenía al abrir el formulario; `None`, que no existía."""
+    if hay and (version is None or version != ahora) or not hay and version is not None:
+        raise VistaCambiada
+
+
 def _consumo(*rs: Mapping[str, Any]) -> dict[str, Any]:
     """La suma, redondeada. En `menos_de`, las cantidades que no llegan a la unidad: se dan como la unidad entera, nunca como cero."""
     res: dict[str, Any] = {"menos_de": []}
@@ -268,6 +281,7 @@ class ServicioOrdenes(DesdeUnaVista):
         self._lectura, self._escritor, self._b, self._reloj = lectura, escritor, base, reloj
         self._trabajos, self._proveedores, self._origenes, self._cuentas = trabajos, proveedores, origenes, Autenticacion(base)
         self._accesos = AdministracionAccesos(base, lectura)
+        self._catalogo = threading.Lock()                     # sesiones y membresías, de una en una: entre mirar y escribir no entra otra
 
     # ------------------------------------------------------------- camino común
     def _autorizar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso | frozenset[Permiso]) -> _Contexto:
@@ -1407,18 +1421,25 @@ class ServicioOrdenes(DesdeUnaVista):
     def _registra(self, persona_id: str, vault_id: str, ambito_id: str, accion: str, objeto: str, etiqueta: str, preparar: _PorRegistrar,
                   registrar: Callable[[Contexto, Any], Any], mandar: Callable[[Any], PublicationReceipt], motivo: str, huella: str | None,
                   aviso: Callable[[_Contexto], str]) -> RegistrarView:
-        """Sin `huella`, solo dice qué se abriría y a quién; para registrarlo se repite con la suya."""
+        """Sin `huella`, solo dice qué se abriría y a quién; para registrarlo se repite con la suya. Si entretanto otra persona cambió lo que se
+        vio (participantes, «compartida», la membresía), no se registra."""
         motivo = motivo_valido(motivo)
         if huella is None:
             return self._al_registrar(self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir), preparar, registrar, aviso)[1]
-        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, objeto, motivo=motivo) as cx:
-            nuevo, v = self._al_registrar(cx, preparar, registrar, aviso)
-            if v.huella != huella:
-                raise VistaCambiada
-            cx.solicitar()
-            with _sin_detalles():
-                self._ejecutar(cx, lambda: mandar(nuevo), etiqueta, objeto, volcar(nuevo))
-            return v
+        with self._orden(persona_id, vault_id, ambito_id, Permiso.dirigir, accion, objeto, motivo=motivo) as cx, self._catalogo:
+            for _ in range(REENVIOS + 1):
+                nuevo, v = self._al_registrar(cx, preparar, registrar, aviso)
+                if v.huella != huella:
+                    raise VistaCambiada
+                cx.solicitar()
+                try:
+                    with _sin_detalles():
+                        self._ejecutar(cx, lambda: mandar(nuevo, **_vista_de(mandar, cx.b.revision)), etiqueta, objeto, volcar(nuevo))
+                    return v
+                except VistaCambiada:                        # se vuelve a mirar: solo se reenvía si quien ordena vería lo mismo
+                    ahora = self._autorizar(persona_id, vault_id, ambito_id, Permiso.dirigir)
+                    cx.b, cx.p = ahora.b, ahora.p
+            raise NoDisponible
 
     def _al_registrar(self, cx: _Contexto, preparar: _PorRegistrar, registrar: Callable[[Contexto, Any], Any],
                       aviso: Callable[[_Contexto], str]) -> tuple[Any, RegistrarView]:
@@ -1466,13 +1487,14 @@ class ServicioOrdenes(DesdeUnaVista):
     @de_una_boveda
     def registrar_sesion(self, persona_id: str, vault_id: str, ambito_id: str, orden: int, titulo: str, motivo: str, *,
                          fecha_juego: date | None = None, participantes: Sequence[str] = (), compartida: bool = False,
-                         huella: str | None = None) -> RegistrarView:
-        """Registra la sesión número `orden` o la cambia: queda con lo que se da aquí. Si en ella participa alguien que quien ordena no ve,
+                         version: str | None = None, huella: str | None = None) -> RegistrarView:
+        """Registra la sesión número `orden` o la cambia: queda con lo que se da aquí. Para cambiarla, `version`, la de `SesionView` al abrir
+        el formulario: si ya no es esa, o si se creía nueva y no lo es, `VistaCambiada`, también al mirar. Si en ella participa alguien que quien ordena no ve,
         sigue en ella sin que se le diga."""
         titulo = _nombre_valido(titulo)
         if type(orden) is not int or not 0 <= orden <= _ORDEN_MAXIMO or type(compartida) is not bool or not _textos(vault_id, ambito_id) or \
                 isinstance(participantes, str) or not _textos(*participantes) or len({*participantes}) != len(participantes) or \
-                not (fecha_juego is None or type(fecha_juego) is date):
+                not (fecha_juego is None or type(fecha_juego) is date) or not isinstance(version, str | None):
             raise PeticionInvalida
         ident = _ident(sesion_id, vault_id, ambito_id, orden)
 
@@ -1487,7 +1509,10 @@ class ServicioOrdenes(DesdeUnaVista):
             datos = dict(session_id=ident, vault_id=vault_id, ambito_id=ambito_id, orden=orden, titulo=titulo, fecha_juego=fecha_juego,
                          compartida=compartida, participantes_autorizados=sorted({*participantes} | sin_ver))
             igual = ya is not None and all(getattr(ya, k) == v for k, v in datos.items())
-            vista = next((s.model_dump_json() for s in cx.p.sesiones if s.session_id == ident), None)
+            suya = next((s for s in cx.p.sesiones if s.session_id == ident), None)
+            if not igual:
+                _es_la_que_vio(version, ya is not None, suya.version if suya is not None else None)
+            vista = suya.model_dump_json() if suya is not None else None
             return ya if igual else Sesion(**datos, registrada_por=cx.nombre, registrada_en=self._reloj()), (
                 vista, orden, titulo, str(fecha_juego), compartida, sorted(participantes))
 
@@ -1512,10 +1537,11 @@ class ServicioOrdenes(DesdeUnaVista):
 
     @de_una_boveda
     def registrar_membresia(self, persona_id: str, vault_id: str, ambito_id: str, grupo: str, personaje_id: str, desde: int, hasta: int | None,
-                            motivo: str, *, huella: str | None = None) -> RegistrarView:
+                            motivo: str, *, version: str | None = None, huella: str | None = None) -> RegistrarView:
         """Un personaje es del grupo desde la sesión `desde` hasta antes de `hasta`; sin `hasta`, sigue. Repetirla con otro `hasta` la cierra
-        o la reabre. No puede solaparse con otra suya."""
-        if not _textos(vault_id, ambito_id, grupo, personaje_id) or type(desde) is not int or not 0 <= desde <= _ORDEN_MAXIMO or \
+        o la reabre, con la `version` de su `MiembroView` al abrir el formulario, como en `registrar_sesion`. No puede
+        solaparse con otra suya."""
+        if not _textos(vault_id, ambito_id, grupo, personaje_id) or not isinstance(version, str | None) or type(desde) is not int or not 0 <= desde <= _ORDEN_MAXIMO or \
                 (hasta is not None and (type(hasta) is not int or not desde < hasta <= _ORDEN_MAXIMO)):
             raise PeticionInvalida
         ident = _ident(membresia_id, vault_id, grupo, personaje_id, desde)
@@ -1530,6 +1556,7 @@ class ServicioOrdenes(DesdeUnaVista):
             r = hoy.b.nodo(M.MEMBRESIA, ident)
             ya = Membresia.model_validate_json(r["contenido"]) if r is not None else None
             if ya is None or ya.estado != "vigente" or ya.hasta_sesion_orden != hasta:
+                _es_la_que_vio(version, ya is not None, next((m["version"] for m in suyas if m["desde_sesion_orden"] == desde), None))
                 ya = Membresia(membresia_id=ident, vault_id=vault_id, ambito_id=ambito_id, grupo_id=grupo, personaje_id=personaje_id,
                                desde_sesion_orden=desde, hasta_sesion_orden=hasta, registrada_por=cx.nombre, registrada_en=self._reloj())
             return ya, (g.nombre, suyas, ident, hasta)
