@@ -13,7 +13,7 @@ from s9k_contrato.publicacion import Beneficiario, Concesion, TipoBeneficiario, 
 from s9k_contrato.web import ContextoLector, decidir_visibilidad
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, clave_elemento, ref_de
-from s9k_integracion.escritor.lectura import efectivas, estado_de, la_abre, palabras_reveladas, registros_del_elemento, texto_para, visible
+from s9k_integracion.escritor.lectura import efectivas, estado_de, la_abre, palabras_reveladas, registros_del_elemento, texto_para, ver_afirmacion, visible
 from s9k_integracion.escritor.niveles import abre, con_su_id
 
 from .instantanea import Instantanea
@@ -58,7 +58,8 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
 
     def ajeno(etiqueta: str, r: dict) -> bool:
         if any(la_abre(c, r) for c in concedidas.get(r["elemento_clave"], ())):
-            return visible(leida, etiqueta, r["id"], otro) and not suya.muestra(etiqueta, b.nodo(etiqueta, r["id"]))
+            lo_ve = ver_afirmacion(leida, r["id"], otro).visible if etiqueta == M.AFIRMACION else visible(leida, etiqueta, r["id"], otro)
+            return lo_ve and not suya.muestra(etiqueta, b.nodo(etiqueta, r["id"]))
         return ve(otro, r) and not ve(mira, r)
     cambios: dict[str, list[dict]] = {}
     for etiqueta in set(ETIQUETA_DE.values()):
