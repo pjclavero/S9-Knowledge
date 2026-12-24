@@ -196,6 +196,68 @@ def test_una_imagen_con_metadatos_largos_no_se_salta_el_tope_de_pixeles():
         assert e.value.codigo == codigo
 
 
+def test_formularios_apagados_por_defecto_leen_como_siempre(tmp_path, monkeypatch):
+    """Sin activar los formularios: el PNG y la clave de reanudación de siempre, ni casillas ni uniones (mismo texto,
+    misma versión, mismos ids). Activados por configuración: PGM, y «Etiqueta:» se une con su valor."""
+    import contextlib
+
+    from s9k_integracion import ocr
+    cab = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+    filas = ["1\t1\t0\t0\t0\t0\t0\t0\t1000\t1000\t-1\t",
+             "5\t1\t1\t1\t1\t1\t100\t100\t80\t20\t90\tNombre:", "5\t1\t1\t1\t2\t1\t500\t100\t120\t20\t90\tLucía",
+             "5\t1\t1\t1\t3\t1\t100\t140\t100\t20\t90\tLocalidad:",
+             "5\t1\t1\t1\t4\t1\t500\t140\t120\t20\t90\tRobledo"]
+    tsv = cab + "\n".join(filas)
+    pedidos = []
+
+    def ejecutar(argv, **k):
+        pedidos.append(list(argv))
+        if argv[0] == "pdftoppm":
+            Path(argv[-1] + (".png" if "-png" in argv else ".pgm")).write_bytes(b"P5\n4 4\n255\n" + bytes([255] * 16))
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        return subprocess.CompletedProcess(argv, 0, tsv.encode(), b"")
+    monkeypatch.setattr(ocr, "_ejecutar", ejecutar)
+    monkeypatch.setattr(ocr, "carga_pesada", lambda *a, **k: contextlib.nullcontext())
+
+    def motor(config):
+        m = object.__new__(ocr.MotorOcr)
+        m.config, m.tesseract, m.pdftoppm, m.pdftotext, m.version = config, "tesseract", "pdftoppm", None, "x"
+        return m
+    c = ocr.ConfigOcr()
+    assert c.formularios is False
+    assert c.clave("v") == "|".join(["v", "+".join(c.idiomas), str(c.psm), str(c.dpi), str(c.lado_maximo_px),
+                                     str(c.confianza_minima_region), str(c.confianza_minima_linea)])
+    r = motor(c).leer_pagina_pdf(tmp_path / "d.pdf", 1, (PAGINA_ENTERA,), 612, 792)
+    assert "-png" in pedidos[0] and [x.texto for x in r.lineas] == ["Nombre:", "Lucía", "Localidad:", "Robledo"]
+    assert (r.casillas, r.uniones_etiqueta_valor) == (0, 0)
+    pedidos.clear()
+    r = motor(ocr.ConfigOcr(formularios=True)).leer_pagina_pdf(tmp_path / "d.pdf", 1, (PAGINA_ENTERA,), 612, 792)
+    assert "-png" not in pedidos[0] and [x.texto for x in r.lineas] == ["Nombre: Lucía", "Localidad: Robledo"]
+    assert ocr.ConfigOcr(formularios=True).clave("v") != c.clave("v")
+
+
+def test_tamano_de_webp_pnm_y_jpeg_con_relleno():
+    """Formatos admitidos que no se pueden rechazar por no saber su tamaño."""
+    import struct
+
+    from s9k_integracion.documentos import MIME_IMAGEN, dimensiones_imagen
+
+    def riff(trozo, datos):
+        return b"RIFF" + struct.pack("<I", 4 + 8 + len(datos)) + b"WEBP" + trozo + struct.pack("<I", len(datos)) + datos
+    assert dimensiones_imagen(riff(b"VP8 ", b"\x00\x00\x00\x9d\x01\x2a" + struct.pack("<HH", 640, 480))) == (640, 480)
+    assert dimensiones_imagen(riff(b"VP8L", b"\x2f" + struct.pack("<I", 639 | (479 << 14)))) == (640, 480)
+    assert dimensiones_imagen(riff(b"VP8X", bytes(4) + (639).to_bytes(3, "little") + (479).to_bytes(3, "little"))) \
+        == (640, 480)
+    assert dimensiones_imagen(b"P5\n# hecho a mano\n640 480\n255\n" + bytes(10)) == (640, 480)
+    assert dimensiones_imagen(b"P1 3 2 1 0 1 0 1 0") == (3, 2)
+    sof = bytes([8]) + struct.pack(">HH", 480, 640) + bytes([1, 1, 0x11, 0])
+    app0 = b"JFIF\x00" + bytes(9)
+    jpeg = (b"\xff\xd8\xff\xe0" + struct.pack(">H", len(app0) + 2) + app0 + b"\xff\xff\xff"      # relleno
+            + b"\xff\xc0" + struct.pack(">H", len(sof) + 2) + sof + b"\xff\xd9")
+    assert dimensiones_imagen(jpeg) == (640, 480)
+    assert {".webp", ".pnm"} <= set(MIME_IMAGEN)
+
+
 def test_pagina_de_confianza_baja_se_conserva_marcada_y_no_se_mezcla():
     """Texto OCR dudoso: no se descarta ni se da por bueno en silencio. Aviso con la página, tramos `dudoso` y
     fragmento propio, cuya confianza media es la de ese texto."""

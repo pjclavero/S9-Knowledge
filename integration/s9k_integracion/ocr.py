@@ -474,6 +474,9 @@ def envolver_imagen(datos: bytes) -> tuple[bytes, int, bool]:
             if datos[i] != 0xFF:
                 raise ValueError("jpeg_ilegible")
             marca = datos[i + 1]
+            if marca == 0xFF:                       # bytes de relleno entre segmentos
+                i += 1
+                continue
             if marca in (0xD8, 0x01) or 0xD0 <= marca <= 0xD7:
                 i += 2
                 continue
@@ -681,7 +684,9 @@ class ConfigOcr:
     #: Imagen con poco texto legible con `psm` (mapa, cartel): se reintenta con texto disperso.
     psm_disperso: int | None = 11
     #: Formularios: casillas dibujadas detectadas en la imagen y «Etiqueta:» unida con su valor en la misma fila.
-    formularios: bool = True
+    #: Análisis de formularios escaneados (casillas dibujadas, unión etiqueta-valor). Apagado por defecto: el texto, la
+    #: versión y los ids son los de siempre; se activa por configuración.
+    formularios: bool = False
     dir_reanudacion: Path | None = None
     tesseract: str | None = None
     pdftoppm: str | None = None
@@ -693,9 +698,10 @@ class ConfigOcr:
 
     def clave(self, version: str) -> str:
         """Lo que cambia el resultado del OCR (para no reanudar con otra configuración)."""
-        return "|".join([version, "+".join(self.idiomas), str(self.psm), str(self.dpi), str(self.lado_maximo_px),
-                         str(self.confianza_minima_region), str(self.confianza_minima_linea),
-                         DETECTOR_FORMULARIOS if self.formularios else "sin-formularios"])
+        base = [version, "+".join(self.idiomas), str(self.psm), str(self.dpi), str(self.lado_maximo_px),
+                str(self.confianza_minima_region), str(self.confianza_minima_linea)]
+        # Sin formularios, la clave de siempre (se reanuda lo ya leído); con ellos, el detector entra en la clave.
+        return "|".join(base + [DETECTOR_FORMULARIOS] if self.formularios else base)
 
 
 class MotorOcr:
@@ -852,8 +858,10 @@ class MotorOcr:
         with tempfile.TemporaryDirectory(prefix="s9k-ocr-") as carpeta:
             for i, reg in enumerate(regiones):
                 raiz = Path(carpeta) / f"r{i}"
-                # PGM (gris sin comprimir): Tesseract lo lee y la detección de casillas también, sin Pillow.
-                argv = [self.pdftoppm, "-gray", "-hide-annotations", "-r", str(dpi),
+                # Con formularios, PGM (gris sin comprimir): Tesseract lo lee y la detección de casillas también, sin
+                # Pillow. Sin ellos, el PNG de siempre (mismo dibujo, misma lectura).
+                formato = [] if self.config.formularios else ["-png"]
+                argv = [self.pdftoppm, *formato, "-gray", "-hide-annotations", "-r", str(dpi),
                         "-f", str(pagina), "-l", str(pagina), "-singlefile"]
                 completa = reg == PAGINA_ENTERA
                 if not completa:
@@ -869,7 +877,7 @@ class MotorOcr:
                     return _con(resultado, OCR_TIEMPO_AGOTADO, t0)
                 except (subprocess.CalledProcessError, OSError):
                     return _con(resultado, OCR_PAGINA_NO_RASTERIZABLE, t0)
-                png = raiz.with_suffix(".pgm")
+                png = raiz.with_suffix(".pgm" if self.config.formularios else ".png")
                 if not png.is_file():
                     return _con(resultado, OCR_PAGINA_NO_RASTERIZABLE, t0)
                 try:

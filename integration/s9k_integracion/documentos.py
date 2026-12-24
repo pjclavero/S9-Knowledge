@@ -602,7 +602,8 @@ MAX_PIXELES_IMAGEN = 80_000_000
 
 
 def dimensiones_imagen(cab: bytes) -> tuple[int, int] | None:
-    """(ancho, alto) leídos de la cabecera (PNG, JPEG, TIFF, BMP, GIF) sin decodificar la imagen; None si no se sabe."""
+    """(ancho, alto) leídos de la cabecera (PNG, JPEG con o sin relleno, TIFF, BMP, GIF, WebP, PNM) sin decodificar la
+    imagen; None si no se sabe."""
     import struct
     if cab[:8] == b"\x89PNG\r\n\x1a\n" and len(cab) >= 24:
         return struct.unpack(">II", cab[16:24])
@@ -613,16 +614,55 @@ def dimensiones_imagen(cab: bytes) -> tuple[int, int] | None:
         return abs(w), abs(h)
     if cab[:2] == b"\xff\xd8":
         i = 2
-        while i + 9 < len(cab):
+        while i + 1 < len(cab):
             if cab[i] != 0xFF:
                 return None
             marca = cab[i + 1]
+            if marca == 0xFF:                      # bytes de relleno 0xFF entre segmentos
+                i += 1
+                continue
+            if marca == 0x01 or 0xD0 <= marca <= 0xD8:   # marcas sin longitud
+                i += 2
+                continue
+            if i + 4 > len(cab):
+                return None
             largo = struct.unpack(">H", cab[i + 2:i + 4])[0]
             if 0xC0 <= marca <= 0xCF and marca not in (0xC4, 0xC8, 0xCC):
+                if i + 9 > len(cab):
+                    return None
                 h, w = struct.unpack(">HH", cab[i + 5:i + 9])
                 return w, h
             i += 2 + largo
         return None
+    if cab[:4] == b"RIFF" and cab[8:12] == b"WEBP" and len(cab) >= 30:
+        trozo = cab[12:16]
+        if trozo == b"VP8 ":
+            w, h = struct.unpack("<HH", cab[26:30])
+            return w & 0x3FFF, h & 0x3FFF
+        if trozo == b"VP8L" and cab[20] == 0x2F:
+            bits = struct.unpack("<I", cab[21:25])[0]
+            return 1 + (bits & 0x3FFF), 1 + ((bits >> 14) & 0x3FFF)
+        if trozo == b"VP8X":
+            return 1 + int.from_bytes(cab[24:27], "little"), 1 + int.from_bytes(cab[27:30], "little")
+        return None
+    if len(cab) >= 2 and cab[:1] == b"P" and cab[1:2] in b"123456":
+        campos, i = [], 2                          # PNM: números ASCII separados por blancos, con comentarios «#»
+        while len(campos) < 2 and i < len(cab):
+            c = cab[i:i + 1]
+            if c == b"#":
+                while i < len(cab) and cab[i:i + 1] not in (b"\n", b"\r"):
+                    i += 1
+            elif c.isdigit():
+                j = i
+                while j < len(cab) and cab[j:j + 1].isdigit():
+                    j += 1
+                campos.append(int(cab[i:j]))
+                i = j
+            elif c.isspace():
+                i += 1
+            else:
+                return None
+        return (campos[0], campos[1]) if len(campos) == 2 else None
     if cab[:4] in (b"II*\x00", b"MM\x00*") and len(cab) >= 8:
         e = "<" if cab[:2] == b"II" else ">"
         ifd = struct.unpack(e + "I", cab[4:8])[0]

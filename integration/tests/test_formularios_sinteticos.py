@@ -357,3 +357,10 @@ def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde
     assert fs.main(["--salida", str(tmp_path / "u"), "--unir", str(sola)]) == 1             # faltan partes
     unido = json.loads((tmp_path / "u" / "formularios_sinteticos.json").read_text())
     assert unido["completo"] is False and len(unido["casos"]) == len(partes[1])
+    # No se unen partes de mediciones distintas; un --solo que no existe no da verde con 0 casos.
+    assert fs.main(["--salida", str(tmp_path / "r"), "--parte", "1/13", "--semilla", "8"]) == 0
+    otra = tmp_path / "r" / "formularios_sinteticos.parte-1-de-13.json"
+    assert fs.main(["--salida", str(tmp_path / "v"), "--unir", str(sola), str(otra)]) == 1
+    assert not (tmp_path / "v" / "formularios_sinteticos.json").exists()
+    assert fs.main(["--salida", str(tmp_path / "w"), "--solo", "no_existe", "neg_prosa-limpio"]) == 1
+    assert fs.main(["--salida", str(tmp_path / "w"), "--solo", "neg_prosa-limpio", "--parte", "2/2"]) == 1

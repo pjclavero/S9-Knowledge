@@ -977,6 +977,10 @@ def unir(ficheros: list[Path], salida: Path) -> int:
     """Junta los informes de las partes en uno. Código 1 si falta alguna parte, alguna está incompleta o algún caso
     falló."""
     partes = [json.loads(Path(f).read_text(encoding="utf-8")) for f in ficheros]
+    distintos = {json.dumps(p.get("parametros"), sort_keys=True) for p in partes}
+    if len(distintos) != 1 or None in [p.get("parametros") for p in partes]:
+        print("no se unen partes de mediciones distintas (versión, semilla, idiomas, ppp, casos o plazo)")
+        return 1
     orden = {c.nombre: k for k, c in enumerate(casos(partes[0]["semilla"]))} if partes else {}
     resultados = sorted((r for p in partes for r in p["casos"]), key=lambda r: orden.get(r["caso"], 10 ** 6))
     previstos = sum(p.get("casos_previstos", len(p["casos"])) for p in partes)
@@ -985,7 +989,8 @@ def unir(ficheros: list[Path], salida: Path) -> int:
     todas = len(ns) == 1 and len(partes) == len(etiquetas) and \
         etiquetas == {f"{i}/{next(iter(ns))}" for i in range(1, int(next(iter(ns))) + 1)}
     completo = bool(partes) and todas and all(p.get("completo") for p in partes) and len(resultados) == previstos
-    informe = {**{k: partes[0][k] for k in ("aviso", "version", "semilla", "idiomas", "dpi_ocr", "tesseract")},
+    informe = {**{k: partes[0][k] for k in ("aviso", "version", "semilla", "idiomas", "dpi_ocr", "tesseract",
+                                            "parametros")},
                "parte": None, "partes": [p.get("parte") for p in partes], "casos_previstos": previstos,
                "completo": completo, "casos": resultados, "totales": resumen(resultados)}
     escribir_informe(salida, informe)
@@ -1010,11 +1015,23 @@ def main(argv: list[str] | None = None) -> int:
     if a.unir:
         return unir(a.unir, a.salida)
     idiomas = tuple(a.idiomas.split("+"))
+    nombres = {c.nombre for c in casos(a.semilla)}
+    desconocidos = sorted(set(a.solo or ()) - nombres)
+    if desconocidos or a.solo == []:
+        print(f"--solo con casos que no existen: {desconocidos or '(ninguno pedido)'}")
+        return 1
     previstos = len(reparto([c for c in casos(a.semilla) if not a.solo or c.nombre in a.solo], a.parte))
+    if previstos == 0:
+        print("ningún caso que medir")
+        return 1
     sufijo = f".parte-{a.parte[0]}-de-{a.parte[1]}" if a.parte else ""
     cabecera = {"aviso": AVISO, "version": VERSION, "semilla": a.semilla, "idiomas": a.idiomas, "dpi_ocr": a.dpi_ocr,
                 "tesseract": version_tesseract(), "parte": f"{a.parte[0]}/{a.parte[1]}" if a.parte else None,
-                "casos_previstos": previstos}
+                "casos_previstos": previstos,
+                # Lo que tiene que coincidir para unir partes.
+                "parametros": {"version": VERSION, "semilla": a.semilla, "idiomas": a.idiomas, "dpi_ocr": a.dpi_ocr,
+                               "solo": sorted(a.solo or []), "plazo_caso": a.plazo_caso,
+                               "n_partes": a.parte[1] if a.parte else None}}
 
     def guardar(resultados: list[dict], completo: bool = False) -> None:
         escribir_informe(a.salida, {**cabecera, "completo": completo, "casos": resultados,
