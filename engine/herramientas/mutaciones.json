@@ -376,13 +376,13 @@
  ],
  "LNK7_enlace_sin_que_coincida_el_nombre": [
   "engine/s9k_engine/engine.py",
-  "            enlaces = [(z, v) for z, v in enlaces if coincide(v)]",
+  "            enlaces = [(z, v) for z, v in enlaces if coincide(v, z)]",
   "            enlaces = [(z, v) for z, v in enlaces if v.evidences]"
  ],
  "PRIV_lo_de_partida_con_otra_privacidad": [
   "engine/s9k_engine/engine.py",
-  "                    de_partida[eid] = {e.evidence_id for c in buscar(NivelVisibilidad.partida, p2)",
-  "                    de_partida[eid] = {e.evidence_id for c in lk.get(self.vault, [eid], alcance=AlcanceConsulta.de_ambito(amb, NivelVisibilidad.partida))"
+  "                    x = next((c for c in buscar(NivelVisibilidad.partida, p2) if c.entity_id == eid), None)",
+  "                    x = next((c for c in lk.get(self.vault, [eid], alcance=AlcanceConsulta.de_ambito(amb, NivelVisibilidad.partida))), None)"
  ],
  "VER1_peticion_con_preguntas_de_vistas_distintas": [
   "engine/s9k_engine/engine.py",
@@ -398,5 +398,20 @@
   "engine/tests/test_audiencias.py",
   "        if all(eq_visible(o, chunk_ev, visibles) for o in ops):",
   "        if any(eq_visible(o, chunk_ev, visibles) for o in ops):"
+ ],
+ "NOM_enlace_de_diario_con_el_nombre_de_otro_diario": [
+  "engine/s9k_engine/engine.py",
+  "        if normalizar(nombre) not in de_partida and not any(normalizar(nombre) in normalizar(e.quote) for e in evs):",
+  "        if False:"
+ ],
+ "SEM_enlace_de_diario_solo_semantico_sin_nombre": [
+  "engine/s9k_engine/engine.py",
+  "                return not z.startswith(\"personaje|\") or nombres_compatibles(v, g)",
+  "                return True"
+ ],
+ "VAC_consulta_con_el_nombre_de_una_candidata_vaciada": [
+  "engine/s9k_engine/engine.py",
+  "                    if not pers.evidences:\n",
+  "                    if False:\n"
  ]
 }

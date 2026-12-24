@@ -2326,13 +2326,14 @@ class _Ejecucion:
             cache[n] = out
             return out
 
-        def coincide(v: EntityCandidate) -> bool:
-            """Con lo que ve el lector del enlace, ¿sigue coincidiendo el nombre (o, si solo es semántica, queda
-            alguna cita)?"""
+        def coincide(v: EntityCandidate, z: str) -> bool:
+            """Con lo que ve el lector del enlace, ¿sigue coincidiendo el nombre? Si solo es semántica, basta que quede
+            alguna cita, salvo en un documento de personaje o grupo: la similitud pudo usar un alias de otro documento
+            (revisión de 6794b5bc, B), así que se exige también `nombres_compatibles` con esa versión."""
             if not v.evidences:
                 return False
             if v.retrieved_by and not set(v.retrieved_by) - {"semantica"}:
-                return True
+                return not z.startswith("personaje|") or nombres_compatibles(v, g)
             ajenos = {normalizar(x) for t in (v.preferred_label, *(a.text for a in v.aliases))
                       for x in (t, sin_tratamiento(t))}
             return bool(ajenos & g.nombres())
@@ -2358,16 +2359,21 @@ class _Ejecucion:
                         ausentes.add(eid)
             # Lo que ve `partida` de lo que solo aparece con `personaje`, por la misma vía y con la misma privacidad
             # que la consulta propia (revisión, 4): una cita privada no se toma por restringida.
-            de_partida: dict[str, set] = {}
+            de_partida: dict[str, EntityCandidate] = {}
             for eid, ns in niveles.items():
                 if P in ns:
                     pers = cache[P][eid]
+                    if not pers.evidences:
+                        # B la vació (privacidad): sin citas no hay enlace, y su nombre no sale en otra consulta
+                        # (iría a los embeddings con `texto_de_perfil`; revisión de 6794b5bc, C).
+                        continue
                     # Con los nombres de la pieza y los que ve `personaje`: B solo ofrece una entidad con algún nombre
                     # visible en el alcance (lo que `partida` ve de ella sale con alguno de ellos).
                     p2 = perfil.model_copy(update={"aliases": list(dict.fromkeys(
                         [*perfil.aliases, pers.preferred_label, *(a.text for a in pers.aliases)]))[:20]})
-                    de_partida[eid] = {e.evidence_id for c in buscar(NivelVisibilidad.partida, p2)
-                                       if c.entity_id == eid for e in c.evidences}
+                    x = next((c for c in buscar(NivelVisibilidad.partida, p2) if c.entity_id == eid), None)
+                    if x is not None:
+                        de_partida[eid] = x
         except Exception as e:
             self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
             return None
@@ -2380,16 +2386,17 @@ class _Ejecucion:
             docs: list[str] = []
             if P in ns:
                 pers = cache[P][eid]
-                vis_p = de_partida.get(eid, set())
+                cp = de_partida.get(eid)                       # la candidata completa que devuelve `partida`
+                vis_p = {e.evidence_id for e in cp.evidences} if cp is not None else set()
                 docs = sorted({e.document_id for e in pers.evidences if e.evidence_id not in vis_p})
                 for d in docs:
                     evs = [e for e in pers.evidences if e.evidence_id in vis_p or e.document_id == d]
-                    ids_v = {e.evidence_id for e in evs}
-                    enlaces.append((f"personaje|{d}", pers.model_copy(update={
-                        "evidences": evs, "aliases": [a for a in pers.aliases if set(a.evidence_ids) & ids_v]})))
+                    v = self.version_de_documento(pers, cp, evs)
+                    if v is not None:
+                        enlaces.append((f"personaje|{d}", v))
                 if not docs:
                     enlaces.append(("director", pers))
-            enlaces = [(z, v) for z, v in enlaces if coincide(v)]
+            enlaces = [(z, v) for z, v in enlaces if coincide(v, z)]
             if not enlaces:
                 continue
             c = enlaces[0][1]
@@ -2407,6 +2414,26 @@ class _Ejecucion:
         # Sin rastro en el lote: ni descartes ni avisos de lo que solo ve otro lector.
         keep = {c.entity_id for c in self.acotar_semanticas([c for c, _, _ in out], contar=False)}
         return [x for x in out if x[0].entity_id in keep]
+
+    @staticmethod
+    def version_de_documento(pers: EntityCandidate, cp: EntityCandidate | None, evs: list) -> EntityCandidate | None:
+        """La candidata como la ve el lector de un documento de personaje o grupo: las citas `evs` (lo de `partida` más
+        lo de su documento), los alias con alguna cita entre ellas y un nombre que vea (revisión de 6794b5bc, A): el de
+        `personaje` solo si lo ve `partida` o aparece en una de esas citas; si no, el de `partida` o el primer alias que
+        quede. Sin ninguno, None (no hay enlace)."""
+        ids_v = {e.evidence_id for e in evs}
+        alias = [a for a in pers.aliases if set(a.evidence_ids) & ids_v]
+        de_partida = {normalizar(t) for t in ((cp.preferred_label, *(a.text for a in cp.aliases)) if cp else ())}
+        nombre = pers.preferred_label
+        if normalizar(nombre) not in de_partida and not any(normalizar(nombre) in normalizar(e.quote) for e in evs):
+            if cp is not None:
+                nombre = cp.preferred_label
+            elif alias:
+                nombre = alias[0].text
+            else:
+                return None
+        alias = [a for a in alias if normalizar(a.text) != normalizar(nombre)]
+        return pers.model_copy(update={"evidences": evs, "aliases": alias, "preferred_label": nombre})
 
     def candidata_en_alcance(self, c: EntityCandidate, nivel: NivelVisibilidad | None = None, avisar: bool = True
                              ) -> bool:

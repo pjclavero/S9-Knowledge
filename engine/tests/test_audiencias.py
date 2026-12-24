@@ -89,10 +89,12 @@ class Busqueda:
     candidata menor o igual que el del alcance; sin alcance o sin clasificar, solo `general`. Como B
     (`find_contextual_detallado`), busca el nombre del perfil y sus alias. Registra cada consulta."""
 
-    def __init__(self, candidatas=(), niveles_ev=None, privacidad=None):
+    def __init__(self, candidatas=(), niveles_ev=None, privacidad=None, citas_nombre=None, semanticas=()):
         self.candidatas = list(candidatas)
         self.niveles_ev = niveles_ev or {}
-        self.privacidad = privacidad or {}          # cita -> clase de privacidad (sin dato, `publico`)
+        self.privacidad = privacidad or {}          # cita o entidad -> clase de privacidad (sin dato, `publico`)
+        self.citas_nombre = citas_nombre or {}      # entidad -> citas que prueban su nombre preferido (sin dato: todas)
+        self.semanticas = set(semanticas)           # entidades que solo devuelve la vía semántica
         self.consultas = []
 
     def find(self, vault_id, names, limit=10, *, alcance=None):
@@ -109,11 +111,19 @@ class Busqueda:
         self.consultas.append((profile.name, tuple(profile.context), tuple(profile.aliases),
                                None if nivel is None else str(nivel)))
         buscadas = {_sin_articulo(n) for n in [profile.name, *profile.aliases]}
+        palabras = {w for n in buscadas for w in n.split()}
         out = []
         for c in self.candidatas:
+            semantica = c.entity_id in self.semanticas
             c = self._filtrar(c, alcance, str(getattr(profile.privacy, "value", profile.privacy) or "publico"))
-            if c is not None and ({_sin_articulo(c.preferred_label)} | {_sin_articulo(a.text) for a in c.aliases}) \
-                    & buscadas:
+            if c is None:
+                continue
+            suyos = {_sin_articulo(c.preferred_label)} | {_sin_articulo(a.text) for a in c.aliases}
+            if semantica:
+                # Vía semántica: algo parecido en los nombres que ve el alcance (aquí, una palabra en común).
+                if palabras & {w for n in suyos for w in n.split()}:
+                    out.append(c.model_copy(update={"retrieved_by": ["semantica"], "similarity": 0.8}))
+            elif suyos & buscadas:
                 out.append(c)
         return out[:limit]
 
@@ -147,6 +157,9 @@ class Busqueda:
             return n != "pendiente_clasificacion" and comparar_restriccion(n, nivel) in ("menor", "igual")
         if not cabe(c):
             return None
+        if rango[self.privacidad.get(c.entity_id, "publico")] > rango[privacidad]:
+            # Como B: la entidad que la privacidad no admite sale vacía (sin citas, alias ni descripción).
+            return c.model_copy(update={"aliases": [], "evidences": [], "description_es": None})
         # Como B (`escritor/candidatas.py`): un alias, si tiene alguna cita visible; el nombre preferido, si alguna
         # cita que no es solo de alias es visible (si no, el primer alias visible pasa a nombre; sin ningún nombre
         # visible no se ofrece); primero las citas que prueban nombre y alias y, como mucho, `MAX_EVIDENCIAS`.
@@ -154,7 +167,11 @@ class Busqueda:
         alias = [a for a in c.aliases if any(ve_cita(x) for x in a.evidence_ids)]
         de_alias = {x for a in c.aliases for x in a.evidence_ids}
         nombre = c.preferred_label
-        if not any(e.evidence_id not in de_alias for e in evs):
+        if c.entity_id in self.citas_nombre:
+            ve_nombre = bool(set(self.citas_nombre[c.entity_id]) & {e.evidence_id for e in evs})
+        else:
+            ve_nombre = any(e.evidence_id not in de_alias for e in evs)
+        if not ve_nombre:
             if not alias:
                 return None
             nombre, alias = alias[0].text, alias[1:]
@@ -205,9 +222,9 @@ def juez_sin_presupuesto(verdad):
     return Ver(identidad=base.identidad)
 
 
-def correr(chunks, docs, ver, candidatas=(), motor=None, niveles_ev=None, privacidad=None):
+def correr(chunks, docs, ver, candidatas=(), motor=None, niveles_ev=None, privacidad=None, **busqueda):
     motor = motor or MotorIntegrado(analizador=AnalizadorFalso(docs))
-    b = Busqueda(candidatas, niveles_ev, privacidad)
+    b = Busqueda(candidatas, niveles_ev, privacidad, **busqueda)
     ctx = dataclasses.replace(contexto(GeneradorFalso(E, []), ver, b), ambito=P1)
     lote = motor.process(list(chunks), ctx)
     sin_violaciones(lote, *chunks)
@@ -544,13 +561,16 @@ def diagnostico(lotes, partes, ks, r, vis, nivel_de, lote_de, chunk_ev, visibles
             eq_visible(o, chunk_ev, visibles))
            for lo in lotes for o in lo.identity_operations
            if o.op == IdentityOp.equivalencia and set(o.entity_ids) <= partes]
-    info = {"lector": sorted({niv(c) for c in vis}), "partes": {str(x)[-6:]: (lote_de.get(x), chunks_p[x])
+    # `vis` lleva también las marcas `NIVEL` de las restricciones que ve (no son fragmentos): se dicen aparte.
+    frag = {c for c in vis if c in nivel_de}
+    info = {"lector": sorted({niv(c) for c in frag}), "restricciones_que_ve": sorted(c for c in vis if c not in nivel_de),
+            "partes": {str(x)[-6:]: (lote_de.get(x), chunks_p[x])
                                                                  for x in partes}, "equivalencias": eqs}
     if rehacer is not None:
-        sin_doc = {c for c in vis if niv(c) not in _CON_DOC}
-        if sin_doc != vis and not all(r[k].chunk_id in sin_doc for k in ks):
+        sin_doc = {c for c in frag if niv(c) not in _CON_DOC}
+        if sin_doc != frag and not all(r[k].chunk_id in sin_doc for k in ks):
             info["sin_documentos_restringidos"] = "alguna mención es de un documento restringido"
-        elif sin_doc != vis:
+        elif sin_doc != frag:
             ref2 = rehacer(sin_doc)
             ids = {m.entity_id for m in ref2.mentions if m.mention_id in set(ks)}
             info["sin_documentos_restringidos"] = "las une" if len(ids) == 1 else "no las une: depende de ellos"
@@ -831,15 +851,15 @@ def _cita(cita, doc):
                     anchor_verified=True)
 
 
-def _publicada_con(nombre, citas, alias):
-    """Una publicada general con citas de varios niveles. `citas`: [(cita, documento, nivel)]; `alias`: (texto, [citas])
-    con las citas en que se dice. Devuelve la candidata y el nivel de cada cita (como `publicadas_de`)."""
+def _publicada_con(nombre, citas, alias, nivel="general"):
+    """Una publicada (general salvo `nivel`) con citas de varios niveles. `citas`: [(cita, documento, nivel)]; `alias`:
+    (texto, [citas]) con las citas en que se dice. Devuelve la candidata y el nivel de cada cita (como `publicadas_de`)."""
     evs = [_cita(t, d) for t, d, _ in citas]
     ids = {t: derive_id("evd", VAULT, t) for t, _, _ in citas}
     c = EntityCandidate(entity_id=derive_id("ent", VAULT, "rev", nombre), preferred_label=nombre,
                         entity_type=Etiqueta(code="persona", label_es="persona"),
                         aliases=[Alias(text=alias[0], kind=AliasKind.apodo, evidence_ids=[ids[t] for t in alias[1]])],
-                        evidences=evs, retrieved_by=["nombre_exacto"], similarity=0.99, nivel_visibilidad="general",
+                        evidences=evs, retrieved_by=["nombre_exacto"], similarity=0.99, nivel_visibilidad=nivel,
                         ambito_id=ambito_raiz(VAULT))
     return c, {ids[t]: n for t, _, n in citas}
 
@@ -848,28 +868,40 @@ DIARIO_1, DIARIO_2 = derive_id("doc", VAULT, "diario-uno"), derive_id("doc", VAU
 B_GEN, B_D1, B_D2 = "Brann llegó al puerto.", "Brann entró en la sala.", "Brann, a quien llaman el Cuervo, calló."
 
 
-def _cuervo_en_diario_1(dudosa):
+def _cuervo_en_diario_1(dudosa, variante="alias"):
     """Brann publicada general; el diario 1 ya lo nombró («Brann entró»); el diario 2 dice que lo llaman el Cuervo.
-    Llega otro fragmento del diario 1: «el Cuervo» (sin decir quién es)."""
-    brann, niveles = _publicada_con("Brann", [(B_GEN, derive_id("doc", VAULT, "cronica"), "general"),
-                                              (B_D1, DIARIO_1, "personaje"), (B_D2, DIARIO_2, "personaje")],
-                                    ("Cuervo", [B_D2]))
+    Llega otro fragmento del diario 1: «el Cuervo» (sin decir quién es). Variantes (revisión de 6794b5bc):
+    - `alias`: «Cuervo» es un alias con cita solo en el diario 2;
+    - `nombre`: «Cuervo» es el NOMBRE PREFERIDO, restringido a personaje (su cita, solo en el diario 2), y «Brann» un
+      alias (A);
+    - `semantica`: como `alias`, pero B solo la devuelve por la vía semántica (B)."""
+    citas = [(B_GEN, derive_id("doc", VAULT, "cronica"), "general"), (B_D1, DIARIO_1, "personaje"),
+             (B_D2, DIARIO_2, "personaje")]
+    extra = {}
+    if variante == "nombre":
+        brann, niveles = _publicada_con("Cuervo", citas, ("Brann", [B_GEN, B_D1]))
+        extra["citas_nombre"] = {brann.entity_id: [derive_id("evd", VAULT, B_D2)]}
+    else:
+        brann, niveles = _publicada_con("Brann", citas, ("Cuervo", [B_D2]))
+        if variante == "semantica":
+            extra["semanticas"] = {brann.entity_id}
     texto, ner, verbos = frase("apodo", None, "Cuervo", "Sala Baja")
     ch = fuente(texto, "personaje", document_id=DIARIO_1, sequence=1, char_start=40, char_end=40 + len(texto))
     verdad = {texto: "B", B_GEN: "B", B_D1: "B", B_D2: "B"}
     ver = juez(verdad, dudosa=dudosa)
     # La cita general es privada (revisión, 4): la consulta de la pieza la admite (su privacidad es la del fragmento).
     lote = correr([ch], {ch.chunk_id: documento_stanza(texto, entidades=ner, verbos=verbos)}, ver, [brann],
-                  niveles_ev=niveles, privacidad={derive_id("evd", VAULT, B_GEN): "privado"})[0]
+                  niveles_ev=niveles, privacidad={derive_id("evd", VAULT, B_GEN): "privado"}, **extra)[0]
     return lote, brann, ver
 
 
+@pytest.mark.parametrize("variante", ["alias", "nombre", "semantica"])
 @pytest.mark.parametrize("dudosa", [lambda citas: False, lambda citas: True], ids=["misma", "insuficiente"])
-def test_el_enlace_de_un_diario_no_lleva_lo_de_otro_diario(dudosa):
+def test_el_enlace_de_un_diario_no_lleva_lo_de_otro_diario(dudosa, variante):
     """Revisión de b0524464 (1): el diario 1 no sabe que Brann es el Cuervo (lo dice el diario 2). Su mención queda
     aparte, sin Brann ni como candidata; solo quien dirige ve la equivalencia (con «misma»). Ninguna pregunta lleva la
     cita del diario 2 junto a la del diario 1 sin la mención (la versión del enlace del diario 1 no tiene «Cuervo»)."""
-    lote, brann, ver = _cuervo_en_diario_1(dudosa)
+    lote, brann, ver = _cuervo_en_diario_1(dudosa, variante)
     m = next(m for m in lote.mentions if "Cuervo" in m.text)
     assert m.entity_id != brann.entity_id and brann.entity_id not in m.candidate_entity_ids, m
     assert not any(o.op == IdentityOp.vincular_mencion and brann.entity_id in o.entity_ids
@@ -885,6 +917,23 @@ def test_el_enlace_de_un_diario_no_lleva_lo_de_otro_diario(dudosa):
     # Lo que ve `partida` (la cita general, privada) va en la pregunta del enlace: se pidió por la misma vía que la
     # consulta de la pieza, no tomada por restringida (revisión, 4).
     assert all(B_GEN in p for p in preguntas), preguntas
+
+
+def test_candidata_vaciada_por_privacidad_no_se_consulta_con_su_nombre():
+    """Revisión de 6794b5bc (C): B devuelve vacía (sin citas ni alias) la entidad que la privacidad de la consulta no
+    admite. Su nombre no va en otra consulta (la de `partida` lo mandaría a los embeddings) y no hay enlace."""
+    texto, ner, verbos = frase("nombre", "Brann", None, "Puerto Gris")
+    brann, niveles = _publicada_con("Brann", [(B_D1, DIARIO_1, "personaje")], ("Brann el Viejo", [B_D1]),
+                                    nivel="personaje")
+    ch = fuente(texto, "general")
+    lote, b, _ = correr([ch], {ch.chunk_id: documento_stanza(texto, entidades=ner, verbos=verbos)},
+                        juez({texto: "B", B_D1: "B"}), [brann], niveles_ev=niveles,
+                        privacidad={brann.entity_id: "reservado"})
+    assert any(nivel == "personaje" for _, _, _, nivel in b.consultas), b.consultas      # sí la encontró
+    assert not any("Brann" in a for _, _, alias, _ in b.consultas for a in alias), b.consultas
+    m = next(m for m in lote.mentions if "Brann" in m.text)
+    assert brann.entity_id not in m.candidate_entity_ids
+    assert not any(brann.entity_id in o.entity_ids for o in lote.identity_operations)
 
 
 def test_comparador_cuenta_aparte_solo_al_lector_del_documento():
