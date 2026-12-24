@@ -68,7 +68,7 @@ jobs:
           python-version: "3.11"
       - run: |
           python -m pip install ./contracts pytest
-          for f in web/requirements*.txt; do [ -f "$f" ] && python -m pip install -r "$f"; done
+          for f in web/requirements*.txt; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
       - run: python .github/scripts/repartir_mutaciones.py web/herramientas/calibrar_mutaciones.py ${{ matrix.parte }} 8
 
   mutaciones-motor:
@@ -89,7 +89,7 @@ jobs:
           python-version: "3.11"
       - run: |
           python -m pip install ./contracts pytest
-          for f in engine/requirements*.txt engine/requirements*.lock; do [ -f "$f" ] && python -m pip install -r "$f"; done
+          for f in engine/requirements*.txt engine/requirements*.lock; do if [ -f "$f" ]; then python -m pip install -r "$f"; fi; done
       - run: python engine/herramientas/calibrar_mutaciones.py --parte ${{ matrix.parte }}/3
 
   rendimiento:
