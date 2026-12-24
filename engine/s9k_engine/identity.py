@@ -19,7 +19,7 @@ import difflib
 import unicodedata
 from dataclasses import dataclass, field
 
-from s9k_contrato.comun import Etiqueta
+from s9k_contrato.comun import Etiqueta, comparar_restriccion
 from s9k_contrato.motor import EntityCandidate
 
 from .stanza_adapter import MentionCandidate
@@ -130,8 +130,8 @@ def _texto(a: EnlaceAlias, menciones: list[MentionCandidate]) -> str:
 
 
 def construir_grupos(menciones: list[MentionCandidate], cadenas: dict[str, list[tuple[str, int, int]]],
-                     alias: list[EnlaceAlias], apartables: dict[str, set[tuple]] | None = None
-                     ) -> tuple[list[Grupo], set[str]]:
+                     alias: list[EnlaceAlias], apartables: dict[str, set[tuple]] | None = None,
+                     aristas: list | None = None) -> tuple[list[Grupo], set[str]]:
     """Une menciones por cadenas compatibles y alias documentados. Devuelve los
     grupos y las claves de las cadenas descartadas por incompatibles.
 
@@ -139,8 +139,12 @@ def construir_grupos(menciones: list[MentionCandidate], cadenas: dict[str, list[
     Flor») que pueden apartarse de ella. Si solo ellas la hacen incompatible, la cadena se usa
     sin ellas (pronombres y sujetos omitidos llegan al nombre completo) y los nombres cortos
     quedan aparte, unidos solo a los de su mismo texto: no se fusionan por regla con el nombre
-    completo (siguen sin publicarse, `posible_duplicado`)."""
+    completo (siguen sin publicarse, `posible_duplicado`).
+
+    `aristas` (24-12-2026, audiencias): si se da, recibe cada enlace usado como (mención, mención, tramo que lo
+    documenta o None): `partir_por_audiencia` separa con ellos lo que solo une una fuente de otro nivel."""
     por_clave = {m.clave: m for m in menciones}
+    anotar = aristas.append if aristas is not None else (lambda _x: None)
     u = _Union()
     for m in menciones:
         u.find(m.clave)
@@ -156,13 +160,18 @@ def construir_grupos(menciones: list[MentionCandidate], cadenas: dict[str, list[
                 continue
             por_texto: dict[str, tuple] = {}
             for k in sorted(aparte):
-                u.union(por_texto.setdefault(normalizar(por_clave[k].texto), k), k)
+                k0 = por_texto.setdefault(normalizar(por_clave[k].texto), k)
+                u.union(k0, k)
+                if k0 != k:
+                    anotar((k0, k, None))
             claves = resto
         for k in claves[1:]:
             u.union(claves[0], k)
+            anotar((claves[0], k, None))
     for a in alias:
         if a.nombre in por_clave and a.alias in por_clave:
             u.union(a.nombre, a.alias)
+            anotar((a.nombre, a.alias, a.evidencia))
     comp: dict = {}
     for m in menciones:
         comp.setdefault(u.find(m.clave), []).append(m)
@@ -191,9 +200,6 @@ class Resolucion:
     ambigua: bool = False
     pendiente: bool = False                           # hay candidata plausible sin verificar: no publicable
     union_con: list[str] = field(default_factory=list)  # claves de otros grupos del lote unidos a este
-    #: «misma» del lote que no se une porque la unión expondría la identidad (`union_expone`): se propone como
-    #: equivalencia entre las entidades, que siguen separadas.
-    equivalentes: list[str] = field(default_factory=list)
     motivo: str = ""
 
 
@@ -210,36 +216,11 @@ def tipos_compatibles(a: Etiqueta | None, b: Etiqueta | None) -> bool:
     return not (a.code in CATEGORIAS_NER and b.code in CATEGORIAS_NER)
 
 
-def union_expone(miembros: list[str], pares_lote, veredictos_lote: dict, niveles: dict) -> bool:
-    """EQUIVALENCIA_EXPUESTA dentro del lote (24-12-2026): la unión de los grupos `miembros` (componente de «misma»)
-    expondría la identidad si alguna audiencia ve dos o más de ellos pero no los «misma» que los unen: p. ej. un
-    nombre y un apodo que nombran a dos entidades en fuentes generales y solo una fuente secreta dice que son la
-    misma. Para cada audiencia (cada nivel de un grupo) se toman los grupos que ve enteros (`niveles[g]`, el más
-    restrictivo de sus menciones y alias) y los «misma» entre ellos: si no quedan conectados, la unión revelaría lo
-    que no ve. Lo que sostiene algo que la audiencia ve (el mismo nombre en dos fuentes generales) no salta."""
-    from s9k_contrato.comun import NivelVisibilidad, comparar_restriccion
-    nv = {g: niveles.get(g) or NivelVisibilidad.pendiente_clasificacion for g in miembros}
-    aristas = [(a, b) for a, b in pares_lote if a in nv and b in nv and veredictos_lote.get((a, b)) == Veredicto.misma]
-    for audiencia in set(nv.values()):
-        vis = [g for g in miembros if comparar_restriccion(nv[g], audiencia) in ("menor", "igual")]
-        if len(vis) < 2:
-            continue
-        u = _Union()
-        for g in vis:
-            u.find(g)
-        for a, b in aristas:
-            if a in vis and b in vis:
-                u.union(a, b)
-        if len({u.find(g) for g in vis}) > 1:
-            return True
-    return False
-
-
 def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
             candidatos: dict[str, list[EntityCandidate]],
             veredictos_pub: dict[tuple[str, str], str],
             veredictos_lote: dict[tuple[str, str], str],
-            pares_lote: list[tuple[str, str]], niveles: dict | None = None) -> dict[str, Resolucion]:
+            pares_lote: list[tuple[str, str]]) -> dict[str, Resolucion]:
     """Decide la identidad de cada grupo nominal.
 
     - `candidatos[g]`: candidatas publicadas recuperadas para g (ya en la bóveda).
@@ -269,14 +250,6 @@ def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
             for g in miembros:
                 res[g].motivo = "union_incompatible"
                 res[g].pendiente = True
-            continue
-        if niveles is not None and union_expone(miembros, pares_lote, veredictos_lote, niveles):
-            # Sin motivo ni bloqueo: cada grupo sigue su camino como entidad propia (nada que delate la fuente
-            # restringida); la identidad se propone como equivalencia, con las citas de ambos lados.
-            for g in miembros:
-                res[g].equivalentes = sorted(x for x in miembros if x != g and (
-                    veredictos_lote.get((g, x)) == Veredicto.misma or veredictos_lote.get((x, g)) == Veredicto.misma)
-                    and ((g, x) in pares_lote or (x, g) in pares_lote))
             continue
         for g in miembros:
             res[g].union_con = [x for x in miembros if x != g]
@@ -323,6 +296,282 @@ def decidir(grupos: list[Grupo], tipos: dict[str, Etiqueta | None],
                     res[x].pendiente = True
                     res[x].motivo = res[x].motivo or "homonimo_sin_resolver"
     return res
+
+
+# ---------------------------------------------------------------- audiencias (24-12-2026)
+# Regla (propietario): para cualquier audiencia, las entidades que ve son las que saldrían usando solo la evidencia
+# que ve, o más separadas con una equivalencia que esa audiencia sí ve, o pendientes. Los átomos son las piezas
+# (menciones de un grupo con la misma audiencia) y las entidades publicadas; cada arista lleva las audiencias de
+# todas sus citas y solo la usa quien las ve todas.
+PUB = "pub:"                                         # prefijo de los átomos que son entidades ya publicadas
+
+_CON_DESTINATARIO = frozenset({"personaje", "grupo", "usuario"})
+
+
+@dataclass(frozen=True, order=True)
+class Audiencia:
+    """Quién ve una cita: su nivel y, en los niveles de un destinatario (personaje, grupo, usuario), el documento:
+    cada documento de esos niveles es su propia audiencia (sin campo de destinatario en el contrato)."""
+
+    nivel: str
+    destinatario: str = ""
+
+
+def audiencia(nivel, documento: str) -> Audiencia:
+    n = str(getattr(nivel, "value", nivel) or "pendiente_clasificacion")
+    return Audiencia(n, documento if n in _CON_DESTINATARIO else "")
+
+
+def ve(quien: Audiencia, que: Audiencia) -> bool:
+    """¿Ve `quien` una cita de la audiencia `que`? Lo menos o igual de restrictivo, y del mismo destinatario."""
+    if que.nivel == "denegado" or (que.destinatario and que.destinatario != quien.destinatario):
+        return False
+    return comparar_restriccion(que.nivel, quien.nivel) in ("menor", "igual")
+
+
+def ve_vista(vista: frozenset, que: Audiencia) -> bool:
+    """Una vista es un conjunto de audiencias (quien ve varias): ve lo que ve alguna de ellas."""
+    return any(ve(a, que) for a in vista)
+
+
+def minima(auds) -> Audiencia | None:
+    """La audiencia que ven todas las demás (la más amplia), o None si no la hay (incomparables)."""
+    auds = set(auds)
+    for a in sorted(auds):
+        if all(ve(b, a) for b in auds):
+            return a
+    return None
+
+
+@dataclass(frozen=True)
+class Arista:
+    """Enlace entre dos átomos con su veredicto, las audiencias de TODAS sus citas y las citas (tramos
+    (fragmento, inicio, fin) o claves de mención) que la motivaron: lo que la sostiene, nunca el ancla de otro."""
+
+    a: str
+    b: str
+    veredicto: str
+    auds: frozenset
+    citas: tuple = ()
+
+
+def partir_por_audiencia(grupos: list[Grupo], aud_mencion: dict, aud_tramo, aristas: list) -> tuple[list[Grupo], list[Arista]]:
+    """Separa cada grupo en piezas de una sola audiencia. Dentro de una pieza solo quedan los enlaces (cadena, alias)
+    cuyas menciones y cita son de su audiencia; los que cruzan audiencias pasan a aristas «misma» con las audiencias
+    de lo que las sostiene. Un grupo de una sola audiencia sigue siendo el mismo objeto (lote de un nivel: igual que
+    antes). Una pieza sin nombre (pronombres, descripciones) se une a una pieza con nombre que ve todo quien la ve a
+    ella, por un enlace que también ve; si no la hay, queda sin resolver."""
+    piezas: list[Grupo] = []
+    internas: list[Arista] = []
+    grupo_de = {m.clave: g.clave for g in grupos for m in g.menciones}
+    por_grupo: dict[str, list] = {}
+    for k1, k2, t in aristas:
+        if grupo_de.get(k1) is not None and grupo_de.get(k1) == grupo_de.get(k2):
+            por_grupo.setdefault(grupo_de[k1], []).append((k1, k2, t))
+    for g in grupos:
+        claves = {m.clave for m in g.menciones}
+        propias = por_grupo.get(g.clave, [])
+        auds_g = {aud_mencion[k] for k in claves} | {aud_tramo(t) for _, _, t in propias if t is not None}
+        if len(auds_g) <= 1:
+            piezas.append(g)
+            continue
+        u = _Union()
+        for k in sorted(claves):
+            u.find(k)
+
+        def auds_de(k1, k2, t):
+            return frozenset({aud_mencion[k1], aud_mencion[k2], *([aud_tramo(t)] if t is not None else [])})
+        for k1, k2, t in propias:
+            if len(auds_de(k1, k2, t)) == 1:
+                u.union(k1, k2)
+        comp: dict = {}
+        for m in g.menciones:
+            comp.setdefault(u.find(m.clave), []).append(m)
+        trozos = sorted(comp.values(), key=lambda ms: min((m.chunk_id, m.inicio) for m in ms))
+        nominal = [any(es_nominal(m) for m in ms) for ms in trozos]
+        de = {m.clave: i for i, ms in enumerate(trozos) for m in ms}
+        destino = {i: i for i in range(len(trozos))}
+        for i, ms in enumerate(trozos):
+            if nominal[i]:
+                continue
+            aq = aud_mencion[ms[0].clave]
+            opciones = sorted({de[k2] if de[k1] == i else de[k1] for k1, k2, t in propias
+                               if i in (de[k1], de[k2]) and de[k1] != de[k2]
+                               and nominal[de[k2] if de[k1] == i else de[k1]]
+                               and ve(aq, aud_mencion[trozos[de[k2] if de[k1] == i else de[k1]][0].clave])
+                               and all(ve(aq, x) for x in auds_de(k1, k2, t))})
+            if opciones:
+                destino[i] = opciones[0]
+        juntos: dict[int, list] = {}
+        for i, ms in enumerate(trozos):
+            juntos.setdefault(destino[i], []).extend(ms)
+        nueva: dict[int, str] = {}
+        for n, i in enumerate(sorted(juntos)):
+            ms = sorted(juntos[i], key=lambda m: (m.chunk_id, m.inicio))
+            cl = {m.clave for m in ms}
+            nueva[i] = f"{g.clave}.{n}"
+            piezas.append(Grupo(nueva[i], ms, [a for a in g.alias if a.nombre in cl]))
+        pieza = {m.clave: nueva[destino[de[m.clave]]] for m in g.menciones}
+        for k1, k2, t in propias:
+            p1, p2 = pieza[k1], pieza[k2]
+            if p1 != p2 and nominal[destino[de[k1]]] and nominal[destino[de[k2]]]:
+                internas.append(Arista(p1, p2, Veredicto.misma, auds_de(k1, k2, t),
+                                       tuple(x for x in (k1, k2, t) if x is not None)))
+    return piezas, internas
+
+
+def combinar_vistas(vistas: list[frozenset], aud: dict[str, Audiencia], decisiones: dict, aristas: dict
+                    ) -> tuple[dict[str, Resolucion], list[Arista]]:
+    """Une por capas lo que cada audiencia decide con su propia evidencia.
+
+    - `vistas`: conjuntos de audiencias (cada audiencia presente y la que las ve todas);
+    - `aud[x]`: audiencia de cada átomo (pieza, o `PUB + entity_id` con el nivel de la candidata);
+    - `decisiones[V]`: `decidir` sobre las piezas, candidatas y veredictos que V ve (lo que saldría con su evidencia);
+    - `aristas[V]`: las aristas que V ve, con sus citas.
+
+    Se recorre de la vista más amplia (menos átomos) a la más restringida. Una clase de V se une entera si ninguna
+    vista ve separado algo de lo unido y la unión tiene una audiencia mínima (el nombre sale de lo que todos ven).
+    Si no, lo nuevo para V (piezas que ninguna vista anterior ve) se une a sus vecinos solo si no puentea bloques
+    que alguna audiencia ve separados; si no, queda aparte. Toda arista de V que acaba entre bloques distintos es
+    una equivalencia (V la ve, con las citas que la sostienen). Con una sola vista, la decisión es la de siempre.
+    Devuelve las resoluciones de las piezas y las equivalencias."""
+    if len(vistas) == 1:
+        return decisiones[vistas[0]], []
+    atomos = sorted(aud)
+
+    def visible(V, x):
+        return ve_vista(V, aud[x])
+    parte: dict = {}
+    for V in vistas:
+        u = _Union()
+        for g, r in decisiones[V].items():
+            u.find(g)
+            for x in r.union_con:
+                u.union(g, x)
+            if r.publicada and not r.ambigua:
+                u.union(g, PUB + r.publicada)
+            elif r.ambigua and r.motivo == "varias_identidades_confirmadas":
+                # Hallazgo 1: varias publicadas confirmadas son la misma para V; si otra audiencia las ve separadas,
+                # la pieza queda aparte con una equivalencia a cada una (nunca une las publicadas).
+                for c in r.candidatas:
+                    u.union(g, PUB + c)
+        parte[V] = {x: u.find(x) for x in atomos if x in u.p and visible(V, x)}
+
+    def admisible(M) -> bool:
+        if minima(aud[x] for x in M) is None:
+            return False
+        # Una entidad publicada solo recibe lo que ve todo quien la ve a ella (su nombre es el suyo).
+        if any(x.startswith(PUB) and not all(ve(aud[y], aud[x]) for y in M) for x in M):
+            return False
+        for V in vistas:
+            vis = [x for x in M if visible(V, x)]
+            if len(vis) > 1 and len({parte[V].get(x, (x,)) for x in vis}) > 1:
+                return False
+        return True
+
+    def de_v(V) -> list[Arista]:
+        p = parte[V]
+        return [e for e in aristas.get(V, []) if e.veredicto == Veredicto.misma and e.a in p and e.b in p
+                and p[e.a] == p[e.b]]
+    bloques: dict[str, set] = {x: {x} for x in atomos}
+    raiz = {x: x for x in atomos}
+
+    def fusionar(rs) -> None:
+        rs = sorted({raiz[r] for r in rs})            # raíces de ahora (una fusión anterior pudo absorber alguna)
+        for r in rs[1:]:
+            for x in bloques.pop(r):
+                raiz[x] = rs[0]
+                bloques[rs[0]].add(x)
+
+    def cubre(rs) -> set:
+        return set().union(*(bloques[r] for r in rs)) if rs else set()
+    orden = sorted(vistas, key=lambda V: (sum(visible(V, x) for x in atomos), sorted(V)))
+    vistos: set = set()
+    for V in orden:
+        E = de_v(V)
+        clases: dict = {}
+        for x in sorted(parte[V]):
+            clases.setdefault(parte[V][x], []).append(x)
+        for C in sorted(clases.values()):
+            rs = {raiz[x] for x in C}
+            if len(rs) < 2:
+                continue
+            if admisible(cubre(rs)):
+                fusionar(rs)
+                continue
+            viejos = {r for r in rs if bloques[r] & vistos}
+            nuevos = sorted(rs - viejos)
+            un = _Union()
+            for r in nuevos:
+                un.find(r)
+            for e in E:
+                if raiz[e.a] in un.p and raiz[e.b] in un.p:
+                    un.union(raiz[e.a], raiz[e.b])
+            comps: dict = {}
+            for r in nuevos:
+                comps.setdefault(un.find(r), []).append(r)
+            grupos_n = []
+            for comp in sorted(comps.values()):
+                grupos_n.extend([comp] if admisible(cubre(comp)) else [[r] for r in comp])
+            propuestas = []
+            for comp in grupos_n:
+                cs = set(comp)
+                vecinos = {raiz[y] for e in E for x, y in ((e.a, e.b), (e.b, e.a))
+                           if raiz[x] in cs and raiz[y] in viejos}
+                propuestas.append([cs, vecinos if admisible(cubre(cs | vecinos)) else set()])
+            # Sin depender del orden: si dos propuestas comparten un vecino, su conjunto también debe ser admisible;
+            # si no lo es, ninguna de ellas se une a sus vecinos.
+            cambio = True
+            while cambio:
+                cambio = False
+                for p in propuestas:
+                    if not p[1]:
+                        continue
+                    juntas = [q for q in propuestas if q[1] & p[1]]
+                    total = set().union(*(q[0] | q[1] for q in juntas))
+                    if len(juntas) > 1 and not admisible(cubre(total)):
+                        for q in juntas:
+                            q[1] = set()
+                        cambio = True
+            for cs, vecinos in propuestas:
+                if len(cs | vecinos) > 1:
+                    fusionar(cs | vecinos)
+        vistos |= {x for x in atomos if visible(V, x)}
+
+    equivalencias: list[Arista] = []
+    vistas_ya: set = set()
+    for V in orden:
+        for e in de_v(V):
+            if raiz[e.a] != raiz[e.b] and (e.a, e.b, e.auds, e.citas) not in vistas_ya:
+                vistas_ya.add((e.a, e.b, e.auds, e.citas))
+                equivalencias.append(e)
+
+    propia = {next(iter(V)): V for V in vistas if len(V) == 1}
+
+    def suya(x) -> Resolucion:
+        return decisiones[propia[aud[x]]][x]
+    res: dict[str, Resolucion] = {}
+    for B in bloques.values():
+        piezas = sorted(x for x in B if not x.startswith(PUB))
+        pubs = sorted(x[len(PUB):] for x in B if x.startswith(PUB))
+        if not piezas:
+            continue
+        propios = [suya(x) for x in piezas]
+        pendiente = next((r for r in propios if r.pendiente), None)
+        ambigua = next((r for r in propios if r.ambigua and r.motivo != "varias_identidades_confirmadas"), None)
+        candidatas = sorted({c for r in propios for c in r.candidatas} - set(pubs))
+        for g in piezas:
+            r = Resolucion(suya(g).grupo, union_con=[x for x in piezas if x != g], candidatas=list(candidatas))
+            if len(pubs) > 1:
+                r.ambigua, r.candidatas, r.motivo = True, pubs, "varias_identidades_confirmadas"
+            elif pubs:
+                r.publicada, r.motivo = pubs[0], "vinculada_con_evidencia"
+            elif ambigua is not None:
+                r.ambigua, r.candidatas, r.motivo = True, list(ambigua.candidatas), ambigua.motivo
+            if pendiente is not None and not r.ambigua:
+                r.pendiente, r.motivo = True, pendiente.motivo
+            res[g] = r
+    return res, equivalencias
 
 
 def variante_grafica(a: str, b: str) -> bool:

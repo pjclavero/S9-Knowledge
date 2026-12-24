@@ -61,3 +61,14 @@ def test_el_calibrador_distingue_detectada_superviviente_y_base_roja(tmp_path, c
     (tmp_path / "test_modulo.py").write_text("def test_roja():\n    assert False\n")
     assert C.main(base) == 1 and "BASE_NO_VERDE" in capsys.readouterr().out
     assert (tmp_path / "modulo.py").read_text() == original
+
+
+def test_huella_lote_da_una_huella_por_escenario(capsys, monkeypatch):
+    """La huella de los lotes de un solo nivel no depende del nivel (lo que compara con la versión anterior)."""
+    monkeypatch.syspath_prepend(str(HERR))
+    import huella_lote as H
+    assert H.main([]) == 0
+    r = json.loads(capsys.readouterr().out)
+    assert set(r) == {"general", "secreto", "sin_clasificar", "sin_clasificar_con_publicada_general",
+                      "siete_o_mas_del_mismo_nombre"}
+    assert r["general"] == r["secreto"] == r["sin_clasificar"], r

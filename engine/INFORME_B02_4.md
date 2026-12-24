@@ -890,11 +890,30 @@ guarda como buena ninguna respuesta cortada o sin filas.
 - Las dos cosas ya tienen prueba. Ahora también tienen mutación (P2_6j…, P2_R472…).
 - Para resolverlas de verdad hace falta el modelo (correferencia o identidad), no una regla.
 
-**EQUIVALENCIA_EXPUESTA dentro del lote** (`identity.union_expone`). El motor no emite `fusionar`: une los grupos del lote en una entidad nueva. Antes de unir un componente de «misma», se comprueba cada nivel de los grupos que lo forman: se toman los grupos que esa audiencia ve enteros (menciones y citas de sus alias) y los «misma» entre ellos. Si quedan desconectados, la unión revelaría una identidad que solo sostiene una fuente que esa audiencia no ve. En ese caso:
-- no se une;
-- cada grupo sigue siendo su propia entidad, sin motivo ni bloqueo que delate la fuente;
-- se emite una `equivalencia` con la cita del ancla de cada entidad.
+**Audiencias en la identidad** (24-12-2026; sustituye a `union_expone`, revisado NO apto con 8 hallazgos). Regla: para cualquier audiencia, las entidades que ve son las que saldrían con solo su evidencia; o más separadas, con una equivalencia que ve; o pendientes.
+- *Átomos.* Cada grupo se parte en piezas de una sola audiencia: el nivel de la región citada y, en personaje, grupo o usuario, el documento (E1). Los enlaces de cadena o alias que cruzan audiencias pasan a aristas «misma» con las audiencias de sus citas (E3). Las entidades publicadas son un átomo más, con el nivel de la candidata (hallazgo 1). Un grupo de una sola audiencia no cambia (hallazgo 8).
+- *Búsqueda (E2).* Cada pieza consulta con el alcance de su audiencia, nunca con el del lote. `AlcanceConsulta` no tiene destinatario: personaje y grupo consultan con `partida` y usuario con `general` (lo más cerrado común). El filtro de B cubre `equivalent_entity_ids`: `candidatas.py` filtra las equivalencias con la misma regla (`ve`, línea 133) y las limita a las ofrecidas (línea 165).
+- *Preguntas (E4).* Si los grupos de un nombre son todos de un nivel, la pregunta y el texto son los de siempre. Si se mezclan, cada audiencia pregunta con los grupos que ve, y su anclaje y sus tandas son los suyos (hallazgo 3). La pregunta de la vista que lo ve todo es la de siempre. Las demás se cuentan aparte en `diagnostico["identidad_por_audiencia"]` (preguntas, llamadas, tokens). Sin presupuesto no hay veredicto, y queda pendiente.
+- *Decisión.* Cada vista (cada audiencia y la que las ve todas) decide con `decidir` sobre lo que ve: es su propia ejecución. Un «distinta» solo cuenta para quien lo ve (hallazgo 6). `identity.combinar_vistas` une por capas, de la vista más amplia a la más restringida:
+  - una clase se une entera si ninguna vista ve separado algo de lo unido;
+  - hace falta además una audiencia mínima común, y una publicada solo recibe lo que ve quien la ve (hallazgos 4 y 7, E5);
+  - si no, lo nuevo para esa vista se une a sus vecinos solo si no los puentea, y si no queda aparte, sin todo o nada (hallazgo 2).
+- *Equivalencias.* Cada arista de una vista que acaba entre bloques distintos es una `equivalencia`. Su apoyo son las citas que la motivaron: las de la pregunta entera, no solo las de sus dos lados (hallazgo 5), y nunca el ancla de otra entidad.
+- *Pendiente.* Cada pieza toma su pendiente de la ejecución de su propia audiencia: un motivo de otra no la delata.
+- *Nombre, id y tipo.* Salen de las piezas de la audiencia mínima de la entidad, en orden de documento (hallazgo 7).
+- *Ambigüedad.* Varias publicadas confirmadas y separadas para otra audiencia no dejan la mención ambigua: la pieza queda aparte con una equivalencia a cada una. Un bloqueo humano sigue dando ambigua.
 
-Lo que sostiene una fuente general (el mismo nombre, o el apodo dicho en público) se une igual. Prueba: `test_equivalencia_expuesta.py`, en los dos órdenes. Mutaciones: `EQX_*`. La vinculación con entidades ya publicadas (`vincular_mencion`) no cambia: la comprueba el escritor con el nivel publicado.
+Pruebas en `test_audiencias.py`:
+- La propiedad: 8 escenarios generados, con varios órdenes, uno o dos lotes, ≥7 grupos del mismo nombre, partida + referencia + secreto + dos personajes y fragmentos sin clasificar. Cada audiencia, cada par de audiencias y la vista completa se comparan con su propia ejecución. Cuenta y muestra los casos «igual», «más separado» y «pendiente», y exige al menos un 60 % de «igual».
+- Un caso por hallazgo.
+- E2 y E4.
+- La regresión de un solo nivel: el mismo lote entero y las mismas peticiones en general, secreto, partida y sin clasificar.
+
+Mutaciones: `AUD1`…`AUD8`, una por hallazgo; se quitan las `EQX_*`. `herramientas/huella_lote.py` imprime la huella de peticiones y lote de cinco escenarios de un nivel; corrida sobre la versión anterior y esta, dice si las grabaciones siguen sirviendo.
+
+Límites:
+- Entre lotes, una entidad publicada más restringida no se ofrece a la pieza menos restringida (E2). La unión que solo vería la audiencia restringida espera a un lote con evidencia suya o a una persona.
+- Las vistas de varias audiencias que no son ni una sola ni todas no tienen pregunta propia. La propiedad se comprueba en ellas con un verificador coherente.
+- Un lote de personaje (un documento por personaje) es ya de varias audiencias.
 
 **Tamaño del lote**: `herramientas/medir_lote.py` (10, 100 y 500 fragmentos inventados), para lanzar en GitHub.

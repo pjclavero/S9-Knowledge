@@ -41,8 +41,9 @@ from s9k_contrato.version import CONTRACT_VERSION
 from . import analisis as an_mod
 from . import claims as cl
 from .anchoring import AsignadorApariciones, EstadoAnclaje, a_documento, apariciones, cita_verificada, pagina_de, ubicacion_visual
-from .identity import (_Union, EnlaceAlias, Grupo, Veredicto, construir_grupos, decidir, es_nominal, nombres_compatibles,
-                       normalizar,
+from .identity import (PUB, _Union, Arista, Audiencia, EnlaceAlias, Grupo, Veredicto, audiencia, combinar_vistas,
+                       construir_grupos, decidir, es_nominal, minima, nombres_compatibles, normalizar,
+                       partir_por_audiencia, ve_vista,
                        tipos_compatibles, variante_grafica)
 from .langextract_adapter import (VERSION_INSTRUCCIONES, VERSIONES_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
                                   RegistroLlamadas, ResultadoPasada, atributo, atributo_lista, ejecutar_pasada)
@@ -646,6 +647,9 @@ class _Ejecucion:
         #: A4: veredictos de identidad por par de menciones ancla (no por petición): si un fragmento se retira,
         #: los grupos que quedan reutilizan lo ya decidido aunque la petición conjunta cambie.
         self.memo_par: dict[tuple, str] = {}
+        #: Audiencias de las citas de cada veredicto recordado: solo lo reutiliza quien las ve todas (24-12-2026).
+        self.memo_aud: dict[tuple, frozenset] = {}
+        self.memo_citas: dict[tuple, tuple] = {}     # y las citas de la pregunta que lo decidió
         self.no_verificados: set[str] = set()      # fragmentos con verificación necesaria no ejecutada
         self.presupuesto_agotado = False           # el proveedor declaró agotado el presupuesto
         #: Tercera revisión: la mayor duración observada de una petición de verificación (reloj del plazo). Antes de
@@ -1560,14 +1564,23 @@ class _Ejecucion:
         self.verificar_alias()
         if self.alias_excluidos:
             self.excluir_alias()
+        aristas_g: list = []
         grupos, descartadas = construir_grupos(list(self.menciones.values()), self.cadenas, self.alias,
-                                               self.apartables())
+                                               self.apartables(), aristas_g)
         self.cadenas_descartadas = descartadas
         if descartadas:
             self.descartes["cadena_incompatible"] += len(descartadas)
+        # Audiencias (24-12-2026): cada grupo se parte en piezas de una sola audiencia (nivel de la región citada y,
+        # en personaje, grupo o usuario, el documento). En un lote de un solo nivel no cambia nada.
+        aud_m = {k: self.audiencia_tramo(k) for k in self.menciones}
+        grupos, internas = partir_por_audiencia(grupos, aud_m, self.audiencia_tramo, aristas_g)
+        self.pieza_de = {m.clave: g.clave for g in grupos for m in g.menciones}
         nominales = [g for g in grupos if g.ancla is not None]
+        self.aud_pieza = {g.clave: aud_m[g.ancla.clave] for g in nominales}
+        self.equivalencias = []
         tipos = {g.clave: self.tipo_grupo(g) for g in nominales}
         candidatos: dict[str, list[EntityCandidate]] = {}
+        aud_pub: dict[str, Audiencia] = {}
         busqueda_ok = True
         lk = self.ctx.lookup
         for g in nominales:
@@ -1577,17 +1590,24 @@ class _Ejecucion:
                 aliases=sorted({m.texto for m in g.nominales if m.texto != g.nombre})[:20],
                 context=self.citas_grupo(g, 3), language=self.por_id[g.ancla.chunk_id].language,
                 privacy=self.privacidad(chs))
+            # E2: cada pieza pregunta con el alcance de SU audiencia, nunca con el del lote ni el más amplio.
+            alcance, nivel_q = self.alcance_de(self.aud_pieza[g.clave])
             try:
                 if hasattr(lk, "find_contextual"):
-                    cands = lk.find_contextual(self.vault, perfil, self.m.config.limite_candidatos, alcance=self.alcance)
+                    cands = lk.find_contextual(self.vault, perfil, self.m.config.limite_candidatos, alcance=alcance)
                 else:
                     cands = lk.find(self.vault, [g.nombre, *perfil.aliases], self.m.config.limite_candidatos,
-                                    alcance=self.alcance)
+                                    alcance=alcance)
             except Exception as e:
                 busqueda_ok = False
                 self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
                 cands = []
             cands = [c for c in cands if self.candidata_en_alcance(c)]
+            fuera = [c for c in cands if c.nivel_visibilidad is not None
+                     and comparar_restriccion(c.nivel_visibilidad, nivel_q) not in ("menor", "igual")]
+            if fuera:
+                self.descartes["candidata_fuera_de_su_audiencia"] += len(fuera)
+                cands = [c for c in cands if c not in fuera]
             cands = self.acotar_semanticas([c for c in cands if not self.semantica_incompatible(g, tipos[g.clave], c)])
             propios = []
             for c in cands:
@@ -1596,6 +1616,7 @@ class _Ejecucion:
                     continue
                 c = c.model_copy(update={"evidences": [e for e in c.evidences if vault_de(e.evidence_id) == self.vault]})
                 propios.append(c)
+                aud_pub[c.entity_id] = audiencia(c.nivel_visibilidad, "")
             candidatos[g.clave] = propios
 
         # Pares a verificar: publicados con evidencia, y del lote con nombre o alias común.
@@ -1614,10 +1635,13 @@ class _Ejecucion:
         # `MAX_GRUPO_IDENTIDAD`, y «misma» solo si TODAS designan a la misma entidad) en
         # vez de en todos sus pares (coste cuadrático). Si el veredicto no es «misma», se
         # verifican sus pares como antes. Las variantes gráficas siguen por pares.
+        internos = {frozenset((e.a, e.b)) for e in internas}
         pares_lote, pendientes_par, grupos_nombre = [], [], {}
         homonimos: dict[tuple, tuple] = {}
         for i, a in enumerate(nominales):
             for b in nominales[i + 1:]:
+                if frozenset((a.clave, b.clave)) in internos:
+                    continue          # dos piezas del mismo grupo: las une su propio enlace, con sus audiencias
                 if any(variante_grafica(x, y) for x in a.nombres() for y in b.nombres()):
                     pares_lote.append((a.clave, b.clave))
                     comun = sorted(a.nombres() & b.nombres())
@@ -1633,19 +1657,29 @@ class _Ejecucion:
                                                                        if x not in grupos_nombre.get(comun[0], []))
                     else:
                         pendientes_par.append((a, b))
+        por_clave = {g.clave: g for g in nominales}
+        # M4: la privacidad de la petición es la más restrictiva entre los fragmentos y las candidatas citadas.
+        priv_id = max([self.privacidad(self.procesados)] + [c.privacy for g in nominales for c in candidatos[g.clave]
+                                                            if c.evidences], key=_ORDEN_PRIVACIDAD.index)
+        aud_atomos = {**self.aud_pieza, **{PUB + e: a for e, a in aud_pub.items()}}
+        if len(set(aud_atomos.values())) > 1:
+            res = self.identidad_por_audiencias(nominales, tipos, candidatos, elementos, mapa_pub, mapa_lote,
+                                                pares_lote, pendientes_par, grupos_nombre, homonimos, internas,
+                                                aud_atomos, priv_id)
+            return grupos, tipos, res, busqueda_ok
+        unica = frozenset(aud_atomos.values())
         mapa_conj: dict[str, list[str]] = {}
         vlote: dict[tuple, str] = {}
 
         def par(x, y) -> tuple:
             return tuple(sorted((por_clave[x].ancla.clave, por_clave[y].ancla.clave)))
-        por_clave = {g.clave: g for g in nominales}
-        transitiva = self.misma_transitiva()
+        transitiva = self.misma_transitiva(lambda k: self.memo_visible(unica, k))
 
         def deducido(x, y) -> str | None:
             """T2: veredicto del par ya decidido, o «misma» deducida por transitividad de «misma» (nunca a través de
             un componente con un «distinta»: eso es conflicto, no unión)."""
             k = par(x, y)
-            return self.memo_par.get(k) or transitiva(*k)
+            return (self.memo_par.get(k) if self.memo_visible(unica, k) else None) or transitiva(*k)
         for nombre, gs in grupos_nombre.items():
             gs = sorted(gs, key=lambda g: (g.ancla.chunk_id, g.ancla.inicio))
             ancla, resto = gs[0], gs[1:]
@@ -1670,15 +1704,7 @@ class _Ejecucion:
                 return
             j = f"l{len(elementos)}"
             mapa_lote[j] = (a.clave, b.clave)
-            hf = homonimos.get((a.clave, b.clave)) or homonimos.get((b.clave, a.clave))
-            if hf:
-                (ma, na), (mb, nb) = hf
-                texto = (f"«{ma.texto}» ({na}.ª aparición de ese nombre en la cita) y «{mb.texto}» "
-                         f"({nb}.ª aparición de ese nombre en la misma cita)")
-                cita = self.por_id[ma.chunk_id].text[slice(*self.frase_de(ma))]
-                elementos.append(Elemento(j, texto, [cita], [cita]))
-                return
-            elementos.append(Elemento(j, f"«{a.nombre}» y «{b.nombre}»", self.citas_grupo(a), self.citas_grupo(b)))
+            elementos.append(self.elemento_par(j, a, b, homonimos))
 
         for a, b in pendientes_par:
             anadir_par(a, b)
@@ -1690,9 +1716,6 @@ class _Ejecucion:
                 return set().union(*(por_grupo[g] for g in mapa_conj[i]))
             a, b = mapa_lote[i]
             return por_grupo[a] | por_grupo[b]
-        # M4: la privacidad de la petición es la más restrictiva entre los fragmentos y las candidatas citadas.
-        priv_id = max([self.privacidad(self.procesados)] + [c.privacy for g in nominales for c in candidatos[g.clave]
-                                                            if c.evidences], key=_ORDEN_PRIVACIDAD.index)
         ver = self.verificar(elementos, priv_id, identidad=True, chunks_de=chunks_de)
         for i, v in ver.items():
             if i in mapa_conj and v == "misma":
@@ -1700,7 +1723,7 @@ class _Ejecucion:
                     for y in mapa_conj[i]:
                         if x != y:
                             vlote[(x, y)] = "misma"
-                            self.memo_par[par(x, y)] = "misma"
+                            self.recordar_par(par(x, y), "misma", unica)
         # Grupos sin «misma» (o sin respuesta válida): sus pares, uno a uno.
         n0 = len(elementos)
         for i, miembros in mapa_conj.items():
@@ -1711,12 +1734,63 @@ class _Ejecucion:
                             anadir_par(por_clave[x], por_clave[y])
         if len(elementos) > n0:
             ver.update(self.verificar(elementos[n0:], priv_id, identidad=True, chunks_de=chunks_de))
-        vpub = {mapa_pub[i]: v for i, v in ver.items() if i in mapa_pub}
+        vpub = self.veredictos_publicadas(ver, mapa_pub, candidatos, por_clave)
         for i, v in ver.items():
             if i in mapa_lote:
                 a, b = mapa_lote[i]
                 vlote[(a, b)] = vlote[(b, a)] = v
-                self.memo_par[par(a, b)] = v
+                self.recordar_par(par(a, b), v, unica)
+        res = decidir(nominales, tipos, candidatos, vpub, vlote, pares_lote)
+        return grupos, tipos, res, busqueda_ok
+
+    # ------------------------------------------------------------ audiencias (24-12-2026)
+    def audiencia_tramo(self, t) -> Audiencia:
+        """Audiencia de lo citado en (fragmento, inicio, fin): el nivel de su región (§5.2) y, en personaje, grupo
+        o usuario, el documento (E1: cada documento de esos niveles es su propia audiencia)."""
+        from s9k_contrato.validacion import _nivel_region
+        ch = self.por_id.get(t[0])
+        if ch is None:
+            return audiencia(NivelVisibilidad.pendiente_clasificacion, "")
+        return audiencia(_nivel_region(ch, ubicacion_visual(ch, t[1], t[2])[0]), ch.document_id)
+
+    def alcance_de(self, a: Audiencia):
+        """E2: alcance de la consulta a B para una audiencia, y el nivel con que se filtra. `AlcanceConsulta` no tiene
+        destinatario: para personaje y grupo se usa `partida` (lo más cerrado común que no incluye lo de otro
+        personaje o grupo) y para usuario `general` (usuario solo está por encima de general)."""
+        nivel = NivelVisibilidad(a.nivel)
+        if a.destinatario:
+            nivel = NivelVisibilidad.general if nivel == NivelVisibilidad.usuario else NivelVisibilidad.partida
+        if self.nivel_lote is not None and comparar_restriccion(self.nivel_lote, nivel) in ("menor", "igual"):
+            nivel = self.nivel_lote                # nunca más amplio que el lote (y el mismo alcance si coincide)
+        amb = self.ctx.ambito
+        if amb is None:
+            return None, nivel
+        if nivel == self.nivel_lote:
+            return self.alcance, nivel
+        return AlcanceConsulta.de_ambito(amb, nivel), nivel
+
+    def memo_visible(self, vista: frozenset, k) -> bool:
+        """Un veredicto recordado solo sirve a quien ve todas sus citas."""
+        auds = self.memo_aud.get(k)
+        return auds is None or all(ve_vista(vista, a) for a in auds)
+
+    def recordar_par(self, k, v, auds, citas=()) -> None:
+        self.memo_par[k] = v
+        self.memo_aud[k] = frozenset(auds)
+        self.memo_citas[k] = tuple(citas)
+
+    def elemento_par(self, j: str, a: Grupo, b: Grupo, homonimos: dict) -> Elemento:
+        hf = homonimos.get((a.clave, b.clave)) or homonimos.get((b.clave, a.clave))
+        if hf:
+            (ma, na), (mb, nb) = hf
+            texto = (f"«{ma.texto}» ({na}.ª aparición de ese nombre en la cita) y «{mb.texto}» "
+                     f"({nb}.ª aparición de ese nombre en la misma cita)")
+            cita = self.por_id[ma.chunk_id].text[slice(*self.frase_de(ma))]
+            return Elemento(j, texto, [cita], [cita])
+        return Elemento(j, f"«{a.nombre}» y «{b.nombre}»", self.citas_grupo(a), self.citas_grupo(b))
+
+    def veredictos_publicadas(self, ver, mapa_pub, candidatos, por_clave) -> dict:
+        vpub = {mapa_pub[i]: v for i, v in ver.items() if i in mapa_pub}
         for (gk, eid), v in list(vpub.items()):
             if v != Veredicto.misma:
                 continue
@@ -1725,34 +1799,252 @@ class _Ejecucion:
                     and not nombres_compatibles(c, por_clave[gk]):
                 vpub[(gk, eid)] = Veredicto.insuficiente
                 self.descartes["identidad_semantica_sin_nombre_comun"] += 1
-        res = decidir(nominales, tipos, candidatos, vpub, vlote, pares_lote,
-                      niveles={g.clave: self.nivel_grupo(g) for g in nominales})
-        return grupos, tipos, res, busqueda_ok
+        return vpub
 
-    def nivel_grupo(self, g) -> NivelVisibilidad:
-        """El nivel más restrictivo de lo que forma el grupo: sus menciones y las citas de sus alias (fragmento y
-        región visual, §5.2). Lo usa `union_expone`."""
-        from s9k_contrato.validacion import _nivel_region
-        tramos = [(m.chunk_id, m.inicio, m.fin) for m in g.menciones] + [a.evidencia for a in g.alias]
-        ns = []
-        for cid, i, f in tramos:
-            ch = self.por_id.get(cid)
-            if ch is not None:
-                ns.append(_nivel_region(ch, ubicacion_visual(ch, i, f)[0]))
-        return combinar_restrictivo(*ns) if ns else NivelVisibilidad.pendiente_clasificacion
+    def tramo_cita(self, c) -> tuple[int, int]:
+        """Una cita de arista es una mención (se cita su frase) o un tramo literal (la cita de un alias)."""
+        m = self.menciones.get(c)
+        return self.frase_de(m) if m is not None else (c[1], c[2])
 
-    def misma_transitiva(self):
+    def frases_pieza(self, g: Grupo, n: int = 2) -> tuple:
+        """Tramos de las citas de una pieza (las mismas que `citas_grupo`)."""
+        return tuple((m.chunk_id, *self.frase_de(m)) for m in g.nominales[:n])
+
+    def identidad_por_audiencias(self, nominales, tipos, candidatos, elementos, mapa_pub, mapa_lote, pares_lote,
+                                 pendientes_par, grupos_nombre, homonimos, internas, aud, priv_id):
+        """Lote con varias audiencias (piezas o candidatas de niveles distintos). Cada vista (cada audiencia presente
+        y la que las ve todas) decide con SU evidencia, como si el lote fuera solo suyo:
+
+        - la vista que lo ve todo (`principal`) pregunta y decide exactamente como siempre (las mismas peticiones, la
+          misma memoria por par y la misma deducción por transitividad);
+        - E4: las demás preguntan, por nombre, con los grupos que ven (su anclaje y sus tandas); son las preguntas por
+          audiencia, contadas aparte (`identidad_por_audiencia`), sin memoria por par (la de contenido evita repetir
+          llamadas). Sin presupuesto, sin veredicto: pendiente;
+        - cada veredicto vale para quien ve todas sus citas; `identity.combinar_vistas` une por capas y deja como
+          equivalencia lo que no puede unir."""
+        por_clave = {g.clave: g for g in nominales}
+        todas = frozenset(aud.values())
+        vistas, conjuntos = [], set()
+        for V in sorted([frozenset({a}) for a in todas] + [todas], key=lambda V: (len(V), sorted(V))):
+            vis = frozenset(x for x in aud if ve_vista(V, aud[x]))
+            if vis not in conjuntos:
+                conjuntos.add(vis)
+                vistas.append(V)
+        n_vis = {V: sum(ve_vista(V, a) for a in aud.values()) for V in vistas}
+        principal = max(vistas, key=lambda V: (n_vis[V], -len(V)))
+        otras = [V for V in vistas if V != principal]
+
+        def visible(V, x) -> bool:
+            return ve_vista(V, aud[x])
+
+        def la_ve(V, auds) -> bool:
+            return all(ve_vista(V, a) for a in auds)
+
+        def par(x, y) -> tuple:
+            return tuple(sorted((por_clave[x].ancla.clave, por_clave[y].ancla.clave)))
+        transitiva = self.misma_transitiva(lambda k: self.memo_visible(principal, k))
+
+        def deducido(x, y) -> str | None:
+            k = par(x, y)
+            return (self.memo_par.get(k) if self.memo_visible(principal, k) else None) or transitiva(*k)
+
+        def citas_deducidas(x, y) -> tuple:
+            """Lo que sostiene un veredicto recordado: las citas y las audiencias de las preguntas de las que sale."""
+            k = par(x, y)
+            if k in self.memo_par and self.memo_visible(principal, k):
+                return self.memo_citas.get(k, ()), self.memo_aud.get(k)
+            nodos = transitiva.camino(*k)
+            ks = [tuple(sorted((a, b))) for a, b in zip(nodos, nodos[1:])]
+            return (tuple(dict.fromkeys(c for kk in ks for c in self.memo_citas.get(kk, ()))),
+                    frozenset({aud[x], aud[y]}).union(*(self.memo_aud.get(kk, frozenset()) for kk in ks)))
+        vl_p: dict[tuple, str] = {}                   # la principal: como `vlote` de siempre
+        fuente_p: dict[frozenset, Arista] = {}
+
+        def poner_p(x, y, v, citas, auds=None):
+            vl_p[(x, y)] = vl_p[(y, x)] = v
+            fuente_p[frozenset((x, y))] = Arista(x, y, v, frozenset(auds or {aud[x], aud[y]}), tuple(citas))
+        mapa_conj: dict[str, list[str]] = {}
+        conj: dict[tuple, str] = {}
+        propias: dict = {V: [] for V in vistas}
+        extras: list[Elemento] = []
+        for V in [principal, *otras]:
+            for nombre, gs in grupos_nombre.items():
+                sub = sorted((g for g in gs if visible(V, g.clave)), key=lambda g: (g.ancla.chunk_id, g.ancla.inicio))
+                if len(sub) < 2:
+                    continue
+                ancla, resto = sub[0], sub[1:]
+                for k in range(0, len(resto), self.MAX_GRUPO_IDENTIDAD - 1):
+                    miembros = tuple(g.clave for g in [ancla, *resto[k:k + self.MAX_GRUPO_IDENTIDAD - 1]])
+                    propias[V].append(miembros)
+                    if V == principal and all(deducido(x, y) for x in miembros for y in miembros if x != y):
+                        for x in miembros:          # A4/T2: ya decidido, como siempre
+                            for y in miembros:
+                                if x < y:
+                                    poner_p(x, y, deducido(x, y), *citas_deducidas(x, y))
+                        continue
+                    if miembros in conj:
+                        continue
+                    j = f"n{len(elementos) + len(extras)}"
+                    conj[miembros] = j
+                    mapa_conj[j] = list(miembros)
+                    (elementos if V == principal else extras).append(Elemento(
+                        j, f"Las {len(miembros)} citas nombran «{ancla.nombre}»: ¿designan todas a la misma entidad?",
+                        [self.citas_grupo(por_clave[x], 1)[0] for x in miembros]))
+        por_grupo = {g.clave: {m.chunk_id for m in g.menciones} for g in nominales}
+        pedidos: dict[frozenset, str] = {}
+        de_la_principal: set[str] = set()
+        mas: list[Elemento] = []
+        mas_extra: list[Elemento] = []
+
+        def anadir_par(a: Grupo, b: Grupo, destino: list, *, de_principal: bool, unico: bool = True) -> None:
+            clave = frozenset((a.clave, b.clave))
+            if de_principal:
+                v = deducido(a.clave, b.clave)
+                if v is not None:
+                    poner_p(a.clave, b.clave, v, *citas_deducidas(a.clave, b.clave))
+                    return
+            if unico and clave in pedidos:
+                if de_principal:
+                    de_la_principal.add(pedidos[clave])
+                return
+            j = f"l{len(elementos) + len(extras) + len(mas) + len(mas_extra)}"
+            if unico:
+                pedidos[clave] = j
+            if de_principal:
+                de_la_principal.add(j)
+            mapa_lote[j] = (a.clave, b.clave)
+            destino.append(self.elemento_par(j, a, b, homonimos))
+
+        for a, b in pendientes_par:
+            anadir_par(a, b, elementos, de_principal=True, unico=False)
+
+        def chunks_de(i):
+            if i in mapa_pub:
+                return por_grupo[mapa_pub[i][0]]
+            if i in mapa_conj:
+                return set().union(*(por_grupo[g] for g in mapa_conj[i]))
+            a, b = mapa_lote[i]
+            return por_grupo[a] | por_grupo[b]
+        n_extra = len(extras)
+        ver = self.verificar(elementos, priv_id, identidad=True, chunks_de=chunks_de)
+        uso1 = self.uso_ver.model_copy()
+        ver.update(self.verificar(extras, priv_id, identidad=True, chunks_de=chunks_de))
+        uso_extra = {k: getattr(self.uso_ver, k) - getattr(uso1, k) for k in ("calls", "prompt_tokens",
+                                                                              "completion_tokens")}
+
+        def citas_conj(t) -> tuple:
+            """Una «misma» conjunta se apoya en todas las citas de la pregunta y vale para quien las ve todas."""
+            return [self.frases_pieza(por_clave[x], 1)[0] for x in t], {aud[z] for z in t}
+        for t in propias[principal]:
+            if t in conj and ver.get(conj[t]) == Veredicto.misma:
+                for x in t:
+                    for y in t:
+                        if x < y:
+                            citas, auds = citas_conj(t)
+                            poner_p(x, y, Veredicto.misma, citas, auds)
+                            self.recordar_par(par(x, y), Veredicto.misma, auds, citas)
+        # Grupos sin «misma» (o sin respuesta válida): sus pares, uno a uno. Los de la principal, como siempre.
+        for t in propias[principal]:
+            if t in conj and conj[t] in ver and ver[conj[t]] != Veredicto.misma:
+                for k, x in enumerate(t):
+                    for y in t[k + 1:]:
+                        if (x, y) not in vl_p:
+                            anadir_par(por_clave[x], por_clave[y], mas, de_principal=True)
+        for V in otras:
+            for t in propias[V]:
+                if t in conj and conj[t] in ver and ver[conj[t]] != Veredicto.misma:
+                    for k, x in enumerate(t):
+                        for y in t[k + 1:]:
+                            anadir_par(por_clave[x], por_clave[y], mas_extra, de_principal=False)
+            for a, b in pendientes_par:                   # lo que la principal dedujo, las demás lo preguntan
+                if visible(V, a.clave) and visible(V, b.clave) \
+                        and not any(mapa_lote.get(j) in ((a.clave, b.clave), (b.clave, a.clave)) for j in mapa_lote):
+                    anadir_par(a, b, mas_extra, de_principal=False)
+        elementos.extend(mas)
+        extras.extend(mas_extra)
+        ver.update(self.verificar(mas, priv_id, identidad=True, chunks_de=chunks_de))
+        uso2 = self.uso_ver.model_copy()
+        ver.update(self.verificar(mas_extra, priv_id, identidad=True, chunks_de=chunks_de))
+        for k in uso_extra:
+            uso_extra[k] += getattr(self.uso_ver, k) - getattr(uso2, k)
+        n_extra += len(mas_extra)
+        vpub = self.veredictos_publicadas(ver, mapa_pub, candidatos, por_clave)
+        vpar: dict[frozenset, str] = {}
+        for i, v in ver.items():
+            if i in mapa_lote:
+                a, b = mapa_lote[i]
+                vpar[frozenset((a, b))] = v
+                if i in de_la_principal:
+                    poner_p(a, b, v, self.frases_pieza(por_clave[a]) + self.frases_pieza(por_clave[b]))
+                    self.recordar_par(par(a, b), v, {aud[a], aud[b]},
+                                      self.frases_pieza(por_clave[a]) + self.frases_pieza(por_clave[b]))
+
+        decisiones, aristas = {}, {}
+        for V in vistas:
+            gs_v = [g for g in nominales if visible(V, g.clave)]
+            claves_v = {g.clave for g in gs_v}
+            if V == principal:
+                vl, fuente = dict(vl_p), dict(fuente_p)
+            else:
+                vl, fuente = {}, {}
+
+            def poner(x, y, v, auds, citas):
+                vl[(x, y)] = vl[(y, x)] = v
+                fuente.setdefault(frozenset((x, y)), Arista(x, y, v, frozenset(auds), tuple(citas)))
+            if V != principal:
+                for t in propias[V]:
+                    v = ver.get(conj[t]) if t in conj else None
+                    if v == Veredicto.misma:
+                        citas, auds = citas_conj(t)
+                        for x in t:
+                            for y in t:
+                                if x < y:
+                                    poner(x, y, v, auds, citas)
+                    elif v is not None:
+                        for x in t:
+                            for y in t:
+                                if x < y and (pv := vpar.get(frozenset((x, y)))) is not None:
+                                    poner(x, y, pv, {aud[x], aud[y]},
+                                          self.frases_pieza(por_clave[x]) + self.frases_pieza(por_clave[y]))
+                for a, b in pendientes_par:
+                    if a.clave in claves_v and b.clave in claves_v:
+                        pv = vpar.get(frozenset((a.clave, b.clave)))
+                        if pv is not None:
+                            poner(a.clave, b.clave, pv, {aud[a.clave], aud[b.clave]},
+                                  self.frases_pieza(a) + self.frases_pieza(b))
+            pares_v = [(a, b) for a, b in pares_lote if a in claves_v and b in claves_v]
+            for e in internas:
+                if e.a in claves_v and e.b in claves_v and la_ve(V, e.auds):
+                    vl[(e.a, e.b)] = vl[(e.b, e.a)] = Veredicto.misma
+                    fuente[frozenset((e.a, e.b))] = e
+                    pares_v.append((e.a, e.b))
+            vpub_v = {k: v for k, v in vpub.items() if k[0] in claves_v}
+            decisiones[V] = decidir(gs_v, tipos, {g: candidatos[g] for g in claves_v}, vpub_v, vl, pares_v)
+            ar = list(fuente.values())
+            for (gk, eid), v in sorted(vpub_v.items()):
+                if v == Veredicto.misma and visible(V, PUB + eid):
+                    ar.append(Arista(gk, PUB + eid, v, frozenset({aud[gk], aud[PUB + eid]}),
+                                     self.frases_pieza(por_clave[gk])))
+            aristas[V] = ar
+        res, self.equivalencias = combinar_vistas(vistas, aud, decisiones, aristas)
+        self.diag["identidad_por_audiencia"] = {
+            "vistas": len(vistas), "preguntas": n_extra, **uso_extra,
+            "equivalencias": len(self.equivalencias)}
+        return res
+
+    def misma_transitiva(self, usable=None):
         """T2: componentes de «misma» de los pares ya decididos (por mención ancla). Devuelve f(a, b) -> «misma» si
         a y b están en el mismo componente y en él no hay ningún «distinta» decidido; si no, None. Cada par deducido
         queda en el diagnóstico (`pares_deducidos`) con la cadena de pares «misma» de la que sale."""
         u = _Union()
         vecinos: dict[tuple, list[tuple]] = {}
-        for (a, b), v in self.memo_par.items():
+        memo = {k: v for k, v in self.memo_par.items() if usable is None or usable(k)}
+        for (a, b), v in memo.items():
             if v == Veredicto.misma:
                 u.union(a, b)
                 vecinos.setdefault(a, []).append(b)
                 vecinos.setdefault(b, []).append(a)
-        conflicto = {u.find(a) for (a, b), v in self.memo_par.items()
+        conflicto = {u.find(a) for (a, b), v in memo.items()
                      if v == Veredicto.distinta and u.find(a) == u.find(b)}
         registro = self.diag.setdefault("pares_deducidos", [])
 
@@ -1785,6 +2077,7 @@ class _Ejecucion:
                 n = camino(a, b)
                 registro.append({"par": clave, "desde": [[nombre(x), nombre(y)] for x, y in zip(n, n[1:])]})
             return Veredicto.misma
+        f.camino = camino
         return f
 
     def homonimos_en_frase(self, a: Grupo, b: Grupo):
@@ -2004,8 +2297,13 @@ class _Ejecucion:
             # M7 (revisión independiente): el ancla (y con ella el id de la entidad) es la primera mención nominal
             # en el orden del documento (documento, `sequence`, posición), no en el de los hash de fragmento:
             # el mismo documento procesado en lotes distintos da el mismo id.
-            ancla = min((m for x in miembros for m in x.nominales),
+            # Hallazgo 7 (24-12-2026): el nombre, el id y el tipo salen de las piezas de la audiencia que ven todos
+            # los que ven la entidad (la mínima), sin depender del orden. En un lote de un nivel, todas.
+            amin = minima(self.aud_pieza[x.clave] for x in miembros)
+            de_todos = [x for x in miembros if self.aud_pieza[x.clave] == amin] or miembros
+            ancla = min((m for x in de_todos for m in x.nominales),
                         key=lambda m: (self.por_id[m.chunk_id].document_id, self.por_id[m.chunk_id].sequence, m.inicio))
+            g_ancla = next(x for x in de_todos if any(m is ancla for m in x.menciones)) if len(de_todos) < len(miembros) else g
             ch = self.por_id[ancla.chunk_id]
             a, b = self.frase_de(ancla)
             ev = self.evidencia(ch, a, b)
@@ -2032,8 +2330,11 @@ class _Ejecucion:
                 da, db = a_documento(ch, ancla.inicio, ancla.fin)
                 eid = derive_id("ent", self.vault, "ancla", ch.document_id, str(da), str(db))
                 alias, alias_claves, alias_enlaces = [], [], []
+                claves_m = {x.clave for x in miembros}
                 for x in miembros:
                     for al in x.alias:
+                        if self.pieza_de.get(al.alias, x.clave) not in claves_m:
+                            continue          # el alias es de otra pieza que no se ha unido: no es de esta entidad
                         if normalizar(al.texto_alias) == normalizar(ancla.texto):
                             continue
                         try:
@@ -2053,7 +2354,7 @@ class _Ejecucion:
                 elif g.nominales and all(m.clave in self.nombres_cortos for m in g.nominales):
                     bloqueo = "posible_duplicado"
                     self.descartes["posible_duplicado"] += 1
-                entidades[eid] = dict(nombre=ancla.texto, tipo=tipos[g.clave], ev=evs, ev_ver=[ev], alias=alias,
+                entidades[eid] = dict(nombre=ancla.texto, tipo=tipos[g_ancla.clave], ev=evs, ev_ver=[ev], alias=alias,
                                       alias_claves=alias_claves, alias_enlaces=alias_enlaces, ancla=ancla.clave,
                                       chunk=ch.chunk_id, bloqueo=bloqueo, menciones=[],
                                       candidatas=r.candidatas, grupo=g)
@@ -2221,19 +2522,27 @@ class _Ejecucion:
         contradicciones = self.contradicciones(claims_dto)
 
         # ---- operaciones de identidad
-        # EQUIVALENCIA_EXPUESTA en el lote (`identity.union_expone`): las entidades siguen separadas y la identidad
-        # se propone como equivalencia, con la cita del ancla de cada una (el escritor la muestra a quien ve ambas).
-        equivalencias = set()
-        for gk, r in res.items():
-            for x in r.equivalentes:
-                e1, e2 = eid_de_grupo.get(gk), eid_de_grupo.get(x)
-                if e1 and e2 and e1 != e2 and e1 in entidades and e2 in entidades:
-                    equivalencias.add(tuple(sorted((e1, e2))))
+        # Equivalencias (24-12-2026, `identity.combinar_vistas`): lo que una audiencia une con su evidencia y el lote
+        # no puede unir sin revelarlo a otra queda en entidades separadas con una equivalencia. Su apoyo son las
+        # citas que la motivaron (las de sus dos lados y las de la pregunta), nunca el ancla de otra entidad: el
+        # escritor la muestra solo a quien las ve todas.
+        equivalencias: dict[tuple, list[str]] = {}
+        for e in self.equivalencias:
+            ids = [x[len(PUB):] if x.startswith(PUB) else eid_de_grupo.get(x) for x in (e.a, e.b)]
+            if None in ids or ids[0] == ids[1] or not all(x in entidades or x in referenciadas or z.startswith(PUB)
+                                                          for x, z in zip(ids, (e.a, e.b))):
+                continue
+            evs = sorted({self.evidencia(self.por_id[c[0]], *self.tramo_cita(c)) for c in e.citas
+                          if isinstance(c, tuple) and len(c) == 3 and c[0] in self.por_id})
+            if evs:
+                equivalencias.setdefault((*sorted(ids), *evs), evs)
         ops_dto = []
-        for e1, e2 in sorted(equivalencias):
+        for clave, evs in sorted(equivalencias.items()):
+            e1, e2 = clave[0], clave[1]
+            referenciadas.update(x for x in (e1, e2) if x not in entidades)
             ops_dto.append(IdentityOperation(
-                op_id=derive_id("idn", self.vault, IdentityOp.equivalencia.value, e1, e2), op=IdentityOp.equivalencia,
-                entity_ids=[e1, e2], evidence_ids=sorted({ref_ent[e1][1], ref_ent[e2][1]}),
+                op_id=derive_id("idn", self.vault, IdentityOp.equivalencia.value, e1, e2, *evs),
+                op=IdentityOp.equivalencia, entity_ids=[e1, e2], evidence_ids=evs,
                 reason_es="Identidad confirmada por el verificador que se propone como equivalencia: las entidades "
                           "siguen separadas.",
                 decision=_decision(ClaimStatus.sustentado, "identidad_verificada",

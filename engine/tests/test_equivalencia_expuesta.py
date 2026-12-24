@@ -76,7 +76,8 @@ def test_la_identidad_que_solo_sostiene_lo_secreto_no_se_une(orden):
             assert m.entity_id not in solo_secretas and not set(m.candidate_entity_ids) & solo_secretas, m
     # La identidad se propone como equivalencia, y su apoyo incluye la cita secreta.
     eq = [o for o in lote.identity_operations if o.op == IdentityOp.equivalencia]
-    assert eq and all("secreto" in {nivel[x] for x in o.evidence_ids} for o in eq)
+    assert eq and all("secreto" in {nivel[x] for x in o.evidence_ids} for o in eq), \
+        [(o.entity_ids, sorted(nivel[x] for x in o.evidence_ids)) for o in eq]
     assert not any(o.op == IdentityOp.fusionar for o in lote.identity_operations)
 
 
