@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -44,14 +45,17 @@ from s9k_integracion.escritor.contexto import POR_DECIDIR, Contexto, NoAplicable
 from s9k_integracion.escritor.correcciones import aplicar_correccion
 from s9k_integracion.escritor.estado import Borrador
 from s9k_integracion.escritor.fuentes import CLASIFICACION_CAMBIADA
+from s9k_integracion.escritor.lectura import registros_del_elemento
 from s9k_integracion.escritor.reclasificacion import InformeReclasificacion
+from s9k_integracion.escritor.visto import VISTA_CAMBIADA
 
 from .acceso import Seleccion
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
 from .directorio import AdministracionAccesos
 from .errores import (AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada, ErrorLectura, FaltaDecidir,
-                      FaltanPiezas, HayMasPorDecidir, NoEncontrado, OrdenNoAplicable, OtraParada, PeticionInvalida, SinConfirmar, SinPermiso)
+                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, OrdenNoAplicable, OtraParada, PeticionInvalida, SinConfirmar,
+                      SinPermiso, VistaCambiada)
 from .instantanea import Instantanea, Registro
 from .proyeccion import Proyeccion, vista_ambito
 from .servicio import ServicioLectura
@@ -74,7 +78,14 @@ CAMBIOS_PROVEEDORES = frozenset({
 
 #: Lo que tiene nivel propio y se enseña al cerrar un documento. Los fragmentos se enseñan por sus citas.
 _CON_NIVEL = (M.EVIDENCIA, M.AFIRMACION, M.EVENTO, M.EQUIVALENCIA, M.DESCRIPCION, M.NOMBRE, M.ENTIDAD)
-_RECHAZOS: dict[str, type[OrdenNoAplicable]] = {CLASIFICACION_CAMBIADA: ClasificacionCambiada, YA_EXISTE: AmbitoYaRegistrado}
+_RECHAZOS: dict[str, type[OrdenNoAplicable]] = {
+    CLASIFICACION_CAMBIADA: ClasificacionCambiada, YA_EXISTE: AmbitoYaRegistrado, VISTA_CAMBIADA: VistaCambiada}
+#: Veces que se reenvía una orden de visibilidad porque lo publicado cambió sin que cambiase lo que ve quien la da.
+REENVIOS = 3
+#: (piezas, objetivos, cambio): una corrección de una orden de visibilidad.
+Paso = tuple[list[str], list[str], dict[str, Any]]
+#: Lo que se decide, como lo ve quien ordena: por clave, su texto con su nivel, y los registros que hay detrás.
+Vista = dict[str, tuple[str, frozenset[str]]]
 
 
 def _rechazo(codigos: list[str]) -> OrdenNoAplicable:
@@ -102,6 +113,8 @@ class _Contexto:
         self.consta: bool | None = None                      # si lo último que se mandó al escritor está publicado; None: no se sabe
         self.objeto: str | None = None                       # id que se conoce al ejecutar
         self.sustituidas: set[str] = set()                   # con una decisión anterior que esta orden ha cambiado
+        self.tras: list[str] = []                            # correcciones de visibilidad que esta orden ya ha aplicado
+        self.pasos: list[Paso] = []                          # las que le quedan; la primera es la que se está mandando
 
 
 class ServicioOrdenes:
@@ -195,6 +208,8 @@ class ServicioOrdenes:
         c = self._correccion(cx, op, objetivos, payload, motivo)
         cx.solicitar()
         r = self._ejecutar(cx, lambda: self._escritor.apply_correction(c), M.CORRECCION, c.correction_id)
+        if op == CorrectionOp.cambiar_visibilidad:
+            cx.tras.append(c.correction_id)
         cx.sustituidas |= set((r.get("decisiones_sustituidas") if isinstance(r, dict) else getattr(r, "decisiones_sustituidas", None)) or ())
 
     def _correccion(self, cx: _Contexto, op: CorrectionOp, objetivos: Sequence[str], payload: dict[str, Any], motivo: str) -> Correction:
@@ -230,20 +245,69 @@ class ServicioOrdenes:
         r = b.nodo(etiqueta, ident) if b is not None else None
         return None if b is None else r is not None, r or {}
 
-    def _aplicar(self, cx: _Contexto, todas: Sequence[str], pasos: Sequence[tuple[list[str], list[str], dict[str, Any]]], motivo: str) -> None:
-        """Varias correcciones seguidas: (piezas, objetivos, cambio). Cada una es atómica; el conjunto, no."""
-        for k, (piezas, objetivos, payload) in enumerate(pasos):
+    def _visibilidad(self, cx: _Contexto, pasos: Iterable[Paso], mirar: Callable[[_Contexto], Vista], motivo: str) -> None:
+        """Manda cada paso diciendo qué revisión se comparó. Si el escritor avisa de que algo ha cambiado, se vuelve a mirar: si quien
+        ordena vería lo mismo, se reenvía sin decirle nada (lo que cambió no lo ve, y contárselo lo delataría); si no, `VistaCambiada`."""
+        revision, quedan, cx.pasos = cx.b.revision, REENVIOS, list(pasos)
+        while cx.pasos:
+            _, objetivos, cambio = cx.pasos[0]
+            vista = {"revision": revision, "tras": list(cx.tras)}
             try:
-                self._corregir(cx, CorrectionOp.cambiar_visibilidad, objetivos, payload, motivo)
-            except Exception as e:  # noqa: BLE001 - también una caída de la base
-                consta = cx.consta
-                if k == 0 and consta is False:
-                    raise                                    # no se ha aplicado nada
-                dudosas = list(piezas) if consta is None else []
-                pendientes = [x for ps, _, _ in pasos[k:] for x in ps if x not in dudosas]
-                parte = AplicadaEnParte([x for x in todas if x not in {*pendientes, *dudosas}], pendientes, dudosas)
-                parte.codigos = getattr(e, "codigos", [type(e).__name__])  # type: ignore[attr-defined]
-                raise parte from None
+                self._corregir(cx, CorrectionOp.cambiar_visibilidad, objetivos, {**cambio, "vista": vista}, motivo)
+            except VistaCambiada:
+                ahora = self._autorizar(cx.persona_id, cx.vault_id, cx.ambito_id, Permiso.clasificar)
+                if not self._ve_lo_mismo(cx, ahora, mirar(cx), mirar(ahora)):
+                    raise
+                if not quedan:
+                    raise NoDisponible from None
+                quedan, revision = quedan - 1, ahora.b.revision
+                continue
+            cx.pasos.pop(0)
+
+    def _ve_lo_mismo(self, cx: _Contexto, ahora: _Contexto, antes: Vista, despues: Vista) -> bool:
+        """Lo que ya han cambiado los pasos anteriores de esta orden no cuenta, salvo que otra persona lo haya vuelto a clasificar."""
+        aplicadas = [r for i in cx.tras if (r := ahora.b.nodo(M.CORRECCION, i)) is not None]
+        cambios = [json.loads(r["cambios"]) for r in aplicadas]
+        suyos = {x[1] for c in cambios for x in (*c["altas"], *c["cambios"])}
+        tocadas = {k for v in (antes, despues) for k, (_, ids) in v.items() if ids & suyos}
+        if {k: v for k, v in antes.items() if k not in tocadas} != {k: v for k, v in despues.items() if k not in tocadas}:
+            return False
+        ids = {i for k in tocadas if k in antes for i in antes[k][1]}
+        if any(not despues[k][1] <= ids for k in tocadas if k in despues):       # otra copia, que nadie ha decidido
+            return False
+        claves = {(r["elemento_clave"], r["ambito_id"]) for i in ids for e in (*_CON_NIVEL, M.FRAGMENTO) if (r := ahora.b.nodo(e, i)) is not None}
+        propias = {r["revision"] for r in aplicadas}
+        historial = self._lectura.ensayar(cx.vault_id, lambda b: b.buscar(M.CLASIFICACION, "elemento_clave", sorted({k for k, _ in claves}))) if claves else []
+        return not any(x["revision"] > cx.b.revision and x["revision"] not in propias and (x["elemento_clave"], x["ambito_id"]) in claves
+                       for x in historial)
+
+    @staticmethod
+    def _mirar(cx: _Contexto, e: ElementoRef) -> Vista:
+        """El elemento con su nivel. Si ya no lo ve, para esa persona no existe."""
+        if not cx.p.ve_elemento(e, cx.ambito_id):
+            raise NoEncontrado
+        rs = sorted((r["id"], r["nivel"], bool(r.get("hereda_de") or r.get("cautela_de")))
+                    for r in registros_del_elemento(cx.b, e) if r["ambito_id"] == cx.ambito_id)
+        return {clave_elemento(e): (json.dumps([cx.p.texto(e), rs]), frozenset(i for i, _, _ in rs))}
+
+    @staticmethod
+    def _mirar_fragmentos(vs: Iterable[FragmentoView | None]) -> Vista:
+        return {x.elemento.id: (x.model_dump_json(), frozenset({x.elemento.id})) for v in vs if v is not None
+                for x in (v.fragmento, *v.citas, *v.afirmaciones)}
+
+    def _aplicar(self, cx: _Contexto, todas: Sequence[str], pasos: Sequence[Paso], mirar: Callable[[_Contexto], Vista], motivo: str) -> None:
+        """Varias correcciones seguidas. Cada una es atómica; el conjunto, no."""
+        try:
+            self._visibilidad(cx, pasos, mirar, motivo)
+        except Exception as e:  # noqa: BLE001 - también una caída de la base
+            consta = cx.consta
+            if not cx.tras and consta is False:
+                raise                                        # no se ha aplicado nada
+            dudosas = list(cx.pasos[0][0]) if consta is None else []
+            pendientes = [x for ps, _, _ in cx.pasos for x in ps if x not in dudosas]
+            parte = AplicadaEnParte([x for x in todas if x not in {*pendientes, *dudosas}], pendientes, dudosas)
+            parte.codigos = getattr(e, "codigos", [type(e).__name__])      # type: ignore[attr-defined]
+            raise parte from None
 
     @staticmethod
     def _reserva(n: NivelVisibilidad) -> tuple[int, str]:
@@ -273,7 +337,16 @@ class ServicioOrdenes:
         cierre = self._al_cerrar(cx, e.id, n) if e.tipo == T.documento else None
         if cierre is not None and cierre.cerradas and vista != cierre.huella:
             raise CierreSinVer
-        self._corregir(cx, CorrectionOp.cambiar_visibilidad, [e.id], payload, motivo)
+
+        def mirar(c: _Contexto) -> Vista:
+            v = self._mirar(c, e)
+            if cierre is not None:
+                ahora = cierre if c is cx else self._al_cerrar(c, e.id, n)
+                v["cierre"] = (ahora.huella if ahora is not None else "", frozenset())
+            elif e.tipo == T.documento:                      # al abrirlo cuenta lo que contiene
+                v |= self._mirar_fragmentos(c.p.fragmentos(e.id, c.ambito_id))
+            return v
+        self._visibilidad(cx, [([e.id], [e.id], payload)], mirar, motivo)
         return self._alcance(cx, cierre)
 
     # ............................................................. lo que cambia además del elemento
@@ -411,9 +484,14 @@ class ServicioOrdenes:
                 pasos.append((de_a, list(dict.fromkeys(r.id for r in refs)),
                               {"nivel": x.value, "ambito_id": a, "elementos": [r.model_dump(mode="json") for r in refs]}))
         suyo = clave_elemento(e)
-        self._aplicar(cx, [*elegidos, suyo], [*pasos, ([suyo], [e.id], payload)], motivo)
+
+        def mirar(c: _Contexto) -> Vista:                    # lo que enseña `donde_se_lee`, y lo que se ha decidido
+            return self._mirar(c, e) | {i: (v.model_dump_json(), frozenset(r["id"] for r in rs))
+                                        for i, (v, rs) in (hay if c is cx else self._con_nombre(c, nombre)).items()
+                                        if i in elegidos or self._abierta(v.pieza.nivel, n)}
+        self._aplicar(cx, [*elegidos, suyo], [*pasos, ([suyo], [e.id], payload)], mirar, motivo)
         suyas = self._sustituidas(cx, cx.sustituidas, {r["id"] for i in elegidos for r in hay[i][1]})
-        try:                                                 # lo publicado mientras se ejecutaba no estaba en la lista
+        try:                                                 # lo que queda abierto, también lo publicado después del último paso
             ahora = _Contexto(self._lectura.publicado(cx.vault_id), None, cx.vault_id, cx.ambito_id, cx.persona_id, cx.nombre)
             v = self._legible(ahora, e, nombre, n, [v for v, _ in self._con_nombre(ahora, nombre).values()])
         except Exception:  # noqa: BLE001 - la orden ya está aplicada: se dice lo que se sabe
@@ -467,7 +545,7 @@ class ServicioOrdenes:
                 for n in sorted({elegidos[i] for i in grupo}, key=self._reserva):
                     ids = [i for i in grupo if elegidos[i] == n]
                     pasos.append((ids, ids, {"nivel": n.value}))
-            self._aplicar(cx, list(piezas), pasos, motivo)
+            self._aplicar(cx, list(piezas), pasos, lambda c: self._mirar_fragmentos([c.p.fragmento(fragmento_id, ambito_id)]), motivo)
             return self._alcance(cx, salvo=elegidos)
 
     def resolver_aviso(self, persona_id: str, vault_id: str, ambito_id: str, aviso_id: str, nivel: str | None, motivo: str, *,
@@ -493,7 +571,13 @@ class ServicioOrdenes:
             if a.clase == POR_DECIDIR:
                 if {e.id for e in a.elementos} != set(vistos):
                     raise HayMasPorDecidir
-                self._corregir(cx, CorrectionOp.cambiar_visibilidad, [a.elemento.id], {"nivel": n.value, "por_decidir": True}, motivo)
+                doc = a.elemento
+
+                def mirar(c: _Contexto) -> Vista:
+                    esperan = [x.id for y in c.p.avisos if y.clase == POR_DECIDIR and (y.elemento, y.ambito_id) == (doc, ambito_id) for x in y.elementos]
+                    return self._mirar(c, doc) | {f"espera|{i}": ("", frozenset()) for i in esperan} | self._mirar_fragmentos(
+                        c.p.fragmento(i, ambito_id) for i in esperan)
+                self._visibilidad(cx, [([doc.id], [doc.id], {"nivel": n.value, "por_decidir": True})], mirar, motivo)
                 return self._alcance(cx)
             if a.elemento.tipo == T.fragmento:
                 raise FaltaDecidir

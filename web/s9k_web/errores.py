@@ -91,6 +91,12 @@ class CierreSinVer(OrdenNoAplicable):
     mensaje_es = "Hacer más reservado este documento cierra también otras cosas. Revisa la lista antes de confirmarlo."
 
 
+class VistaCambiada(OrdenNoAplicable):
+    """Solo si ha cambiado algo de lo que quien ordena ve."""
+
+    mensaje_es = "Lo que ibas a decidir ha cambiado desde que lo viste. No se ha aplicado nada: revísalo y repite la orden."
+
+
 class HayMasPorDecidir(OrdenNoAplicable):
     mensaje_es = "Lo que está por decidir en este documento no es lo que habías visto. Revísalo antes de decidirlo todo a la vez."
 

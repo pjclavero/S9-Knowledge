@@ -23,6 +23,7 @@ Todavía sin rutas HTTP ni páginas: son servicios que las rutas llamarán.
 - Hacer más reservado un documento cierra lo que solo se apoya en él: `que_cierra` lo enseña y la orden exige su huella (`CierreSinVer`). Lo revelado sigue concedido hasta que se revoque. La respuesta dice qué decisiones anteriores cambia.
 - Lo que espera en un documento por parecerse a algo ocultado se decide de una vez (`resolver_aviso` con `vistos`) o fragmento a fragmento.
 - Un documento dado de baja que vuelve no se ve ni se procesa hasta que quien clasifica en su ámbito lo readmita o mantenga la baja (`regresos`).
+- Las órdenes de visibilidad llevan al escritor la revisión que se comparó (`vista`). Si algo cambió, no se aplica nada y se vuelve a mirar: si quien ordena vería lo mismo, se reenvía sin decírselo, hasta tres veces, y después responde `NoDisponible`; si no, `VistaCambiada`. Con pasos ya aplicados, `AplicadaEnParte`.
 - Una orden se anota antes de ejecutarse; si no se puede anotar, no se ejecuta. El registro solo se añade: lo imponen disparadores de la base. No protege de quien pueda escribir el fichero directamente.
 
 ## Primer administrador

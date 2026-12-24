@@ -6,7 +6,7 @@ import json
 import pytest
 from escritor_fabrica import decision
 
-from mundo import ANA, BRUNO, EVA, P1, P1_, P2_, PUERTO, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, derive_id, elemento
+from mundo import ANA, BRUNO, EVA, P1, P1_, P2_, PUERTO, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento
 from ocultaciones import BUSCA, CANTA, DAMA, FUE, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
@@ -15,7 +15,7 @@ from s9k_integracion.errores import ErrorIntegracion
 from s9k_integracion.escritor import modelo as M
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
 from s9k_web.errores import (AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada, ErrorLectura, FaltaDecidir,
-                             FaltanPiezas, HayMasPorDecidir, OrdenNoAplicable, OtraParada, SinConfirmar)
+                             FaltanPiezas, HayMasPorDecidir, NoDisponible, OrdenNoAplicable, OtraParada, SinConfirmar, VistaCambiada)
 
 
 @pytest.fixture
@@ -223,19 +223,153 @@ def test_una_confirmacion_perdida_no_se_da_por_fallo(con_dama, monkeypatch):
     assert not w.cerrar({x.clave: "secreto" for x in w.hay.values()}).piezas and len(hechas) == 3
 
 
-def test_lo_publicado_mientras_se_oculta_un_nombre_se_muestra(con_dama, monkeypatch):
+def suena(w, **kw):
+    l = Lote("entretanto", doc="entretanto", **kw)
+    l.afirma(l.referir(ANA), "suena_con", "algo", l.frase("Ana sueña con la Dama Gris"), clave="entretanto")
+    w.mundo.lote(l)
+
+
+def test_lo_publicado_justo_despues_de_ocultar_un_nombre_se_muestra(con_dama, monkeypatch):
     w, real, veces = con_dama, con_dama.mundo.esc.apply_correction, []
 
     def f(c):
+        r = real(c)
         veces.append(c)
-        if len(veces) == 1:
-            l = Lote("entretanto", doc="entretanto")
-            l.afirma(l.referir(ANA), "suena_con", "algo", l.frase("Ana sueña con la Dama Gris"), clave="entretanto")
-            w.mundo.lote(l)
-        return real(c)
+        if len(veces) == 3:                                                       # el nombre, que es el último paso
+            suena(w)
+        return r
     monkeypatch.setattr(w.mundo.esc, "apply_correction", f)
     r = w.cerrar({x.clave: "secreto" for x in w.hay.values()})
     assert [x.pieza.texto_es for x in r.piezas] == ["«Ana sueña con la Dama Gris»"] and textos.NOMBRE_SE_LEE in r.aviso_es
+
+
+# ------------------------------------------------------------- lo que cambia entre mirar y escribir
+def entremedias(w, monkeypatch, hacer, cuando=lambda n: n == 1):
+    """`hacer(n)`: lo que hace otra persona justo antes de que llegue al escritor la corrección número n. Devuelve las que manda la web."""
+    real, mandadas, dentro = w.mundo.esc.apply_correction, [], []
+
+    def f(c):
+        if dentro:
+            return real(c)
+        mandadas.append(c)
+        if cuando(len(mandadas)):
+            dentro.append(c)
+            try:
+                hacer(len(mandadas))
+            finally:
+                dentro.clear()
+        return real(c)
+    monkeypatch.setattr(w.mundo.esc, "apply_correction", f)
+    return mandadas
+
+
+def pone(w, ident, nivel, motivo):
+    corregir(w.mundo, "cambiar_visibilidad", [ident], {"nivel": nivel}, motivo)
+
+
+def ida_y_vuelta(w, n=0):
+    """Se cierra y se vuelve a abrir: ha cambiado, y se ve igual que antes."""
+    pone(w, clm("rumor"), "secreto", f"ida {n}")
+    pone(w, clm("rumor"), "partida", f"vuelta {n}")
+
+
+def orden_sobre_el_rumor(w, cual):
+    o, d, doc = w.ordenes, w["directora"], elemento("documento", derive_id("doc", V, "diario1"))
+    ida_y_vuelta(w)                                                               # ya hay una decisión de una persona
+    if cual == "afirmacion":
+        return lambda: o.clasificar(d, V, P1_, af("rumor"), "secreto", "m")
+    if cual == "fragmento":
+        trozo, hechos = ids_del(trozo_de(w, "directora", "diario1", "robó el grano"))
+        return lambda: o.decidir_fragmento(d, V, P1_, trozo[0], dict.fromkeys([*trozo, *hechos], "secreto"), "m")
+    if cual == "abrir":
+        return lambda: o.clasificar(d, V, P1_, doc, "general", "m")
+    huella = o.que_cierra(d, V, P1_, doc.id, "secreto").huella
+    return lambda: o.clasificar(d, V, P1_, doc, "secreto", "m", vista=huella)
+
+
+SOBRE_EL_RUMOR = pytest.mark.parametrize("cual", ["afirmacion", "fragmento", "abrir", "cerrar"])
+
+
+@SOBRE_EL_RUMOR
+def test_si_cambia_lo_que_ve_no_se_aplica_y_se_le_dice(w, monkeypatch, cual):
+    orden, tras = orden_sobre_el_rumor(w, cual), []
+
+    def otra(n):
+        pone(w, clm("rumor"), "general", "otra persona")
+        tras.append(w.lectura.publicado(V).revision)
+    mandadas = entremedias(w, monkeypatch, otra)
+    assert error(orden)[0] is VistaCambiada and len(mandadas) == 1
+    b = w.lectura.publicado(V)
+    assert b.revision == tras[0] and b.nodo(M.AFIRMACION, clm("rumor"))["nivel"] == "general"
+    x = w.registro()[-1]
+    assert x["resultado"] == "rechazada" and json.loads(x["detalle"])["codigos"] == ["VISTA_CAMBIADA"]
+
+
+@SOBRE_EL_RUMOR
+def test_si_lo_que_ve_es_identico_se_reenvia_sin_decirle_nada(w, monkeypatch, cual):
+    orden = orden_sobre_el_rumor(w, cual)
+    mandadas = entremedias(w, monkeypatch, lambda n: ida_y_vuelta(w, n))
+    orden()
+    assert len(mandadas) == 2 and mandadas[0].payload["vista"]["revision"] < mandadas[1].payload["vista"]["revision"]
+    assert w.registro()[-1]["resultado"] == "hecha"
+
+
+def test_si_no_deja_de_cambiar_no_se_dice_que_haya_cambiado(w, monkeypatch):
+    orden = orden_sobre_el_rumor(w, "afirmacion")
+    mandadas = entremedias(w, monkeypatch, lambda n: ida_y_vuelta(w, n), cuando=lambda n: n < 20)
+    clase, texto, _ = error(orden)
+    assert clase is NoDisponible and "cambiado" not in texto and len(mandadas) == 4 and ve(w, "jugador", "rumor", ambito_id=P1_)
+
+
+def test_lo_que_empieza_a_esperar_entretanto_no_se_decide_con_lo_demas(w, monkeypatch):
+    cuaderno(w.mundo, 1)
+    ocultar_pasaje(w.mundo)
+    cuaderno(w.mundo, 2)
+    a = next(a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "por_decidir")
+    otro = RETOCADO.replace("viejo", "roto")
+
+    def tercera(n):
+        l = Lote("cuaderno3", ambito=P1, nivel="partida", doc="cuaderno", revision=3)
+        frases = [CANTA, RETOCADO, otro]
+        citas = [l.frase(f) for f in frases]
+        nora = l.entidad("Nora", *citas)
+        for k, (f, e) in enumerate(zip(frases, citas)):
+            l.afirma(nora, "cuenta", f, e, clave=f"cuaderno-3-{k}")
+        w.mundo.lote(l)
+    entremedias(w, monkeypatch, tercera)
+    vistos = [e.id for e in a.elementos]
+    assert error(lambda: w.ordenes.resolver_aviso(w["directora"], V, P1_, a.aviso_id, "partida", "m", vistos=vistos))[0] is VistaCambiada
+    visto = w.abrir("jugador", ambito_id=P1_).exportar()
+    assert RETOCADO.encode() not in visto and otro.encode() not in visto
+
+
+def test_un_nombre_que_se_empieza_a_leer_en_otro_sitio_no_se_da_por_oculto(con_dama, monkeypatch):
+    w, todas = con_dama, {x.clave: "secreto" for x in con_dama.hay.values()}
+    entremedias(w, monkeypatch, lambda n: suena(w))
+    aplicadas, pendientes, dudosas = en_parte(lambda: w.cerrar(todas))
+    assert aplicadas == set(todas) and len(pendientes) == 1 and not dudosas
+    assert {r["nivel"] for r in w.lectura.publicado(V).buscar(M.NOMBRE, "titular_id", [DAMA])} == {"general"}
+    assert error(w.cerrar, todas)[0] is FaltanPiezas                              # al repetir, se le enseña
+
+
+def test_lo_que_no_alcanza_no_le_impide_ocultar_un_nombre_ni_se_le_cuenta(con_dama, monkeypatch):
+    w = con_dama
+    w.accesos.fijar_pertenencia(w.raiz, V, w["general"], P1_, False, "m")
+    todas = {x.clave: "secreto" for x in w.hay.values() if x.ambito_id == R}
+    mandadas = entremedias(w, monkeypatch, lambda n: suena(w, ambito=P1, nivel="partida"))
+    r = w.cerrar(todas)
+    assert not r.piezas and "Ana sueña" not in r.model_dump_json()
+    vistas, ids = [c.payload["vista"] for c in mandadas], [c.correction_id for c in mandadas]
+    assert [v["tras"] for v in vistas] == [[], ids[:1], ids[:2], ids[:2]]         # dos pasos, el nombre rechazado y el nombre otra vez
+    assert vistas[0]["revision"] == vistas[2]["revision"] < vistas[3]["revision"]
+
+
+def test_lo_ya_cerrado_que_otra_persona_reabre_a_medias_no_se_pasa_por_alto(con_dama, monkeypatch):
+    w, todas = con_dama, {x.clave: "secreto" for x in con_dama.hay.values()}
+    cita = w.hay[BUSCA].pieza.elemento.id
+    entremedias(w, monkeypatch, lambda n: pone(w, cita, "general", "otra persona"), cuando=lambda n: n == 3)
+    aplicadas, pendientes, _ = en_parte(lambda: w.cerrar(todas))
+    assert aplicadas == set(todas) and len(pendientes) == 1 and w.lectura.publicado(V).nodo(M.EVIDENCIA, cita)["nivel"] == "general"
 
 
 # ------------------------------------------------------------- registro
