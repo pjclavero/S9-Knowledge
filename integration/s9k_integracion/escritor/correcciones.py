@@ -15,6 +15,7 @@ con autor y se deshacen restaurando exactamente lo que cambiaron, si nada poster
 - revocar_revelacion: `target_ids` son revelaciones (cascada) o concesiones sueltas;
 - deshacer: {} con `undo_of`; admite {"vista": …}, como arriba, sobre todo lo que cambia al deshacer. Al deshacer una fusión,
   o al separar, {"nivel_bloqueo": str} (por defecto, secreto).
+Editar, retractar y fusionar admiten también {"vista": …}, con el mismo significado.
 
 Ocultar un fragmento cierra sus citas; un documento más reservado, además, lo que solo se apoya en él. Manda la decisión
 más reciente, también sobre lo que alguien había abierto antes: `ReciboCorreccion` lo enumera. Abrir no abre en cascada.
@@ -109,10 +110,14 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
         raise NoAplicable(C.AISLAMIENTO_BOVEDA, "la corrección es de otra bóveda", c.correction_id)
     if cx.b.nodo(M.CORRECCION, c.correction_id) is not None:
         return Efecto()
-    if "vista" in c.payload and c.op not in (CorrectionOp.cambiar_visibilidad, CorrectionOp.deshacer):
-        raise _no("«vista» solo se comprueba al cambiar la visibilidad y al deshacer", c.correction_id)
+    if "vista" in c.payload and c.op not in {CorrectionOp.cambiar_visibilidad, CorrectionOp.deshacer, *visto.CORRIGEN}:
+        raise _no("«vista» solo se comprueba al cambiar la visibilidad, editar, retractar, fusionar y deshacer", c.correction_id)
     try:
-        efecto = _OPERACIONES[c.op](cx, c) or Efecto()
+        try:
+            efecto = _OPERACIONES[c.op](cx, c) or Efecto()
+        finally:                                             # también si no se ha podido: antes que el motivo, que no lo había visto
+            if "vista" in c.payload and c.op in visto.CORRIGEN:
+                visto.comprobar_corregido(cx, c)
         if "vista" in c.payload and c.op == CorrectionOp.cambiar_visibilidad:      # al deshacer, tras volver a leer (`deshacer`)
             visto.comprobar(cx, c, apoyado_en)
     except (ValidationError, KeyError, TypeError) as e:

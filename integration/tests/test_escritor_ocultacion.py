@@ -555,8 +555,53 @@ def test_lo_ajeno_y_los_pasos_propios_no_estorban_y_lo_de_otra_persona_si(esc): 
     for mala in ({}, {"revision": revision(esc) + 1}, {"revision": True}, {**visto, "tras": [derive_id("cor", V, "no")]}):
         r = corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "general", "vista": mala}, n="mala", estado="rechazado")
         assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
-    r = corregir(esc, "retractar", [ent("Dora")], {"vista": visto}, n="no-aqui", estado="rechazado")
-    assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
+    r = corregir(esc, "separar", [ent("Dora")], {"vista": visto}, n="no-aqui", estado="rechazado")
+    assert codigos(r) == {"CORRECCION_NO_APLICABLE"} and "vista" in r.rejected[0].message_es
+
+
+def _dice(doc, quien, que, alias=None):
+    l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+    e = l.frase(f"{quien} dice que {que}")
+    return l, l.afirma(l.entidad(quien, e, alias=[(alias, [e])] if alias else []), "dice", que, e)
+
+
+@pytest.mark.parametrize("caso", ["editar un hecho", "editar una entidad", "retractar", "fusionar"])
+def test_no_se_corrige_lo_que_ha_cambiado_desde_que_se_miro(esc, caso):  # noqa: F811
+    l, hecho = _dice("una", "Dora", "viene el barco")
+    publicar(esc, l)
+    publicar(esc, _dice("dos", "Eva", "hace frío")[0])
+    op, objetivo, payload, llega = {
+        "editar un hecho": ("editar", hecho, {"cambios": {"polarity": "negativa"}}, ("Dora", "viene el barco")),   # otra fuente lo dice
+        "editar una entidad": ("editar", ent("Dora"), {"nombre": "Dora la Vieja"}, ("Dora", "viene el barco", "la Vecina")),
+        "retractar": ("retractar", ent("Dora"), {}, ("Dora", "llueve")),
+        "fusionar": ("fusionar", ent("Eva"), {"superviviente": ent("Dora")}, ("Dora", "llueve"))}[caso]
+    visto = {"revision": revision(esc)}
+    publicar(esc, _dice("tres", *llega)[0])
+    antes = esc.almacen.volcado(V)
+    r = corregir(esc, op, [objetivo], {**payload, "vista": visto}, n="tarde", estado="rechazado")
+    assert codigos(r) == {"VISTA_CAMBIADA"} and esc.almacen.volcado(V) == antes
+    visto = {"revision": revision(esc)}
+    publicar(esc, _dice("ajena", "Zoe", "truena")[0])                         # no va con esta orden
+    corregir(esc, op, [objetivo], {**payload, "vista": visto}, n="vista")
+    if op != "editar":                                                        # ya lo ha hecho otra persona: tampoco lo había visto
+        r = corregir(esc, op, [objetivo], {**payload, "vista": visto}, n="repetida", estado="rechazado")
+        assert codigos(r) == {"VISTA_CAMBIADA"}
+    r = corregir(esc, "deshacer", [objetivo], undo_of=derive_id("cor", V, op, "vista"))
+    assert nodo(esc, M.ENTIDAD, ent("Eva"))["estado"] == nodo(esc, M.ENTIDAD, ent("Dora"))["estado"] == "vigente"
+
+
+def test_deshacer_una_retirada_no_publica_lo_que_dijo_una_fuente_que_no_se_ha_visto(esc):  # noqa: F811
+    """La fuente que lo repite se publica entera: solo consta que espera en lo retirado."""
+    l, hecho = _dice("una", "Dora", "viene el barco")
+    publicar(esc, l)
+    corregir(esc, "retractar", [hecho])
+    retirada, visto = derive_id("cor", V, "retractar", "1"), {"revision": revision(esc)}
+    assert esc.publish(*_dice("otra", "Dora", "viene el barco")[0].lote()).state != "rechazado"
+    assert len(nodos(esc, M.APOYO, afirmacion_id=hecho)) == 1
+    r = corregir(esc, "deshacer", [hecho], {"vista": visto}, n="tarde", estado="rechazado", undo_of=retirada)
+    assert codigos(r) == {"VISTA_CAMBIADA"}
+    corregir(esc, "deshacer", [hecho], {"vista": {"revision": revision(esc)}}, undo_of=retirada)
+    assert len(nodos(esc, M.APOYO, afirmacion_id=hecho)) == 2
 
 
 @pytest.mark.parametrize("caso", ["cierra el documento", "cierra un fragmento", "abre uno a uno", "abre de una vez", "deshace",
