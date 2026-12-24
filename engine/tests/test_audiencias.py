@@ -102,9 +102,17 @@ class Busqueda:
                                None if nivel is None else str(nivel)))
 
         def cabe(c):
+            """Exactamente `busqueda.en_alcance` de B (equipo-b/integracion, `s9k_integracion/busqueda.py`)."""
+            n = c.nivel_visibilidad
+            if n is None or str(n) == "pendiente_clasificacion":
+                return False
+            if alcance is None:
+                return c.ambito_id == ambito_raiz(VAULT) and str(n) == "general"
+            if c.ambito_id not in {alcance.ambito_id, *alcance.cadena}:
+                return False
             if nivel is None or str(nivel) == "pendiente_clasificacion":
-                return str(c.nivel_visibilidad) == "general"
-            return comparar_restriccion(c.nivel_visibilidad, nivel) in ("menor", "igual")
+                return str(n) == "general"
+            return comparar_restriccion(n, nivel) in ("menor", "igual")
         def ve_cita(x):
             n = self.niveles_ev.get(x, "general")
             if nivel is None or str(nivel) == "pendiente_clasificacion":
@@ -354,7 +362,7 @@ def _sust(e) -> bool:
     return e is not None and e.decision.status.value == "sustentado"
 
 
-def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: list, etiqueta: str):
+def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: list, etiqueta: str, rehacer=None):
     """Para un lector: el lote, filtrado a lo que ve, es el de su propia ejecución (`ref`, su evidencia sola por el
     camino de un nivel). Diferencias admitidas, cada una contada aparte:
     - `mas_separado`: partes unidas por equivalencias aceptadas cuya prueba ve;
@@ -368,6 +376,7 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
     vis = visibles - pend
     ent_o = {e.entity_id: e for lo in lotes for e in lo.entities}
     ent_r = {e.entity_id: e for e in ref.entities}
+    lote_de = {e.entity_id: k for k, lo in enumerate(lotes) for e in lo.entities}
     chunk_ev = {e.evidence_id: e.chunk_id for lo in lotes for e in lo.evidences}
     menciones_o = [m for lo in lotes for m in lo.mentions if de_persona(m)]
     o = {m.mention_id: m for m in menciones_o if m.chunk_id in vis}
@@ -436,10 +445,37 @@ def comparar(lotes, ref, visibles, menores, nivel_de, cuenta: Counter, fallos: l
         elif not sr and all(not _sust(ent_o.get(x)) or por_menor(x) for x in partes):
             cuenta["por_lector_menor"] += 1
         else:
-            fallos.append((etiqueta, "más separado sin equivalencia aceptada y visible", er, sorted(map(str, partes))))
+            fallos.append((etiqueta, "más separado sin equivalencia aceptada y visible", er, sorted(map(str, partes)),
+                           diagnostico(lotes, partes, ks, r, vis, nivel_de, lote_de, chunk_ev, visibles, rehacer)))
     for x, ers in sorted(unidas.items()):
         if len(ers) > 1 and not por_menor(x):
             fallos.append((etiqueta, "unido lo que su ejecución separa", x, sorted(ers)))
+
+
+def diagnostico(lotes, partes, ks, r, vis, nivel_de, lote_de, chunk_ev, visibles, rehacer) -> dict:
+    """Para entender un «más separado» sin equivalencia: niveles del lector, de qué lote y niveles es cada parte, las
+    equivalencias entre las partes (aceptada, restricción, niveles de sus citas, visible) y si la ejecución del lector
+    sin sus documentos de personaje, grupo o usuario también las une (si no, depende de ellos: decisión B)."""
+    def niv(c):
+        return str(nivel_de[c][0])
+    chunks_p = {x: sorted({niv(m.chunk_id) for lo in lotes for m in lo.mentions if m.entity_id == x
+                           and m.chunk_id in nivel_de}) for x in partes}
+    eqs = [(o.decision.auto_accepted, o.restriccion_propuesta and o.restriccion_propuesta.nivel.value,
+            sorted(niv(chunk_ev[x]) for x in o.evidence_ids if chunk_ev.get(x) in nivel_de),
+            eq_visible(o, chunk_ev, visibles))
+           for lo in lotes for o in lo.identity_operations
+           if o.op == IdentityOp.equivalencia and set(o.entity_ids) <= partes]
+    info = {"lector": sorted({niv(c) for c in vis}), "partes": {str(x)[-6:]: (lote_de.get(x), chunks_p[x])
+                                                                 for x in partes}, "equivalencias": eqs}
+    if rehacer is not None:
+        sin_doc = {c for c in vis if niv(c) not in _CON_DOC}
+        if sin_doc != vis and not all(r[k].chunk_id in sin_doc for k in ks):
+            info["sin_documentos_restringidos"] = "alguna mención es de un documento restringido"
+        elif sin_doc != vis:
+            ref2 = rehacer(sin_doc)
+            ids = {m.entity_id for m in ref2.mentions if m.mention_id in set(ks)}
+            info["sin_documentos_restringidos"] = "las une" if len(ids) == 1 else "no las une: depende de ellos"
+    return info
 
 
 SEMILLAS = range(8)
@@ -464,9 +500,12 @@ def resultado(semilla):
         propios = [como_un_nivel(c) for c in chunks if c.chunk_id in L]
         if propios:
             refs.append((frozenset(L), correr(propios, docs, juez(verdad))[0]))
+    def rehacer(ids):
+        return correr([como_un_nivel(c) for c in chunks if c.chunk_id in ids], docs, juez(verdad))[0]
     for L, ref in refs:
         menores = [(L2, r2) for L2, r2 in refs if L2 < L]
-        comparar(lotes, ref, set(L), menores, nivel_de, cuenta, fallos, f"semilla {semilla}, lector {len(L)} fragmentos")
+        comparar(lotes, ref, set(L), menores, nivel_de, cuenta, fallos, f"semilla {semilla}, lector {len(L)} fragmentos",
+                 rehacer)
     return cuenta, fallos
 
 
@@ -596,6 +635,43 @@ def test_el_orden_de_ingesta_no_cambia_lo_que_ve_cada_lector():
     assert _unidas_por_lector("primer_lote_general_alias_secreto_despues") == esperado
 
 
+def test_lo_de_otro_lector_no_deja_rastro_fuera_de_su_vista():
+    """Lo que solo trae la consulta de otro lector (aquí, Aldo publicado con el alias secreto) no entra en ninguna
+    petición al modelo con preguntas de una vista que no lo ve, ni en menciones, entidades, candidatas, descartes ni
+    avisos del lote: el mismo lote que si la búsqueda no lo tuviera, salvo la equivalencia restringida (con su
+    entidad referenciada) y el uso agregado del verificador."""
+    import json
+    chunks, docs, verdad, primer, _ = dirigido("primer_lote_mezclado_alias_secreto")
+    lote1 = correr([chunks[i] for i in primer], docs, juez(verdad))[0]
+    cands, niveles_ev = publicadas_de(lote1, {c.chunk_id: c for c in chunks})
+    ver_con, ver_sin = juez(verdad), juez(verdad)
+    con = correr([chunks[2]], docs, ver_con, cands, niveles_ev=niveles_ev)[0]
+    sin = correr([chunks[2]], docs, ver_sin)[0]
+    assert any(o.op == IdentityOp.equivalencia and o.restriccion_propuesta for o in con.identity_operations)
+    fuera = {"created_at", "metrics", "identity_operations", "referenced_entity_ids", "evidences"}
+    assert con.model_dump(exclude=fuera) == sin.model_dump(exclude=fuera)
+    de_eq = {x for o in con.identity_operations if o.restriccion_propuesta for x in o.evidence_ids}
+    assert {e.evidence_id for e in con.evidences} - {e.evidence_id for e in sin.evidences} <= de_eq
+    assert con.metrics.discarded_by_reason == sin.metrics.discarded_by_reason
+    secreta = chunks[1].text
+    for r in ver_con.peticiones:
+        if secreta in (r.prompt or ""):
+            els = json.loads(r.prompt)["elementos"]
+            assert els and all("citas_candidata" in e for e in els), r.prompt
+
+
+def test_lo_que_se_deduce_de_lo_heredado_no_se_pregunta():
+    """Coste (`--restringidos`): dos diarios de personaje con «Aldo Ferro» y uno general. Cada personaje pregunta una
+    vez por el suyo; quien dirige ve los dos unidos a la misma pieza general (heredado) y no pregunta por el par."""
+    tercera = frase("nombre", "Aldo Ferro", None, "Golfo Azul")
+    filas = [(*ALDO[:1], "general", *ALDO[1:]), (*ALDO2[:1], "personaje", *ALDO2[1:]),
+             (*tercera[:1], "personaje", *tercera[1:])]
+    lote, chunks, _, motor, _ = _lote(filas)
+    assert motor.diagnostico["identidad_por_audiencia"]["preguntas"] == 2, motor.diagnostico["identidad_por_audiencia"]
+    ids = {m.entity_id for m in lote.mentions if "Aldo" in m.text}
+    assert len(ids) == 1, ids
+
+
 def test_consulta_de_otros_lectores_acotada():
     """Cota: cada pieza consulta una vez con su alcance y una con cada nivel máximo de lector que su alcance no
     cubre (referencia, secreto, futuro); solo si aparece algo nuevo, los intermedios (director; partida solo si
@@ -620,7 +696,11 @@ def test_diario_de_personaje_un_fragmento_por_lote_encuentra_lo_suyo():
     entidad que publicó el primero (mismo documento): hoy consulta con `partida` y no la encuentra."""
     diario = derive_id("doc", VAULT, "diario-de-prueba")
     textos = [ALDO, ALDO2]
-    chunks = [fuente(t[0], "personaje", document_id=diario) for t in textos]
+    # Dos fragmentos del mismo documento, uno detrás de otro (sin esto, los dos «Aldo Ferro» estarían en la posición
+    # 0 del documento y su entidad, que sale del ancla, tendría el mismo id: el XPASS de d748262e).
+    inicio = [0, len(ALDO[0]) + 1]
+    chunks = [fuente(t[0], "personaje", document_id=diario, sequence=k, char_start=inicio[k],
+                     char_end=inicio[k] + len(t[0])) for k, t in enumerate(textos)]
     docs = {c.chunk_id: documento_stanza(t[0], entidades=t[1], verbos=t[2]) for c, t in zip(chunks, textos)}
     verdad = {t[0]: "T1" for t in textos}
     lote1 = correr(chunks[:1], docs, juez(verdad))[0]
@@ -903,7 +983,7 @@ def test_e4_sin_presupuesto_para_la_pregunta_por_audiencia_queda_pendiente():
 UNIFORME = [ALDO, ALDO2, ZORRO, DICHO, frase("nombre", "Bruno Lasa", None, "Golfo Azul")]
 
 
-def _uniforme(nivel):
+def _uniforme(nivel, candidatas=()):
     chunks, docs = [], {}
     for texto, ner, verbos in UNIFORME:
         ch = fuente(texto, nivel)
@@ -912,9 +992,21 @@ def _uniforme(nivel):
     verdad = {ALDO[0]: "T1", ALDO2[0]: "T3", ZORRO[0]: "T1", DICHO[0]: "T1", UNIFORME[-1][0]: "T2"}
     gen, ver = GeneradorFalso(E, []), juez(verdad)
     motor = MotorIntegrado(analizador=AnalizadorFalso(docs))
-    lote = motor.process(chunks, dataclasses.replace(contexto(gen, ver), ambito=P1))
+    lote = motor.process(chunks, dataclasses.replace(contexto(gen, ver, Busqueda(candidatas)), ambito=P1))
     sin_violaciones(lote, *chunks)
     return lote, gen, ver, motor
+
+
+@pytest.mark.parametrize("nivel", ["secreto", None])
+def test_regresion_un_solo_nivel_con_publicada_general(nivel):
+    """CI de d748262e (`sin_clasificar_con_publicada_general` de la huella): un lote de un solo nivel con una
+    publicada general la ve entera quien ve el lote (los demás solo ven la publicada). Decide un solo lector: las
+    mismas peticiones al verificador que el lote general, sin pregunta por audiencia."""
+    pub = publicada("Aldo Ferro", "Aldo Ferro gobernó Isla Plata.")
+    base, _, ver0, _ = _uniforme("general", [pub])
+    lote, _, ver, m = _uniforme(nivel, [pub])
+    assert [(r.system, r.prompt) for r in ver.peticiones] == [(r.system, r.prompt) for r in ver0.peticiones]
+    assert "identidad_por_audiencia" not in m.diagnostico
 
 
 @pytest.mark.parametrize("nivel", ["secreto", "partida", None])

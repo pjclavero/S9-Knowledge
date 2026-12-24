@@ -95,7 +95,28 @@ def escenario(filas, nivel, publicadas=False) -> dict:
             "peticiones_verificador": len(ver.peticiones),
             "lote": _h(volcado),
             "campos": {k: _h(v) for k, v in sorted(volcado.items())},
-            "_volcado": volcado}
+            "_volcado": volcado,
+            "_peticiones": {"generador": [[r.system, r.prompt] for r in gen.peticiones],
+                            "verificador": [[r.system, r.prompt] for r in ver.peticiones]}}
+
+
+def primera_distinta(a: list, b: list) -> dict | None:
+    """La primera petición distinta entre dos listas [system, prompt] (textos inventados): su índice y, de cada
+    lado, desde un poco antes del primer carácter distinto."""
+    for i in range(max(len(a), len(b))):
+        x = a[i] if i < len(a) else None
+        y = b[i] if i < len(b) else None
+        if x == y:
+            continue
+        if x is None or y is None:
+            return {"indice": i, "este": x and x[1][:400], "contra": y and y[1][:400], "nota": "falta en un lado"}
+        campo = 0 if x[0] != y[0] else 1
+        tx, ty = x[campo] or "", y[campo] or ""
+        k = next((j for j in range(min(len(tx), len(ty))) if tx[j] != ty[j]), min(len(tx), len(ty)))
+        return {"indice": i, "campo": ("system", "prompt")[campo], "desde": max(0, k - 120),
+                "este": tx[max(0, k - 120):k + 280], "contra": ty[max(0, k - 120):k + 280],
+                "peticiones": [len(a), len(b)]}
+    return None
 
 
 def rutas_distintas(a, b, ruta="", limite=40) -> list[str]:
@@ -138,7 +159,9 @@ def main(argv=None) -> int:
                 "iguales": {k: x[k] == y[k] for k in ("generador", "verificador", "lote")},
                 "campos_distintos": sorted(k for k in set(x["campos"]) | set(y["campos"])
                                            if x["campos"].get(k) != y["campos"].get(k)),
-                "rutas_distintas": rutas_distintas(x["_volcado"], y["_volcado"])}
+                "rutas_distintas": rutas_distintas(x["_volcado"], y["_volcado"]),
+                "primera_peticion_distinta": {k: primera_distinta(x["_peticiones"][k], y["_peticiones"][k])
+                                              for k in ("generador", "verificador")}}
         print(json.dumps(out, ensure_ascii=False, indent=1, sort_keys=True))
         return 0
     raiz = Path(a.raiz).resolve()
@@ -151,6 +174,7 @@ def main(argv=None) -> int:
         out[nombre] = escenario(filas, nivel, pub)
         if not a.volcar:
             out[nombre].pop("_volcado")
+            out[nombre].pop("_peticiones")
     print(json.dumps(out, ensure_ascii=False, indent=1, sort_keys=True))
     return 0
 

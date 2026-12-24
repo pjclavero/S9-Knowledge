@@ -343,5 +343,15 @@
   "engine/s9k_engine/engine.py",
   "        if busqueda_ok and self.ctx.ambito is not None:\n            for g in nominales:",
   "        if False:\n            for g in nominales:"
+ ],
+ "UNO_un_solo_lector_por_el_camino_de_varios": [
+  "engine/s9k_engine/engine.py",
+  "        if len(set(aud_atomos.values())) > 1 and not self.decide_uno_solo(aud_atomos, amb_pub):",
+  "        if len(set(aud_atomos.values())) > 1:"
+ ],
+ "DED_pregunta_lo_deducido_de_lo_heredado": [
+  "engine/s9k_engine/engine.py",
+  "                    return not any(x in M and y in M for M in mad[V]) and not deducido(x, y)",
+  "                    return not any(x in M and y in M for M in mad[V])"
  ]
 }

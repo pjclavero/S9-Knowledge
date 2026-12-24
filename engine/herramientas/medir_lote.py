@@ -62,11 +62,12 @@ def medir(n: int, frases: int, restringidos: int = 0) -> dict:
                     ("afirmacion", f"{p} {v} {l}", {"s": p, "p": v, "o": l, **NAR})]
         return resultado(respuesta_le(ext))
 
+    from fabricas import BusquedaFalsa
     tracemalloc.start()
     t0 = time.perf_counter()
     motor = MotorIntegrado(analizador=AnalizadorFalso(docs))
-    lote = motor.process(
-        chunks, contexto(GeneradorFalso(generar), VerificadorFalso(identidad=lambda e: "misma"), plazo=1e9))
+    ver, busqueda = VerificadorFalso(identidad=lambda e: "misma"), BusquedaFalsa()
+    lote = motor.process(chunks, contexto(GeneradorFalso(generar), ver, busqueda, plazo=1e9))
     segundos = time.perf_counter() - t0
     _, pico = tracemalloc.get_traced_memory()
     tracemalloc.stop()
@@ -81,7 +82,13 @@ def medir(n: int, frases: int, restringidos: int = 0) -> dict:
             "memoria_pico_mib": round(pico / 2 ** 20, 1),
             # Con documentos restringidos (de personaje): vistas de lectores y preguntas por audiencia (cota: del
             # orden de las piezas nuevas de cada vista entre cinco, no K·G).
-            "identidad_por_audiencia": motor.diagnostico.get("identidad_por_audiencia")}
+            "identidad_por_audiencia": motor.diagnostico.get("identidad_por_audiencia"),
+            # Coste en IA de la identidad: elementos preguntados al verificador de identidad (y peticiones), y
+            # consultas a la búsqueda.
+            "identidad_elementos": sum(len(json.loads(r.prompt).get("elementos", [])) for r in ver.peticiones
+                                       if "verificador de identidad" in (r.system or "")),
+            "identidad_peticiones": sum(1 for r in ver.peticiones if "verificador de identidad" in (r.system or "")),
+            "consultas_busqueda": len(busqueda.perfiles)}
 
 
 def main(argv=None) -> int:
@@ -93,7 +100,16 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if not 1 <= a.frases <= len(LUGARES):
         ap.error("--frases entre 1 y 6")
-    filas = [medir(n, a.frases, a.restringidos) for n in sorted(a.fragmentos)]
+    filas = []
+    for n in sorted(a.fragmentos):
+        fila = medir(n, a.frases, a.restringidos)
+        if a.restringidos:
+            # Lo EXTRA por los documentos restringidos: el mismo lote con todo general.
+            sin = medir(n, a.frases, 0)
+            fila["extra_por_restringidos"] = {k: fila[k] - sin[k] for k in (
+                "identidad_elementos", "identidad_peticiones", "consultas_busqueda")}
+            fila["extra_por_restringidos"]["segundos"] = round(fila["segundos"] - sin["segundos"], 3)
+        filas.append(fila)
     out = {"medidas": filas}
     if len(filas) >= 2 and filas[0]["fragmentos"] < filas[-1]["fragmentos"]:
         out["crecimiento_por_fragmento"] = {

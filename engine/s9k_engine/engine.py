@@ -1695,7 +1695,10 @@ class _Ejecucion:
         priv_id = max([self.privacidad(self.procesados)] + [c.privacy for g in nominales for c in candidatos[g.clave]
                                                             if c.evidences], key=_ORDEN_PRIVACIDAD.index)
         aud_atomos = {**self.aud_pieza, **{PUB + e: a for e, a in aud_pub.items()}, **aud_lnk}
-        if len(set(aud_atomos.values())) > 1:
+        # Un solo lector decide si todo lector que ve alguna pieza las ve todas, y todas las publicadas y enlaces
+        # (p. ej. un lote sin clasificar con una publicada general: los demás solo ven la publicada). Entonces su
+        # decisión es la de un solo nivel y va por ese camino: las mismas peticiones (CI de d748262e).
+        if len(set(aud_atomos.values())) > 1 and not self.decide_uno_solo(aud_atomos, amb_pub):
             self.multi_audiencia = True
             res = self.identidad_por_audiencias(nominales, tipos, candidatos, elementos, mapa_pub, mapa_lote,
                                                 pares_lote, pendientes_par, grupos_nombre, homonimos, internas,
@@ -1857,7 +1860,8 @@ class _Ejecucion:
             if c is not None and c.retrieved_by and not set(c.retrieved_by) - {"semantica"} \
                     and not nombres_compatibles(c, por_clave[gk]):
                 vpub[(gk, eid)] = Veredicto.insuficiente
-                self.descartes["identidad_semantica_sin_nombre_comun"] += 1
+                if (gk, eid) not in getattr(self, "enlace_pub", {}):      # sin rastro de lo de otro lector
+                    self.descartes["identidad_semantica_sin_nombre_comun"] += 1
         return vpub
 
     def tramo_cita(self, c) -> tuple[int, int]:
@@ -1884,15 +1888,7 @@ class _Ejecucion:
           con madre se cuenta aparte (`identidad_por_audiencia`). Sin presupuesto, sin veredicto: pendiente.
         - `identity.combinar_vistas` une por capas y deja como equivalencia lo que no puede unir."""
         por_clave = {g.clave: g for g in nominales}
-        amb = self.ctx.ambito
-        amb_lote = amb.ambito_id if amb is not None else None
-        atomos = {x: (nivel_de(a.nivel), a.destinatario,
-                      amb_pub.get(x[len(PUB):]) if x.startswith(PUB) else amb_lote) for x, a in aud.items()}
-        vistas = vistas_de_lectores(self.vault, amb, atomos)
-        cubiertos = frozenset().union(*vistas) if vistas else frozenset()
-        # Lo que no ve ningún lector (p. ej. denegado) se decide aparte, solo.
-        vistas = sorted({*vistas, *(frozenset({x}) for x in aud if x not in cubiertos and not x.startswith(LNK))},
-                        key=lambda V: (len(V), sorted(V)))
+        vistas = self.vistas_de(aud, amb_pub)
         self.vistas_lectores = vistas
         mad = madres(vistas)
         prof: dict = {}
@@ -1968,9 +1964,24 @@ class _Ejecucion:
                             if len(otras) == 1:                    # todas las madres que lo ven, de acuerdo
                                 vl[V][(x, y)] = vl[V][(y, x)] = v
                                 fuente[V].setdefault(frozenset((x, y)), fuente[M][frozenset((x, y))])
-                def par_nuevo(x, y, V=V) -> bool:
-                    """Un par que ninguna madre ve entero (una pieza nueva, o dos que solo V ve juntas)."""
-                    return not any(x in M and y in M for M in mad[V])
+                # Coste (CI de d748262e, `--restringidos`): lo que ya se deduce de lo heredado no se pregunta. Si x e y
+                # están en un mismo componente de «misma» heredado sin ningún «distinta» dentro (p. ej. dos diarios de
+                # personaje unidos cada uno a la misma pieza general), `decidir` los une por ese componente.
+                u_her = _Union()
+                for (x, y), v in vl[V].items():
+                    if v == Veredicto.misma:
+                        u_her.union(x, y)
+                choque = {u_her.find(x) for (x, y), v in vl[V].items()
+                          if v == Veredicto.distinta and u_her.find(x) == u_her.find(y)}
+
+                def deducido(x, y, u_her=u_her, choque=choque) -> bool:
+                    return x in u_her.p and y in u_her.p and u_her.find(x) == u_her.find(y) and \
+                        u_her.find(x) not in choque
+
+                def par_nuevo(x, y, V=V, deducido=deducido) -> bool:
+                    """Un par que ninguna madre ve entero (una pieza nueva, o dos que solo V ve juntas) y que lo
+                    heredado no decide ya por transitividad."""
+                    return not any(x in M and y in M for M in mad[V]) and not deducido(x, y)
                 for nombre, gs in grupos_nombre.items():
                     vis = sorted((g.clave for g in gs if g.clave in V), key=orden_anc.__getitem__)
                     if len(vis) < 2:
@@ -1994,7 +2005,13 @@ class _Ejecucion:
                             conjuntas.append(Elemento(
                                 j, f"Las {len(t)} citas nombran «{por_clave[t[0]].nombre}»: ¿designan todas a la "
                                    f"misma entidad?", [self.citas_grupo(por_clave[x], 1)[0] for x in t]))
-            base = [*elementos, *conjuntas] if primera else conjuntas
+            if primera:
+                # Lo que solo encontró la consulta de otro lector va en su propia llamada al verificador: nunca en una
+                # petición con preguntas de una vista que no lo ve (punto del organizador sobre 4432e864).
+                de_otros = [e for e in elementos if mapa_pub.get(e.id_local) in self.enlace_pub]
+                verificar(de_otros, extra=True)
+            base = [*(e for e in elementos if mapa_pub.get(e.id_local) not in self.enlace_pub), *conjuntas] \
+                if primera else conjuntas
             for V in capa:                                         # variantes y homónimos que tocan algo nuevo
                 for a, b in pendientes_par:
                     if a.clave in V and b.clave in V and not any(a.clave in M and b.clave in M for M in mad[V]):
@@ -2076,6 +2093,23 @@ class _Ejecucion:
             "vistas": len(vistas), "preguntas": n_extra, **uso_extra,
             "equivalencias": len(self.equivalencias)}
         return res
+
+    def decide_uno_solo(self, aud: dict, amb_pub: dict) -> bool:
+        todos = frozenset(aud)
+        lect = [V for V in self.vistas_de(aud, amb_pub) if V & set(self.aud_pieza)]
+        return bool(lect) and all(V == todos for V in lect)
+
+    def vistas_de(self, aud: dict, amb_pub: dict) -> list[frozenset]:
+        """Vistas de los lectores reales sobre los átomos; lo que no ve ningún lector (p. ej. denegado) va en una
+        vista suya, solo."""
+        amb = self.ctx.ambito
+        amb_lote = amb.ambito_id if amb is not None else None
+        atomos = {x: (nivel_de(a.nivel), a.destinatario,
+                      amb_pub.get(x[len(PUB):]) if x.startswith(PUB) else amb_lote) for x, a in aud.items()}
+        vistas = vistas_de_lectores(self.vault, amb, atomos)
+        cubiertos = frozenset().union(*vistas) if vistas else frozenset()
+        return sorted({*vistas, *(frozenset({x}) for x in aud if x not in cubiertos and not x.startswith(LNK))},
+                      key=lambda V: (len(V), sorted(V)))
 
     def misma_transitiva(self, usable=None):
         """T2: componentes de «misma» de los pares ya decididos (por mención ancla). Devuelve f(a, b) -> «misma» si
@@ -2244,10 +2278,11 @@ class _Ejecucion:
         for eid in sorted(niveles):
             ns = niveles[eid]
             c = cache[min(ns, key=str)][eid]
-            if self.semantica_incompatible(g, tipo, c):
+            if self.semantica_incompatible(g, tipo, c, contar=False):
                 continue
             out.append((c, frozenset(ns)))
-        keep = {c.entity_id for c in self.acotar_semanticas([c for c, _ in out])}
+        # Sin rastro en el lote: ni descartes ni avisos de lo que solo ve otro lector.
+        keep = {c.entity_id for c in self.acotar_semanticas([c for c, _ in out], contar=False)}
         return [(c, ns) for c, ns in out if c.entity_id in keep]
 
     def candidata_en_alcance(self, c: EntityCandidate, nivel: NivelVisibilidad | None = None, avisar: bool = True
@@ -2280,7 +2315,7 @@ class _Ejecucion:
             self.incidencia("candidata_fuera_de_alcance", Severidad.aviso, detalle=f"{motivo}: {c.entity_id}")
         return motivo is None
 
-    def semantica_incompatible(self, g: Grupo, tipo: Etiqueta, c: EntityCandidate) -> bool:
+    def semantica_incompatible(self, g: Grupo, tipo: Etiqueta, c: EntityCandidate, contar: bool = True) -> bool:
         """Ronda 5 (coste de identidad): una candidata recuperada SOLO por similitud no se
         lleva a verificación si el código ya sabe que no puede ser la misma entidad:
         - tipos conocidos e incompatibles (persona / lugar);
@@ -2300,18 +2335,18 @@ class _Ejecucion:
             if any(len(x) >= 2 for x in propios) and len(ajenos[0]) >= 2 and \
                     not ({w for x in propios for w in x} & {w for x in ajenos for w in x}):
                 motivo = "nombre"
-        if motivo:
+        if motivo and contar:
             self.descartes["candidata_semantica_incompatible"] += 1
         return motivo is not None
 
-    def acotar_semanticas(self, cands: list[EntityCandidate]) -> list[EntityCandidate]:
+    def acotar_semanticas(self, cands: list[EntityCandidate], contar: bool = True) -> list[EntityCandidate]:
         """La similitud solo ordena: con e5-small casi todo queda en 0,85-0,90 (medido
         por B), así que no hay umbral absoluto. Se conservan siempre las candidatas
         por nombre o alias y, de las solo semánticas, las mejores por orden relativo.
         Ninguna se une sin veredicto «misma» con citas de ambos lados."""
         lexicas = [c for c in cands if not c.retrieved_by or set(c.retrieved_by) - {"semantica"}]
         semanticas = sorted((c for c in cands if c not in lexicas), key=lambda c: -(c.similarity or 0))
-        if len(semanticas) > self.MAX_SEMANTICAS:
+        if len(semanticas) > self.MAX_SEMANTICAS and contar:
             self.descartes["candidata_semantica_fuera_de_ranking"] += len(semanticas) - self.MAX_SEMANTICAS
         return lexicas + semanticas[:self.MAX_SEMANTICAS]
 
