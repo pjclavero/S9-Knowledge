@@ -346,7 +346,10 @@ def test_generador_verdad_y_puntuacion():
     assert {c.disposicion for c in comprobacion} == {"plantilla_b", "negativo"}
     assert {c.degradacion.nombre for c in comprobacion if c.disposicion == "plantilla_b"} \
         == {d.nombre for d in fs.DEGRADACIONES}
-    assert {tuple(c.verdad["tabla"][0]) for c in ajuste} == {("Concepto", "Cantidad", "Importe")}
+    # La tabla de la plantilla A, en los casos de la rejilla y los que la reutilizan; un caso suelto no lleva tabla.
+    assert {tuple(c.verdad["tabla"][0]) for c in ajuste if c.disposicion in fs.DISPOSICIONES} \
+        == {("Concepto", "Cantidad", "Importe")}
+    assert all(not c.verdad["tabla"] for c in ajuste if c.disposicion in fs.DISPOSICIONES_SUELTAS)
     assert {tuple(c.verdad["tabla"][0]) for c in comprobacion if c.disposicion == "plantilla_b"} \
         == {("Fecha", "Actividad", "Horas", "Precio")}
     negativos = [c for c in comprobacion if c.disposicion == "negativo"]
