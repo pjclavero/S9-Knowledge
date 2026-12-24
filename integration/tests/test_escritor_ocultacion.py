@@ -9,7 +9,7 @@ from escritor_fabrica import P1, P2, V, Lote, elemento, ent
 from s9k_contrato.ids import derive_id
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.lectura import estado_para, ver_afirmacion, visible
-from test_escritor import _sin_primero, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
+from test_escritor import _sin_primero, codigos, corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import mover
 
 SECRETO = "Dora guarda la llave de plata bajo el altar"
@@ -287,3 +287,87 @@ def test_una_entidad_que_solo_sale_en_el_documento_reservado_deja_de_verse(esc):
     publicar(esc, l)
     corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"})
     assert not leer(esc, lambda b: visible(b, M.ENTIDAD, ent("Eva"), jugador(b, P1, None, 99)))
+
+
+# ----------------------------------------------------------------- lo que cambia entre mirar y ordenar (`vista`)
+def revision(esc):  # noqa: F811
+    return nodo(esc, M.BOVEDA, V)["revision"]
+
+
+def ajeno(nombre="ajena", frase=CANTA):
+    """Otro documento de la misma partida: publicarlo no toca nada del cuaderno."""
+    l = Lote(nombre, ambito=P1, nivel="partida", doc=nombre)
+    e = l.frase(frase)
+    l.afirma(l.entidad("Dora", e), "cuenta", frase, e)
+    return l
+
+
+def rechaza(esc, objetivos, payload):  # noqa: F811
+    antes = esc.almacen.volcado(V)
+    r = corregir(esc, "cambiar_visibilidad", objetivos, payload, n="tarde", estado="rechazado")
+    assert codigos(r) == {"VISTA_CAMBIADA"} and esc.almacen.volcado(V) == antes
+
+
+@pytest.mark.parametrize("caso", ["por_decidir", "documento", "fragmento"])
+def test_no_se_abre_lo_que_llego_despues_de_mirar(esc, caso):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "fragmento")
+    publicar(esc, l := version(2, [[CANTA], [NUEVA], [MAR]]))                 # NUEVA espera decisión
+    objetivo, payload = l.doc, {"nivel": "general"}
+    if caso == "por_decidir":
+        payload = {"nivel": "partida", "por_decidir": True}
+    elif caso == "fragmento":
+        objetivo = l.frases[0]["id"]
+    visto = {"revision": revision(esc)}
+    publicar(esc, ajeno())                                                    # no va con esta orden
+    if caso == "fragmento":                                                   # el mismo fragmento, leído otra vez: una cita más
+        otra = Lote("v2-otra-lectura", ambito=P1, nivel="partida", doc="cuaderno", revision=2)
+        otra.frase(CANTA, citada=False)
+        e = otra.cita("Dora canta cada noche")
+        otra.afirma(otra.entidad("Dora", e), "suele", "cantar", e)
+        otra.frase(NUEVA, citada=False), otra.frase(MAR, citada=False)
+        publicar(esc, otra)
+    else:
+        publicar(esc, version(3, [[CANTA], [NUEVA], [OTRA], [MAR]]))
+    rechaza(esc, [objetivo], {**payload, "vista": visto})
+    corregir(esc, "cambiar_visibilidad", [objetivo], {**payload, "vista": {"revision": revision(esc)}}, n="vista")
+
+
+def test_lo_ajeno_y_los_pasos_propios_no_estorban_y_lo_de_otra_persona_si(esc):  # noqa: F811
+    publicar(esc, l := version(1, V1))
+    canta, secreto, _ = (f["id"] for f in l.frases)
+    visto = {"revision": revision(esc)}
+    publicar(esc, ajeno())
+    corregir(esc, "cambiar_visibilidad", [canta], {"nivel": "secreto", "vista": visto}, n="paso1")
+    paso = derive_id("cor", V, "cambiar_visibilidad", "paso1")
+    rechaza(esc, [canta], {"nivel": "partida", "vista": visto})               # sin decir que el paso anterior es suyo
+    corregir(esc, "cambiar_visibilidad", [canta], {"nivel": "partida", "vista": {**visto, "tras": [paso]}}, n="paso2")
+    corregir(esc, "retractar", [ent("Dora")], n="otra")
+    corregir(esc, "cambiar_visibilidad", [secreto], {"nivel": "secreto", "vista": visto}, n="paso3")
+    for mala in ({}, {"revision": revision(esc) + 1}, {"revision": True}, {**visto, "tras": [derive_id("cor", V, "no")]}):
+        r = corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "general", "vista": mala}, n="mala", estado="rechazado")
+        assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
+    r = corregir(esc, "retractar", [ent("Dora")], {"vista": visto}, n="no-aqui", estado="rechazado")
+    assert codigos(r) == {"CORRECCION_NO_APLICABLE"}
+
+
+@pytest.mark.parametrize("caso", ["cita", "reponer", "reservada", "ajena"])
+def test_no_se_oculta_un_nombre_que_ha_pasado_a_leerse_en_otro_sitio(esc, caso):  # noqa: F811
+    publicar(esc, version(1, V1))
+    publicar(esc, previa := ajeno("previa", "Dora paga la cena"))
+    if caso == "reponer":
+        esc.retirar_fuente(V, previa.doc, autor="ana", motivo="prueba")
+    orden = {"nivel": "secreto", "ambito_id": P1.ambito_id,
+             "elementos": [elemento("nombre", ent("Dora"), "Dora").model_dump(mode="json")]}
+    visto = {"revision": revision(esc)}
+    if caso == "reponer":
+        esc.reponer_fuente(V, previa.doc, autor="ana", motivo="prueba")
+    else:
+        l = Lote("nueva", ambito=P1, nivel="secreto" if caso == "reservada" else "partida", doc="nueva")
+        frase = "Eva manda el puerto" if caso == "ajena" else "Eva y Dora mandan el puerto"
+        l.entidad("Eva", l.frase(frase))
+        publicar(esc, l)
+    if caso in ("cita", "reponer"):
+        rechaza(esc, [ent("Dora")], {**orden, "vista": visto})
+        visto = {"revision": revision(esc)}
+    corregir(esc, "cambiar_visibilidad", [ent("Dora")], {**orden, "vista": visto}, n="vista")
