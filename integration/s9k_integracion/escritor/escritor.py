@@ -7,6 +7,7 @@ publicaciones de la misma bóveda se suceden. Repetir una orden ya aplicada no e
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, TypeVar
 
@@ -17,7 +18,6 @@ from s9k_contrato.fuente import SourceChunk
 from s9k_contrato.ids import ambito_raiz, derive_id, vault_de
 from s9k_contrato.publicacion import (
     Correction,
-    CorrectionOp,
     Grupo,
     Membresia,
     PublicationReceipt,
@@ -27,13 +27,14 @@ from s9k_contrato.publicacion import (
     Sesion,
 )
 
-from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, resolucion, visto
+from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, resolucion
+from .alcance import CLAVE_DUPLICADA
 from .contexto import Contexto, NoAplicable, ambito_ref
-from .correcciones import ReciboCorreccion, aplicar_correccion
+from .correcciones import ReciboCorreccion
 from .estado import Borrador, LecturaEstado, Plan
 from .lote import PlanificadorLote, motivos_de_rechazo, rechazado, recibo
 from .migracion import NO_VERIFICADA, InformeMigracion, planificar_migracion
-from .reclasificacion import NO_RECLASIFICABLE, InformeReclasificacion, guardar_lote, reproyectar
+from .reclasificacion import NO_RECLASIFICABLE, InformeReclasificacion, guardar_lote
 from .revelaciones import Efecto, aplicar
 
 if TYPE_CHECKING:
@@ -42,7 +43,6 @@ if TYPE_CHECKING:
     from ..lector_bovedas import DocumentoPublicado
 
 T = TypeVar("T")
-CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
 
 
 class Transaccion(LecturaEstado, Protocol):
@@ -104,28 +104,26 @@ class EscritorCanonico:
 
     def apply_correction(self, correction: Correction) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:
-            nueva = cx.b.nodo(M.CORRECCION, correction.correction_id) is None
-            deshace = nueva and correction.op == CorrectionOp.deshacer
-            try:
-                efecto = aplicar_correccion(cx, correction)
-                if deshace:
-                    reproyectar(cx, correction.undo_of)
-            except NoAplicable as e:
-                if deshace and correction.vault_id == cx.vault and "vista" in correction.payload:
-                    visto.comprobar_deshacer(cx, correction, e)
-                raise
-            if deshace and "vista" in correction.payload:
-                visto.comprobar_deshacer(cx, correction)
+            efecto = alcance.planificar_correccion(cx, correction)
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
             return ReciboCorreccion(**r.model_dump(), decisiones_sustituidas=sorted(cx.sustituidas)) if cx.sustituidas else r
         return self._orden(correction.vault_id, correction.correction_id, planificar)
 
-    def alcance_de_deshacer(self, vault_id: str, correction_id: str) -> alcance.AlcanceDeshacer:
-        """Qué tocaría deshacer hoy esa corrección (elementos, ámbitos y niveles) y, si no se puede, por qué. No escribe. Lanza
-        `NoAplicable` si no consta en esa bóveda. Puede nombrar cosas que quien pregunta no ve: es para comprobarlo, no para
-        enseñarlo."""
-        return self._almacen.leer_con(vault_id, lambda tx: alcance.alcance_de_deshacer(
-            Contexto(Borrador(tx), self._reloj()), Borrador(tx), correction_id))
+    def alcance_de(self, correction: Correction) -> alcance.Alcance:
+        """Qué haría hoy esa corrección, sin escribir nada: por elemento, cómo está y cómo quedaría (`ElementoAfectado`); y, si no
+        se puede dar, por qué. Son los mismos pasos que `apply_correction`. Al deshacer, lanza `NoAplicable` si lo que se quiere
+        deshacer no consta. Puede nombrar cosas que quien pregunta no ve: quien la llama lo comprueba antes de enseñar nada."""
+        return self._alcance(correction.vault_id, lambda _: correction)
+
+    def alcance_de_deshacer(self, vault_id: str, correction_id: str) -> alcance.Alcance:
+        """`alcance_de` la orden de deshacer esa corrección."""
+        return replace(self._alcance(vault_id, lambda hoy: alcance.deshacer_de(hoy, correction_id)), correction_id=correction_id)
+
+    def _alcance(self, vault_id: str, orden: Callable[[Contexto], Correction]) -> alcance.Alcance:
+        def mirar(tx: LecturaEstado) -> alcance.Alcance:
+            hoy = Contexto(Borrador(tx), self._reloj())
+            return alcance.alcance_de(Contexto(Borrador(tx), self._reloj()), hoy, orden(hoy))
+        return self._almacen.leer_con(vault_id, mirar)
 
     def apply_revelation(self, revelacion: Revelacion) -> PublicationReceipt:
         def planificar(cx: Contexto) -> PublicationReceipt:

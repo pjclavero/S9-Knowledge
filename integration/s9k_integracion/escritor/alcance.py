@@ -1,28 +1,42 @@
-"""Qué tocaría deshacer una corrección, sin escribir nada: para que la web compruebe, antes de ordenarlo, que quien lo pide
-ve todo lo afectado.
+"""Qué haría una corrección, sin escribirla: para que la web compruebe antes que quien la da ve todo lo afectado, y le enseñe
+cómo quedaría. Vale para cualquier operación, también `deshacer`.
 
-Se planifica de verdad, con las mismas reglas que al deshacer, y se lee el plan; a eso se suma lo que la corrección registró
-al aplicarse, de modo que si no se puede deshacer también se sabe de qué trataba. Vale para la `revision` que declara.
+`planificar_correccion` es la ÚNICA que da los pasos: con ella se aplica una corrección y con ella se consulta, así que las dos
+cosas no pueden discrepar. Aquí solo se lee el plan que deja. Al deshacer se suma lo que la corrección registró al aplicarse,
+de modo que si no se puede también se sabe de qué trataba. Todo vale para la `revision` que se declara.
 """
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import Iterator
 
 from s9k_contrato import CONTRACT_VERSION
-from s9k_contrato.ids import derive_id
+from s9k_contrato.comun import ElementoRef, NivelVisibilidad as N, TipoElemento, comparar_restriccion
+from s9k_contrato.ids import derive_id, prefijo_de
 from s9k_contrato.publicacion import Correction, CorrectionOp
 
-from . import modelo as M
-from .contexto import Contexto, NoAplicable
-from .correcciones import NO_APLICABLE, aplicar_correccion
-from .estado import Borrador
+from . import modelo as M, visto
+from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable
+from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
+from .estado import Borrador, Registro
+from .lectura import registros_del_elemento
 from .reclasificacion import reproyectar
-from .visto import elementos_de
+from .revelaciones import Efecto
 
 CLAVE_DUPLICADA = "CLAVE_DUPLICADA"
-#: Historial y contabilidad del escritor: no se lee nada de ahí.
-_INTERNAS = frozenset({M.BOVEDA, M.CLASIFICACION, M.CORRECCION, M.MIGRACION, M.RECIBO, M.LOTE, M.TEXTO})
+Clave = tuple[str, str]                                      # (etiqueta, id)
+_PUBLICADO = ("vigente", "reemplazada")
+#: Historial y contabilidad del escritor: no se lee nada de ahí. De una revelación hablan sus concesiones.
+_INTERNAS = frozenset({M.BOVEDA, M.CLASIFICACION, M.CORRECCION, M.MIGRACION, M.RECIBO, M.LOTE, M.TEXTO, M.REVELACION})
+#: Además de a quién pertenece (`visto.DE_QUIEN`), qué otros elementos cambian con él para quien los lee.
+_ADEMAS = {M.APOYO: (("evidencia_id", M.EVIDENCIA),), M.PARTICIPACION: (("afirmacion_id", M.AFIRMACION), ("entidad_id", M.ENTIDAD))}
+#: Al cambiar estos, los elementos de los que hablan dicen otra cosa; los demás solo son contabilidad de esos elementos.
+_SE_LEEN = frozenset({M.APOYO, M.PARTICIPACION, M.CONTRADICCION})
+#: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
+_DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
+                         "en_espera", "niveles_origen", "nivel_sin_fusion", "motivo_estado"})
+_ESPERAN = {M.FRAGMENTO: "elementos", M.EVIDENCIA: "evidencias"}
 
 
 @dataclass(frozen=True)
@@ -32,17 +46,47 @@ class ElementoAfectado:
     ambitos: tuple[str, ...]
     #: Los que tiene hoy y los que tendría, sin orden: hay que verlos todos. Vacío: no se puede comprobar, luego no se ve.
     niveles: tuple[str, ...]
+    #: `aparece`, `desaparece`, `abre`, `cierra` (cambia de nivel, o de concesiones), `cambia` (con el mismo nivel dice otra cosa
+    #: o tiene otras citas) o `igual` (nada que se lea). None: la orden no se puede dar, y no hay un después.
+    cambio: str | None = None
+    #: Un fragmento o una cita que quedaría esperando decisión, y si es por esta orden. Si no se puede dar, como está hoy.
+    por_decidir: bool = False
+    pasa_a_esperar: bool = False
+    #: El registro como está y como quedaría. None: no existe o, en `despues`, no se puede dar la orden.
+    antes: Registro | None = field(default=None, compare=False, repr=False)
+    despues: Registro | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def nivel_antes(self) -> str | None:
+        return (self.antes or {}).get("nivel")
+
+    @property
+    def nivel_despues(self) -> str | None:
+        return (self.despues or {}).get("nivel")
+
+    @property
+    def estado_antes(self) -> str | None:
+        return (self.antes or {}).get("estado")
+
+    @property
+    def estado_despues(self) -> str | None:
+        return (self.despues or {}).get("estado")
 
 
 @dataclass(frozen=True)
-class AlcanceDeshacer:
+class Alcance:
+    #: La corrección consultada; con `alcance_de_deshacer`, la que se desharía.
     correction_id: str
     revision: int
     elementos: list[ElementoAfectado]
-    #: Si hoy no se puede deshacer: el código y el motivo que daría la orden, y las correcciones que hay que deshacer antes.
+    #: Si hoy no se puede dar: el código y el motivo del rechazo, y las correcciones que habría que deshacer antes.
     codigo: str | None = None
     mensaje_es: str | None = None
     deshacer_antes: list[str] = field(default_factory=list)
+    #: Lo que otra persona (o la misma) había decidido y la orden cambia, como en `ReciboCorreccion`.
+    decisiones_sustituidas: list[str] = field(default_factory=list)
+    #: Cómo quedaría cada registro que se escribe, sea o no un elemento (apoyos, participaciones, avisos…).
+    registros: dict[Clave, Registro] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def ambitos(self) -> list[str]:
@@ -53,38 +97,139 @@ class AlcanceDeshacer:
         return sorted({n for e in self.elementos for n in e.niveles})
 
 
-def alcance_de_deshacer(cx: Contexto, hoy: Borrador, correccion_id: str) -> AlcanceDeshacer:
-    """`cx` se gasta en planificarlo; `hoy`, otro borrador de la misma lectura, conserva lo publicado."""
-    previa = hoy.nodo(M.CORRECCION, correccion_id)
+def planificar_correccion(cx: Contexto, c: Correction) -> Efecto:
+    """Todos los pasos de una corrección sobre el borrador, con sus comprobaciones. Repetir una ya aplicada no hace nada."""
+    deshace = c.op == CorrectionOp.deshacer and cx.b.nodo(M.CORRECCION, c.correction_id) is None
+    try:
+        efecto = aplicar_correccion(cx, c)
+        if deshace:
+            reproyectar(cx, c.undo_of)                       # type: ignore[arg-type]
+    except NoAplicable as e:
+        if deshace and c.vault_id == cx.vault and "vista" in c.payload:
+            visto.comprobar_deshacer(cx, c, e)
+        raise
+    if deshace and "vista" in c.payload:
+        visto.comprobar_deshacer(cx, c)
+    return efecto
+
+
+def deshacer_de(cx: Contexto, correccion_id: str) -> Correction:
+    """La orden de deshacer esa corrección, solo para consultarla."""
+    return Correction(schema_version=CONTRACT_VERSION, correction_id=derive_id("cor", cx.vault, "alcance", correccion_id),
+                      vault_id=cx.vault, op=CorrectionOp.deshacer, target_ids=_previa(cx.b, correccion_id)["objetivos"],
+                      reason_es="consulta", author="consulta", undo_of=correccion_id, created_at=cx.ahora)
+
+
+def _previa(b: Borrador, correccion_id: str | None) -> Registro:
+    previa = b.nodo(M.CORRECCION, correccion_id)
     if previa is None:
         raise NoAplicable(NO_APLICABLE, "la corrección no consta", correccion_id)
-    estados, motivo = [hoy], None
-    registrado = json.loads(previa["cambios"])
-    tocado = [(e, i, props.get("nivel") or []) for e, i, props in registrado["cambios"]] + [(e, i, []) for e, i in registrado["altas"]]
+    return previa
+
+
+def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
+    """`cx` se gasta en planificarla; `hoy`, sobre otro borrador de la misma lectura, conserva lo publicado."""
+    tocado: list[tuple[str, str, list[str]]] = []            # (etiqueta, id, otros niveles que ha tenido)
+    if c.op == CorrectionOp.deshacer:                        # sus objetivos no dicen de qué trata: lo dice lo que registró
+        registrado = json.loads(_previa(hoy.b, c.undo_of)["cambios"])
+        tocado = [(e, i, props.get("nivel") or []) for e, i, props in registrado["cambios"]] + [(e, i, []) for e, i in registrado["altas"]]
+    motivo: NoAplicable | None = None
+    escritos: list[Clave] = []
     try:
-        aplicar_correccion(cx, Correction(
-            schema_version=CONTRACT_VERSION, correction_id=derive_id("cor", cx.vault, "alcance", correccion_id), vault_id=cx.vault,
-            op=CorrectionOp.deshacer, target_ids=previa["objetivos"], reason_es="consulta", author="consulta", undo_of=correccion_id,
-            created_at=cx.ahora))
-        reproyectar(cx, correccion_id)
+        planificar_correccion(cx, c)
         if (repetida := cx.b.unicidad_violada()) is not None:
             raise NoAplicable(CLAVE_DUPLICADA, "el resultado duplicaría algo publicado después", repetida)
         plan = cx.b.plan()
-        tocado += [(e, r["id"], []) for e, rs in plan.crear.items() for r in rs] + [(e, i, []) for e, fs in plan.cambiar.items() for i, _ in fs]
-        estados.append(cx.b)
+        escritos = [(e, r["id"]) for e, rs in plan.crear.items() for r in rs] + [(e, i) for e, fs in plan.cambiar.items() for i, _ in fs]
     except NoAplicable as e:
         motivo = e
-    ambitos: dict[tuple[str, str], set[str]] = {}
-    niveles: dict[tuple[str, str], set[str]] = {}
+        if c.op != CorrectionOp.deshacer:                    # de lo que nombraba
+            tocado = [(POR_PREFIJO[p], i, []) for i in c.target_ids if (p := prefijo_de(i)) in POR_PREFIJO]   # type: ignore[index]
+    tocado += [(e, i, []) for e, i in escritos]
+    for e, i in escritos:                                    # y lo que empieza o deja de esperar, aunque no cambie él mismo
+        if e == M.AVISO:
+            tocado += [(*x, []) for x in sorted(_piezas(hoy.b.nodo(e, i)) ^ _piezas(cx.b.nodo(e, i)))]
+    estados = [hoy.b] if motivo is not None else [hoy.b, cx.b]
+    ambitos: dict[Clave, set[str]] = {}
+    niveles: dict[Clave, set[str]] = {}
+    de_paso: dict[Clave, set[str]] = {}
     for etiqueta, ident, suyos in tocado:
-        for b in estados if etiqueta not in _INTERNAS else ():
-            for clave, r, mas in elementos_de(b, etiqueta, ident):
+        if etiqueta in _INTERNAS:
+            continue
+        por = _de_paso(etiqueta, hoy.b.nodo(etiqueta, ident), cx.b.nodo(etiqueta, ident)) if motivo is None else None
+        for b in estados:
+            for clave, r, mas in _afectados(b, etiqueta, ident):
                 ambitos.setdefault(clave, set()).update(x for x in (r.get("ambito_id"), r.get("ambito_fuente")) if x)
                 niveles.setdefault(clave, set()).update(
                     x for x in (*mas, *suyos, r.get("nivel"), r.get("nivel_publicado"), r.get("nivel_fuente")) if x)
-    return AlcanceDeshacer(
-        correccion_id, cx.revision, [ElementoAfectado(*k, tuple(sorted(ambitos[k])), tuple(sorted(niveles[k]))) for k in sorted(ambitos)],
-        *((motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes)) if motivo is not None else ()))
+                de_paso.setdefault(clave, set()).update([por] if por else [])
+    elementos = []
+    for clave in sorted(ambitos):
+        antes, despues = hoy.b.nodo(*clave), cx.b.nodo(*clave) if motivo is None else None
+        esperaba = _espera(hoy, clave, antes)
+        espera = _espera(cx, clave, despues) if motivo is None else esperaba
+        elementos.append(ElementoAfectado(
+            *clave, tuple(sorted(ambitos[clave])), tuple(sorted(niveles[clave])),
+            _cambio(clave[0], antes, despues, de_paso[clave]) if motivo is None else None, espera, espera and not esperaba, antes, despues))
+    if motivo is not None:
+        return Alcance(c.correction_id, hoy.revision, elementos, motivo.codigo, motivo.mensaje_es, list(motivo.deshacer_antes))
+    return Alcance(c.correction_id, hoy.revision, elementos, decisiones_sustituidas=sorted(cx.sustituidas),
+                   registros={x: r for x in escritos if x[0] not in _INTERNAS and (r := cx.b.nodo(*x)) is not None})
 
 
-__all__ = ["AlcanceDeshacer", "ElementoAfectado", "alcance_de_deshacer"]
+def _piezas(aviso: Registro | None) -> set[Clave]:
+    """Las que esperan decisión según ese aviso."""
+    if aviso is None or aviso["clase"] != POR_DECIDIR or aviso["estado"] != "pendiente":
+        return set()
+    return {(e, i) for e, campo in _ESPERAN.items() for i in aviso.get(campo) or []}
+
+
+def _espera(cx: Contexto, clave: Clave, r: Registro | None) -> bool:
+    return r is not None and clave[0] in _ESPERAN and clave[1] in cx.en_espera_de(r["document_id"], clave[0])
+
+
+def _de_paso(etiqueta: str, antes: Registro | None, despues: Registro | None) -> str | None:
+    """Qué les pasa, por este registro que no es un elemento, a aquellos de los que habla."""
+    if antes == despues:
+        return None
+    return {M.CONCESION: "abre", M.REVOCACION: "cierra"}.get(etiqueta) or ("cambia" if etiqueta in _SE_LEEN else None)
+
+
+def _afectados(b: Borrador, etiqueta: str, ident: str) -> Iterator[tuple[Clave, Registro, list[str]]]:
+    """El elemento; o, si el registro no es uno, aquellos de los que habla, con el nivel que él tenga."""
+    r = b.nodo(etiqueta, ident)
+    if r is None:                                            # aún no existe en este estado
+        return
+    if etiqueta in (M.CONCESION, M.REVOCACION):
+        concesion = r if etiqueta == M.CONCESION else b.nodo(M.CONCESION, r["concesion_id"])
+        tipo, suyo, sub = concesion["elemento_clave"].split("|")                                      # type: ignore[index]
+        ref = ElementoRef(tipo=TipoElemento(tipo), id=suyo, subclave=sub or None)
+        yield from (((ETIQUETA_DE[ref.tipo], x["id"]), x, []) for x in registros_del_elemento(b, ref))
+        return
+    yield from visto.elementos_de(b, etiqueta, ident)
+    for campo, otra in _ADEMAS.get(etiqueta, ()):
+        if (x := b.nodo(otra, r.get(campo))) is not None:
+            yield (otra, x["id"]), x, []
+
+
+def _cambio(etiqueta: str, antes: Registro | None, despues: Registro | None, de_paso: set[str]) -> str:
+    publicado = (*_PUBLICADO, "pendiente") if etiqueta == M.AVISO else _PUBLICADO
+    estaba, estara = (r is not None and r.get("estado") in publicado for r in (antes, despues))
+    if estaba != estara:
+        return "aparece" if estara else "desaparece"
+    if not estaba or antes is None or despues is None:
+        return "igual"
+    if antes.get("nivel") != despues.get("nivel"):
+        return "cierra" if _mas_reservado(despues["nivel"], antes["nivel"]) else "abre"
+    if de_paso:
+        return next(x for x in ("abre", "cierra", "cambia") if x in de_paso)
+    return "cambia" if any(antes.get(k) != despues.get(k) for k in {*antes, *despues} - _DE_CONTROL) else "igual"
+
+
+def _mas_reservado(nuevo: str, viejo: str) -> bool:
+    """Si no se pueden comparar, no: alguien que no lo veía pasaría a verlo."""
+    return N(nuevo) == N.pendiente_clasificacion or (
+        N(viejo) != N.pendiente_clasificacion and comparar_restriccion(N(nuevo), N(viejo)) == "mayor")
+
+
+__all__ = ["Alcance", "ElementoAfectado", "alcance_de", "deshacer_de", "planificar_correccion"]
