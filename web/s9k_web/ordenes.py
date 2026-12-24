@@ -38,7 +38,7 @@ from s9k_contrato.publicacion import (
 from s9k_contrato.web import Permiso
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
-from s9k_integracion.errores import ErrorIntegracion
+from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
 from s9k_integracion.escritor.catalogo import YA_EXISTE
 from s9k_integracion.escritor.contexto import POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de
@@ -53,7 +53,8 @@ from .acceso import Seleccion
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
 from .directorio import AdministracionAccesos
-from .errores import (AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada, ErrorLectura, FaltaDecidir,
+from .errores import (AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada,
+                      DocumentoMasReservado, ErrorLectura, FaltaDecidir,
                       FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, OrdenNoAplicable, OtraParada, PeticionInvalida, RegresoCambiado,
                       SinConfirmar, SinPermiso, VistaCambiada)
 from .instantanea import Instantanea, Registro
@@ -61,7 +62,7 @@ from .proyeccion import Proyeccion, vista_ambito
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (ASIGNAR_DIRECCION, CIERRE_DOCUMENTO, NOMBRE_EN_TITULOS, NOMBRE_LIMITES, NOMBRE_SE_LEE, NOMBRE_SIN_COMPROBAR, REVELADO_SIGUE,
-                     SUSTITUYE_DECISIONES)
+                     SIGUEN_OCULTOS, SUSTITUYE_DECISIONES)
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, DesaparecidoView, ElementoVisible, FragmentoView, NombreLegibleView, ParadasView,
                      PiezaCerradaView, PiezaConNombreView, PiezaView, RegresoView, TrabajoView)
 
@@ -80,7 +81,7 @@ CAMBIOS_PROVEEDORES = frozenset({
 _CON_NIVEL = (M.EVIDENCIA, M.AFIRMACION, M.EVENTO, M.EQUIVALENCIA, M.DESCRIPCION, M.NOMBRE, M.ENTIDAD)
 _RECHAZOS: dict[str, type[OrdenNoAplicable]] = {
     CLASIFICACION_CAMBIADA: ClasificacionCambiada, YA_EXISTE: AmbitoYaRegistrado, VISTA_CAMBIADA: VistaCambiada,
-    "regreso_cambiado": RegresoCambiado}
+    RegresoYaEsOtro.codigo: RegresoCambiado}
 #: Veces que se reenvía una orden de visibilidad porque lo publicado cambió sin que cambiase lo que ve quien la da.
 REENVIOS = 3
 #: (piezas, objetivos, cambio): una corrección de una orden de visibilidad.
@@ -557,8 +558,8 @@ class ServicioOrdenes:
                        vistos: Collection[str] = ()) -> NombreLegibleView | AlcanceView | None:
         """De nivel: elige el del elemento avisado (el publicado, el de la fuente nueva u otro). De contradicción: sin
         nivel, se da por visto y se deja lo publicado; cambiar el dato es una corrección. `piezas` y `vista`: como en
-        `clasificar`. Por decidir: un nivel para todos los fragmentos que esperan, y en `vistos` los ids de los que se enseñaron; lo
-        que repite literalmente lo ocultado sigue oculto."""
+        `clasificar`. Por decidir: un nivel para todos los fragmentos que esperan, y en `vistos` los ids de los que se enseñaron, los de
+        `elementos` y los de `uno_a_uno`; estos últimos no se abren así, sino con `decidir_fragmento`."""
         n, motivo = self._nivel(nivel) if nivel is not None else None, motivo_valido(motivo)
         with self._orden(persona_id, vault_id, ambito_id, Permiso.clasificar, "resolver_aviso", aviso_id, motivo=motivo,
                          nivel=n.value if n else None) as cx:
@@ -573,16 +574,24 @@ class ServicioOrdenes:
                     self._escritor.resolver_aviso(vault_id, aviso_id, autor=cx.nombre, motivo=motivo)
                 return None
             if a.clase == POR_DECIDIR:
-                if {e.id for e in a.elementos} != set(vistos):
+                doc, esperaban = a.elemento, [*a.elementos, *a.uno_a_uno]
+                if {e.id for e in esperaban} != set(vistos):
                     raise HayMasPorDecidir
-                doc = a.elemento
+                if comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, doc.id)["nivel"])) == "menor":
+                    raise DocumentoMasReservado
+                siguen = [e for e in a.uno_a_uno               # de una vez se cierran, pero no se abren
+                          if comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.FRAGMENTO, e.id)["nivel"])) not in ("igual", "mayor")]
+                if len(siguen) == len(esperaban):
+                    raise AbrirUnoAUno
 
                 def mirar(c: _Contexto) -> Vista:
-                    esperan = [x.id for y in c.p.avisos if y.clase == POR_DECIDIR and (y.elemento, y.ambito_id) == (doc, ambito_id) for x in y.elementos]
+                    esperan = [x.id for y in c.p.avisos if y.clase == POR_DECIDIR and (y.elemento, y.ambito_id) == (doc, ambito_id)
+                               for x in (*y.elementos, *y.uno_a_uno)]
                     return self._mirar(c, doc) | {f"espera|{i}": ("", frozenset()) for i in esperan} | self._mirar_fragmentos(
                         c.p.fragmento(i, ambito_id) for i in esperan)
                 self._visibilidad(cx, [([doc.id], [doc.id], {"nivel": n.value, "por_decidir": True})], mirar, motivo)
-                return self._alcance(cx)
+                v = self._alcance(cx)
+                return v.model_copy(update={"siguen": siguen, "aviso_es": " ".join(filter(None, [SIGUEN_OCULTOS, v.aviso_es]))}) if siguen else v
             if a.elemento.tipo == T.fragmento:
                 raise FaltaDecidir
             return self._clasificar(cx, a.elemento, n, piezas, motivo, vista)

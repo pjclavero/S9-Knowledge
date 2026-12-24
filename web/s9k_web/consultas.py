@@ -36,7 +36,7 @@ from .vistas import (
     AristaView,
     AvisoView,
     ContradiccionView,
-    EquivalenciaView,
+    EquivalenciaView, EsperaDocumentoView,
     DocumentoView,
     EventoView,
     GrafoView,
@@ -194,6 +194,9 @@ class Consultas:
 
     def avisos(self) -> list[AvisoView]:
         return self._p.avisos
+
+    def esperas(self) -> list[EsperaDocumentoView]:
+        return self._p.esperas
 
     # ------------------------------------------------------------- grafo
     def _aristas(self) -> _PorNodo:

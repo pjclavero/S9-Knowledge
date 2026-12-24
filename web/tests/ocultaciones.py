@@ -8,14 +8,15 @@ from s9k_integracion.escritor import modelo as M
 CANTA = "Nora canta en el puerto cada noche de feria"
 SECRETO = "Nora escondió la llave de plata bajo el altar mayor de la ermita"
 RETOCADO = "Nora escondió la llave de plata bajo el altar viejo de la ermita"
+COMPRA = "Nora compra pan en la plaza vieja"
 DAMA, BAILE = ent("la Dama Gris"), ent("el baile")
 BUSCA, FUE = "Ana busca a la Dama Gris por los tejados", "El baile de la Dama Gris fue en Puerto"
 
 
-def cuaderno(w, rev):
-    """Diario de P1: la segunda versión retoca el pasaje. De cada frase, una afirmación."""
+def cuaderno(w, rev, *mas, frases=None):
+    """Diario de P1: la segunda versión retoca el pasaje. De cada frase, una afirmación. `mas`: texto que se añade."""
     l = Lote(f"cuaderno{rev}", ambito=P1, nivel="partida", doc="cuaderno", revision=rev)
-    frases = [CANTA, SECRETO if rev == 1 else RETOCADO]
+    frases = [*(frases or [CANTA, SECRETO if rev == 1 else RETOCADO]), *mas]
     citas = [l.frase(f) for f in frases]
     nora = l.entidad("Nora", *citas)
     for n, (f, e) in enumerate(zip(frases, citas)):

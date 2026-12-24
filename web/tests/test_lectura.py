@@ -479,19 +479,18 @@ def test_no_se_mezclan_dos_revisiones():
 
 @pytest.fixture
 def ingiriendo():
-    """Una bóveda abierta en la que entra un lote que solo añade: el escritor no toca `revision_exigible`."""
+    """Una bóveda abierta en la que entra un lote que solo añade: el escritor deja `revision_exigible` como estaba."""
     w = Mundo()
     s = servicio(w.almacen)
-    w.ahora, w.s, w.boveda = 0.0, s, w.almacen.nodos[(M.BOVEDA, V, V)]
+    w.ahora, w.s = 0.0, s
     s._instantaneas._cronometro = lambda: w.ahora
-    w.boveda["revision_exigible"] = w.boveda["revision"]
     w.sale = lambda: "Ana — toca — el laúd" in frases(s.abrir(V, None))
     assert not w.sale()
     l = Lote("laud", doc="laud")
     l.afirma(l.referir(ANA), "toca", "el laúd", l.frase("Ana toca el laúd"), clave="laud")
     w.lote(l)
     w.boveda = w.almacen.nodos[(M.BOVEDA, V, V)]
-    w.boveda["revision_exigible"] = w.boveda["revision"] - 1
+    assert w.boveda["revision_exigible"] < w.boveda["revision"]
     return w
 
 
@@ -529,6 +528,13 @@ def test_un_cierre_se_ve_al_momento_aunque_se_este_ingiriendo(ingiriendo, marca)
     w = ingiriendo
     w.boveda["revision_exigible"] = {"la nueva": w.boveda["revision"], "ninguna": None, "imposible": w.boveda["revision"] + 1}[marca]
     assert w.sale()
+
+
+def test_lo_que_ordena_una_persona_se_ve_al_momento_aunque_se_este_ingiriendo(ingiriendo):
+    w = ingiriendo
+    assert not w.sale() and "Ana — vive en — Puerto" in frases(w.s.abrir(V, None))
+    corregir(w, "retractar", [clm("ana-puerto")])
+    assert "Ana — vive en — Puerto" not in frases(w.s.abrir(V, None))
 
 
 def test_si_no_se_consigue_cargar_vale_la_anterior_un_rato(ingiriendo, monkeypatch):

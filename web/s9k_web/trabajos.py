@@ -6,7 +6,6 @@ SIN CLASIFICAR en ese ámbito, según `decidir_visibilidad`, y además ve el doc
 Los demás ven los documentos publicados y sus fragmentos visibles (`Consultas.documentos`)."""
 from __future__ import annotations
 
-import inspect
 from typing import Collection
 
 from s9k_contrato.ejecucion import JobState
@@ -81,11 +80,9 @@ class Trabajos:
         self.decisiones.reanudar(v.progreso.job_id, autor=autor, motivo=motivo)
 
     def resolver_regreso(self, vault_id: str, v: RegresoView, readmitir: bool, autor: str, motivo: str) -> None:
-        """`huella`: el contenido que se le enseñó, para que se compare en la transacción que lo decide. Mientras la integración no
-        la admita, solo vale la comparación previa de `ordenes`."""
+        """`huella`: el contenido que se le enseñó. Se compara en la transacción que lo decide: `RegresoCambiado`."""
         hacer = self.decisiones.readmitir if readmitir else self.decisiones.mantener_baja
-        visto = {"huella": v.huella} if "huella" in inspect.signature(hacer).parameters else {}
-        hacer(vault_id, v.document_id, autor=autor, motivo=motivo, **visto)
+        hacer(vault_id, v.document_id, autor=autor, motivo=motivo, huella=v.huella)
 
     def descartar(self, v: TrabajoView, autor: str, motivo: str) -> None:
         """No continuarlo. Lo que ya publicó se queda."""

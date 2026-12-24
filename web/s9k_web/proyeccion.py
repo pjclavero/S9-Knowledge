@@ -72,6 +72,7 @@ from s9k_integracion.escritor.lectura import (
     tipo_visible,
     ver_afirmacion,
 )
+from s9k_integracion.escritor.ocultacion import heredado
 
 from . import textos
 from .instantanea import Instantanea, Registro
@@ -80,7 +81,7 @@ from .vistas import (
     AvisoView,
     ContradiccionView,
     ElementoVisible,
-    EquivalenciaView,
+    EquivalenciaView, EsperaDocumentoView,
     DocumentoView,
     EventoView,
     FragmentoView,
@@ -638,14 +639,44 @@ class Proyeccion:
             t = self._texto_elemento(e)
             esperan = [i for i in a.get("elementos") or [] if (f := self._b.nodo(M.FRAGMENTO, i)) is not None and f["estado"] in _PUBLICADO]
             if t is not None and all(self._ve(M.FRAGMENTO, i) for i in esperan):       # se decide sobre todos: hay que verlos todos
+                dicen = [i for i in esperan if self._b.nodo(M.FRAGMENTO, i).get("hereda_de")]
+                nuevos = [i for i in esperan if i not in dicen]
                 res.append(AvisoView(aviso_id=a["id"], ambito_id=a["ambito_id"], elemento=e, texto_es=t,
                                      nivel_publicado=a["nivel_publicado"], nivel_fuente=a["nivel_fuente"],
                                      clase=a["clase"], campo=a.get("campo"), propuesto_es=self._propuesto(a),
                                      evidences=self._citas(i for i in a["evidencias"] if self._citable(i)),
-                                     elementos=[ElementoRef(tipo=T.fragmento, id=i) for i in esperan],
+                                     elementos=[ElementoRef(tipo=T.fragmento, id=i) for i in nuevos],
+                                     uno_a_uno=[ElementoRef(tipo=T.fragmento, id=i) for i in dicen],
                                      ocultacion_es=self._ocultacion(e, a["ambito_id"]) if a["clase"] == "nivel" else
-                                     textos.OCULTACION_DUDOSA if a["clase"] == POR_DECIDIR else None))
+                                     textos.espera(nuevos, dicen) if a["clase"] == POR_DECIDIR else None))
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
+
+    @cached_property
+    def esperas(self) -> list[EsperaDocumentoView]:
+        """Los avisos debidos a algo ocultado, por documento. Salen de `avisos`: no cuentan nada que este lector no vea."""
+        grupos: dict[tuple[str, str], dict[str, Any]] = {}
+        for a in self.avisos:
+            if a.clase == POR_DECIDIR:
+                doc, suyo = a.elemento.id, dict(aviso_id=a.aviso_id, texto_nuevo=a.elementos, dice_ocultado=a.uno_a_uno)
+            elif a.clase == "nivel" and a.elemento.tipo in (T.evidencia, T.fragmento) and heredado(
+                    r := self._b.nodo(ETIQUETA_DE[a.elemento.tipo], a.elemento.id)):
+                doc, suyo = r["document_id"], dict(dice_ocultado=[a.elemento])
+            else:
+                continue
+            g = grupos.setdefault((doc, a.ambito_id), dict(aviso_id=None, texto_nuevo=[], dice_ocultado=[]))
+            g["aviso_id"] = suyo.get("aviso_id") or g["aviso_id"]
+            for k in ("texto_nuevo", "dice_ocultado"):
+                g[k] = [*g[k], *suyo.get(k, [])]
+        res = []
+        for (doc, ambito_id), g in grupos.items():
+            if not self._ve(M.DOCUMENTO, doc) or not (g["texto_nuevo"] or g["dice_ocultado"]):
+                continue
+            dicen = {e.id for e in g["dice_ocultado"]}       # una cita se decide con su fragmento si también espera
+            g["dice_ocultado"] = sorted((e for e in g["dice_ocultado"] if e.tipo == T.fragmento or
+                                         self._b.nodo(M.EVIDENCIA, e.id)["chunk_id"] not in dicen), key=lambda e: (e.tipo.value, e.id))
+            res.append(EsperaDocumentoView(document_id=doc, ambito_id=ambito_id, documento_es=self._titulo(self._b.nodo(M.DOCUMENTO, doc)),
+                                           aviso_es=textos.espera(g["texto_nuevo"], g["dice_ocultado"]), **g))
+        return sorted(res, key=lambda v: (v.documento_es, v.document_id, v.ambito_id))
 
     def _propuesto(self, a: Registro) -> str | None:
         """El dato que da la fuente nueva: un lugar (id de entidad) o un tiempo (JSON)."""
@@ -705,7 +736,7 @@ class Proyeccion:
             return None
         avisado = any(a.elemento == e and a.ambito_id == ambito_id and a.clase == "nivel" for a in self.avisos)
         return PiezaView(elemento=e, texto_es=self._texto_elemento(e), nivel=r["nivel"], otras_fuentes=otras,
-                         por_decidir=avisado or bool(r.get("hereda_de") or r.get("cautela_de")))
+                         por_decidir=avisado or bool(r.get("hereda_de") or r.get("cautela_de")), dice_ocultado=bool(r.get("hereda_de")))
 
     def fragmento(self, ident: str, ambito_id: str) -> FragmentoView | None:
         """El fragmento con sus citas y las afirmaciones que se apoyan en ellas: lo que ve y puede clasificar ahí."""

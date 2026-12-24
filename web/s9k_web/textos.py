@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from collections.abc import Sized
 from enum import StrEnum
 
 from s9k_contrato.comun import NivelAmbito, NivelVisibilidad, Postura, TipoElemento
@@ -56,6 +57,10 @@ SIN_NOMBRE = "Sin nombre a la vista"
 OCULTACION_SEGUIDA = "Contiene un texto que alguien ocultó en otra versión del documento."
 OCULTACION_DUDOSA = ("En esta versión se ha retocado o borrado algo que alguien ocultó, y podría seguir aquí con otras palabras. Queda "
                      "oculto hasta que lo decidas.")
+TEXTO_NUEVO_ESPERA = ("Hay texto nuevo en un documento en el que falta algo que alguien ocultó: podría ser eso mismo con otras palabras. Queda "
+                      "oculto hasta que lo decidas; puedes hacerlo de una vez.")
+DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Solo se abren uno a uno, después de mirarlos."
+SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
 LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo avanza. Al levantar la parada, la cola vuelve a "
                    "procesar enseguida los documentos pendientes de TODAS las bóvedas. Hazlo solo si la causa está resuelta. El "
                    "trabajo que se interrumpió no continúa solo: hay que reanudarlo aparte.")
@@ -118,3 +123,8 @@ def frase(c: ClaimView, hablante: str | None) -> str:
     quien = hablante or {"rumor": "Rumor", "fuente": "Una fuente citada", "personaje": "Un personaje"}.get(
         a.kind.value, texto(a.kind))
     return f"{quien}{f' ({texto(a.stance)})' if a.stance else ''}: {t}"
+
+
+def espera(nuevos: Sized, dicen: Sized) -> str:
+    """Por qué espera decisión algo de un documento."""
+    return " ".join([*([TEXTO_NUEVO_ESPERA] if nuevos else []), *([DICE_OCULTADO] if dicen else [])])

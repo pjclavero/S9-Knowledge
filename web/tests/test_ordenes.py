@@ -7,14 +7,15 @@ import pytest
 from escritor_fabrica import decision
 
 from mundo import ANA, BRUNO, EVA, P1, P1_, P2_, PUERTO, R, SOMBRA, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento
-from ocultaciones import BUSCA, CANTA, DAMA, FUE, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
+from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
-from s9k_integracion.errores import ErrorIntegracion
+from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import modelo as M
 from s9k_web import NoEncontrado, PeticionInvalida, SinPermiso, textos
-from s9k_web.errores import (AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada, ErrorLectura, FaltaDecidir,
+from s9k_web.errores import (AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer, ClasificacionCambiada,
+                             DocumentoMasReservado, ErrorLectura, FaltaDecidir,
                              FaltanPiezas, HayMasPorDecidir, NoDisponible, OrdenNoAplicable, OtraParada, RegresoCambiado, SinConfirmar,
                              VistaCambiada)
 
@@ -322,26 +323,22 @@ def test_si_no_deja_de_cambiar_no_se_dice_que_haya_cambiado(w, monkeypatch):
     assert clase is NoDisponible and "cambiado" not in texto and len(mandadas) == 4 and ve(w, "jugador", "rumor", ambito_id=P1_)
 
 
-def test_lo_que_empieza_a_esperar_entretanto_no_se_decide_con_lo_demas(w, monkeypatch):
+def espera_en_el_cuaderno(w):
+    """Se oculta un pasaje; la versión siguiente lo trae retocado y, además, texto nuevo."""
     cuaderno(w.mundo, 1)
     ocultar_pasaje(w.mundo)
-    cuaderno(w.mundo, 2)
-    a = next(a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "por_decidir")
-    otro = RETOCADO.replace("viejo", "roto")
+    cuaderno(w.mundo, 2, COMPRA)
+    a, = [a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "por_decidir"]
+    return a, [e.id for e in (*a.elementos, *a.uno_a_uno)]
 
-    def tercera(n):
-        l = Lote("cuaderno3", ambito=P1, nivel="partida", doc="cuaderno", revision=3)
-        frases = [CANTA, RETOCADO, otro]
-        citas = [l.frase(f) for f in frases]
-        nora = l.entidad("Nora", *citas)
-        for k, (f, e) in enumerate(zip(frases, citas)):
-            l.afirma(nora, "cuenta", f, e, clave=f"cuaderno-3-{k}")
-        w.mundo.lote(l)
-    entremedias(w, monkeypatch, tercera)
-    vistos = [e.id for e in a.elementos]
+
+def test_lo_que_empieza_a_esperar_entretanto_no_se_decide_con_lo_demas(w, monkeypatch):
+    a, vistos = espera_en_el_cuaderno(w)
+    otro = "Nora vende flores junto al molino"
+    entremedias(w, monkeypatch, lambda n: cuaderno(w.mundo, 3, COMPRA, otro))
     assert error(lambda: w.ordenes.resolver_aviso(w["directora"], V, P1_, a.aviso_id, "partida", "m", vistos=vistos))[0] is VistaCambiada
     visto = w.abrir("jugador", ambito_id=P1_).exportar()
-    assert RETOCADO.encode() not in visto and otro.encode() not in visto
+    assert not any(x.encode() in visto for x in (RETOCADO, COMPRA, otro))
 
 
 def test_un_nombre_que_se_empieza_a_leer_en_otro_sitio_no_se_da_por_oculto(con_dama, monkeypatch):
@@ -439,8 +436,8 @@ def test_un_pasaje_ocultado_que_se_edita_espera_a_que_alguien_lo_decida(w):
     assert CANTA.encode() in visto() and RETOCADO.encode() not in visto() and SECRETO.encode() not in visto()
     v = trozo_de(w, "directora", "cuaderno", RETOCADO)
     a = next(a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "por_decidir")
-    assert a.elemento == elemento("documento", v.document_id) and a.elementos == [v.fragmento.elemento]
-    assert v.fragmento.por_decidir and a.ocultacion_es == textos.OCULTACION_DUDOSA and not w.abrir("jugador", ambito_id=P1_).avisos()
+    assert a.elemento == elemento("documento", v.document_id) and not a.elementos and a.uno_a_uno == [v.fragmento.elemento]
+    assert v.fragmento.por_decidir and v.fragmento.dice_ocultado and a.ocultacion_es == textos.DICE_OCULTADO and not w.abrir("jugador", ambito_id=P1_).avisos()
     assert error(o.resolver_aviso, d, V, P1_, a.aviso_id, None, "m")[0] is PeticionInvalida
     trozo, hechos = ids_del(v)
     o.decidir_fragmento(d, V, P1_, trozo[0], dict.fromkeys([*trozo, *hechos], "partida"), "ya no dice lo mismo")
@@ -449,19 +446,44 @@ def test_un_pasaje_ocultado_que_se_edita_espera_a_que_alguien_lo_decida(w):
     assert not trozo_de(w, "directora", "cuaderno", RETOCADO).fragmento.por_decidir
 
 
-def test_lo_que_espera_en_un_documento_se_decide_de_una_vez(w):
+def test_de_una_vez_se_abre_el_texto_nuevo_y_no_lo_que_dice_algo_ocultado(w):
     o, d = w.ordenes, w["directora"]
-    cuaderno(w.mundo, 1)
-    ocultar_pasaje(w.mundo)
-    cuaderno(w.mundo, 2)
-    a = next(a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "por_decidir")
+    a, vistos = espera_en_el_cuaderno(w)
+    nuevo, retocado = (trozo_de(w, "directora", "cuaderno", f).fragmento.elemento for f in (COMPRA, RETOCADO))
+    assert (a.elementos, a.uno_a_uno) == ([nuevo], [retocado]) and a.ocultacion_es == f"{textos.TEXTO_NUEVO_ESPERA} {textos.DICE_OCULTADO}"
     visto = lambda: w.abrir("jugador", ambito_id=P1_).exportar()  # noqa: E731
-    for vistos in ((), [e.id for e in a.elementos] + [derive_id("chk", V, "otro")]):      # no se abre lo que no se ha enseñado
-        assert error(lambda: o.resolver_aviso(d, V, P1_, a.aviso_id, "partida", "m", vistos=vistos))[0] is HayMasPorDecidir
-    assert RETOCADO.encode() not in visto()
-    o.resolver_aviso(d, V, P1_, a.aviso_id, "partida", "ya no dice lo mismo", vistos=[e.id for e in a.elementos])
-    assert RETOCADO.encode() in visto() and SECRETO.encode() not in visto()
-    assert not [a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "por_decidir"]
+    resolver = lambda nivel, ids: o.resolver_aviso(d, V, P1_, a.aviso_id, nivel, "ya no dice lo mismo", vistos=ids)  # noqa: E731
+    for ids in ((), [nuevo.id], [*vistos, derive_id("chk", V, "otro")]):                  # no se decide lo que no se ha enseñado
+        assert error(resolver, "partida", ids)[0] is HayMasPorDecidir
+    assert error(resolver, "general", vistos)[0] is DocumentoMasReservado
+    assert COMPRA.encode() not in visto() and RETOCADO.encode() not in visto()
+    r = resolver("partida", vistos)
+    assert r.siguen == [retocado] and textos.SIGUEN_OCULTOS in r.aviso_es
+    assert COMPRA.encode() in visto() and RETOCADO.encode() not in visto() and SECRETO.encode() not in visto()
+    antes = w.lectura.publicado(V).revision
+    clase, texto, _ = error(resolver, "partida", [retocado.id])
+    assert clase is AbrirUnoAUno and "uno a uno" in texto and w.lectura.publicado(V).revision == antes
+    assert not resolver("secreto", [retocado.id]).siguen                                   # cerrarlo de una vez, sí
+    assert not w.abrir("directora", ambito_id=P1_).esperas() and COMPRA.encode() in visto() and RETOCADO.encode() not in visto()
+
+
+def test_lo_que_espera_se_agrupa_por_documento_y_solo_para_quien_lo_ve(w):
+    a, _ = espera_en_el_cuaderno(w)
+    e, = w.abrir("directora", ambito_id=P1_).esperas()
+    assert (e.document_id, e.ambito_id, e.aviso_id) == (a.elemento.id, P1_, a.aviso_id)
+    assert (e.texto_nuevo, e.dice_ocultado) == (a.elementos, a.uno_a_uno) and e.aviso_es == a.ocultacion_es
+    assert not w.abrir("jugador", ambito_id=P1_).esperas() and not w.abrir("directora2", ambito_id=P2_).esperas()
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"ver_secreto"}), "m")
+    assert not w.abrir("directora", ambito_id=P1_).esperas()
+
+
+def test_una_cita_de_otra_version_que_podria_decirlo_sale_en_su_documento(w):
+    cuaderno(w.mundo, 1, frases=[CANTA, "Nora dejó la plata bajo el altar, según Eva"])
+    cuaderno(w.mundo, 2)
+    corregir(w.mundo, "cambiar_visibilidad", [trozo_de(w, "directora", "cuaderno", RETOCADO).fragmento.elemento.id], {"nivel": "secreto"}, "el pasaje")
+    e, = w.abrir("directora", ambito_id=P1_).esperas()
+    assert (e.document_id, e.aviso_id, e.texto_nuevo) == (derive_id("doc", V, "cuaderno"), None, [])
+    assert [x.tipo.value for x in e.dice_ocultado] == ["evidencia"] and e.aviso_es == textos.DICE_OCULTADO
 
 
 def test_cerrar_un_documento_ensena_antes_todo_lo_que_se_cierra(w):
@@ -671,11 +693,17 @@ def test_las_paradas_solo_las_ve_y_las_levanta_quien_administra_el_sistema(w):
     assert w.cola.parada() is None and [x["resultado"] for x in w.registro()[-2:]] == ["solicitada", "hecha"]
 
 
+def texto_publicado(w, ruta):
+    """El que tiene en `Lote` la huella con que se publicó: así, si vuelve, es el mismo contenido."""
+    return next((f"{r['id']}{r['revision']}" for (t, _, _), r in w.mundo.almacen.nodos.items() if t == M.DOCUMENTO and r["ruta"] == ruta),
+                f"texto de {ruta}")
+
+
 def perder(w, *rutas):
     """Documentos que el lector de bóvedas vio y que ya no están; con el id con que se publicaron."""
     w.fichero("ancla.md")
     for r in rutas:
-        w.fichero(r, f"texto de {r}")
+        w.fichero(r, texto_publicado(w, r))
     w.pasadas()
     for r in rutas:
         (w.origen / r).unlink()
@@ -714,7 +742,7 @@ def test_un_documento_dado_de_baja_que_vuelve_espera_a_que_alguien_decida(w, mis
     ids = perder(w, ruta)
     o.resolver_desaparecido(d, V, P1_, ids[ruta], False, "se borró a propósito")
     assert not o.regresos(d, V, P1_)
-    w.fichero(ruta, f"texto de {ruta}" if mismo else "otra cosa")
+    w.fichero(ruta, texto_publicado(w, ruta) if mismo else "otra cosa")
     w.pasadas()
     r, = o.regresos(d, V, P1_)
     assert (r.document_id, r.ruta, r.ambito_id, r.mismo_contenido) == (ids[ruta], ruta, P1_, mismo)
@@ -733,7 +761,7 @@ def test_mantener_la_baja_de_un_documento_que_vuelve(w):
     o, d, ruta = w.ordenes, w["directora"], ruta_de(w, "diario1")
     ids = perder(w, ruta)
     o.resolver_desaparecido(d, V, P1_, ids[ruta], False, "m")
-    w.fichero(ruta, f"texto de {ruta}")
+    w.fichero(ruta, texto_publicado(w, ruta))
     w.pasadas()
     r, = o.regresos(d, V, P1_)
     o.resolver_regreso(d, V, P1_, r.document_id, r.huella, False, "sigue sin valer")
@@ -749,9 +777,9 @@ def test_el_regreso_se_compara_tambien_al_decidirlo(w, monkeypatch, readmitir):
     w.pasadas()
     r, = o.regresos(d, V, P1_)
 
-    def decide(vault_id, document_id, *, autor, motivo, huella):                  # la firma que se pide a la integración
+    def decide(vault_id, document_id, *, autor, motivo, huella):                  # otra pasada lo ve cambiar justo entonces
         recibidas.append((vault_id, document_id, huella))
-        raise ErrorIntegracion("notas/diario1.txt ha cambiado", codigo="regreso_cambiado")
+        raise RegresoYaEsOtro("notas/diario1.txt ha cambiado")
     monkeypatch.setattr(o._trabajos.decisiones, "readmitir" if readmitir else "mantener_baja", decide)
     clase, texto, _ = error(lambda: o.resolver_regreso(d, V, P1_, r.document_id, r.huella, readmitir, "m"))
     assert clase is RegresoCambiado and "diario1" not in texto and recibidas == [(V, r.document_id, r.huella)]

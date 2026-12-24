@@ -112,6 +112,15 @@ class HayMasPorDecidir(OrdenNoAplicable):
     mensaje_es = "Lo que está por decidir en este documento no es lo que habías visto. Revísalo antes de decidirlo todo a la vez."
 
 
+class AbrirUnoAUno(OrdenNoAplicable):
+    mensaje_es = ("Lo que queda por decidir en este documento dice algo de lo que alguien ocultó: no se abre todo a la vez. Míralo y ábrelo "
+                  "uno a uno.")
+
+
+class DocumentoMasReservado(OrdenNoAplicable):
+    mensaje_es = "El documento es más reservado que ese nivel. Cambia antes el del documento, o elige uno tan reservado como el suyo."
+
+
 class FaltaDecidir(OrdenNoAplicable):
     """Faltan piezas que quien ordena sí ve: no revela nada."""
 

@@ -23,7 +23,7 @@ def ids_de(almacen) -> list[str]:
 
 def todo(q, ids) -> dict:
     r = {"exportar": q.exportar().decode(), "arbol": q.arbol(), "resumen": q.resumen(), "ambitos": q.ambitos()}
-    for n in ("contradicciones", "equivalencias", "sesiones", "revelaciones", "propuestas", "auditoria", "avisos", "grupos", "documentos"):
+    for n in ("contradicciones", "equivalencias", "sesiones", "revelaciones", "propuestas", "auditoria", "avisos", "esperas", "grupos", "documentos"):
         r[n] = getattr(q, n)()
     r["paginas"] = [q.afirmaciones(desde=d, limite=2) for d in range(0, 12, 2)] + [q.documentos(desde=d, limite=2) for d in (0, 2, 4)]
     for d in DimensionTemporal:

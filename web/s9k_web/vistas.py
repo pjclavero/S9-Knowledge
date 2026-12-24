@@ -104,6 +104,7 @@ class PiezaView(Modelo):
     texto_es: str
     nivel: NivelVisibilidad
     por_decidir: bool = Field(description="Hay un aviso pendiente, o su nivel viene de otra versión del documento.")
+    dice_ocultado: bool = Field(default=False, description="Dice algo de lo que alguien ocultó: solo se abre nombrándolo.")
     otras_fuentes: bool = Field(default=False, description="La dicen también otras citas que ve: su nivel vale para todas.")
 
 
@@ -158,6 +159,7 @@ class AlcanceView(Modelo):
     cerradas: list[PiezaCerradaView] = Field(default_factory=list)
     sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Con una decisión anterior de una persona que esta cambia.")
     revelaciones: list[RevelacionView] = Field(default_factory=list, description="Vigentes sobre lo que se cierra: siguen valiendo.")
+    siguen: list[ElementoRef] = Field(default_factory=list, description="Al decidir de una vez: lo que hay que abrir uno a uno.")
     aviso_es: str | None = None
 
 
@@ -239,12 +241,25 @@ class AvisoView(Modelo):
     nivel_publicado: NivelVisibilidad
     nivel_fuente: NivelVisibilidad
     clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
-                                   "por_decidir: `elementos` podrían decir lo que alguien ocultó; se deciden de una vez, o uno a uno.")
-    elementos: list[ElementoRef] = Field(default_factory=list, description="Los fragmentos que esperan. Los enseña `fragmentos`.")
+                                   "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`.")
+    elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
+    uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
     campo: str | None = None
     propuesto_es: str | None = Field(default=None, description="El dato de la fuente nueva, en una contradicción.")
     evidences: list[EvidenceView] = Field(default_factory=list)
     ocultacion_es: str | None = Field(default=None, description="Si está restringido por algo que se ocultó en otra versión.")
+
+
+class EsperaDocumentoView(Modelo):
+    """Lo que en un documento espera decisión por algo que alguien ocultó. Solo para quien puede decidirlo y lo ve todo."""
+
+    document_id: ObjId
+    ambito_id: ObjId
+    documento_es: str
+    aviso_id: str | None = Field(default=None, description="Con el que `resolver_aviso` decide `texto_nuevo` de una vez.")
+    texto_nuevo: list[ElementoRef] = Field(default_factory=list, description="Fragmentos.")
+    dice_ocultado: list[ElementoRef] = Field(default_factory=list, description="Fragmentos, y citas de otros fragmentos. Se abren uno a uno.")
+    aviso_es: str
 
 
 class AristaView(GraphEdge):
