@@ -33,7 +33,7 @@ class Puesto:
         self.proveedores = AdministracionProveedores(ruta / "proveedores", env={})
         self.ordenes = ServicioOrdenes(self.lectura, mundo.esc, self.base, proveedores=self.proveedores,
                                        trabajos=Trabajos(self.cola, self.lector, mundo.esc, self.proveedores.historial),
-                                       origenes=AdministracionOrigenes(ruta / "origenes", env={}), reloj=lambda: T)
+                                       origenes=AdministracionOrigenes(ruta / "origenes", env={}), reloj=lambda: T).en(Seleccion())
         a = self.accesos
         self.ids = {}
         for n in ("general", "directora", "directora2", "jugador", "administradora", "ajena"):

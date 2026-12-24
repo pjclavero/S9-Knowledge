@@ -19,12 +19,13 @@ from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import ElementoAfectado
 from s9k_integracion.escritor.contexto import ref_de
 from s9k_integracion.escritor.lectura import registros_del_elemento
-from s9k_web import NoEncontrado, PeticionInvalida, Seleccion, SinPermiso, textos
+from s9k_web import NoEncontrado, PeticionInvalida, Seleccion, ServicioOrdenes, SinPermiso, textos
+from s9k_web.ordenes import _todas_declaradas
 from s9k_web.proyeccion import Proyeccion
 from s9k_web.errores import (AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                              ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir,
                              NoSePuedeCorregir, NoSePuedeDeshacer, SoloLectura,
-                             FaltanPiezas, HayMasPorDecidir, NoDisponible, OrdenNoAplicable, OtraParada, RegresoCambiado, SinConfirmar,
+                             FaltanPiezas, HayMasPorDecidir, NoDisponible, OrdenNoAplicable, OtraParada, RegresoCambiado, SinConfirmar, SinSeleccion,
                              VistaCambiada)
 
 
@@ -615,13 +616,30 @@ def test_fusionar_y_renombrar_en_la_propia_partida(w):
     assert q().etiqueta(EVA) == "Eva la Roja"
 
 
+def test_ninguna_orden_de_una_boveda_se_da_sin_decir_desde_donde_ni_desde_una_vista_de_solo_lectura(w):
+    """Recorre todas: una nueva tiene que declarar de cuáles es, y las del sistema son estas y ninguna más."""
+    todas = {n: f for n, f in vars(ServicioOrdenes).items() if not n.startswith("_") and n != "en"}
+    del_sistema = {"metricas", "paradas", "levantar_parada", "proveedores", "origenes"}
+    assert {n for n, f in todas.items() if f.vista == "sistema"} == del_sistema and {f.vista for f in todas.values()} == {"boveda", "sistema"}
+    sin_decirlo = w.ordenes.en(Seleccion())
+    sin_decirlo._vista = None                                  # como sale del constructor
+    assert ServicioOrdenes(w.lectura, w.mundo.esc, w.base)._vista is None
+    casos = [(sin_decirlo, SinSeleccion)] + [(sin_decirlo.en(Seleccion(ambito_id=P1_, **s)), SoloLectura) for s in ({"ver_como": ANA}, {"excepcional": True})]
+    for o, clase in casos:
+        for n in todas.keys() - del_sistema:
+            assert error(getattr(o, n))[0] is clase, n             # sin argumentos: se niega antes de mirarlos
+        for n in del_sistema - {"proveedores", "origenes"}:
+            assert error(getattr(o, n), w["directora"], *([[1], "m"] if n == "levantar_parada" else []))[0] is SinPermiso, n
+    with pytest.raises(TypeError):
+        _todas_declaradas(type("Otras", (), {"nueva": lambda self: None}))
+    assert error(sin_decirlo.en, None)[0] is error(sin_decirlo.en, Seleccion(personaje_id=ANA, ver_como=ANA))[0] is PeticionInvalida
+
+
 def test_mirando_como_otro_o_con_acceso_excepcional_no_se_da_ninguna_orden(w):
-    o, d, suya = w.ordenes, w["directora"], Seleccion(ambito_id=P1_)
-    assert o.en(suya) is o
+    o, d = w.ordenes, w["directora"]
     w.accesos.abrir_excepcional(w.raiz, V, P1_, "m", 600, CLAVE, "x")
-    for sel in (Seleccion(ambito_id=P1_, ver_como=ANA), Seleccion(ambito_id=P1_, excepcional=True)):
-        assert error(lambda: o.en(sel).clasificar(d, V, P1_, af("rumor"), "secreto", "m"))[0] is SoloLectura
-        assert error(lambda: o.en(sel).procesar_boveda(w.raiz, V, "m"))[0] is SoloLectura
+    for quien, q in ((d, w.abrir("directora", ambito_id=P1_, ver_como=ANA)), (w.raiz, w.abrir(w.raiz, ambito_id=P1_, excepcional=True))):
+        assert error(lambda: o.en(q.seleccion).clasificar(quien, V, P1_, af("rumor"), "secreto", "m"))[0] is SoloLectura
     # Y el acceso excepcional, por sí solo, no permite ordenar nada.
     assert w.abrir(w.raiz, ambito_id=P1_, excepcional=True)
     for f in (lambda: o.clasificar(w.raiz, V, P1_, af("rumor"), "secreto", "m"), lambda: o.retirar(w.raiz, V, P1_, clm("rumor"), "m")):

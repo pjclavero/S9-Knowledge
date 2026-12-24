@@ -30,6 +30,7 @@ from s9k_contrato.web import (
     VaultSummary,
 )
 
+from .acceso import Seleccion
 from .errores import NoEncontrado, PeticionInvalida
 from .proyeccion import AfirmacionVisible, EntidadVisible, Proyeccion
 from .vistas import (
@@ -120,10 +121,11 @@ class _PorNodo(dict):
 class Consultas:
     def __init__(self, vault_id: str, proyeccion: Proyeccion, ambitos: list[AmbitoView], cadena: list[str],
                  puntuador: Puntuador | None = None, al_dia: Callable[[], Proyeccion] | None = None,
-                 advertencia_es: str | None = None) -> None:
+                 advertencia_es: str | None = None, seleccion: Seleccion = Seleccion()) -> None:
         """`al_dia`: la proyección de lo último publicado, para la lista de trabajo de quien decide. Lo demás admite retraso.
-        `advertencia_es`: lo que la pantalla tiene que decir siempre a quien mira como otro o con un acceso excepcional."""
-        self.advertencia_es = advertencia_es
+        `advertencia_es`: lo que la pantalla tiene que decir siempre a quien mira como otro o con un acceso excepcional.
+        `seleccion`: la que se abrió, para `ServicioOrdenes.en`."""
+        self.advertencia_es, self.seleccion = advertencia_es, seleccion
         self._al_dia = al_dia or (lambda: proyeccion)
         self.vault_id, self._p, self._ambitos, self._cadena, self._puntuador = vault_id, proyeccion, ambitos, cadena, puntuador
 

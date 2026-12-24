@@ -134,6 +134,10 @@ class DocumentoMasReservado(OrdenNoAplicable):
     mensaje_es = "El documento es más reservado que ese nivel. Cambia antes el del documento, o elige uno tan reservado como el suyo."
 
 
+class SinSeleccion(PeticionInvalida):
+    """Una orden sobre una bóveda sin decir desde qué vista se da: falta `ServicioOrdenes.en(seleccion)`."""
+
+
 class NoSePuedeCorregir(OrdenNoAplicable):
     """La misma si toca algo que quien la pide no ve o que no dirige, o si el escritor no la admite."""
 
