@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict, deque
-from typing import Any, Iterable, Protocol, Sequence, TypeVar
+from typing import Any, Callable, Iterable, Protocol, Sequence, TypeVar
 
 from s9k_contrato import CONTRACT_VERSION
 from s9k_contrato.comun import (
@@ -114,7 +114,9 @@ class _PorNodo(dict):
 
 class Consultas:
     def __init__(self, vault_id: str, proyeccion: Proyeccion, ambitos: list[AmbitoView], cadena: list[str],
-                 puntuador: Puntuador | None = None) -> None:
+                 puntuador: Puntuador | None = None, al_dia: Callable[[], Proyeccion] | None = None) -> None:
+        """`al_dia`: la proyección de lo último publicado, para la lista de trabajo de quien decide. Lo demás admite retraso."""
+        self._al_dia = al_dia or (lambda: proyeccion)
         self.vault_id, self._p, self._ambitos, self._cadena, self._puntuador = vault_id, proyeccion, ambitos, cadena, puntuador
 
     # ------------------------------------------------------------- común
@@ -193,10 +195,10 @@ class Consultas:
         return self._p.auditoria
 
     def avisos(self) -> list[AvisoView]:
-        return self._p.avisos
+        return self._al_dia().avisos
 
     def esperas(self) -> list[EsperaDocumentoView]:
-        return self._p.esperas
+        return self._al_dia().esperas
 
     # ------------------------------------------------------------- grafo
     def _aristas(self) -> _PorNodo:
@@ -384,7 +386,7 @@ class Consultas:
         return self._p.revelaciones
 
     def propuestas(self) -> list[PropuestaRevelacionView]:
-        return self._p.propuestas
+        return self._al_dia().propuestas
 
     # ------------------------------------------------------------- exportación
     def exportar(self) -> bytes:
@@ -395,8 +397,8 @@ class Consultas:
             "afirmaciones": [a.vista for a in self._afirmaciones()],
             "eventos": [self._p.eventos[i] for i in sorted(self._p.eventos)], "equivalencias": self.equivalencias(),
             "contradicciones": self.contradicciones(), "sesiones": self.sesiones(), "revelaciones": self.revelaciones(),
-            "propuestas": self.propuestas(), "grupos": self.grupos(),
-            "documentos": [self._p.fuentes[i] for i in sorted(self._p.fuentes)], "auditoria": self.auditoria(), "avisos": self.avisos()}
+            "propuestas": self._p.propuestas, "grupos": self.grupos(),
+            "documentos": [self._p.fuentes[i] for i in sorted(self._p.fuentes)], "auditoria": self.auditoria(), "avisos": self._p.avisos}
         return a_json(partes)
 
 

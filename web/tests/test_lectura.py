@@ -537,6 +537,27 @@ def test_lo_que_ordena_una_persona_se_ve_al_momento_aunque_se_este_ingiriendo(in
     assert "Ana — vive en — Puerto" not in frases(w.s.abrir(V, None))
 
 
+def test_lo_pendiente_de_decidir_se_ve_al_momento_aunque_se_este_ingiriendo(ingiriendo, monkeypatch):
+    """Un aviso solo añade, así que no sube `revision_exigible`; quien decide lo ve ya. Los demás no recargan por eso."""
+    w = ingiriendo
+    l = Lote("otro lugar", doc="otro lugar")
+    e = l.frase("La tregua se firmó en el Valle")
+    l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
+                      "decision": fabrica.decision()})
+    assert w.esc.publish(*l.lote()).state == "parcial"
+    boveda, cargada = w.almacen.nodos[(M.BOVEDA, V, V)], lambda: w.s._instantaneas._ultima[V].revision
+    assert boveda["revision_exigible"] <= cargada() < boveda["revision"]
+    juega, dirige = w.s.abrir(V, usr("jugador")), w.s.abrir(V, usr("general"))
+    assert not juega.avisos() and not juega.propuestas() and not w.sale() and cargada() < boveda["revision"]
+    with monkeypatch.context() as mp:
+        sin_poder_cargar(w, mp)
+        for f in (dirige.avisos, dirige.esperas, dirige.propuestas):     # mejor decirlo que dar una lista a la que le falta algo
+            with pytest.raises(NoDisponible):
+                f()
+        assert not juega.avisos()
+    assert "contradiccion" in {a.clase for a in dirige.avisos()} and cargada() == boveda["revision"]
+
+
 def test_si_no_se_consigue_cargar_vale_la_anterior_un_rato(ingiriendo, monkeypatch):
     w = ingiriendo
     sin_poder_cargar(w, monkeypatch)

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Callable, TypeVar
 
 from s9k_contrato.ids import ambito_raiz
+from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.estado import Borrador
 
@@ -27,6 +28,11 @@ def _reloj() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _decide(lector: Lector) -> bool:
+    """¿Puede tener algo pendiente de decidir?"""
+    return any(p in (Permiso.clasificar, Permiso.dirigir) for ps in lector.ctx.permisos_por_ambito.values() for p in ps)
+
+
 class ServicioLectura:
     def __init__(self, almacen: AlmacenLectura, directorio: Directorio, auditar: Auditar,
                  puntuador: Puntuador | None = None, reloj: Callable[[], datetime] = _reloj, *, cache_bytes: int = CACHE_BYTES) -> None:
@@ -39,7 +45,10 @@ class ServicioLectura:
         _, lector, p, ambitos = self.perspectiva(vault_id, usuario_id, seleccion, margen_s=Instantaneas.MARGEN_S)
         if lector.ver_como is not None:
             self._auditar(lector.ver_como)
-        return Consultas(vault_id, p, ambitos, lector.ctx.cadena(), self._puntuador)
+
+        def al_dia() -> Proyeccion:
+            return self.perspectiva(vault_id, usuario_id, seleccion, respaldo=False)[2]
+        return Consultas(vault_id, p, ambitos, lector.ctx.cadena(), self._puntuador, al_dia if _decide(lector) else None)
 
     def publicado(self, vault_id: str, *, respaldo: bool = False) -> Instantanea | None:
         """Sin filtrar: solo para que el propio servidor compruebe el catálogo. Sin `respaldo`, lo último o `NoDisponible`: para
@@ -55,13 +64,15 @@ class ServicioLectura:
         lector = resolver(b, self._directorio, persona_id, Seleccion(ambito_id=ambito_id), self._reloj())
         return lector, Proyeccion(b, lector.ctx)
 
-    def perspectiva(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion, *, margen_s: float = 0.0) \
+    def perspectiva(self, vault_id: str, usuario_id: str | None, seleccion: Seleccion, *, margen_s: float = 0.0,
+                    respaldo: bool = True) \
             -> tuple[Instantanea, Lector, Proyeccion, list[AmbitoView]]:
         """`NoEncontrado` tanto si la bóveda, el ámbito o el personaje no existen como si no son suyos. `margen_s`: solo al leer; una
-        orden parte de lo último y, si no se consigue cargar, el escritor comprueba si lo que se miró ha cambiado."""
+        orden parte de lo último y, si no se consigue cargar, el escritor comprueba si lo que se miró ha cambiado. Sin `respaldo`,
+        lo último o `NoDisponible`."""
         seleccion.comprobar_forma()
         acceso_de(self._directorio, vault_id, usuario_id)
-        b = self._instantaneas.de(vault_id, margen_s, respaldo=True)
+        b = self._instantaneas.de(vault_id, margen_s, respaldo=respaldo)
         if b is None or b.nodo(M.AMBITO, ambito_raiz(vault_id)) is None:
             raise NoEncontrado
         elige = seleccion.ambito_id is not None and seleccion.personaje_id is None and seleccion.ver_como is None

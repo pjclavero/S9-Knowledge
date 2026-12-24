@@ -478,7 +478,7 @@ def test_lo_que_espera_se_agrupa_por_documento_y_solo_para_quien_lo_ve(w):
 
 
 def test_una_cita_de_otra_version_que_podria_decirlo_sale_en_su_documento(w):
-    cuaderno(w.mundo, 1, frases=[CANTA, "Nora dejó la plata bajo el altar, según Eva"])
+    cuaderno(w.mundo, 1, frases=[CANTA, "Nora dejó la plata junto al pozo, según Eva"])
     cuaderno(w.mundo, 2)
     corregir(w.mundo, "cambiar_visibilidad", [trozo_de(w, "directora", "cuaderno", RETOCADO).fragmento.elemento.id], {"nivel": "secreto"}, "el pasaje")
     e, = w.abrir("directora", ambito_id=P1_).esperas()
