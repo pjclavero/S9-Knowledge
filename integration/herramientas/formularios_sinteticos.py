@@ -58,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -839,6 +839,9 @@ class Caso:
     texto_nativo: list[str] = field(default_factory=list)   # mixto: líneas nativas de la cabecera
     conjunto: str = "ajuste"      # «ajuste» o «comprobacion» (fijo por caso)
     formato: str = "pdf"          # «pdf» (escaneado), «png» o «jpg» (imagen suelta)
+    #: Conjunto en que cuentan sus casillas, si no es el del caso: las de la plantilla B cuentan en AJUSTE (con sus
+    #: vistos se decidió la exención de la letra sin confianza; ya no son comprobación limpia para casillas).
+    conjunto_casillas: str | None = None
 
     @property
     def region(self) -> tuple[float, float, float, float]:
@@ -933,20 +936,21 @@ def casos(semilla: int = 7) -> list[Caso]:
     for g, deg in enumerate(DEGRADACIONES):
         lz, verdad = dibujar_formulario_b(random.Random(base + g))
         out.append(Caso(f"b-{deg.nombre}", "plantilla_b", deg, False, pdf_de_paginas([{"ops": lz.ops}]), verdad,
-                        conjunto="comprobacion"))
+                        conjunto="comprobacion", conjunto_casillas="ajuste"))
     rng = random.Random(base + 100)
     lz, verdad = dibujar_formulario_b(rng)
     out.append(Caso("mixto_b-combinada", "plantilla_b", _degradacion("combinada"), True,
                     pdf_de_paginas([{"ops": lz.ops}]), verdad,
                     ["Entrada en registro " + str(rng.randint(1000, 9999)), "Copia para la persona interesada."],
-                    conjunto="comprobacion"))
+                    conjunto="comprobacion", conjunto_casillas="ajuste"))
     lz, verdad = dibujar_formulario_b(random.Random(base + 101), celda_partida=True)
     out.append(Caso("tabla_dudosa_b-limpio", "plantilla_b", _degradacion("limpio"), False,
-                    pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="comprobacion"))
+                    pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="comprobacion", conjunto_casillas="ajuste"))
     for j, (formato, nombre) in enumerate((("png", "limpio"), ("jpg", "combinada"))):
         lz, verdad = dibujar_formulario_b(random.Random(base + 110 + j))
         out.append(Caso(f"imagen_{formato}_b-{nombre}", "plantilla_b", _degradacion(nombre), False,
-                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="comprobacion", formato=formato))
+                        pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="comprobacion", conjunto_casillas="ajuste",
+                        formato=formato))
     for j, (nombre, dibujo) in enumerate(NEGATIVOS):
         for d, deg in enumerate(("limpio", "combinada")):
             lz, verdad = dibujo(random.Random(base + 200 + 10 * j + d))
@@ -1317,22 +1321,34 @@ def empeora(g: dict) -> bool:
             or g.get("campos_invencion", 0) > 0 or g.get("obligatorios_perdidos", 0) > 0)
 
 
+def _totales_vacios() -> dict:
+    return {"paginas": 0, "errores": 0, "campos": {}, "casillas": {}, "tabla": {}, "ganancia_relectura": {},
+            "paginas_senaladas": 0, "paginas_releidas": 0, "paginas_texto_dudoso": 0, "negativo": {}, "rejillas": {},
+            "recuadros": {}, "revision": {"paginas": 0, "releidas": 0, "empeoran": 0, "ganancia": {},
+                                          "segundos": 0.0, "segundos_normal": 0.0}}
+
+
 def resumen(resultados: list[dict]) -> dict:
-    """Totales por tipo de campo y por degradación (con relectura, que es la lectura del producto)."""
+    """Totales por tipo de campo y por degradación (con relectura, que es la lectura del producto). Las casillas de
+    un caso cuentan en el conjunto `conjunto_casillas` (si lo trae), no en el suyo."""
     tot: dict = {}
     for r in resultados:
-        for clave in ("todas", f"conjunto:{r.get('conjunto', 'ajuste')}", r["degradacion"]):
-            t = tot.setdefault(clave, {"paginas": 0, "errores": 0, "campos": {}, "casillas": {}, "tabla": {},
-                                       "ganancia_relectura": {}, "paginas_senaladas": 0, "paginas_releidas": 0,
-                                       "paginas_texto_dudoso": 0, "negativo": {}, "rejillas": {}, "recuadros": {},
-                                       "revision": {"paginas": 0, "releidas": 0, "empeoran": 0, "ganancia": {},
-                                                    "segundos": 0.0, "segundos_normal": 0.0}})
+        conjunto = r.get("conjunto", "ajuste")
+        de_casillas = r.get("conjunto_casillas") or conjunto
+        if "error" not in r and de_casillas != conjunto:
+            t = tot.setdefault(f"conjunto:{de_casillas}", _totales_vacios())
+            for k, n in r["con_relectura"]["casillas"]["cuenta"].items():
+                t["casillas"][k] = t["casillas"].get(k, 0) + n
+        for clave in ("todas", f"conjunto:{conjunto}", r["degradacion"]):
+            t = tot.setdefault(clave, _totales_vacios())
             if "error" in r:              # un caso con error cuenta como error, no desaparece de los totales
                 t["errores"] += 1
                 continue
             t["paginas"] += 1
             con = r["con_relectura"]
             for tipo in ("campos", "casillas"):
+                if tipo == "casillas" and clave == f"conjunto:{conjunto}" and de_casillas != conjunto:
+                    continue                      # cuentan en su conjunto de casillas (arriba)
                 for k, n in con[tipo]["cuenta"].items():
                     t[tipo][k] = t[tipo].get(k, 0) + n
             for k, n in con["tabla"].items():
@@ -1439,7 +1455,9 @@ def markdown(informe: dict) -> str:
                  f"{'/' + str(t['filas']) if 'filas_por_celdas' in t else ''} | "
                  f"{t.get('separador_en_rejilla_dudosa', '—')} | {_rejillas(r['con_relectura'].get('rejillas'))} |")
     L += ["", "## Totales por conjunto y por degradación (con relectura)", "",
-          "Los umbrales se miran SOLO con `conjunto:ajuste`; `conjunto:comprobacion` dice si generalizan.", "",
+          "Los umbrales se miran SOLO con `conjunto:ajuste`; `conjunto:comprobacion` dice si generalizan. Las "
+          "casillas de la plantilla B cuentan en `ajuste` (con sus vistos se ajustó); el resto de la plantilla B, en "
+          "`comprobacion`.", "",
           "| Grupo | Páginas | Errores | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
           "Estado ✗ de emparejadas (X→vacía / vacía→X) | Omitidas de total | Inventadas ([X] / [ ]) | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas | "
           "Tablas: por celdas / dudosas |",
@@ -1751,7 +1769,8 @@ def ejecutar(semilla: int, idiomas: tuple[str, ...], dpi_ocr: int, solo: list[st
     out: list[dict] = []
     for caso in reparto([c for c in casos(semilla) if not solo or c.nombre in solo], parte):
         fila: dict = {"caso": caso.nombre, "disposicion": caso.disposicion, "degradacion": caso.degradacion.nombre,
-                      "mixto": caso.mixto, "conjunto": caso.conjunto, "formato": caso.formato}
+                      "mixto": caso.mixto, "conjunto": caso.conjunto, "formato": caso.formato,
+                      "conjunto_casillas": caso.conjunto_casillas or caso.conjunto}
         t0 = time.monotonic()
         try:
             with plazo_caso(plazo_s):
