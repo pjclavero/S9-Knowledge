@@ -19,6 +19,8 @@ D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_ad
 Z, W, V = "contrasenas.py", "perspectivas.py", "vista.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
 DE_GESTION = ("D", "N", "O", "T", "A18", "C6")
+#: Y estas, con las de las pantallas de administración.
+DE_PANTALLA = ("H",)
 # (id, fuga, fichero, original, mutado)
 MUTACIONES = [
     ("B1", "entidad oculta", P, 'r["estado"] != "vigente" or not self._ve(M.ENTIDAD, r["id"])', 'r["estado"] != "vigente"'),
@@ -517,6 +519,13 @@ MUTACIONES = [
     ("K1", "proyección de otro lector", K, "return b.vault_id, b.revision, f\"{ctx.model_dump_json()}{variante}\"", "return b.vault_id, b.revision, ctx.usuario_id or ''"),
     ("K2", "proyección de otra revisión", K, "            if par is None or par[0] is not b:\n                return None", "            if par is None:\n                return None"),
     ("I3", "registros de otra bóveda", I, 'if any(r.get("vault_id") != vault_id for r in rs):', "if False:"),
+    ("H1", "la portada de la administración calla lo que no ve nadie", "http/nucleo.py", "if self.accesos().avisos_sin_nadie(yo, v, ambito_raiz(v)):", "if False:"),
+    ("H2", "a quien solo dirige se le trata como a quien administra, en las personas", "http/rutas_accesos.py",
+     "gestiona = administra(yo, vault_id, b.activo) ", "gestiona = True "),
+    ("H3", "cuánto no ve nadie, a quien dirige sin administrar", D,
+     "{Permiso.administrar})\n            personas = [r[0]", "GESTION)\n            personas = [r[0]"),
+    ("H4", "el identificador de un ámbito, a la vista", "http/plantillas/sin_nadie.html", '<h2>{{ nombres.get(x.ambito_id, "Un ámbito de la bóveda") }}</h2>',
+     "<h2>{{ x.ambito_id }}</h2>"),
 ]
 
 
@@ -539,7 +548,7 @@ def main() -> int:
         raiz = Path(tmp)
         for d in ("web", "integration", "contracts"):
             shutil.copytree(RAIZ / d, raiz / d, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.egg-info"))
-        rc, fallo = ejecutar(raiz, "cuentas", "ordenes", "no_interferencia", "lectura", "direccion")
+        rc, fallo = ejecutar(raiz, "cuentas", "ordenes", "no_interferencia", "lectura", "direccion", "http_administracion")
         print(f"BASE: rc={rc} {fallo}", flush=True)
         if rc:
             return 2
@@ -548,7 +557,8 @@ def main() -> int:
             f = raiz / "web/s9k_web" / fichero
             limpio = f.read_text(encoding="utf-8")
             f.write_text(limpio.replace(original, mutado), encoding="utf-8")
-            rc, fallo = ejecutar(raiz, *(("cuentas", "ordenes") if ident.startswith(DE_GESTION) else ("no_interferencia", "lectura", "direccion")))
+            rc, fallo = ejecutar(raiz, *(("http_administracion",) if ident.startswith(DE_PANTALLA) else
+                                         ("cuentas", "ordenes") if ident.startswith(DE_GESTION) else ("no_interferencia", "lectura", "direccion")))
             f.write_text(limpio, encoding="utf-8")
             if rc != 1:
                 vivas.append(ident)

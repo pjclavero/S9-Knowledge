@@ -5,6 +5,8 @@ from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import Response
 
+from s9k_contrato.ids import ambito_raiz
+
 from ..errores import NoEncontrado, OrdenNoAplicable, PeticionInvalida
 from ..vistas import CodigoView
 from .nucleo import Web, falta_motivo, formulario, ir
@@ -17,8 +19,11 @@ CAMBIOS = {"activar": {"activa": True}, "desactivar": {"activa": False}, "dar_ad
 
 def registrar(app: FastAPI, web: Web) -> None:
     def lista(request: Request, estado: int = 200, errores: list[str] | None = None, escrito: str = "", motivo: str = "") -> Response:
-        cuentas = web.s.cuentas.cuentas(web.exigir_persona(request))
-        return web.pagina(request, "cuentas.html", estado, cuentas=cuentas, errores=errores or [], escrito=escrito, motivo=motivo)
+        yo = web.exigir_persona(request)
+        cuentas = web.s.cuentas.cuentas(yo)
+        sin_nadie, completo = web.con_algo_sin_nadie(yo)      # es la portada de la administración
+        return web.pagina(request, "cuentas.html", estado, cuentas=cuentas, sin_nadie=sin_nadie, completo=completo, raiz=ambito_raiz,
+                          errores=errores or [], escrito=escrito, motivo=motivo)
 
     def ficha(request: Request, persona_id: str, estado: int = 200, errores: list[str] | None = None) -> Response:
         yo = web.exigir_persona(request)

@@ -3,6 +3,13 @@
 {% block titulo %}Cuentas{% endblock %}
 {% block contenido %}
 <h1>Cuentas</h1>
+{% if sin_nadie %}
+<div class="advertencia" role="note">
+  <p>Hay algo pendiente que no ve nadie:</p>
+  <ul>{% for v, nombre_boveda in sin_nadie|dictsort %}<li><a href="/administracion/sin-nadie/{{ v }}/{{ raiz(v) }}">Lo que no ve nadie en {{ nombre_boveda }}</a></li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% if not completo %}<p class="pendiente">Ahora mismo no se ha podido mirar en todas las bóvedas si hay algo pendiente que no ve nadie.</p>{% endif %}
 <div class="tabla"><table>
   <caption>{{ cuentas|length }} en total</caption>
   <thead><tr><th scope="col">Nombre</th><th scope="col">Estado</th><th scope="col">Administra el sistema</th></tr></thead>
