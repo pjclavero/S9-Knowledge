@@ -1,0 +1,81 @@
+"""Cuándo se ve una cita. ÚNICO sitio: lo usan las lecturas, quien da órdenes, el alcance, los avisos, la regla automática y las candidatas del
+motor.
+
+Una cita se ve si se ven ella y su fragmento, lo cerrara su fuente, alguien nombrándolo, una decisión sobre todo lo que esperaba o lo que se
+ocultó de su texto en otra versión (`ocultacion`). Su documento solo cuenta si una persona lo cerró nombrándolo: si es más cerrado porque lo dice
+su fuente (un documento con partes de distinto nivel), lo que una parte sostiene por sí sola se enseña, sin su documento
+(`lectura.documento_de_la_cita`) y sin decir que tiene más.
+
+A quien se le reveló la cita, no le hace falta ver su fragmento ni su documento. Pero si alguno de los dos lo cerró una persona, manda lo último
+que se ordenó de cualquiera de los tres: revelarla (o volver a revelarla) después se la abre a esa persona, y cerrarlos después se la vuelve a
+cerrar; si no consta qué fue antes, cerrada. Deshacer un cierre es como si no se hubiera dado. Si ninguno de los dos lo cerró una persona, aunque
+sí la cita, por su nombre, manda el contrato: la concesión sigue abriéndola, y para quitarla se revoca.
+
+Eso, si se la reveló una persona. Lo que concede la regla automática no es una orden: el cierre de una persona gana siempre, el de la cita, el de
+su fragmento o el de su documento, antes o después (`lectura.estado_de` no cuenta esa concesión sobre lo que está cerrado así).
+
+Cuándo se cerró cada pieza lo lleva ella (`cerrada_en`): quien lee no recorre las órdenes ni el historial, que la web no carga.
+"""
+from __future__ import annotations
+
+from math import inf
+from typing import Callable
+
+from s9k_contrato.comun import NivelVisibilidad as N
+
+from . import modelo as M
+from .estado import Borrador, Registro
+from .ocultacion import expreso, restringe
+
+
+#: En lugar de la revisión en que una persona reveló algo: lo concedió la regla automática.
+DE_LA_REGLA = -1
+
+
+def cerrado_por_alguien(x: Registro) -> bool:
+    """¿Lo tiene cerrado una persona, ella misma o por lo que decidió de otra versión o de todo lo que esperaba? Con más de lo que lo cierra su
+    fuente; o con lo mismo, si lo último que ordenó nombrándolo fue eso: no, si lo que hizo fue devolverlo a ese nivel (`cerrada_en`, 0)."""
+    if not x["nivel_humano"]:
+        return False
+    origenes = x.get("niveles_origen") or [x["nivel"]]
+    if any(restringe(N(x["nivel"]), N(n)) for n in origenes):
+        return True
+    return expreso(x) and x["nivel"] in origenes and x.get("cerrada_en") != 0
+
+
+def encima_de(b: Borrador, e: Registro) -> list[tuple[str, Registro]]:
+    """Lo que, además de ella, hay que ver para ver esa cita."""
+    f, d = b.nodo(M.FRAGMENTO, e["chunk_id"]), b.nodo(M.DOCUMENTO, e["document_id"])
+    return [*([(M.FRAGMENTO, f)] if f is not None else []), *([(M.DOCUMENTO, d)] if d is not None and cerrado_por_alguien(d) else [])]
+
+
+def cita_a_la_vista(b: Borrador, e: Registro, alcanza: Callable[[Registro], bool], revelada_en: Callable[[Registro], int | None]) -> bool:
+    """`alcanza`: si ve, por sí misma, una pieza como esa. `revelada_en`: la revisión en que una persona se la reveló a quien mira, la última
+    vez; 0, si no consta; `DE_LA_REGLA`; None, si no se le reveló."""
+    if not alcanza(e):
+        return False
+    encima = [x for _, x in encima_de(b, e) if not alcanza(x)]
+    if not encima:
+        return True
+    cuando = revelada_en(e)
+    return cuando is not None and not _manda_el_cierre(e, encima, cuando)
+
+
+def vuelta_a_cerrar(b: Borrador, e: Registro, revelada: int) -> bool:
+    """Revelada en esa revisión, ¿la ha cerrado después alguien? Entonces, revelarla otra vez es otra orden (`revelaciones.aplicar`). Con el mismo
+    criterio que al leerla, para quien no alcance nada de lo que tiene encima."""
+    return _manda_el_cierre(e, [x for _, x in encima_de(b, e)], revelada)
+
+
+def _manda_el_cierre(e: Registro, encima: list[Registro], revelada: int) -> bool:
+    """Entre haberla revelado en esa revisión y lo que tiene encima, ¿manda lo que cerró una persona? Si encima no cerró nada, no. Si no consta
+    cuándo lo cerró, sí."""
+    cerradas = [x for x in encima if cerrado_por_alguien(x)]
+    if revelada == DE_LA_REGLA:
+        return bool(cerradas) or cerrado_por_alguien(e)
+    if cerradas and cerrado_por_alguien(e):
+        cerradas.append(e)
+    return any((x.get("cerrada_en") or inf) >= revelada for x in cerradas)
+
+
+__all__ = ["DE_LA_REGLA", "cerrado_por_alguien", "cita_a_la_vista", "encima_de", "vuelta_a_cerrar"]

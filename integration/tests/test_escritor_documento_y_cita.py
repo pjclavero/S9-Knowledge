@@ -1,0 +1,294 @@
+"""Cuándo se ve una cita según su fragmento y su documento (`escritor.citas`)."""
+from __future__ import annotations
+
+import pytest
+
+from escritor_fabrica import P1, P2, V, Lote, elemento, ent, revelacion, sesion
+from s9k_contrato.ids import derive_id
+from s9k_contrato.motor import AlcanceConsulta
+from s9k_contrato.publicacion import Destinatario, Revelacion
+from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.alcance import A_ALGUIEN
+from s9k_integracion.escritor.candidatas import CandidatasPublicadas
+from s9k_integracion.escritor.lectura import documento_de_la_cita, ver_afirmacion, visible
+from s9k_integracion.escritor.revelaciones import generacion_libre
+from test_escritor import _activar, corregir, jugador, leer, nodo, nodos, publicar
+from test_escritor_ambito import _escritor_en_memoria, mover
+from test_escritor_candidatas import Vectores
+from test_escritor_orden import DORA, LECTORES, tres
+from test_escritor_quien import orden, quien_dirige_sin_secretos
+
+
+def lee(w, cita, personaje=None, lectores=None):
+    """(si ve la cita, de qué documento se le dice que es)."""
+    def mirar(b):
+        ctx = lectores[0] if lectores else jugador(b, P1, personaje, 99)
+        return visible(b, M.EVIDENCIA, cita, ctx), (documento_de_la_cita(b, cita, ctx) or {}).get("id")
+    return leer(w, mirar)
+
+
+def revelar(tipo, ident, a, n="1"):
+    rev = revelacion(P1, [elemento(tipo, ident)], Destinatario(tipo="personaje" if a.startswith("ent:") else "usuario", id=a), 3, concedida_por="p")
+    return orden("revelar", [ident], {"revelacion": rev.model_dump(mode="json")}, n=n)
+
+
+def da(w, o):
+    r = w.apply_correction(o)
+    assert r.state == "publicado", r.rejected
+    return r
+
+
+def con_una_cita(w):
+    l = Lote("uno", ambito=P1, nivel="partida", doc="uno")
+    cita = l.frase("Dora guarda la llave")
+    hecho = l.afirma(l.referir(DORA), "guarda", "la llave", cita)
+    publicar(w, l)
+    return l, cita, hecho
+
+
+def test_lo_que_dice_una_parte_publica_se_lee_sin_decir_de_que_documento_es_salvo_que_alguien_lo_cierre():
+    w = _escritor_en_memoria()
+    tres(w)
+    l = Lote("uno", ambito=P1, nivel="secreto", doc="uno")
+    oculta, publica = l.frase("Dora esconde el anillo"), l.frase("Dora guarda la llave", nivel="partida")
+    l.afirma(l.referir(DORA), "esconde", "el anillo", oculta)
+    hecho = l.afirma(DORA, "guarda", "la llave", publica)
+    publicar(w, l)
+    secretos = quien_dirige_sin_secretos(w, *LECTORES["secretos"])
+    assert nodo(w, M.DOCUMENTO, l.doc)["nivel"] == "secreto"
+    assert (lee(w, publica), lee(w, oculta), lee(w, publica, lectores=secretos)) == ((True, None), (False, None), (True, l.doc))
+    # Su fuente ya decía que era secreto, pero que alguien lo cierre nombrándolo es otra cosa: vale para todo él.
+    cierra = orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"})
+    da(w, cierra)
+    assert lee(w, publica) == (False, None) and lee(w, publica, lectores=secretos) == (True, l.doc)
+    assert nodo(w, M.EVIDENCIA, publica)["nivel"] == "secreto"
+    assert not leer(w, lambda b: ver_afirmacion(b, hecho, jugador(b, P1, None, 99))).visible
+    abre = orden("cambiar_visibilidad", [l.frases[1]["id"], publica], {"nivel": "partida"}, n="abre")      # sin abrir el documento, no basta
+    da(w, abre)
+    assert nodo(w, M.EVIDENCIA, publica)["nivel"] == "partida" and lee(w, publica) == (False, None)
+    da(w, orden("deshacer", [publica], undo_of=abre.correction_id, n="1"))
+    da(w, orden("deshacer", [l.doc], undo_of=cierra.correction_id, n="2"))
+    assert lee(w, publica) == (True, None)
+
+
+def test_abrir_una_cita_no_basta_si_alguien_cerro_su_documento():
+    """Ni para quien juega, ni para quien dirige sin ver secretos, ni para el motor."""
+    w = _escritor_en_memoria()
+    tres(w)
+    l = Lote("uno", ambito=P1, nivel="partida", doc="uno")
+    zoe = l.entidad("Zoe", cita := l.frase("Zoe guarda la llave"))
+    publicar(w, l)
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="cierra")
+    corregir(w, "cambiar_visibilidad", [zoe, l.frases[0]["id"], cita], {"nivel": "partida"}, n="abre")
+    corregir(w, "cambiar_visibilidad", [zoe], {"nivel": "partida", "ambito_id": P1.ambito_id, "elementos": [
+        elemento("nombre", zoe, "Zoe").model_dump(mode="json")]}, n="nombre")
+    dirige = quien_dirige_sin_secretos(w)
+    assert nodo(w, M.EVIDENCIA, cita)["nivel"] == "partida"
+
+    def lo_que_ven():
+        fichas = CandidatasPublicadas(w.almacen, Vectores()).get(V, [zoe], alcance=AlcanceConsulta.de_ambito(P1, "partida"))
+        toca = w.alcance_de(orden("cambiar_visibilidad", [cita], {"nivel": "director"}, n="consulta"), lectores=dirige)
+        return lee(w, cita)[0], cita in {e.id for e in toca.elementos}, [e.quote for f in fichas for e in f.evidences]
+    assert lo_que_ven() == (False, False, [])
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "partida"}, n="el documento")
+    assert lo_que_ven() == (True, True, ["Zoe guarda la llave"])
+
+
+def test_entre_revelar_la_cita_y_cerrar_su_documento_manda_lo_ultimo():
+    w = _escritor_en_memoria()
+    bruno, dirige = tres(w), quien_dirige_sin_secretos(w)
+    ana = ent("Ana")
+    l, cita, _ = con_una_cita(w)
+    da(w, revelar("evidencia", cita, bruno))
+    cierra = orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="una")
+    dicen = {quien: w.alcance_de(cierra, lectores=quien_dirige_sin_secretos(w, *LECTORES[quien])).dejan_de_leer for quien in ("dirige", "nadie")}
+    assert dicen == {"dirige": {cita: [bruno]}, "nadie": {cita: [A_ALGUIEN]}}
+    r = w.apply_correction(cierra, lectores=dirige)
+    assert (r.state, r.dejan_de_leer) == ("publicado", {cita: [bruno]}) and lee(w, cita, bruno) == (False, None)
+    # Revelarla después se la abre a esa persona, y solo a ella; del documento no se le dice nada.
+    r = da(w, revelar("evidencia", cita, ana, n="2"))
+    assert r.revelada_aunque_cerrado == {cita: [l.doc]}
+    assert [lee(w, cita, x) for x in (ana, bruno, None)] == [(True, None), (False, None), (False, None)]
+    # Volver a cerrarlo se la vuelve a cerrar; y deshacer ese cierre es como si no se hubiera dado.
+    otra = orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="otra")
+    assert da(w, otra).dejan_de_leer == {cita: [ana]} and lee(w, cita, ana) == (False, None)
+    da(w, orden("deshacer", [l.doc], undo_of=otra.correction_id))
+    assert [lee(w, cita, x)[0] for x in (ana, bruno)] == [True, False]
+
+
+class ComoLaWeb:
+    """Lo que tiene la instantánea con la que lee la web (`s9k_web.instantanea`): nada de listar, y sin lo que no carga."""
+    NO_CARGA = {M.RECIBO, M.CLASIFICACION, M.BLOQUEO_FUSION, M.CLAVE_HISTORICA, M.LOTE, M.TEXTO}
+
+    def __init__(self, b):
+        self._b, self.vault_id = b, b.vault_id
+
+    def nodo(self, etiqueta, ident):
+        assert etiqueta not in self.NO_CARGA
+        return self._b.nodo(etiqueta, ident)
+
+    def buscar(self, etiqueta, campo, valores):
+        assert etiqueta not in self.NO_CARGA
+        return self._b.buscar(etiqueta, campo, valores)
+
+    def precargar(self, etiqueta, ids):
+        assert etiqueta not in self.NO_CARGA
+
+
+def test_quien_solo_lee_lo_publicado_sabe_si_se_ve_la_cita():
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    l, cita, _ = con_una_cita(w)
+    da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"}))
+    da(w, revelar("evidencia", cita, bruno))
+    assert [leer(w, lambda b, x=x: visible(ComoLaWeb(b), M.EVIDENCIA, cita, jugador(b, P1, x, 99))) for x in (bruno, None)] == [True, False]
+
+
+def test_volver_a_revelar_la_cita_despues_de_cerrar_su_documento_es_otra_orden():
+    w = _escritor_en_memoria()
+    tres(w)
+    ana, secretos = ent("Ana"), quien_dirige_sin_secretos(w, *LECTORES["secretos"])
+    l, cita, _ = con_una_cita(w)
+    da(w, revelar("evidencia", cita, ana))
+    dada, = nodos(w, M.REVELACION)
+
+    def libre():
+        a = Destinatario(tipo="personaje", id=ana)
+        return leer(w, lambda b: generacion_libre(b, P1.ambito_id, [elemento("evidencia", cita)], a, dada["session_id"], secretos))
+    assert libre() == (None, None)
+    for n in ("una", "otra"):
+        da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n=n))
+        assert lee(w, cita, ana) == (False, None) and libre() == (0, None)
+        r = da(w, revelar("evidencia", cita, ana, n=f"tras {n}"))
+        assert (r.revelaciones_aplicadas, r.revelada_aunque_cerrado) == (1, {cita: [l.doc]})
+        assert lee(w, cita, ana) == (True, None) and libre() == (None, None)
+    antes = nodos(w, M.REVELACION)
+    assert da(w, revelar("evidencia", cita, ana, n="de más")).revelaciones_aplicadas == 0
+    assert nodos(w, M.REVELACION) == antes and len(nodos(w, M.CONCESION)) == 1
+
+
+@pytest.mark.parametrize("cierra", ["el documento", "el fragmento"])
+def test_un_hecho_no_se_lee_por_una_cita_que_no_se_ve(cierra):
+    """La cita y el hecho se abrieron después; lo que tiene encima, no."""
+    w = _escritor_en_memoria()
+    tres(w)
+    l, cita, hecho = con_una_cita(w)
+    encima, demas = [l.doc, l.frases[0]["id"]][::1 if cierra == "el documento" else -1]
+    corregir(w, "cambiar_visibilidad", [encima], {"nivel": "secreto"}, n="cierra")
+    corregir(w, "cambiar_visibilidad", [demas, cita, hecho], {"nivel": "partida"}, n="abre")
+
+    def se_lee():
+        return leer(w, lambda b: ver_afirmacion(b, hecho, jugador(b, P1, None, 99))).visible
+    assert nodo(w, M.EVIDENCIA, cita)["nivel"] == nodo(w, M.AFIRMACION, hecho)["nivel"] == "partida" and not se_lee()
+    corregir(w, "cambiar_visibilidad", [encima], {"nivel": "partida"}, n="lo de encima")
+    assert se_lee()
+
+
+def test_confirmar_la_cita_no_se_la_quita_a_quien_se_la_revelaron():
+    """La cita y su fragmento son secretos por su fuente. Solo cuenta lo que una persona cierra encima de ella."""
+    w = _escritor_en_memoria()
+    tres(w)
+    ana = ent("Ana")
+    l = Lote("uno", ambito=P1, nivel="secreto", doc="uno")
+    l.afirma(l.referir(DORA), "guarda", "la llave", cita := l.frase("Dora guarda la llave"))
+    publicar(w, l)
+    da(w, revelar("evidencia", cita, ana))
+    assert lee(w, cita, ana)[0]
+    assert da(w, orden("cambiar_visibilidad", [cita], {"nivel": "secreto"}, n="confirma")).dejan_de_leer == {}
+    assert lee(w, cita, ana)[0] and da(w, revelar("evidencia", cita, ana, n="de más")).revelaciones_aplicadas == 0
+    da(w, orden("cambiar_visibilidad", [l.frases[0]["id"]], {"nivel": "secreto"}, n="el fragmento"))
+    assert not lee(w, cita, ana)[0]
+    assert da(w, revelar("evidencia", cita, ana, n="otra vez")).revelaciones_aplicadas == 1 and lee(w, cita, ana)[0]
+
+
+def lo_que_oyen_todos(w):
+    """Una fuente propone revelar un hecho y su cita a quienes estaban: lo aplica la regla."""
+    l = Lote("oido", ambito=P1, nivel="grupo", sesion=3, doc="oido")
+    cita = l.frase("Dora guarda la llave")
+    hecho = l.afirma(l.referir(DORA), "guarda", "la llave", cita)
+    l.propone([elemento("afirmacion", hecho).model_dump(mode="json"), elemento("evidencia", cita).model_dump(mode="json")],
+              {"tipo": "participantes_sesion", "resolution": "resuelta"}, l.frase("Todos lo oyen", nivel="partida"))
+    publicar(w, l)
+    return l, cita, hecho
+
+
+def test_lo_que_concedio_la_regla_deja_de_leerse_si_alguien_cierra_la_cita_y_lo_que_revelo_una_persona_no():
+    w = _escritor_en_memoria()
+    bruno, ana = tres(w), ent("Ana")
+    _, cita, hecho = lo_que_oyen_todos(w)
+    _activar(w)
+    assert w.registrar_sesion(sesion(P1, 3, [ana, bruno], compartida=True)).state == "publicado"
+    dada, = nodos(w, M.REVELACION)
+    assert nodos(w, M.CONCESION) and lee(w, cita, bruno)[0]
+    r = da(w, orden("cambiar_visibilidad", [cita], {"nivel": "secreto"}, n="cierra"))
+    assert r.dejan_de_leer == {cita: sorted([ana, bruno])} and not lee(w, cita, bruno)[0]
+    # Una persona ordena la misma revelación: ahora sí cuenta, y desde entonces manda el contrato.
+    dada = Revelacion.model_validate_json(dada["contenido"])
+    misma = revelacion(P1, dada.elementos, dada.destinatario, 3, concedida_por="p")
+    assert misma.revelacion_id == dada.revelacion_id
+    r = da(w, orden("revelar", [hecho, cita], {"revelacion": misma.model_dump(mode="json")}, n="persona"))
+    assert r.revelaciones_aplicadas == 1 and lee(w, cita, bruno)[0]
+    assert da(w, orden("cambiar_visibilidad", [cita], {"nivel": "director"}, n="otra vez")).dejan_de_leer == {} and lee(w, cita, bruno)[0]
+
+
+def test_la_regla_no_concede_una_cita_que_alguien_cerro_por_su_nombre_aunque_ya_la_vean():
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    _, cita, _ = lo_que_oyen_todos(w)
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "grupo"}, n="confirma")
+    _activar(w)
+    assert w.registrar_sesion(sesion(P1, 3, [ent("Ana"), bruno], compartida=True)).state == "publicado"
+    assert not nodos(w, M.CONCESION) and nodos(w, M.PROPUESTA)[0]["motivo_no_aplicada"] == "cierre_incompleto"
+
+
+@pytest.mark.parametrize("caso", ["cerrado", "vuelve a cerrarse"])
+def test_la_regla_automatica_no_abre_una_cita_de_un_fragmento_que_cerro_una_persona(caso):
+    """La propuesta lleva la cita. Ella y el hecho los abrió alguien después; el fragmento, no, o se deshizo que lo abrieran."""
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    l, cita, hecho = lo_que_oyen_todos(w)
+    trozo = l.frases[0]["id"]
+    corregir(w, "cambiar_visibilidad", [trozo], {"nivel": "personaje"}, n="cierra")
+    abre = orden("cambiar_visibilidad", [trozo], {"nivel": "grupo"}, n="abre")
+    if caso == "vuelve a cerrarse":
+        da(w, abre)
+    corregir(w, "cambiar_visibilidad", [cita, hecho], {"nivel": "grupo"}, n="lo demás")
+    _activar(w)
+    assert w.registrar_sesion(sesion(P1, 3, [ent("Ana"), bruno], compartida=True)).state == "publicado"
+    if caso == "vuelve a cerrarse":
+        assert nodos(w, M.CONCESION) and lee(w, cita, bruno) == (True, None)
+        da(w, orden("deshacer", [trozo], undo_of=abre.correction_id))
+    else:
+        assert not nodos(w, M.CONCESION) and nodos(w, M.PROPUESTA)[0]["motivo_no_aplicada"] == "cierre_incompleto"
+    assert nodo(w, M.EVIDENCIA, cita)["nivel"] == "grupo" and lee(w, cita, bruno) == (False, None)
+
+
+def test_que_una_persona_cerrara_el_documento_viaja_con_el():
+    w = _escritor_en_memoria()
+    l = Lote("uno", ambito=P1, nivel="partida", doc="uno")
+    l.entidad("Zoe", cita := l.frase("Zoe guarda la llave"))
+    publicar(w, l)
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="cierra")
+    mover(w, l, P2)
+    corregir(w, "cambiar_visibilidad", [l.frases[0]["id"], cita], {"nivel": "partida"}, n="abre")
+
+    def se_lee():
+        return leer(w, lambda b: visible(b, M.EVIDENCIA, cita, jugador(b, P2, None, 99)))
+    assert nodo(w, M.EVIDENCIA, cita)["nivel"] == "partida" and not se_lee()
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "partida"}, n="el documento")
+    assert se_lee()
+
+
+@pytest.mark.parametrize("ve_el_fragmento", [False, True])
+def test_a_quien_no_ve_el_fragmento_no_se_le_dice_que_esta_cerrado(ve_el_fragmento):
+    """Dirige, y le revelaron la cita y el hecho después de cerrar su fragmento: los lee, y no sabe por qué."""
+    w = _escritor_en_memoria()
+    tres(w)
+    l, cita, hecho = con_una_cita(w)
+    corregir(w, "cambiar_visibilidad", [l.frases[0]["id"]], {"nivel": "secreto"}, n="cierra")
+    for tipo, ident in (("evidencia", cita), ("afirmacion", hecho)):
+        da(w, revelar(tipo, ident, derive_id("usr", V, "p"), n=tipo))
+    lectores = quien_dirige_sin_secretos(w, *LECTORES["secretos" if ve_el_fragmento else "dirige"])
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "partida"}, n="abre")
+    abre = orden("cambiar_visibilidad", [hecho], {"nivel": "partida"}, n="el hecho")
+    assert w.alcance_de(abre, lectores=lectores).abiertas_sin_cita == ({hecho: [cita]} if ve_el_fragmento else {})

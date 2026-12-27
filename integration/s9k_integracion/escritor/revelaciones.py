@@ -40,9 +40,10 @@ from s9k_contrato.publicacion import (
 from s9k_contrato.web import AccesoBoveda, ContextoLector, TopeSesion
 
 from . import modelo as M
+from .citas import vuelta_a_cerrar
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, ambito_ref, clave_elemento, volcar
 from .estado import Borrador, Registro
-from .lectura import cierre_visible, contexto_lector, efectivas, registros_del_elemento, registros_propuestos, revelacion_de
+from .lectura import cierre_visible, concedida_en, contexto_lector, efectivas, registros_del_elemento, registros_propuestos, revelacion_de
 from .niveles import los_que_abre, palabras
 from .quien import QuienOrdena, quien_ordena
 
@@ -92,15 +93,16 @@ def _guardar_revelacion(cx: Contexto, r: Revelacion, ident: str | None = None, s
 
 
 def guardar_concesion(cx: Contexto, c: Concesion, registros: list[str] | None = None, *, niveles: list[str],
-                      dichas: str | None = None) -> None:
+                      dichas: str | None = None, revision: int | None = None) -> None:
     """`registros`: los que abre, si puede haber varios con esa clave (`lectura.la_abre`). `niveles`: «id nivel» de cada uno, el que le daban
     entonces las fuentes que veía quien lo revela: lo más cerrado que abre de él. `dichas`: de un hecho, con qué palabras se reveló. Se
-    conservan aunque la fuente se cierre, se mueva o se retire: lo que se contó, contado está, y nunca se dirá con las de otra."""
+    conservan aunque la fuente se cierre, se mueva o se retire: lo que se contó, contado está, y nunca se dirá con las de otra.
+    `revision`: si ya estaba revelado, desde cuándo (`citas`)."""
     cx.b.crear(M.CONCESION, c.concesion_id, elemento_clave=clave_elemento(c.elemento), registros=registros, niveles=niveles or None,
                palabras=dichas,
                revelacion_id=c.revelacion_id,
                beneficiario_id=c.beneficiario.id, ambito_id=c.ambito_id, desde_sesion_orden=c.desde_sesion_orden,
-               contenido=volcar(c), registrado_en=c.registrada_en.isoformat())
+               revision=revision or cx.revision + 1, contenido=volcar(c), registrado_en=c.registrada_en.isoformat())
 
 
 def al_revelar(b: Borrador, quien: QuienOrdena, r: Registro, hasta: str | None) -> str | None:
@@ -178,17 +180,24 @@ def _identidad(cx: Contexto, r: Revelacion, registros: Mapping[str, list[str]], 
     return ident, previa["base_id"] if previa is not None else ident
 
 
+def _vuelta_a_cerrar(b: Borrador, revelacion: str) -> bool:
+    """¿Concede alguna cita que alguien cerró después con su fragmento o su documento?"""
+    return any(vuelta_a_cerrar(b, e, concedida_en(b, c)) for c in efectivas(b, b.buscar(M.CONCESION, "revelacion_id", [revelacion]))
+               if c.elemento.tipo == TipoElemento.evidencia and (e := b.nodo(M.EVIDENCIA, c.elemento.id)) is not None)
+
+
 def generacion_libre(b: Borrador, ambito_id: str, elementos: Sequence[ElementoRef], destinatario: Destinatario, session_id: str | None,
                      lectores: Sequence[ContextoLector] | None = None) -> tuple[int | None, str | None]:
     """La generación con la que esa persona puede revelar esto y la revocación que debe citar; (None, None) si ya hay una suya
-    vigente que concede algo. Lo que otra persona reveló y ella no ve, ni cuenta ni se le dice."""
+    vigente que concede algo. Si concede una cita que alguien ha vuelto a cerrar
+    desde entonces, la misma generación: repetirla se la abre. Lo que otra persona reveló y ella no ve, ni cuenta ni se le dice."""
     quien, n, cita = QuienOrdena(b, lectores), 0, None
     while hay := las_suyas(b, elementos, revelacion_id(b.vault_id, ambito_id, elementos, destinatario, session_id, generacion=n), quien):
         for x in hay:
             concesiones = concesiones_de(b, x["id"])
             revocadas = _revocaciones_de(b, concesiones)
             if x["estado"] == "vigente" and len(revocadas) < len(concesiones):
-                return None, None
+                return (n, revelacion_de(x).tras_revocacion) if _vuelta_a_cerrar(b, x["id"]) else (None, None)
             registros = b.buscar(M.REVELACION, "revoca_a", [x["id"]])
             cita = registros[0]["id"] if registros else revocadas[0].revocacion_id if revocadas else cita
         n += 1
@@ -290,7 +299,8 @@ def _anterior(cx: Contexto, r: Revelacion, ident: str) -> Revelacion:
 
 # ----------------------------------------------------------------- aplicación
 def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
-    """Registra una revelación y materializa (o revoca) sus concesiones. Repetirla no cambia nada. `interna`: la aplica la regla, no
+    """Registra una revelación y materializa (o revoca) sus concesiones. Repetirla no cambia nada, salvo que alguien haya cerrado después el
+    fragmento o el documento de una cita que concede: entonces se la vuelve a abrir (`citas`). `interna`: la aplica la regla, no
     quien registra la sesión: cuenta todo lo publicado, lo vea esa persona o no."""
     if r.vault_id != cx.vault:
         raise NoAplicable(C.AISLAMIENTO_BOVEDA, "la revelación es de otra bóveda", r.revelacion_id)
@@ -302,7 +312,10 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
             raise NoAplicable(INDEBIDA, "esta revelación fue corregida o revocada: revelar de nuevo exige otra "
                               "generación que cite la revocación", r.revelacion_id)
         _ya_revelada(cx, r, vigentes, quien)
-        return Efecto(guardada=vigentes[0]["id"])
+        otra_vez = [] if interna else [n["id"] for n in vigentes if _vuelta_a_cerrar(cx.b, n["id"])]
+        for i in otra_vez:                                   # ordenarla ahora vale para lo que se cerró después de la primera vez
+            cx.b.cambiar(M.REVELACION, i, repetida_en=cx.revision + 1)
+        return Efecto(aplicadas=int(bool(otra_vez)), guardada=vigentes[0]["id"])
     if r.estado != EstadoRevelacion.vigente:
         raise NoAplicable(INDEBIDA, "una revelación nueva se registra vigente", r.revelacion_id)
     if (r.procedencia == ProcedenciaRevelacion.regla_sesion_compartida) and not interna:

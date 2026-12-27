@@ -38,6 +38,7 @@ from s9k_contrato.publicacion import PublicationState
 
 from . import modelo as M, resolucion
 from .apoyos import sin_notas
+from .citas import cerrado_por_alguien
 from .contexto import Contexto, NoAplicable, ambito_ref, canonica, clave_elemento, mas_permisivo, ref_de, sustituir_ids, volcar
 from .estado import Registro
 from .fuentes import descartada
@@ -197,7 +198,7 @@ def planificar(cx: Contexto, documento_id: str, destino_id: str, nivel: N | None
     niveles = _niveles(d, lotes, nivel)
     inf.lotes, inf.nivel = len(lotes), combinar_restrictivo(*niveles.values()).value
 
-    decisiones = _Decisiones(cx, d["ambito_id"], citas, apoyos, [lote for lote, _ in lotes])
+    decisiones = _Decisiones(cx, d["ambito_id"], documento_id, citas, apoyos, [lote for lote, _ in lotes])
     quitados, sin_datos = _retirar(cx, d, citas, apoyos, suyos, por, motivo, inf)
     _conservar(cx, quitados, sin_datos, destino_id, inf)
     _trasladar_fuente(cx, d, destino, niveles, lotes, {i: n for _, i, n in decisiones.fuente})
@@ -453,22 +454,30 @@ def _trasladar_fuente(cx: Contexto, d: Registro, destino: AmbitoRef, niveles: di
     """Documento, fragmentos y citas conservan su id (el del inventario) y empiezan de nuevo en el destino, ya con el
     nivel que les puso una persona (`decididos`). La sesión era de la partida antigua: no se traslada."""
     primero = next(c for lote, cs in lotes for c in cs if c.chunk_id in lote.chunk_ids_processed)
-    comun = {"ambito_id": destino.ambito_id, "nivel_humano": False, "session_id": None, "session_order": None}
+    comun = {"ambito_id": destino.ambito_id, "nivel_humano": False, "session_id": None, "session_order": None, "cerrada_en": None}
 
     def nuevo(n: N, *piezas: str) -> dict[str, Any]:
         origen, n = n, combinar_restrictivo(n, *(decididos[i] for i in piezas if i in decididos))
         return {**comun, "nivel": n.value, "niveles_origen": [origen.value], "nivel_declarado": None,
                 "nivel_humano": bool(piezas) and piezas[0] in decididos,
                 "nivel_propio": decididos[piezas[0]].value if piezas and piezas[0] in decididos else None}
+
+    def cuando(r: Registro) -> dict[str, Any]:
+        return {"cerrada_en": r.get("cerrada_en")} if r["id"] in decididos else {}
+    suyo = nuevo(niveles[primero.chunk_id])
+    if cerrado_por_alguien(d):                               # entero: también allí, y no solo para lo que trae
+        suyo |= {"nivel": combinar_restrictivo(*niveles.values()).value, "nivel_humano": True, "nivel_propio": d.get("nivel_propio"),
+                 "cerrada_en": d.get("cerrada_en")}
     # Revisión 0: sus lotes vuelven a traer todas las versiones, en su orden.
-    cx.b.cambiar(M.DOCUMENTO, d["id"], **nuevo(niveles[primero.chunk_id]), revision=0, source_hash=primero.source_hash,
+    cx.b.cambiar(M.DOCUMENTO, d["id"], **suyo, revision=0, source_hash=primero.source_hash,
                  ultima_revision=None, ultimo_hash=None, ultimo_nivel=None, ultima_version=None, en_revision=None)
     for f in cx.b.buscar(M.FRAGMENTO, "document_id", [d["id"]]):
         n = niveles.get(f["id"], combinar_restrictivo(*niveles.values()))
-        suyo = nuevo(n, f["id"])
+        suyo = nuevo(n, f["id"]) | cuando(f)
         cx.b.cambiar(M.FRAGMENTO, f["id"], **suyo, nivel_contexto=suyo["nivel"], confirmado=False)
     for e in cx.b.buscar(M.EVIDENCIA, "document_id", [d["id"]]):
-        cx.b.cambiar(M.EVIDENCIA, e["id"], **nuevo(niveles.get(e["chunk_id"], combinar_restrictivo(*niveles.values())), e["id"], e["chunk_id"]))
+        n = niveles.get(e["chunk_id"], combinar_restrictivo(*niveles.values()))
+        cx.b.cambiar(M.EVIDENCIA, e["id"], **(nuevo(n, e["id"], e["chunk_id"]) | cuando(e)))
 
 
 def _reproducir(cx: Contexto, lote: KnowledgeBatch, chunks: list[SourceChunk], destino: AmbitoRef, niveles: dict[str, N],
@@ -515,7 +524,8 @@ class _Decisiones:
     otra): lo retirado o corregido no resucita y lo que alguien ocultó no se abre. Si en el destino ya lo decía otra
     fuente, lo publicado allí no se cierra: se ocultan las citas de este documento y queda aviso."""
 
-    def __init__(self, cx: Contexto, origen: str, citas: set[str], apoyos: list[Registro], lotes: list[KnowledgeBatch]) -> None:
+    def __init__(self, cx: Contexto, origen: str, documento: str, citas: set[str], apoyos: list[Registro],
+                 lotes: list[KnowledgeBatch]) -> None:
         self.cx, self.citas, b = cx, citas, cx.b
         #: Si el documento ya se había reclasificado, sus lotes traen los ids de entonces: id de hoy -> id del lote.
         self.del_lote: dict[str, str] = {}
@@ -559,11 +569,10 @@ class _Decisiones:
                 self.entidades[i] = _decidido(cadena[-1], cadena)
         self.elementos = [(e, h) for e in (M.NOMBRE, M.DESCRIPCION, M.EVENTO, M.EQUIVALENCIA) for r in b.listar(e)
                           if set(r.get("evidencias") or []) & citas and (h := _decidido(dict(r), [r]))]
-        documento = apoyos[0]["document_id"] if apoyos else None
-        self.esperan = [(e, i) for e in (M.FRAGMENTO, M.EVIDENCIA) for i in cx.en_espera_de(documento, e)] if documento else []
+        self.esperan = [(e, i) for e in (M.FRAGMENTO, M.EVIDENCIA) for i in cx.en_espera_de(documento, e)]
         self.fuente = [(e, r["id"], N(r["nivel"])) for e, rs in (
             (M.EVIDENCIA, [b.nodo(M.EVIDENCIA, i) for i in sorted(citas)]),
-            (M.FRAGMENTO, b.buscar(M.FRAGMENTO, "document_id", [documento]) if documento else [])) for r in rs if r["nivel_humano"]]
+            (M.FRAGMENTO, b.buscar(M.FRAGMENTO, "document_id", [documento]))) for r in rs if r["nivel_humano"]]
 
     def aplicar(self, destino: AmbitoRef, documento_id: str, mapa: dict[str, str], inf: InformeReclasificacion) -> None:
         mapa.update({hoy: mapa.get(i, i) for hoy, i in self.del_lote.items()})

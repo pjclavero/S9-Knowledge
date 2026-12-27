@@ -70,8 +70,12 @@ def anotar(cx: Contexto, r: Registro, que: str, ve: Callable[[str, str], bool]) 
             if u["estado"] == "unida" and u["id"] not in unidos:       # sigue leyéndose: que lo sepa quien ve los dos
                 cx.sin_unir.add((M.AFIRMACION, u["id"]))
                 cx.junto_a[u["id"]] = f"{r['id']} {r['nivel']}"
+        aparte = unidos - con_los_unidos(cx.b, r)
         if que == RETIRADA or que.split()[0] == N.denegado.value:      # estos no se escriben, pero tampoco se leerán
-            cx.apartes |= unidos - con_los_unidos(cx.b, r)
+            cx.apartes |= aparte
+        elif que != NO_CIERRA:                                         # estos sí, por quien vea lo que cierra: que sepa de cuál le viene
+            cx.sin_unir |= {(M.AFIRMACION, i) for i in aparte}
+            cx.junto_a |= {i: f"{r['id']} {r['nivel']}" for i in aparte}
         suyas = {i: "afirmacion" for i in unidos | _dicho_de_las_fundidas(cx, r, unidos)}
     for i, clase in sorted(suyas.items()):
         cx.decidido.append(f"{clase}|{i} {r['id']} {que}")
@@ -85,6 +89,35 @@ def con_los_unidos(b: Borrador, r: Registro, ve: Callable[[str, str], bool] = la
         if u["estado"] == "unida" and (not u.get("union_aparte") or ve(M.AFIRMACION, u["id"])):
             res |= con_los_unidos(b, u, ve)
     return res
+
+
+def la_cerraba(b: Borrador, entidad: str, nombrada: str) -> bool:
+    """¿Vale todavía para esa entidad algo que alguien cerró nombrando a la otra?"""
+    suyas = [x.split()[2] for c in sorted(b.buscar(M.CORRECCION, "vale_para", [entidad]), key=lambda c: c["revision"]) if c["estado"] == "vigente"
+             for x in c["decidido_de"] if x.split()[:2] == [f"entidad|{entidad}", nombrada]]
+    return bool(suyas) and suyas[-1] != NO_CIERRA
+
+
+def con_copia_de(b: Borrador, nombrada: Registro) -> list[Registro]:
+    """Las que siguen cerradas o retiradas por lo que alguien decidió nombrando a esa cuando eran una."""
+    etiqueta = _etiqueta(nombrada)
+    suyas = {x.split()[0].split("|", 1)[1] for c in b.buscar(M.CORRECCION, "vale_para", _claves(nombrada)) if c["estado"] == "vigente"
+             for x in c["decidido_de"] if x.split()[1] == nombrada["id"]}
+    rs = {i: r for i in suyas if (r := b.nodo(etiqueta, i)) is not None}
+    if etiqueta == M.AFIRMACION:
+        rs |= {r["id"]: r for r in b.buscar(etiqueta, "clave_logica", suyas)}
+        rs |= {r["id"]: r for r in b.buscar(etiqueta, "referidos", {x.split("@")[1] for x in suyas if "@" in x})}
+    return [r for _, r in sorted(rs.items()) if nombrada["id"] in (r.get("copia_de") or [])]
+
+
+def vuelven_a_ser_una(cx: Contexto, etiqueta: str, ids: Iterable[str]) -> None:
+    """Si una se había quedado cerrada por lo que se decidió de otra de esas, ya no hay nada que decidir: es una sola. Si se vuelven a separar,
+    el aviso vuelve con la orden que las unió (`tras_deshacer`)."""
+    ids = set(ids)
+    for i in sorted(ids):
+        r = cx.b.nodo(etiqueta, i)
+        if r is not None and r.get("copia_de") and set(r["copia_de"]) <= ids:
+            cx.resolver_copiado(r)
 
 
 def _se_lee_aparte(b: Borrador, ident: str) -> bool:
@@ -319,7 +352,12 @@ def tras_deshacer(cx: Contexto, previa: Registro, vuelven: Iterable[tuple[str, s
     b.buscar(M.CORRECCION, "vale_para", {x for e, i in tocadas if (r := b.nodo(e, i)) is not None for x in _claves(r)})      # de una vez
     for e, i in sorted(tocadas):
         poner(cx, e, i, por)
+    for e, i in sorted(conocidas):                           # el que vuelve con ella, si entretanto dejó de haber copia
+        a = b.nodo(e, i) if e == M.AVISO else None
+        if a is not None and (a["clase"], a["estado"]) == (CIERRE_COPIADO, "pendiente") and not (
+                b.nodo(*a["afectados"][0].split()) or {}).get("copia_de"):
+            b.cambiar(M.AVISO, i, estado="resuelto")
 
 
-__all__ = ["Cierre", "NO_CIERRA", "RETIRADA", "anotar", "anotar_copia", "cerrar_igual", "cierres", "con_los_unidos", "lo_de_antes", "poner",
-           "por_mirar", "tras_deshacer"]
+__all__ = ["Cierre", "NO_CIERRA", "REBAJA", "RETIRADA", "anotar", "anotar_copia", "cerrar_igual", "cierres", "con_copia_de", "con_los_unidos",
+           "la_cerraba", "lo_de_antes", "poner", "por_mirar", "tras_deshacer", "vuelven_a_ser_una"]

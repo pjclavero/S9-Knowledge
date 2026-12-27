@@ -20,7 +20,7 @@ from s9k_contrato.conocimiento import Claim
 from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.web import ids_referidos
 
-from . import modelo as M, resolucion
+from . import fundidas, modelo as M, resolucion
 from .contexto import Contexto, NoAplicable, canonica, claves_de, sustituir_ids, volcar
 from .estado import Borrador, Registro
 from .lectura import sostenida, version_completa
@@ -100,6 +100,7 @@ def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
     relativas = [r for r in cx.b.buscar(M.AFIRMACION, "referidos", [perdedora]) if r["id"] not in (ganadora, perdedora)]
     reasignar(cx, relativas, {perdedora: ganadora}, None)
     asentar(cx, M.AFIRMACION, ganadora, tambien_cerrar=True)
+    fundidas.vuelven_a_ser_una(cx, M.AFIRMACION, fundidas.con_los_unidos(cx.b, cx.b.nodo(M.AFIRMACION, ganadora)))
     return ganadora
 
 
@@ -210,6 +211,7 @@ def fusionar(cx: Contexto, absorbida: str, superviviente: str) -> None:
 def absorber(cx: Contexto, absorbida: str, superviviente: str) -> None:
     cx.b.cambiar(M.ENTIDAD, absorbida, estado="fusionada", fusionada_en=superviviente, fusion_revision=cx.revision + 1)
     llevar(cx, absorbida, superviviente)
+    fundidas.vuelven_a_ser_una(cx, M.ENTIDAD, cx.con_las_fundidas(superviviente))
 
 
 def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:

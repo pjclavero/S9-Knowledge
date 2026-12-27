@@ -230,6 +230,8 @@ class Contexto:
         cambia = self.restringir(etiqueta, ident, [nivel], aunque_humano=True, por=por)["nivel"] != antes["nivel"]
         origenes = [N(n) for n in antes.get("niveles_origen") or [antes["nivel"]]]
         propio = antes["nivel_humano"] and not heredado(antes)
+        if etiqueta in M.DE_UNA_CITA and (cambia or hereda_de is not None and any(restringe(nivel, n) for n in origenes)):
+            self.b.cambiar(etiqueta, ident, **self.cierre(etiqueta))
         if cambia and propio:
             self.sustituidas[ident] = etiqueta
         if propio and any(restringe(N(antes["nivel"]), n) for n in origenes):
@@ -240,6 +242,20 @@ class Contexto:
         elif cambia and not heredado(antes):
             self.b.cambiar(etiqueta, ident, nivel_humano=False)   # lo decidido es sobre el todo, no sobre esta parte
         return cambia
+
+    def cierre(self, etiqueta: str) -> dict[str, int]:
+        """Que se cierra ahora por lo que decide una persona, si de ello depende leer una cita (`citas`)."""
+        return {"cerrada_en": self.revision + 1} if etiqueta in M.DE_UNA_CITA else {}
+
+    def _cierre_al_clasificar(self, etiqueta: str, r: Registro, nivel: NivelVisibilidad) -> dict[str, int]:
+        """Lo cierra también quien confirma el nivel que tenía. Quien lo abre, pero no del todo, no cambia cuándo se cerró. Pasarlo de un nivel
+        a otro con el que no se compara lo cierra, salvo que sea devolverlo al de su fuente."""
+        como = comparar_restriccion(nivel, N(r["nivel"]))
+        if etiqueta not in M.DE_UNA_CITA or como in ("igual", "mayor"):
+            return self.cierre(etiqueta)
+        if not any(restringe(nivel, N(n)) for n in r.get("niveles_origen") or [r["nivel"]]):
+            return {"cerrada_en": 0}
+        return {"cerrada_en": r["cerrada_en"]} if como == "menor" and r.get("cerrada_en") else self.cierre(etiqueta)
 
     # ------------------------------------------------------------- volver a abrir
     def recordar_propio(self, etiqueta: str, ident: str, nivel: NivelVisibilidad | str | None) -> None:
@@ -445,6 +461,7 @@ class Contexto:
                     if r.get(h)}
         r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None,
                            en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}),
+                           **self._cierre_al_clasificar(etiqueta, r, nivel),
                            **({"nivel_abierto": None if en_bloque else abierto} if etiqueta in M.SE_ABREN else {}))
         self.registrar_nivel(r, OrigenClasificacion.humano, por)
         for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
@@ -458,9 +475,13 @@ class Contexto:
         """Alguien ha decidido sobre ella: ya no está cerrada o retirada por lo que se decidió sobre otra (`equivalencias`)."""
         if r.get("copia_de"):
             self.b.cambiar(etiqueta, r["id"], copia_de=None, copia_revision=None, antes_de_copiar=None)
-            for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
-                if (a["clase"], a["estado"], a.get("registro_id")) == (CIERRE_COPIADO, "pendiente", r["id"]):
-                    self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
+            self.resolver_copiado(r)
+
+    def resolver_copiado(self, r: Registro) -> None:
+        """El aviso de que se quedó así por otra."""
+        for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
+            if (a["clase"], a["estado"], a.get("registro_id")) == (CIERRE_COPIADO, "pendiente", r["id"]):
+                self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
 
     def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
         """Deshacer un cambio de nivel también queda en el historial de clasificación. El aviso de una fuente que
