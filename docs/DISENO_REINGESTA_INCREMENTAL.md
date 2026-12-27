@@ -12,24 +12,34 @@ sus citas y los apoyos de cada hecho, aunque casi todo el texto sea el mismo.
 
 ## 2. Lo medido
 
-Con `integration/herramientas/medir_fragmentos.py`, sobre libros inventados de 1.000 a 10.000 citas: qué parte de los fragmentos de la
-versión anterior sigue igual en la nueva.
+Qué parte de los fragmentos de la versión nueva tiene exactamente el texto de uno de la anterior. Libros inventados de 1.000, 5.000 y
+10.000 citas en tres formas (markdown, texto y texto seguido), diez medidas de cada cambio. Medido en el commit `6256351b`, en el flujo de
+comprobaciones de GitHub, con:
 
-| Cambio en el documento | Fragmentos que siguen iguales |
-|---|---|
-| Un párrafo cambiado | Normalmente más del 97 %; en los peores casos, 50–70 % |
-| 1 % modificado | 86–91 % |
-| 1 % mezclado | Mediana de 38–61 %; en el peor caso, con 1.000 citas, 6–32 % |
+```
+python integration/herramientas/medir_fragmentos.py --citas 1000,5000,10000 --veces 10
+```
+
+| Cambio en el documento | Siguen iguales (medianas) | Peor medida |
+|---|---|---|
+| Un párrafo insertado, borrado o cambiado | 97 % o más en 70 de los 81 casos; la menor, 67,5 % | 50 %: se rehacen 57 fragmentos de unos 115 (1.000 citas, markdown, borrar uno del principio) |
+| 1 % de los párrafos cambiado | 84,6–91 % | 49,8 %: 281 de unos 558 (5.000 citas, texto) |
+| 1 % entre insertados, borrados y cambiados | 38,1–61,1 % | 6,3 %: 104 de unos 111 (1.000 citas, texto) |
 
 Es lo que conserva la fragmentación, no el tiempo que se ahorra: eso se mide en la última entrega. Compensa hacerlo.
 
 ## 3. Decisiones
 
+Son del organizador: técnicas y dentro del bloque B06. Ninguna cambia un requisito ni el contrato.
+
 1. La correspondencia se hace **en el escritor**. No cambian `chunk_id`, el fragmentador ni el contrato.
 2. `FORMATO` pasa a **12** y el escritor acepta también **11**. No se migra nada: lo que no tenga registro de versiones se lee con los
    campos del fragmento. En producción no hay datos de este escritor; solo afecta a bóvedas de prueba.
 3. Un hecho que el motor **no vuelve a sacar** de un párrafo igual se retira, como hoy.
-4. Abrir algo vale solo si ninguna otra versión lo tiene más cerrado por una persona. Si la hay, no se abre y se avisa.
+4. Abrir algo vale solo si ninguna otra versión lo tiene más cerrado por una persona. Si la hay, no se abre y se avisa. Es entre piezas
+   **distintas** que dicen lo mismo en versiones distintas; sobre una misma pieza compartida manda la última orden (§4.4). El aviso nombra
+   la otra versión **solo a quien la ve**. A quien no, se le dice lo mismo que en cualquier orden que no lo abre todo, con una frase fija
+   que no indica que haya otra. Cambia lo que pasa hoy (§6, «Diferencias admitidas»).
 5. La web usa la función común `posicion` **antes** de E7 (lo hace B07).
 6. **Nada se enciende antes de E7.**
 
@@ -68,7 +78,8 @@ con otros, el trabajo no acabaría nunca.
 
 - Lo que una persona cerró sigue cerrado en la pieza compartida, sin copiarlo.
 - Una pieza está en varias versiones a la vez y **no puede heredar de sí misma**: nadie podría volver a abrirla.
-- «Otra versión» es entonces otra pieza que dice lo mismo sin ser esa. Sobre una misma pieza manda la última orden.
+- «Otra versión» es entonces otra pieza que dice lo mismo sin ser esa: a esas se aplica la decisión 4. Sobre una misma pieza, aunque esté
+  en varias versiones, no hay nada que comparar: manda la última orden, también si abre.
 - Lo que sí es nuevo pasa por las comprobaciones de hoy (`Seguimiento`).
 
 ## 5. Funciones que preguntan por la versión o la posición
@@ -91,7 +102,7 @@ Escritor (`integration/s9k_integracion/escritor/`):
 | `ocultacion`: `_en_otros_fragmentos`, `en_otras_versiones` | «Comparten alguna versión»; sin contar la propia pieza |
 | `ocultacion`: `Seguimiento`, `SinOcultos` | «Alguna versión anterior»; sin contar la propia pieza |
 | `recalculo`: `_revision_de`, `_nacidas`, `_releer`, `_ocultado_despues`, `_abrir` | Todas las versiones de la pieza; vale el resultado más cerrado |
-| `correcciones`: `_cambiar_visibilidad` | Al abrir, aplicar la decisión 4 |
+| `correcciones`: `_cambiar_visibilidad` | Al abrir, aplicar la decisión 4, con su aviso según quién ordena |
 | `reclasificacion`: relectura y traslado | La misma correspondencia; registros sin confirmar al trasladar |
 | `candidatas`: `_evidencia` | Hash, fragmento y posición de una misma versión |
 
@@ -115,9 +126,15 @@ Cada una, verde por sí sola. El interruptor está apagado en el producto hasta 
 | **E6. Vueltas y mudanzas** | A→B→A, traslado, retirada y vuelta, versión más cerrada, publicación por partes e interrumpida |
 | **E7. Encender y medir** | Con la web ya en `posicion` |
 
-Diferencias admitidas entre las dos ramas: menos piezas repetidas; cerrar o abrir una pieza compartida vale para todas sus versiones; y
-`VISTA_CAMBIADA` salta menos, porque lo que no cambió ya no cuenta como cambio. Cualquier otra se explica, caso a caso, antes de
-aceptarla.
+**Diferencias admitidas** entre las dos ramas:
+
+- hay menos piezas repetidas;
+- cerrar o abrir una pieza compartida vale para todas sus versiones;
+- `VISTA_CAMBIADA` salta menos, porque lo que no cambió ya no cuenta como cambio;
+- por la decisión 4, una orden que hoy abre una pieza deja de abrirla si una persona tiene más cerrada otra que dice lo mismo en otra
+  versión. Es más cerrado que hoy, nunca más abierto.
+
+Cualquier otra se explica, caso a caso, antes de aceptarla.
 
 ## 7. Qué pasa si se queda a medias
 
