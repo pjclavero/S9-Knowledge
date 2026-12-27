@@ -115,6 +115,9 @@ class ReciboCorreccion(PublicationReceipt):
     #: Lo que alguien abre nombrándolo y no se verá, porque su cita sigue cerrada: pieza -> las citas que habría que abrir también, o revelar
     #: la pieza. Vacío: quien ordena no ve ninguna cita suya.
     abiertas_sin_cita: dict[str, list[str]] = Field(default_factory=dict)
+    #: De lo que alguien abre nombrándolo y no se verá porque lo que lo sostiene está denegado: pieza -> las órdenes que lo denegaron, y habría
+    #: que deshacer. Solo las de algo que quien ordena veía antes.
+    denegado_por: dict[str, list[str]] = Field(default_factory=dict)
     #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: pieza -> a quiénes
     #: (ids o, si no toca decirlo, `alcance.DE_FORMA_DIRECTA` o `A_ALGUIEN`). Un hecho, como se le contó. Para que deje de leerlo hay que
     #: revocárselo. También al retirar una fuente.
