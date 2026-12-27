@@ -901,6 +901,28 @@ def test_al_cerrar_un_acontecimiento_o_su_fecha_se_dice_a_quien_se_le_revelo_el_
     assert una in dicen and all(x == [("Ana", [rev.revelacion_id])] for x in dicen.values())
 
 
+def test_de_una_entidad_y_su_acontecimiento_se_ofrece_anular_lo_que_se_revelo_de_cada_uno(w):
+    """Tienen el mismo id. A Ana se le contó quién es; a Bruno, que ocurrió."""
+    l = Lote("fiesta", ambito=P1, nivel="partida", doc="fiesta")
+    cita = l.frase("Hubo una fiesta en el molino")
+    ident = l.entidad("la fiesta", cita, is_event=True)
+    l.eventos.append({"event_id": ident, "evidence_ids": [cita], "decision": decision()})
+    w.mundo.lote(l)
+    revs = [revelacion(P1, suyos, Destinatario(tipo="personaje", id=quien), 3) for quien, suyos in (
+        (ANA, [elemento("entidad", ident), elemento("nombre", ident, "la fiesta")]), (BRUNO, [elemento("evento", ident)]))]
+    for x in revs:
+        w.mundo.ok(w.mundo.esc.apply_revelation(x))
+    w.lectura.publicado(V)
+    o, d = w.ordenes, w["directora"]
+
+    def dicen(v):
+        return {x.elemento.tipo.value: [(y.quien_es, [r.revelacion_id for r in y.revelaciones]) for y in x.quienes]
+                for x in v.siguen_revelados if x.elemento.tipo.value in ("entidad", "evento")}
+    v = o.que_cierra(d, V, P1_, l.doc, "secreto")
+    assert dicen(v) == {"entidad": [("Ana", [revs[0].revelacion_id])], "evento": [("Bruno", [revs[1].revelacion_id])]}
+    assert dicen(o.clasificar(d, V, P1_, elemento("documento", l.doc), "secreto", "m", vista=v.huella)) == dicen(v)
+
+
 def test_si_se_revela_a_alguien_mas_mientras_se_mira_hay_que_volver_a_mirar(w):
     o, d, _ = w.ordenes, w["directora"], contado(w.mundo)
     w.lectura.publicado(V)

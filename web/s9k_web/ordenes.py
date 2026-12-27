@@ -580,19 +580,19 @@ class ServicioOrdenes(DesdeUnaVista):
         return cx.p.sin_cita(sin_cita, (), denegado), self._siguen(cx, siguen)
 
     def _siguen(self, cx: _Contexto, de: Mapping[str, Sequence[str]]) -> list[SigueReveladoView]:
-        """Lo que dice el escritor que alguien sigue leyendo solo porque se le reveló (`Alcance.siguen_revelados`: pieza -> a quiénes), con las
+        """Lo que dice el escritor que alguien sigue leyendo solo porque se le reveló (`Alcance.siguen_revelados`: «etiqueta id» -> a quiénes), con las
         revelaciones que podría anular quien ordena. Se mira también en las partidas que cuelgan del ámbito: de allí son quienes juegan, y allí
         se sabe cómo se llaman. Si no dirige donde se reveló, se le dice una sola vez, y no si fue a un personaje o a una cuenta."""
         ps, res = [cx.p, *(p for _, p in self._alcances(cx))] if de else [], []
-        for i, quienes in de.items():
+        for clave, quienes in de.items():
             suyos = []
             for quien in sorted({A_ALGUIEN if x == DE_FORMA_DIRECTA else x for x in quienes}):
-                vs = [v for p in ps if (v := p.revelado_a(i, quien)) is not None]
+                vs = [v for p in ps if (v := p.revelado_a(clave, quien)) is not None]
                 if vs:
                     por = {x.revelacion_id: x for v in vs for x in v.revelaciones}
                     suyos.append(ReveladoAView(quien_es=next((v.quien_es for v in vs if v.quien_es != textos.A_ALGUIEN), textos.A_ALGUIEN),
                                                revelaciones=[por[k] for k in sorted(por)]))
-            pieza = next((v for p in ps if (v := p.pieza(i)) is not None), None)
+            pieza = next((v for p in ps if (v := p.pieza(clave)) is not None), None)
             if pieza is not None and suyos:
                 res.append(SigueReveladoView(elemento=pieza.elemento, texto_es=pieza.texto_es, quienes=sorted(
                     suyos, key=lambda v: (v.quien_es, v.model_dump_json()))))

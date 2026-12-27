@@ -1855,21 +1855,24 @@ class Proyeccion:
                               for o in sorted(denegado_por.get(i, ())) if (suya := self.correccion(o)) is not None for q in [suya[0]]]))
         return sorted(res, key=lambda v: (v.elemento.tipo.value, v.texto_es, clave_elemento(v.elemento)))
 
-    def pieza(self, ident: str) -> ElementoVisible | None:
-        """Una pieza publicada, por su id, si se le muestra."""
-        etiqueta, r = next(((e, r) for e in dict.fromkeys(ETIQUETA_DE.values()) if (r := self._b.nodo(e, ident)) is not None), (None, None))
+    def pieza(self, clave: str) -> ElementoVisible | None:
+        """Una pieza publicada, si se le muestra. `clave`: «etiqueta id», como la da el escritor: un acontecimiento tiene el id de su entidad."""
+        etiqueta, ident = clave.split()
+        r = self._b.nodo(etiqueta, ident)
         if r is None or not self.muestra(etiqueta, r):
             return None
         return ElementoVisible(elemento=ref_de(r), texto_es=self._texto_tocado((etiqueta, ident), r, {}))
 
-    def revelado_a(self, ident: str, beneficiario_id: str) -> ReveladoAView | None:
+    def revelado_a(self, clave: str, beneficiario_id: str) -> ReveladoAView | None:
         """A quién se le reveló esa pieza, o un hecho que es parte de ella, y con qué revelaciones de las que podría anular: las ve quien dirige
-        donde se hicieron. Si no sabe quién es, «alguien»: que lo sigue leyendo lo ha dicho el escritor. None: esta pieza no está aquí."""
+        donde se hicieron. Si no sabe quién es, «alguien»: que lo sigue leyendo lo ha dicho el escritor. None: esta pieza no está aquí.
+        `clave`: como en `pieza`; lo que se reveló de un acontecimiento no es lo de su entidad."""
         if beneficiario_id == A_ALGUIEN:
             return ReveladoAView(quien_es=textos.A_ALGUIEN, revelaciones=[])      # no dirige donde se hizo: solo que cerrarlo no basta
         quien = self._destinatario(TipoDestinatario.usuario.value if prefijo_de(beneficiario_id) == "usr" else TipoDestinatario.personaje.value,
                                    beneficiario_id) or textos.A_ALGUIEN
-        etiqueta, r = next(((e, r) for e in dict.fromkeys(ETIQUETA_DE.values()) if (r := self._b.nodo(e, ident)) is not None), (None, None))
+        etiqueta = clave.split()[0]
+        r = self._b.nodo(etiqueta, clave.split()[1])
         if r is None:
             return None
         rs = [self._b.nodo(etiqueta, i) for i in con_los_unidos(self._b, r, lambda e, i: self._alcanza((e, i), None, (), {}))] if etiqueta == M.AFIRMACION else [r]
