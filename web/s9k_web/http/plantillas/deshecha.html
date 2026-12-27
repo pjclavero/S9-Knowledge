@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Hecho · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+{% set recuperadas, siguen = v.copias|rejectattr("sigue")|list, v.copias|selectattr("sigue")|list %}
+<h1>Hecho</h1>
+<p class="aviso" role="status">{{ "Recuperado. La corrección ya estaba deshecha." if v.ya_deshecha else "Corrección deshecha." }}</p>
+<h2>Lo que ha cambiado</h2>
+{{ m.lo_que_cambia(boveda, v, True) }}
+{% if recuperadas %}
+<h3>Recuperadas</h3>
+<ul>{% for x in recuperadas %}<li>{{ m.una_copia(boveda, x, True) }}.{{ m.ir_a_la_copia(boveda, x, True) }}</li>{% endfor %}</ul>
+{% endif %}
+{% if siguen %}
+<h3>Siguen como estaban</h3>
+<ul>{% for x in siguen %}<li>{{ m.una_copia(boveda, x, True) }}.{{ m.ir_a_la_copia(boveda, x, True) }}</li>{% endfor %}</ul>
+<p><a href="{{ boveda.enlace("/correcciones/" ~ correction_id ~ "/deshacer") }}">Recuperar alguna de estas</a>. También se puede más tarde, desde Correcciones.</p>
+{% endif %}
+{{ m.vacias(v.ya_no_estan) }}
+<p class="acciones"><a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a></p>
+{% endblock %}

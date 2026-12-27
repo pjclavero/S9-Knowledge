@@ -1,6 +1,8 @@
 """Quien dirige consulta todo lo narrativo de lo suyo, y «ver como» da exactamente lo que recibe el otro."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from consultar import diferencias
@@ -10,6 +12,7 @@ from ocultaciones import dos_nombres
 from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import modelo as M
 from s9k_web import Cuenta, NoEncontrado, SinPermiso, acceso, textos
+from s9k_web.perspectivas import _lo_comun, sin_lo_ajeno
 
 GRUPO = grupo(P1).grupo_id
 NOTA = "Bruno me recuerda a mi primo de Burgos"
@@ -293,6 +296,63 @@ def test_ver_como_no_ensena_las_palabras_de_una_fuente_que_quien_mira_no_ve():
     assert como_lo_lee(q) is None and b"escamotea" not in q.exportar() and como_lo_lee(como("general")) == "escamotea"
     lo_dice(w, "bando", "general", "atesora")
     assert como_lo_lee(como("mira")) == "atesora"
+
+
+def test_a_un_grupo_se_le_abre_un_nivel_que_tengan_todos_aunque_a_cada_uno_se_le_abrieran_dos():
+    """Dos que no se comparan los guarda el escritor juntos, y al grupo le queda uno: lee de menos, y nunca lo que no lee uno de ellos."""
+    def comun(*de_cada):
+        suyas = {str(q): [SimpleNamespace(concesion_id=f"{q}", desde_sesion_orden=None)] for q, _ in enumerate(de_cada)}
+        return _lo_comun(suyas, {f"{q}": {"niveles": [f"x {h}"]} for q, h in enumerate(de_cada)}, 0)
+    assert comun("director,grupo", "director,grupo") in (["x director"], ["x grupo"])
+    assert comun("secreto", "director,grupo") == ["x director"] and comun("secreto", "secreto") == ["x secreto"]
+    assert comun("pendiente_clasificacion", "general") is None
+    assert comun("director,evi:a", "director") == ["x director"]           # de lo que estaba sin clasificar guarda sus citas: no son un nivel
+    assert comun("evi:a", "evi:a") is None and comun("evi:a", "director") is None and comun("evi:a!,general", "evi:a!,general") == ["x general"]
+
+
+def recortado(s, w, otro, ident):
+    """El hecho, en lo que se le da a la proyección de quien dirige P1 al mirar como ese `otro`: antes de cualquier otra comprobación."""
+    b, mira = s.publicado(V), s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
+    return sin_lo_ajeno(b, b, mira._p._ctx, otro._p._ctx, [P1_]).nodo(M.AFIRMACION, ident)["nivel"]
+
+
+@pytest.mark.parametrize("retirado", [False, True])
+def test_ver_como_no_ensena_un_hecho_revelado_que_es_parte_de_otro_si_quien_mira_no_lo_ve(retirado):
+    """Dos hechos secretos de la bóveda, y a Bruno se le reveló uno. Al fundir a las dos personas es parte del otro, que no ve; y si ese se
+    retira, no lo lee nadie."""
+    w = Mundo()
+    l = Lote("patio", nivel="general", doc="patio")
+    nadia, noa = (l.entidad(n, l.frase(f"{n} cruza el patio")) for n in ("Nadia", "Noa"))
+    w.lote(l)
+    ids = []
+    for n, quien in (("Nadia", nadia), ("Noa", noa)):
+        l = Lote(f"llave-{n}", nivel="secreto", doc=f"llave-{n}")
+        ids.append(l.afirma(l.referir(quien), "guarda", "la llave del patio", l.frase(f"{n} guarda la llave del patio")))
+        w.lote(l)
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", ids[1])], Destinatario(tipo="personaje", id=BRUNO), 3)))
+    corregir(w, "fusionar", [noa], {"superviviente": nadia, "revela_identidad": True}, "son la misma")
+    assert w.almacen.nodos[(M.AFIRMACION, V, ids[1])]["estado"] == "unida"                                  # si no, no se prueba nada
+    if retirado:
+        corregir(w, "retractar", [ids[0]], motivo="que no conste")
+    s = servicio(w.almacen)
+    suyo = s.abrir(V, usr("jugador"), Seleccion(personaje_id=BRUNO))
+    lee = lambda q: "la llave del patio" in q.exportar().decode()  # noqa: E731
+    como = lambda quien: s.abrir(V, usr(quien), Seleccion(ver_como=BRUNO, ambito_id=P1_))  # noqa: E731
+    assert lee(suyo) is lee(como("general")) is not retirado and not lee(como("director"))
+    assert retirado or recortado(s, w, suyo, ids[1]) == "denegado"
+
+
+def test_ver_como_no_ensena_la_nota_personal_sobre_alguien_que_se_ha_retirado():
+    """Dos barreras: al mirar como su dueño se quitan sus notas, y aunque no se quitaran cuentan como algo que quien mira no ve."""
+    w = con_nota()
+    corregir(w, "retractar", [BRUNO], motivo="se retira")
+    s = servicio(w.almacen)
+    suyo = s.abrir(V, usr("jugador"), Seleccion(ambito_id=P1_))
+    assert [x.claim_id for x in suyo.notas_sueltas()] == [clm("nota")]                                      # si no, no se prueba nada
+    for quien in ("director", "general"):
+        q = s.abrir(V, usr(quien), Seleccion(ver_como=usr("jugador"), ambito_id=P1_))
+        assert q.notas_sueltas() == [] and NOTA not in q.exportar().decode()
+    assert recortado(s, w, suyo, clm("nota")) == "denegado"
 
 
 @pytest.mark.parametrize("de_la_carta, del_manual", [(ANA, BRUNO), (BRUNO, ANA)])

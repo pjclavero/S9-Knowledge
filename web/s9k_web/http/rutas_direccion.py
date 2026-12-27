@@ -166,8 +166,10 @@ def registrar(app: FastAPI, web: Web) -> None:
         # De lo último a lo primero. Lo de sesiones que no ve quien lee, al final y como lo da el servicio: en otro sitio diría entre cuáles cae.
         rs, sin_ver = b.q.revelaciones(), lambda r: r.sesion_orden is None and r.sesion_titulo is None
         rs = [*(r for r in reversed(rs) if not sin_ver(r)), *(r for r in rs if sin_ver(r))]
-        return web.pagina(request, "revelaciones.html", estado, boveda=b, errores=avisos, propuestas=b.q.propuestas(), mirada=mirada, v=v, motivo=motivo,
-                          pagina=paginar(rs, entero(request, "desde"), LIMITE))
+        # Una sola, si se llega desde lo que alguien sigue leyendo. Si no la ve, la lista entera: no se dice si existe.
+        una = [r for r in rs if r.revelacion_id == request.query_params.get("una")]
+        return web.pagina(request, "revelaciones.html", estado, sola=bool(una), boveda=b, errores=avisos, propuestas=b.q.propuestas(), mirada=mirada, v=v, motivo=motivo,
+                          pagina=paginar(una or rs, entero(request, "desde"), LIMITE))
 
     @app.get(BASE + "/revelaciones", response_model=None)
     def revelaciones(request: Request, vault_id: str) -> Response:

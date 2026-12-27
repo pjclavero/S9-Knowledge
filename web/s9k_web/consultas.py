@@ -228,7 +228,7 @@ class Consultas:
 
     def _correcciones(self, elemento: ElementoRef | None = None) -> list[CorreccionView]:
         vs = self._p.historial(elemento)
-        return vs if self.advertencia_es is None else [v.model_copy(update={"deshacible": False}) for v in vs]
+        return vs if self.advertencia_es is None else [v.model_copy(update={"deshacible": False, "copias": []}) for v in vs]
 
     def elemento(self, elemento: ElementoRef) -> list[ElementoPublicadoView]:
         """Uno por cada ámbito en el que lo ve publicado, con su texto y, si clasifica o dirige allí, su nivel."""

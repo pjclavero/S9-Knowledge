@@ -32,9 +32,10 @@ import uvicorn  # noqa: E402
 from escritor_fabrica import decision  # noqa: E402
 from http_cliente import ORIGEN, Navegador  # noqa: E402
 from mundo import ANA, BRUNO, EVA, P1_, P2_, R, T, V, Lote, Mundo, derive_id, ent  # noqa: E402
-from ocultaciones import COMPRA, DAMA, confesion, cuaderno, dama, identidad_copiada, ocultar_pasaje  # noqa: E402
+from ocultaciones import COMPRA, DAMA, confesion, cuaderno, dama, enlaces_iguales, identidad_copiada, ocultar_pasaje  # noqa: E402
 from puesto import CASI, CLAVE, Puesto  # noqa: E402
 from s9k_contrato.comun import ElementoRef, subclave_texto  # noqa: E402
+from s9k_integracion.escritor import modelo as M  # noqa: E402
 from s9k_web.http import Ajustes, Servicios, crear_aplicacion  # noqa: E402
 from s9k_web.http.nucleo import personajes_de  # noqa: E402
 from s9k_web.http.sesion import COOKIE  # noqa: E402
@@ -49,6 +50,8 @@ DE_P1 = f"?ambito={P1_}"
 MODOS = {"escritorio": (1280, 900, False), "movil": (390, 844, True)}
 PLAZO_S = 30
 GREMIO = ent("el Gremio")
+#: La orden que cerró una identidad cuando dos entidades estaban fundidas (`identidad_copiada`): otra sigue igual por ella.
+COPIADA = derive_id("cor", V, "cambiar_visibilidad", "no lo son")
 
 
 # ------------------------------------------------------------- qué se enseña
@@ -85,6 +88,7 @@ def poblar(w: Puesto) -> None:
     dos_que_son_una(m)
     otra_descripcion(m)
     identidad_copiada(m, "cambiar_visibilidad", {"nivel": "secreto"})
+    enlaces_iguales(m)
     confesion(m)
     doc, d = orden_a_ciegas(w), w["directora"]
     vista = w.ordenes.que_cierra(d, V, P1_, doc, "partida").huella
@@ -133,6 +137,8 @@ def lecturas(w: Puesto) -> list[Pagina]:
     trozo = next(v for v in w.ordenes.fragmentos(w["directora"], V, P1_, derive_id("doc", V, "cuaderno")) if v.fragmento.por_decidir)
     clasificar, sub = B + "/clasificar/{tipo}/{elemento_id}", quote(subclave_texto("la Dama Gris"))
     entidad = B + "/entidades/{entity_id}"
+    igual = next(r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items()
+                 if e == M.EQUIVALENCIA and r["ambito_id"] == P1_ and {*r["entidades"]} == {ent("Severo"), ent("el Torrero")})
     suya = w.abrir("directora", ambito_id=P1_)
     grupo, segunda = suya.grupos()[0], next(s.session_id for s in suya.sesiones() if s.ambito_id == P1_ and s.orden == 2)
     return [
@@ -159,6 +165,9 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("clasificar-documento", "general", clasificar, "?nivel=secreto", {"tipo": "documento", "elemento_id": derive_id("doc", V, "cronica")}),
         Pagina("clasificar-nombre", "general", clasificar, f"?nivel=secreto&sub={sub}", {"tipo": "nombre", "elemento_id": DAMA}),
         Pagina("clasificar-descripcion", "general", clasificar, "?nivel=referencia&sub=general", {"tipo": "descripcion", "elemento_id": ANA}),
+        Pagina("clasificar-identidad", "directora", clasificar, DE_P1 + "&nivel=secreto", {"tipo": "equivalencia_identidad", "elemento_id": igual}),
+        Pagina("retirar-identidad", "directora", B + "/corregir/{tipo}/{elemento_id}", DE_P1 + "&que=retirar", {"tipo": "equivalencia_identidad", "elemento_id": igual}),
+        Pagina("deshacer-siguen-igual", "directora", B + "/correcciones/{correction_id}/deshacer", DE_P1, {"correction_id": COPIADA}),
         Pagina("fragmentos", "directora", B + "/documentos/{document_id}/fragmentos", DE_P1, doc("cuaderno")),
         Pagina("fragmento", "directora", B + "/documentos/{document_id}/fragmentos/{fragmento_id}", DE_P1,
                {**doc("cuaderno"), "fragmento_id": trozo.fragmento.elemento.id}),
@@ -205,10 +214,15 @@ def lecturas(w: Puesto) -> list[Pagina]:
     ]
 
 
-def ordenes(modo: str) -> list[Pagina]:
+def ordenes(modo: str, w: Puesto) -> list[Pagina]:
     """Las páginas que solo salen después de una orden. Van al final: cambian lo que se ve."""
     otra = derive_id("clm", V, "rumor" if modo == "escritorio" else "deseo")
+    # Primero se deshace la orden sin recuperar la que sigue igual; en el otro tamaño, ya deshecha, se recupera esa.
+    copia = next(r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EQUIVALENCIA and r.get("copia_de"))
+    con_ella = "" if modo == "escritorio" else f"&copia={quote(copia)}"
     return [
+        Pagina("deshecha", "directora", B + "/correcciones/{correction_id}/deshacer", DE_P1 + con_ella, {"correction_id": COPIADA},
+               hacer=enviar(f"/correcciones/{COPIADA}/deshacer", motivo="sí lo son")),
         Pagina("mover-ensayado", "general", B + "/documentos/{document_id}/ambito", f"?ambito={P2_}", {"document_id": derive_id("doc", V, "diario2")},
                hacer=enviar("/ambito", destino=R, motivo="era de todos")),
         Pagina("sesion-ensayada", "directora", B + "/partida/sesion", DE_P1 + "&numero=3", hacer=enviar("/partida/sesion", titulo="La feria", motivo="se llamaba así")),
@@ -470,7 +484,7 @@ def main(carpeta: str) -> int:
                 print("FALLO: sin imagen:", ", ".join(sorted(faltan)))
             tandas = [(p, m, False) for m in MODOS for p in ps]
             tandas += [(p, "escritorio", True) for p in ps if p.nombre in ("ficha-partida", "grafo", "clasificar", "acceso-ambito")]
-            tandas += [(p, m, False) for m in MODOS for p in ordenes(m)]
+            tandas += [(p, m, False) for m in MODOS for p in ordenes(m, w)]
             chrome = Chrome(perfil)
             try:
                 for p, modo, oscuro in tandas:

@@ -12,7 +12,7 @@
   {% for x in pagina.elementos %}
   <tr>
     <th scope="row">{{ x.op|es }}</th><td data-titulo="Quién">{{ x.author }}</td><td data-titulo="Cuándo">{{ x.created_at|instante }}</td>{% if con_motivo %}<td data-titulo="Motivo">{{ x.motivo }}</td>{% endif +%}
-    <td data-titulo="Deshacer">{% if x.undone %}Deshecha{% elif x.correction_id in deshacibles %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Ver qué cambiaría</a>{% else %}No se deshace desde aquí{% endif %}</td>
+    <td data-titulo="Deshacer">{% if x.undone %}Deshecha{% if x.correction_id in con_copias %}. <a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Recuperar lo que sigue igual</a>{% endif %}{% elif x.correction_id in deshacibles %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Ver qué cambiaría</a>{% else %}No se deshace desde aquí{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody>
