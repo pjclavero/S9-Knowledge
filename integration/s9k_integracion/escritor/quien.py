@@ -52,7 +52,7 @@ from .resolucion import seguir
 #: Propiedades que no se leen: cambiar solo estas no es un cambio para nadie.
 DE_CONTROL = frozenset({"hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "nivel_humano", "en_bloque", "ya_visible",
                         "en_espera", "cerrada_en", "niveles_origen", "nivel_declarado", "nivel_sin_fusion", "nivel_propio", "nivel_abierto",
-                        "fusion_revision", "union_revision",
+                        "fusion_revision", "union_revision", "propio_de_su_fuente",
                         "union_aparte", "absorbida_en", "motivo_estado", "fundida_con", "dicha_en", "nota_de", "personal", "aportes",
                         "dicho_por", "union_retirada",
                         "copia_de", "copia_revision", "antes_de_copiar", "dicha_siendo_una",
@@ -134,7 +134,8 @@ class QuienOrdena:
         """`como`: con otro nivel del que tienen hoy, ella, su fragmento o su documento."""
         def alcanza(x: Registro, lector: ContextoLector) -> bool:
             return self._alcanza((como or {}).get(x["id"], x), [lector])
-        return any(cita_a_la_vista(self._b, e, lambda x, l=l: alcanza(x, l), lambda x, l=l: revelada_en(self._b, x, [l]))     # type: ignore[misc]
+        return any(cita_a_la_vista(self._b, e, lambda x, l=l: alcanza(x, l), lambda x, l=l: revelada_en(self._b, x, [l]),      # type: ignore[misc]
+                                   como)
                    for l in self._lectores or ())
 
     def apoyos(self, r: Registro) -> list[Apoyo]:

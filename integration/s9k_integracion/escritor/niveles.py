@@ -170,6 +170,51 @@ def se_apoya(b: Borrador, r: Registro) -> bool:
     return bool(sus_apoyos(b, r) if es_afirmacion(r) else r.get("aportes"))
 
 
+def lo_que_la_dice(b: Borrador, r: Registro) -> list[tuple[tuple[str, ...], N | None]]:
+    """Con qué citas la dice cada fuente, y qué la restringe a ella además de sus citas; siga en pie o no. Sin lo que se quedó aparte. De lo que
+    no lleva apoyos, cada una de sus citas."""
+    if es_afirmacion(r):
+        def aparte(i: str) -> bool:
+            while (q := b.nodo(M.AFIRMACION, i)) is not None and q["id"] != r["id"] and q["estado"] == "unida":
+                if q.get("union_aparte"):
+                    return True
+                i = q["unida_a"]
+            return False
+        aportes = [x for a in sus_apoyos(b, r) if not aparte(a["afirmacion_origen_id"])
+                   for x in a.get("aportes") or [aporte(a["evidencias_conjuntas"], None, ())]]
+    elif r.get("aportes") or r.get("entidades"):
+        aportes = [x for q, camino in con_las_suyas(b, r) if not _aparte(camino) for x in q.get("aportes") or []]
+    else:
+        return [((i,), None) for i in r.get("evidencias") or []]
+    return [(tuple(ids), propio) for ids, propio, _ in map(partes, aportes)]
+
+
+def _como_llego(e: Registro | None) -> N | None:
+    """El nivel que dio su fuente a esa cita: de los que constan, el que no cierra más que ninguno, y el de su región; lo que una persona cerró
+    encima solo añade niveles. None: no se sabe cuál es."""
+    if e is None:
+        return None
+    dichos = [N(n) for n in ([e["nivel_declarado"]] if e.get("nivel_declarado") else e.get("niveles_origen") or [])]
+    suyo = next((n for n in dichos if all(comparar_restriccion(n, otro) in ("menor", "igual") for otro in dichos)), None)
+    return combinar_restrictivo(suyo, N(e["nivel_propio"])) if suyo and e.get("nivel_propio") and not e["nivel_humano"] else suyo
+
+
+def nivel_de_origen(b: Borrador, r: Registro) -> N | None:
+    """El que le dio la fuente que menos la cierra: el de sus citas al llegar y lo que propuso el motor, sin nada de lo que decidió una persona
+    de ella, de sus citas ni de su documento. None: no consta (la puso una persona, o falta algún dato)."""
+    motor = r.get("propio_de_su_fuente")
+    if motor is None and not r["nivel_humano"] and not se_apoya(b, r):
+        motor = r.get("nivel_propio")
+    niveles = []
+    for ids, propio in lo_que_la_dice(b, r):
+        de = [_como_llego(b.nodo(M.EVIDENCIA, i)) for i in ids]
+        if None in de:
+            return None
+        if de:                                               # sin citas: lo puso una persona
+            niveles.append(combinar_restrictivo(*de, *([propio] if propio else []), *([N(motor)] if motor else [])))      # type: ignore[arg-type]
+    return min(niveles, key=_ORDEN.index, default=None)
+
+
 def _niveles_de(cx: Contexto, dicha: str, encima: list[N], otras: list[Registro], citas: Mapping[str, N] | None,
                 caidos: bool) -> tuple[list[N], tuple[str, ...]] | None:
     """Todo lo que cierra ese apoyo, y lo que hay que abrir para abrirlo (`Apoyo.que_abrir`). None: le falta alguna cita."""

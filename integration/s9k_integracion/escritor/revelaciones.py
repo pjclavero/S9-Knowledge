@@ -37,7 +37,7 @@ from s9k_contrato.publicacion import (
     revocar,
     revocar_en_cascada,
 )
-from s9k_contrato.web import AccesoBoveda, ContextoLector, TopeSesion
+from s9k_contrato.web import ContextoLector
 
 from . import modelo as M
 from .citas import DE_LA_REGLA, vuelta_a_cerrar
@@ -46,9 +46,9 @@ from .estado import Borrador, Registro
 from .lectura import (
     cierre_visible,
     concedida_en,
-    contexto_lector,
     efectivas,
     la_cerro_alguien,
+    perspectiva,
     registros_del_elemento,
     registros_propuestos,
     revelacion_de,
@@ -415,21 +415,14 @@ def _destinatarios(d: Destinatario, sesion: Sesion, membresias: list[Membresia])
 
 def quien_lo_recibe(cx: Contexto, c: Concesion) -> ContextoLector:
     """La perspectiva de a quien se le reveló, cuando ya puede leerlo."""
-    tope = TopeSesion(estado="no_aplica") if c.desde_sesion_orden is None else TopeSesion(estado="valor", valor=c.desde_sesion_orden)
     es_personaje = c.beneficiario.tipo == TipoBeneficiario.personaje
-    return _miembro(cx, c.ambito_id, None if es_personaje else c.beneficiario.id, c.beneficiario.id if es_personaje else None, tope)
-
-
-def _miembro(cx: Contexto, ambito_id: str, usuario: str | None, personaje: str | None, tope: TopeSesion) -> ContextoLector:
-    return contexto_lector(cx.b, ambito_id, usuario_id=usuario or derive_id("usr", cx.vault, "regla", personaje or ""),
-                           acceso_boveda=AccesoBoveda.miembro, personaje_activo_id=personaje, topes={ambito_id: tope},
-                           pertenencias=[i for i in cx.cadena(ambito_id) if ambito_ref(cx.b, i).nivel in AMBITOS_PARTICULARES])
+    return perspectiva(cx.b, c.ambito_id, None if es_personaje else c.beneficiario.id, c.beneficiario.id if es_personaje else None,
+                       c.desde_sesion_orden)
 
 
 def _ven_el_cierre(cx: Contexto, elementos: list[ElementoRef], personajes: list[str], sesion: Sesion) -> bool:
     """Decide con la función única de visibilidad, desde la perspectiva de cada destinatario en esa sesión."""
-    tope = TopeSesion(estado="valor", valor=sesion.orden)
-    return all(cierre_visible(cx.b, elementos, _miembro(cx, sesion.ambito_id, None, personaje, tope)) for personaje in personajes)
+    return all(cierre_visible(cx.b, elementos, perspectiva(cx.b, sesion.ambito_id, None, personaje, sesion.orden)) for personaje in personajes)
 
 
 def evaluar_propuesta(cx: Contexto, propuesta_id: str) -> Efecto:

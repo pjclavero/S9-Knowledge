@@ -123,7 +123,8 @@ class ReciboCorreccion(PublicationReceipt):
     #: De lo que alguien abre nombrándolo y no se verá porque lo que lo sostiene está denegado: pieza -> las órdenes que lo denegaron, y habría
     #: que deshacer. Solo las de algo que quien ordena veía antes.
     denegado_por: dict[str, list[str]] = Field(default_factory=dict)
-    #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: «etiqueta id» -> a quiénes
+    #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: «etiqueta id» ->
+    #: a quiénes
     #: (ids o, si no toca decirlo, `alcance.DE_FORMA_DIRECTA` o `A_ALGUIEN`). Un hecho, como se le contó. Para que deje de leerlo hay que
     #: revocárselo. También al retirar una fuente.
     siguen_revelados: dict[str, list[str]] = Field(default_factory=dict)
@@ -131,9 +132,15 @@ class ReciboCorreccion(PublicationReceipt):
     #: esa persona.
     revelada_aunque_cerrado: dict[str, list[str]] = Field(default_factory=dict)
     #: Lo que se le había revelado a alguien y se le vuelve a cerrar: las citas, por cerrar su documento o su fragmento; y lo que solo le había
-    #: concedido la regla automática, sea lo que sea, por cerrarlo. Pieza -> a quiénes, como en `siguen_revelados`. Para que lo lea, hay que
-    #: volver a revelárselo.
+    #: concedido la regla automática, sea lo que sea, por cerrarlo o por cerrar las últimas citas legibles que lo sostenían. «etiqueta id» -> a
+    #: quiénes, como en `siguen_revelados`. Para que lo lea, hay que volver a revelárselo.
     dejan_de_leer: dict[str, list[str]] = Field(default_factory=dict)
+    #: Las entidades de `dejan_de_leer`, con la misma clave: con cada una dejan de leerse también sus nombres y los hechos que hablan de ella,
+    #: que ahí no se nombran ni se cuentan.
+    con_todo_lo_suyo: list[str] = Field(default_factory=list)
+    #: Las citas que se abren nombrándolas, o que se revelan, y aun así no se leerán: «etiqueta id» -> de su fragmento y su documento, los que
+    #: están sin clasificar o denegados, de los que ve quien ordena (también «etiqueta id»). Hay que abrirlos.
+    siguen_sin_verse: dict[str, list[str]] = Field(default_factory=dict)
     #: De las que ve quien ordena, «etiqueta id» -> qué les pasa por lo que se decide de la que nombra: «cierra» o «retira», si hoy es una con
     #: ella, y seguirá así si se separan; «deja_de_cerrar», si se había cerrado así y al abrir esta se quita de las dos; «sigue_cerrada», si ya
     #: se separaron: abrir una no abre la otra, y hay que nombrarla.
@@ -635,7 +642,8 @@ _DERIVADAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores",
 _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo", "predicado_es", "polaridad", "modalidad", "referidos",
                       "corregida", "entidad_id", "lugar_id", "tiempo", "entidades"}) | _DERIVADAS,
            frozenset({"nivel", "niveles_origen", "nivel_declarado", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque",
-                      "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "cerrada_en"}))
+                      "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "cerrada_en",
+                      "propio_de_su_fuente"}))
 #: Ha pasado a ser parte de otra: no se le devuelve nada.
 _EN_OTRA = ("unida", "fusionada", ANULADA)
 

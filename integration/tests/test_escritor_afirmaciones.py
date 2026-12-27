@@ -963,8 +963,9 @@ def test_abrir_lo_que_estaba_sin_clasificar_abre_esas_citas_y_no_lo_que_llegue_d
     assert lo_que_leen(w, bruno)["juega"] == []
 
 
-def test_si_alguien_abre_un_hecho_de_su_nota_y_despues_la_cita_se_lee():
-    """El nivel que le pone a la cita no se compara con el de la nota, pero abre: junto con lo que ya había abierto, no cierra nada."""
+def test_si_alguien_abre_un_hecho_de_su_nota_y_despues_la_cita_y_su_fragmento_se_lee():
+    """El nivel que les pone no se compara con el de la nota, pero abre: junto con lo que ya había abierto, no cierra nada. La cita sola no
+    basta: su fragmento sigue siendo de quien la escribió."""
     w = _escritor_en_memoria()
     bruno, nota = tres(w), fuente(DORA, "apunte", "usuario", "guarda", nombre="Dora")
     publicar(w, nota)
@@ -972,6 +973,8 @@ def test_si_alguien_abre_un_hecho_de_su_nota_y_despues_la_cita_se_lee():
     corregir(w, "cambiar_visibilidad", [hecho["id"]], {"nivel": "partida"}, n="hecho")
     assert lo_que_leen(w, bruno)["juega"] == []
     corregir(w, "cambiar_visibilidad", [*nota.evs], {"nivel": "partida"}, n="cita")
+    assert lo_que_leen(w, bruno)["juega"] == []
+    corregir(w, "cambiar_visibilidad", [nota.frases[0]["id"]], {"nivel": "partida"}, n="fragmento")
     assert lo_que_leen(w, bruno)["juega"] == [("la llave", "guarda", ["Dora guarda la llave, dice apunte"])]
 
 

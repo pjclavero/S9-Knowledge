@@ -122,7 +122,8 @@ class EscritorCanonico:
                         identidad_revelada=efecto.identidad_revelada, sin_clasificar=alcance.quedan_sin_clasificar(cx),
                         abiertas_sin_cita=alcance.abiertas_sin_cita(cx), denegado_por=alcance.denegado_por(cx),
                         siguen_revelados=alcance.siguen_revelados(cx, alcance.las_que_edita(correction)),
-                        revelada_aunque_cerrado=alcance.revelada_aunque_cerrado(cx), dejan_de_leer=alcance.dejan_de_leer(cx),
+                        revelada_aunque_cerrado=alcance.revelada_aunque_cerrado(cx), dejan_de_leer=(dejan := alcance.dejan_de_leer(cx)),
+                        con_todo_lo_suyo=alcance.con_todo_lo_suyo(dejan), siguen_sin_verse=alcance.siguen_sin_verse(cx),
                         vale_tambien=alcance.vale_tambien(cx),
                         copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan)
             return ReciboCorreccion(**r.model_dump(), **suyo)
