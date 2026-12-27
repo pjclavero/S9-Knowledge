@@ -75,8 +75,10 @@ def cortes_de_modalidad(doc: DocumentoLeido) -> frozenset[int]:
     return frozenset(out)
 
 
-#: Sufijo de la versión de fragmentación de un documento con páginas de confianza baja (sus cortes cambian).
-SUFIJO_CALIDAD = "+calidad-v1"
+#: Sufijo de la versión de fragmentación de un documento con páginas de confianza baja (sus cortes cambian). v2: también
+#: se cortan las páginas que se quedan en «releer» y las que siguen por debajo de `RELEER_SI_MEDIA_MENOR` a cualquier
+#: resolución (con el mismo sufijo, un mismo `chunk_id` podría llevar otro texto y una reanudación mezclaría cortes).
+SUFIJO_CALIDAD = "+calidad-v2"
 
 
 def _offset_map(doc: DocumentoLeido, ini: int, fin: int,

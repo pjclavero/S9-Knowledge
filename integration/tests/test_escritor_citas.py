@@ -29,7 +29,12 @@ CLASES = {"hecho": M.AFIRMACION, "equivalencia": M.EQUIVALENCIA, "descripción":
 HERMANA = {"acontecimiento": "el otro", "el otro": "acontecimiento", "fecha": "fecha del otro", "fecha del otro": "fecha"}
 #: Lo que se decide sobre uno, o se revela de él, vale para la otra.
 DE_QUIEN = {"fecha": "acontecimiento", "fecha del otro": "el otro"}
-POR_ELEMENTO = ("descripción", *HERMANA)                 # se clasifican como parte de una entidad, y no se retiran solas
+SE_RETIRAN = ("hecho", "equivalencia")                   # lo demás se clasifica como parte de una entidad, y no se retira solo
+
+
+def etiqueta_de(pieza):
+    """Con otro nivel, la misma frase es otra descripción, y lo que se decide sobre una no vale para las demás: «descripción» y su nivel."""
+    return CLASES.get(pieza, M.DESCRIPCION)
 
 
 class Cuenta:
@@ -44,6 +49,10 @@ class Cuenta:
         self.siendo_uno: list[tuple[str, int, bool, bool]] = []      # lo decidido, en orden: pieza, nivel, si eran una, y si cierra
         self.conocidas: set[str] = set()                     # las concesiones ya apuntadas
         self.revelado: dict[str, list[tuple]] = {}           # pieza -> cada vez, lo más cerrado que se le reveló a quien juega
+
+    def de_cual(self, pieza: str, cita: str) -> str:
+        """Al irse a la otra partida, la descripción que da esa cita puede tener allí otro nivel."""
+        return pieza if pieza in CLASES else next((de for de, i in self.fuentes if i == cita and de not in CLASES), pieza)
 
     def niveles(self, f: dict) -> tuple[tuple, tuple]:
         minimo = NIVEL["secreto" if f["doc"] in self.cerrados else "partida"]
@@ -109,7 +118,8 @@ def clase_de(r):
 
 def piezas_de(w, ambito=P1):
     """Lo que hay publicado allí de cada clase."""
-    return {p: r for p, e in CLASES.items() for r in nodos(w, e, ambito_id=ambito.ambito_id)
+    return {p if e != M.DESCRIPCION else f"{p} {r['elemento_clave'].split('|')[2]}": r
+            for p, e in CLASES.items() for r in nodos(w, e, ambito_id=ambito.ambito_id)
             if r["estado"] not in ("anulada", "unida", "retractada") and (e != M.EVENTO or clase_de(r) == p)}
 
 
@@ -134,14 +144,16 @@ def llega(w, cuenta, pieza, n, azar, *fijo):
     else:
         _, l = sostiene(w, pieza, f"doc{n}", nivel, motor)
         cita, = l.evs
+    dicho = restriccion or nivel
+    pieza = pieza if pieza != "descripción" else f"{pieza} {dicho}"
     for de in {pieza, DE_QUIEN.get(pieza, pieza)}:           # quien dice cuándo fue dice también que lo hubo
-        cuenta.fuentes[de, cita] = dict(doc=l.doc, cita=NIVEL[nivel], dicho=NIVEL[restriccion or nivel])
+        cuenta.fuentes[de, cita] = dict(doc=l.doc, cita=NIVEL[nivel], dicho=NIVEL[dicho])
     return l.doc
 
 
 def clasificar(pieza, r, nivel, n):
     ref = ref_de(r)
-    return orden("cambiar_visibilidad", [ref.id], {"nivel": nivel, **({} if pieza not in POR_ELEMENTO else {
+    return orden("cambiar_visibilidad", [ref.id], {"nivel": nivel, **({} if pieza in SE_RETIRAN else {
         "ambito_id": P1.ambito_id, "elementos": [ref.model_dump(mode="json")]})}, n=n)
 
 
@@ -149,12 +161,12 @@ def recibidas(w, bruno, piezas):
     """(quién, por dónde, pieza, cita) de todo lo que se da."""
     def leidas(b, ctx, por, piezas):
         for pieza, r in piezas.items():
-            r = b.nodo(CLASES[pieza], r["id"])
+            r = b.nodo(etiqueta_de(pieza), r["id"])
             if pieza == "hecho":
                 d = ver_afirmacion(b, r["id"], ctx)
                 if d.visible:
                     yield from ((por, pieza, i) for i in {*d.evidencias_visibles, *evidencias_para(b, r, ctx)})
-            elif visible(b, CLASES[pieza], r["id"], ctx):
+            elif visible(b, etiqueta_de(pieza), r["id"], ctx):
                 yield from ((por, pieza, i) for i in evidencias_para(b, r, ctx))
         suyas = {r["id"]: pieza for pieza, r in piezas.items()}
         yield from (("aviso", suyas[a["registro_id"]], i) for a in avisos_para(b, ctx) if a.get("registro_id") in suyas for i in a["evidencias"])
@@ -164,10 +176,10 @@ def recibidas(w, bruno, piezas):
         lectores = quien_dirige_sin_secretos(w, *LECTORES[quien])
         res |= {(quien, *x) for x in leer(w, lambda b, c=lectores[0]: list(leidas(b, c, "lee", piezas)))}
         for pieza, r in piezas.items():
-            consulta = orden("retractar", [r["id"]], n="consulta") if pieza not in POR_ELEMENTO else clasificar(pieza, r, "secreto", "consulta")
+            consulta = orden("retractar", [r["id"]], n="consulta") if pieza in SE_RETIRAN else clasificar(pieza, r, "secreto", "consulta")
             alcance = w.alcance_de(consulta, lectores=lectores)
             res |= {(quien, "alcance", pieza, i) for e in alcance.elementos
-                    if (e.etiqueta, e.id) == (CLASES[pieza], r["id"])      # la entidad de un acontecimiento tiene su mismo id
+                    if (e.etiqueta, e.id) == (etiqueta_de(pieza), r["id"])      # la entidad de un acontecimiento tiene su mismo id
                     for x in (e.antes, e.despues) for i in (x or {}).get("evidencias") or []}
     return res
 
@@ -200,6 +212,8 @@ def una_historia(semilla, dadas, hechas):
         pieza = azar.choice(list(CLASES))
         if n in guion:
             paso, pieza = guion[n], azar.choice(list(HERMANA))
+        if pieza == "descripción" and paso != "llega":   # una de las que hay
+            pieza = next(reversed([p for p in piezas if etiqueta_de(p) == M.DESCRIPCION]), pieza)
         fundidos = [i for i, o in enumerate(ordenes) if (o[0].op, o[0].target_ids) == ("fusionar", [FIESTA])]
         docs = sorted({f["doc"] for f in cuenta.fuentes.values()} - cuenta.retirados - cuenta.cerrados - cuenta.idos)
         antes, hace = (dict(cuenta.decidido), set(cuenta.cerrados)), None
@@ -255,9 +269,10 @@ def una_historia(semilla, dadas, hechas):
         piezas = piezas_de(w)
         por_la_regla += cuenta.lo_revelado(w, piezas, paso != "revela", (semilla, historia))
         for quien, por, de, cita in sorted(recibidas(w, bruno, piezas)):
+            de = cuenta.de_cual(de, cita)
             f = cuenta.fuentes.get((de, cita))
             assert f is not None and cuenta.puede(quien, por, de, cita), f"{quien} {por} «{de}»: {(semilla, historia, f)}"
-            dadas |= {(quien, por), de}
+            dadas |= {(quien, por), de if de in CLASES else "descripción"}
             abiertas += not alcanza(quien, cuenta.niveles(f)[1])
     return abiertas, por_la_regla
 

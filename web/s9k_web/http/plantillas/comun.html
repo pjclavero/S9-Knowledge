@@ -152,6 +152,20 @@
 {% endif %}
 {% endmacro %}
 
+{# Lo que se abre y aun así no se verá. Que no salga ninguna cita no dice cuál es ni que no la haya. #}
+{% macro sin_cita(boveda, xs, hecho=False) %}
+{% if xs %}
+<h3>{{ "Queda abierto, pero no se ve" if hecho else "Quedaría abierto, pero no se vería" }} <span class="cuenta">({{ xs|length }})</span></h3>
+<p>Sin ninguna cita a la vista, algo solo lo ve quien ya lo tenga revelado.</p>
+<ul>{% for x in xs %}
+  <li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi>
+  {% if x.citas %}<p>Para que se vea tiene que verse {{ "esta cita" if x.citas|length == 1 else "alguna de estas citas" }}: ábrela y, si están más cerrados que ella, abre también su fragmento y su documento. O revélalo a quien deba saberlo.</p>
+  <ul>{% for c in x.citas %}<li><bdi>{{ c.texto_es }}</bdi> <a href="{% if c.decidible %}{{ boveda.enlace("/clasificar/evidencia/" ~ c.evidence_id, documento=c.document_id, ambito=c.ambito_id) }}{% else %}{{ boveda.enlace("/cita/" ~ c.evidence_id) }}{% endif %}">{{ "Cambiar quién puede verla" if c.decidible else "Ver la cita" }}</a>{% if c.decidible %} · <a href="{{ boveda.enlace("/documentos/" ~ c.document_id ~ "/fragmentos", ambito=c.ambito_id) }}">Su documento y sus fragmentos</a>{% endif %}</li>{% endfor %}</ul>
+  {% else %}<p>No se verá hasta abrir su fuente o revelarlo.</p>{% endif %}</li>
+{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
 {% macro cierre(boveda, a) %}
 {% if a.cerradas %}
 <h3>También se cierra <span class="cuenta">({{ a.cerradas|length }})</span></h3>
@@ -191,25 +205,35 @@
   <ul>{% for x in p.ajenas %}<li>{{ x.pieza.elemento.tipo|es }} ({{ x.contexto_es }}): {{ x.pieza.texto_es }}</li>{% endfor %}</ul>
   {% endif %}
   <p class="ayuda">{{ p.lectura.aviso_es }}</p>
+{% elif p.descripcion %}
+  <p>Cambia la descripción «<bdi>{{ p.descripcion.texto_es }}</bdi>».</p>
+  {% if p.descripcion.otras %}
+  <h3>También {{ "cambia esta otra descripción" if p.descripcion.otras|length == 1 else "cambian estas otras descripciones" }}</h3>
+  <ul>{% for x in p.descripcion.otras %}<li>{{ x.texto_es }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p>Sus citas y el documento del que sale conservan su nivel.</p>
 {% else %}
   <p>Cambia solo este elemento. Sus citas y el documento del que sale conservan su nivel.</p>
 {% endif %}
+{% set no_se_ve = p.avisa or p.abre or p.descripcion %}
+{% if no_se_ve %}{{ sin_cita(boveda, no_se_ve.sin_cita) }}{% endif %}
 <form method="post" action="{{ accion }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if p.avisa %}<input type="hidden" name="sin_cita" value="{{ p.avisa.huella }}">{% endif +%}
   <input type="hidden" name="nivel" value="{{ p.nivel.value }}">
   <input type="hidden" name="vista" value="{{ p.vista }}">
   {% if p.decidibles %}
   <fieldset>
     <legend>El nombre se lee también en {{ p.decidibles|length }} {{ "sitio" if p.decidibles|length == 1 else "sitios" }}: decide cada uno</legend>
     <label for="todas">Para todos</label>
-    {{ niveles("todas", "todas", p.nivel.value) }}
+    {{ niveles("todas", "todas", p.elegido.get("todas") or p.nivel.value) }}
     <ul class="lisa">
       {% for x in p.decidibles %}
       <li class="pieza">
         <p>{{ x.pieza.elemento.tipo|es }} ({{ x.contexto_es }}), ahora «{{ x.pieza.nivel|es }}»{% if x.pieza.por_decidir %} <span class="marca-matiz">Por decidir</span>{% endif %}<br>{{ x.pieza.texto_es }}</p>
         {% if p.una_a_una %}
         <label for="pieza-{{ loop.index0 }}">Nivel de esta</label>
-        {{ niveles("pieza-" ~ loop.index0, "pieza-" ~ loop.index0, "", "El elegido para todos") }}
+        {{ niveles("pieza-" ~ loop.index0, "pieza-" ~ loop.index0, p.elegido.get("pieza-" ~ loop.index0, ""), "El elegido para todos") }}
         {% endif %}
       </li>
       {% endfor %}
@@ -232,7 +256,7 @@
 {% endmacro %}
 
 {# `hecho`: ya se ha confirmado; si no, es lo que pasaría. #}
-{% macro lo_que_cambia(v, hecho=False) %}
+{% macro lo_que_cambia(boveda, v, hecho=False) %}
 {% if v.aviso_es %}<p>{{ v.aviso_es }}</p>{% endif %}
 {{ grupo("Queda más a la vista" if hecho else "Quedaría más a la vista", v.abre) }}
 {{ grupo("Queda más reservado" if hecho else "Quedaría más reservado", v.cierra) }}
@@ -240,12 +264,26 @@
 {{ grupo("Deja de estar publicado" if hecho else "Dejaría de estar publicado", v.desaparecen) }}
 {{ grupo("Cambia su contenido o sus citas" if hecho else "Cambiaría su contenido o sus citas", v.cambian) }}
 {{ grupo("Queda por decidir" if hecho else "Quedaría por decidir", v.esperan) }}
+{{ sin_cita(boveda, v.sin_cita, hecho) }}
 {{ sustituidas(v.sustituidas) }}
 {% if v.arrastra is defined and v.arrastra %}
 <h3>Deja de verse con ella <span class="cuenta">({{ v.arrastra|length }})</span></h3>
 <ul>{% for x in v.arrastra %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
 {% endif %}
-{% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan) %}<p>{{ "No ha cambiado nada de lo publicado." if hecho else "Nada de lo publicado cambiaría." }}</p>{% endif %}
+{% if v.no_se_funden is defined and v.no_se_funden %}
+<h3>{{ "No se han unido" if hecho else "No se unirían" }}</h3>
+<ul>{% for x in v.no_se_funden %}<li><bdi>{{ x.nombres[0] }}</bdi> y <bdi>{{ x.nombres[1] }}</bdi></li>{% endfor %}</ul>
+<p>{{ "Siguen" if hecho else "Seguirían" }} siendo dos, con un enlace entre ellas que no ve todo el mundo.</p>
+{% endif %}
+{% if v.identidad_revelada is defined and v.identidad_revelada %}
+<h3>{{ "Se revela" if hecho else "Se revelaría" }}</h3>
+<p>Que son la misma, también a quien hoy solo conoce a una.</p>
+{% endif %}
+{% if v.sin_clasificar is defined and v.sin_clasificar %}
+<h3>{{ "Deja" if hecho else "Dejaría" }} de verse hasta que alguien lo clasifique o deshaga el cambio <span class="cuenta">({{ v.sin_clasificar|length }})</span></h3>
+<ul>{% for x in v.sin_clasificar %}<li>{{ x.elemento.tipo|es }}: {{ x.texto_es }}</li>{% endfor %}</ul>
+{% endif %}
+{% if not (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan or (v.no_se_funden is defined and v.no_se_funden)) %}<p>{{ "No ha cambiado nada de lo publicado." if hecho else "Nada de lo publicado cambiaría." }}</p>{% endif %}
 {% endmacro %}
 
 {# A quién llega una revelación, antes de confirmarla. #}
@@ -299,6 +337,7 @@
   (i.entidades_desdobladas, "Entidades que allí serán otras, porque desde allí no se ven las de aquí"), (i.eventos_sin_lugar_ni_fecha, "Acontecimientos de aquí que se quedan sin lugar o sin fecha"),
   (i.entidades_sin_nombre|length, "Entidades de aquí que se quedan sin nombre"), (i.afectadas|length, "Cosas que se dicen de ellas y se leerán sin ese nombre"),
   (i.decisiones_trasladadas, "Decisiones de personas que se conservan"), (i.decisiones_en_aviso|length, "Decisiones que allí habrá que mirar: quedan en los avisos"),
+  (i.aperturas_sin_trasladar|length, "Cosas que alguien había abierto y que allí llegan con el nivel de sus fuentes"),
   (i.correcciones_sin_trasladar|length, "Correcciones que allí hay que decidir de nuevo"), (i.retenidos|length, "Cosas que no se pueden publicar allí")) if n %}
   <dt>{{ t }}</dt><dd>{{ n }}</dd>
 {% endfor %}

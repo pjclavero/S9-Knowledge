@@ -2,14 +2,15 @@
 se le permite está en `test_ordenes`; aquí, que las pantallas no se lo saltan."""
 from __future__ import annotations
 
+import html
 import re
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import pytest
 
 from http_cliente import a_la_vista, campos, montar
-from mundo import ANA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
-from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, cuaderno, dama, ocultar_pasaje
+from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, hecho_copiado, identidad_copiada, ocultar_pasaje
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -112,6 +113,32 @@ def test_lo_que_espera_se_decide_por_documento_o_por_fragmento(w):
     assert "No hay nada que decidir" in d.ver(f"{B}/avisos{DE_P1}").texto
 
 
+def test_lo_que_se_abre_y_no_se_vera_se_ensena_antes_de_confirmar(w):
+    doc, cita, hecho = confesion(w.mundo)
+    w.lectura.publicado(V)
+    d, ruta, suya = dentro(montar(w), "directora"), f"/clasificar/afirmacion/{hecho}", f"/clasificar/evidencia/{cita}"
+    antes, no_se_ve = publicado(w), "Quedaría abierto, pero no se vería"
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=partida").texto
+    enlace = html.unescape(re.search(rf'href="([^"]*{suya}[^"]*)"', p)[1])
+    assert no_se_ve in p and "Eva confiesa que apagó el faro" in d.ver(enlace).texto
+    fragmentos = html.unescape(re.search(rf'href="([^"]*/documentos/{doc}/fragmentos[^"]*)"', p)[1])       # quizá los cierren ellos
+    assert "su fragmento y su documento" in p and "Eva confiesa que apagó el faro" in d.ver(fragmentos).texto
+    assert no_se_ve not in d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
+    datos = {**campos(p, ruta), "motivo": "m"}
+    assert d.enviar(f"{B}{ruta}{DE_P1}", {**datos, "vista": ""}).estado == 409 and publicado(w) == antes
+    assert "Queda abierto, pero no se ve" in d.enviar(f"{B}{ruta}{DE_P1}", datos).texto and publicado(w) > antes
+    corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "secreto"}, "otra vez")
+    w.lectura.publicado(V)
+    trozo = next(v for v in w.ordenes.fragmentos(w["directora"], V, P1_, doc)).fragmento.elemento.id
+    uno, antes = f"/documentos/{doc}/fragmentos/{trozo}", publicado(w)
+    datos = campos(d.ver(f"{B}{uno}{DE_P1}").texto, uno) | {"pieza-2": "partida", "motivo": "m"}       # el hecho sí; su cita, no
+    r = d.enviar(f"{B}{uno}{DE_P1}", datos)
+    assert r.estado == 409 and no_se_ve in r.texto and publicado(w) == antes
+    otra = campos(r.texto, uno)
+    assert otra["pieza-2"] == "partida" and otra["sin_cita"]
+    assert d.enviar(f"{B}{uno}{DE_P1}", otra).estado == 200 and publicado(w) > antes
+
+
 def test_un_aviso_de_nivel_se_resuelve_en_su_ambito(w):
     g = dentro(montar(w), "general")
     a = next(a for a in w.abrir("general").avisos() if a.clase == "nivel" and a.ambito_id == R and a.elemento.tipo == "afirmacion")
@@ -166,3 +193,118 @@ def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_qui
     assert nivel() == "partida"
     assert d.enviar(f"{B}{deshacer}{DE_P1}", {**campos(p, deshacer), "motivo": "me equivoqué"}).estado == 303 and nivel() == "general"
     assert deshacer not in d.ver(f"{B}/correcciones{DE_P1}").texto
+
+
+def test_por_que_se_abrio_lo_de_una_nota_personal_no_sale_en_correcciones(w):
+    abierta_de_una_nota(w.mundo, "descripcion")
+    corregir(w.mundo, "cambiar_visibilidad", [derive_id("clm", V, "rumor")], {"nivel": "general"}, "lo abre otra persona")
+    p = dentro(montar(w), "directora").ver(f"{B}/correcciones{DE_P1}").texto
+    assert "lo abre otra persona" in p and "Pelusa" not in p
+
+
+@pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
+def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_se_da_por_vista(w, orden, datos):
+    copia, gala = identidad_copiada(w.mundo, orden, datos)
+    suyas = lambda: [r for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EQUIVALENCIA and gala in r["entidades"]]  # noqa: E731
+    w.lectura.publicado(V)
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    avisos = lambda: [a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "cierre_copiado"]  # noqa: E731
+    a, = avisos()
+    assert [x.elemento.id for x in a.afectados] == [copia] and "Gala" in a.texto_es and "son la misma identidad" in a.texto_es
+    aviso, lista = f"/avisos/{a.aviso_id}", d.ver(f"{B}/avisos{DE_P1}").texto
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    assert aviso in lista and "Cerrado o retirado por lo que se decidió de otra cosa" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
+    assert a.texto_es in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
+    abrir = f"/clasificar/equivalencia_identidad/{copia}"                      # retirada no se puede: no se ofrece
+    assert (abrir in p, "quedó retirada" in p) == ((False, True) if orden == "retractar" else (True, False))
+    assert orden == "retractar" or d.ver(f"{B}{abrir}{DE_P1}").estado == 200
+    antes = suyas()
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
+    assert not avisos() and suyas() == antes and d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
+def test_un_hecho_que_sigue_cerrado_por_lo_que_se_decidio_de_otro_se_avisa_con_la_orden_de_la_que_le_viene(w):
+    copia, cierre = hecho_copiado(w.mundo, "cambiar_visibilidad", {"nivel": "secreto"})
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    a, = (x for x in w.abrir("directora", ambito_id=P1_).avisos() if x.clase == "cierre_copiado")
+    aviso, deshacer = f"/avisos/{a.aviso_id}", f"/correcciones/{cierre}/deshacer"
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    assert "Un hecho quedó cerrado por lo que se decidió de otro" in p and a.texto_es in p and f"/clasificar/afirmacion/{copia}" in p
+    assert deshacer in p and d.ver(f"{B}{deshacer}{DE_P1}").estado == 200
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
+    assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
+def test_de_varias_descripciones_iguales_la_ficha_ofrece_la_que_cambiaria(w):
+    """Dos secretas de Ana en el mismo ámbito se llaman igual: sale una, y su página enseña esa misma."""
+    l = Lote("cripta", nivel="secreto", doc="cripta")
+    l.entidad("Ana", x := l.frase("Ana baja cada noche a la cripta"), description_es="Guardiana de la cripta", description_evidence_ids=[x])
+    w.mundo.lote(l)
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    g = dentro(montar(w), "general")
+    suya, = (v for v in w.abrir("general").nombres_y_descripciones(ANA)
+             if v.elemento.tipo == "descripcion" and v.elemento.subclave == "secreto" and v.ambito_id == R)      # la pública es otra cosa
+    ofrece = [html.unescape(x) for x in re.findall(r'href="([^"]*/clasificar/descripcion/[^"]*)"', g.ver(f"{B}/entidades/{ANA}").texto)]
+    de_la_raiz = [x for x in ofrece if "sub=secreto" in x and (f"ambito={R}" in unquote(x) or "ambito=" not in x)]
+    assert len(de_la_raiz) == 1 and suya.texto_es in g.ver(de_la_raiz[0]).texto
+
+
+def otra_descripcion(m, texto: str = "Barquera de Puerto") -> None:
+    """Otra de Ana, pública como «Vecina de Puerto»: en el contrato se llaman igual."""
+    l = Lote(texto, doc=texto)
+    l.entidad("Ana", x := l.frase(f"De Ana se cuenta: {texto}"), description_es=texto, description_evidence_ids=[x])
+    m.lote(l)
+
+
+def test_antes_de_cerrar_una_descripcion_se_ensenan_las_que_van_con_ella(w):
+    otra_descripcion(w.mundo)
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    app, las_dos = montar(w), ("Barquera de Puerto", "Vecina de Puerto")
+    g, j, ruta = dentro(app, "general"), dentro(app, "jugador"), f"/clasificar/descripcion/{ANA}"
+    suya, = (v for v in w.abrir("general").nombres_y_descripciones(ANA) if v.elemento.tipo == "descripcion" and v.elemento.subclave == "general")
+    otra, = {*las_dos} - {suya.texto_es}
+    ve = lambda: [x for x in las_dos if x in j.ver(f"{B}/entidades/{ANA}").texto]  # noqa: E731
+    igual, p = (g.ver(f"{B}{ruta}?sub=general&nivel={n}").texto for n in ("general", "referencia"))
+    assert "También cambia" not in igual and otra not in igual and "solo este elemento" not in igual      # ni que las haya ni que no
+    assert "También cambia esta otra descripción" in p and otra in p and "solo este elemento" not in p
+    datos = {**campos(p, ruta), "motivo": "m"}
+    for vista in ("", campos(igual, ruta)["vista"]):
+        assert g.enviar(f"{B}{ruta}?sub=general", {**datos, "vista": vista}).estado == 409 and ve()
+    assert g.enviar(f"{B}{ruta}?sub=general", datos).estado == 200 and not ve()
+
+
+def test_la_ficha_ensena_las_citas_de_una_identidad_y_sin_ellas_no_deja_hueco(w):
+    l = Lote("dama", ambito=P1, nivel="partida", doc="dama")
+    otra = l.entidad("la Dama", l.frase("La Dama canta en la plaza"))
+    w.mundo.lote(l)
+    corregir(w.mundo, "fusionar", [EVA, otra], {"superviviente": EVA}, "son la misma")       # sin revelarlo: queda dicho, sin citas
+    w.lectura.publicado(V)
+    app = montar(w)
+    d, j = dentro(app, "directora"), dentro(app, "jugador")
+    identidad = lambda n: re.search(r"<h2>Es la misma identidad que</h2>\s*<ul>(.*?)</ul>", n.ver(f"{B}/entidades/{EVA}{DE_P1}").texto, re.S)  # noqa: E731
+    dicho = identidad(d)[1]
+    assert "la Dama" in dicho and "cita" not in dicho and "<details" not in dicho and identidad(j) is None
+    for nombre, nivel, frase in (("carta", "partida", "Eva es la Dama"), ("informe", "secreto", "Bajo la capa de la Dama está Eva")):
+        l = Lote(nombre, ambito=P1, nivel=nivel, doc=nombre)
+        l.opera("equivalencia", [l.referir(EVA), l.referir(otra)], l.frase(frase))
+        w.mundo.lote(l)
+    w.lectura.publicado(V)
+    dicho = identidad(j)[1]
+    assert "1 cita<" in dicho and "Eva es la Dama" in dicho and "capa de la Dama" not in dicho and "capa de la Dama" in identidad(d)[1]
+    cita = html.unescape(re.search(r'href="([^"]*/cita/[^"]*)"', dicho)[1])
+    assert "Eva es la Dama" in j.ver(cita).texto
+
+
+def test_si_entretanto_se_ofrece_otra_descripcion_se_vuelve_a_ensenar(w):
+    """Con ese nivel no se cierra ninguna más, ni antes ni después: lo único que cambia es cuál se clasifica."""
+    g, orden = dentro(montar(w), "general"), f"{B}/clasificar/descripcion/{ANA}?sub=general"
+    p = g.ver(f"{orden}&nivel=general").texto
+    otra_descripcion(w.mundo, "Alfarera de Puerto")
+    w.lectura.publicado(V)
+    antes, datos = w.mundo.almacen.escrituras, {**campos(p, "/clasificar/"), "motivo": "m"}
+    r = g.enviar(orden, datos)
+    assert "Cambia la descripción «<bdi>Vecina de Puerto</bdi>»" in p and "Cambia la descripción «<bdi>Alfarera de Puerto</bdi>»" in r.texto
+    assert r.estado == 409 and w.mundo.almacen.escrituras == antes
+    assert g.enviar(orden, {**campos(r.texto, "/clasificar/"), "motivo": "m"}).estado == 200

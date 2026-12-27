@@ -256,13 +256,18 @@ def _de_menos_a_mas(a: Apoyo) -> tuple:
 
 
 # ----------------------------------------------------------------- lo que se abre a propósito
-def abre(hasta: str | None, origenes: Iterable[str]) -> bool:
-    """¿Abre lo que cierran todos esos niveles quien abrió la pieza cuando sus fuentes le daban los de `hasta` (con comas)? Cada uno tiene que
-    ser igual o menos cerrado que alguno. Si no consta, no; y «sin clasificar» o denegado no dicen hasta dónde: por encima no hay nada."""
-    topes, origenes = [N(x) for x in hasta.split(",")] if hasta else [], [N(x) for x in origenes]
-    if not topes or not origenes or {N.pendiente_clasificacion, N.denegado} & set(topes):
+def _cuales(niveles: str | Iterable[str] | None) -> list[N]:
+    """ÚNICO sitio que lee varios niveles. Se guardan y se pasan como un texto, separados por comas («director,grupo»; uno solo, tal cual)."""
+    return [N(x) for x in (niveles.split(",") if isinstance(niveles, str) else niveles or ()) if x]
+
+
+def abre(hasta: str | None, origenes: str | Iterable[str]) -> bool:
+    """¿Abre lo que cierran todos esos niveles quien abrió la pieza cuando sus fuentes le daban los de `hasta`? Cada uno tiene que ser igual o
+    menos cerrado que alguno. Si no consta, no; y «sin clasificar» o denegado no dicen hasta dónde: por encima no hay nada."""
+    topes, suyos = _cuales(hasta), _cuales(origenes)
+    if not topes or not suyos or {N.pendiente_clasificacion, N.denegado} & set(topes):
         return False
-    return all(any(comparar_restriccion(n, tope) in ("menor", "igual") for tope in topes) for n in origenes)
+    return all(any(comparar_restriccion(n, tope) in ("menor", "igual") for tope in topes) for n in suyos)
 
 
 def _sin_lo_decidido(r: Registro) -> Registro:
@@ -452,7 +457,7 @@ def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool],
 
     def llega(a: Apoyo) -> bool:
         return lo_abre(a) or (expreso(r) and not a.aparte and abre(r.get("nivel_abierto"), a.origenes)) or alcanza({
-            **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), DE_UN_APOYO: "" if a.aparte else " ".join(a.origenes)})
+            **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), DE_UN_APOYO: "" if a.aparte else ",".join(a.origenes)})
     vistos = [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r), citas, caidos=caidos) if all(map(ve_cita, a.citas)) and llega(a)]
     return vistos if base is None or not libre(r) else [_con_lo_decidido(base, a, lo_abre(a)) for a in vistos]
 
@@ -465,8 +470,8 @@ def los_que_lee(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool], v
 
 
 def rango(nivel: str) -> int:
-    """De menos a más cerrado, también entre los que el contrato no compara. De varios (con comas), el del más cerrado."""
-    return max(_ORDEN.index(N(n)) for n in nivel.split(","))
+    """De menos a más cerrado, también entre los que el contrato no compara. De varios, el del más cerrado."""
+    return max(map(_ORDEN.index, _cuales(nivel)))
 
 
 def es_dicho(r: Registro) -> bool:

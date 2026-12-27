@@ -8,6 +8,7 @@ from itertools import permutations
 import pytest
 
 from escritor_fabrica import P1, P2, V, Lote, elemento, ent, revelacion
+from s9k_contrato.comun import NivelVisibilidad
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_contrato.web import Permiso
@@ -42,12 +43,16 @@ def fuente(ana, doc, nivel, palabras, restriccion=None, valor="la llave", lote=N
 
 
 def lo_que_leen(esc, bruno):
-    """De cada lector y cada hecho que ve: qué se guarda, con qué palabras y con qué citas. Uno que es parte de otro, solo si no ve ese."""
+    """De cada lector y cada hecho que ve: qué se guarda, con qué palabras y con qué citas. Uno que es parte de otro, solo si no ve ese; y si lo
+    ve, con las citas del suyo. Menos las de fuentes que, siendo uno, quedan cerradas por dos niveles que no se comparan: en el suyo los ve por
+    separado (el que le puso alguien y el de la cita), y juntos solo los ve quien clasifica. Así se lee de menos, nunca de más."""
     def mirar(b, ctx):
         res = []
         for r in b.listar(M.AFIRMACION):
             if (d := ver_afirmacion(b, r["id"], ctx)).visible and (entero := afirmacion_para(b, r["id"], ctx)) != r["id"]:
-                assert set(d.evidencias_visibles) <= set(ver_afirmacion(b, entero, ctx).evidencias_visibles), r["id"]
+                juntos = {i for a in niveles.apoyos_de(niveles.de_lectura(b), b.nodo(M.AFIRMACION, entero))
+                          if a.nivel == NivelVisibilidad.pendiente_clasificacion for i in a.citas}
+                assert set(d.evidencias_visibles) - juntos <= set(ver_afirmacion(b, entero, ctx).evidencias_visibles), r["id"]
             elif d.visible:
                 if (texto := texto_para(b, r["id"], ctx)) is None:         # no consta con qué palabras se puede decir
                     res.append((r["predicado_codigo"], None, []))
@@ -843,6 +848,11 @@ def test_sin_clasificar_y_denegado_no_dicen_hasta_donde_se_abrio():
     """También lo que ya se guardó así: por encima de eso no hay nada, y lo abriría todo."""
     assert not any(niveles.abre(hasta, [suyo]) for hasta in ("pendiente_clasificacion", "denegado") for suyo in ("partida", "secreto"))
     assert niveles.abre("secreto", ["partida", "director"]) and not niveles.abre("director,grupo", ["partida", "secreto"])
+
+
+def test_varios_niveles_son_un_texto_con_comas_tambien_al_preguntar():
+    assert niveles.abre("director", "partida") and niveles.abre("director,grupo", "director,grupo")
+    assert not niveles.abre("director", "director,grupo") and not niveles.abre("director", "") and not niveles.abre(None, "partida")
 
 
 def test_lo_denegado_no_lo_rebaja_lo_que_se_decide_de_otro_y_se_avisa():
