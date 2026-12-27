@@ -222,7 +222,8 @@ class QuienOrdena:
 
     def como_se_le_ensena(self, etiqueta: str, r: Registro | None) -> Registro | None:
         """Una afirmación, con las palabras que puede leer (`sus_palabras`); si no consta ninguna, sin ellas: `contenido` y `predicado_es` son
-        None, y nunca los de la pieza, que pueden ser de una fuente que no ve. Lo demás, con las citas que ve."""
+        None, y nunca los de la pieza, que pueden ser de una fuente que no ve. Lo demás, con las citas que ve. Qué abrió quien decidió su nivel
+        no se dice: puede llevar citas que no ve."""
         if r is None or not self.consta:
             return r
         if etiqueta in (M.PARTICIPACION, M.CONTRADICCION):   # con las palabras de las fuentes por las que lo conoce
@@ -233,9 +234,10 @@ class QuienOrdena:
             return r
         if etiqueta != M.AFIRMACION:
             suyas = self.sus_citas(r)
-            return {**r, "evidencias": [i for i in r.get("evidencias") or [] if i in suyas]}
+            return {**r, "evidencias": [i for i in r.get("evidencias") or [] if i in suyas], "nivel_abierto": None}
         contenido = self.sus_palabras(r)
-        return {**r, "contenido": contenido, "predicado_es": json.loads(contenido)["predicate"]["label_es"] if contenido else None}
+        return {**r, "contenido": contenido, "predicado_es": json.loads(contenido)["predicate"]["label_es"] if contenido else None,
+                "nivel_abierto": None}
 
     def sus_palabras(self, r: Registro) -> str | None:
         """Las de una fuente que ve o, si se le reveló y no ve ninguna, las que se guardaron al revelárselo (`lectura.texto_para`)."""
