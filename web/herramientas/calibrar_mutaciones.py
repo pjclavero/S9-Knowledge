@@ -377,6 +377,8 @@ MUTACIONES = [
     ("O194", "lo que confirmó quien lo veía abierto, por lo que se abre hoy", P, 'abrian.get(x, (hoy or {}).get("nivel_abierto"))', '(hoy or {}).get("nivel_abierto")'),
     ("O195", "abrir algo que no se verá sin haberlo dicho", O, '            if vista != (suya.huella or ""):', "            if False:"),
     ("O196", "decidir un fragmento sin decir lo que no se verá", O, "if (huella := _huella_sin_cita(*res)) and vista != huella:", "if False:"),
+    ("O230", "que hay una orden que denegó algo, a quien no le consta", P, "if (suya := self.correccion(o)) is not None for q in [suya[0]]]",
+     "for q in [self._b.nodo(M.CORRECCION, o)] if q is not None]"),
     ("O228", "a cuántos sigue revelado y si es una cuenta, a quien no dirige", O, "if x == DE_FORMA_DIRECTA and not dirige else x", "if False else x"),
     ("O229", "a quién sigue revelado lo que espera, al cerrarlo de una vez", O, "                deja = self._ya_visto(cx, pasos, vista)\n\n",
      "                deja: _Deja = ([], [])\n\n"),

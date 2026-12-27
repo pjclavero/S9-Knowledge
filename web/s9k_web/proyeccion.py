@@ -116,6 +116,7 @@ from .vistas import (
     MiembroView,
     ParejaView,
     ParticipanteView,
+    OrdenQueDeniegaView,
     PiezaSinCitaView,
     PiezaView,
     PropuestaRevelacionView,
@@ -1835,9 +1836,11 @@ class Proyeccion:
                             sustituidas=sustituidas, sin_cita=sin_cita, siguen_revelados=list(siguen), copias=copias, ya_no_estan=vacias, ya_deshecha=ya_deshecha,
                             aviso_es=" ".join(avisos) or None, **listas)
 
-    def sin_cita(self, abiertas: Mapping[str, Iterable[str]], afectados: Collection[str] = ()) -> list[PiezaSinCitaView]:
+    def sin_cita(self, abiertas: Mapping[str, Iterable[str]], afectados: Collection[str] = (),
+                 denegado_por: Mapping[str, Iterable[str]] = MappingProxyType({})) -> list[PiezaSinCitaView]:
         """Lo que dice el escritor que se abre y no se verá (`Alcance.abiertas_sin_cita`), de lo que ve quien ordena; de sus citas, también solo
-        las que ve. `afectados`: lo que ya ha pasado por `ve_afectados`, esté o no publicado."""
+        las que ve. `afectados`: lo que ya ha pasado por `ve_afectados`, esté o no publicado. `denegado_por`: las órdenes por las que está
+        denegado lo que las sostiene (`Alcance.denegado_por`); se dicen las que le constan, como en `correcciones`, y de las demás nada."""
         res = []
         for i, citas in abiertas.items():
             x = next(((e, i) for e in M.CON_APOYOS if self._b.nodo(e, i) is not None), None)
@@ -1847,7 +1850,9 @@ class Proyeccion:
             res.append(PiezaSinCitaView(elemento=ref_de(r), texto_es=self._texto_tocado(x, r, {}), citas=[CitaCerradaView(
                 evidence_id=c["id"], document_id=c["document_id"], ambito_id=c["ambito_id"], texto_es=textos.cita(c["cita"]),
                 decidible=self._tiene(Permiso.clasificar, c["ambito_id"]) and any(
-                    y.elemento.id == c["id"] for v in self.fragmentos(c["document_id"], c["ambito_id"]) for y in v.citas)) for c in suyas]))
+                    y.elemento.id == c["id"] for v in self.fragmentos(c["document_id"], c["ambito_id"]) for y in v.citas)) for c in suyas],
+                denegada_por=[OrdenQueDeniegaView(correction_id=o, op_es=textos.texto(CorrectionOp(q["op"])), author=q["autor"], created_at=q["registrado_en"])
+                              for o in sorted(denegado_por.get(i, ())) if (suya := self.correccion(o)) is not None for q in [suya[0]]]))
         return sorted(res, key=lambda v: (v.elemento.tipo.value, v.texto_es, clave_elemento(v.elemento)))
 
     def pieza(self, ident: str) -> ElementoVisible | None:

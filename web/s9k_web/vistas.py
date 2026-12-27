@@ -330,12 +330,23 @@ class CitaCerradaView(Modelo):
     decidible: bool = Field(description="Puede cambiar su nivel desde aquí.")
 
 
+class OrdenQueDeniegaView(Modelo):
+    """Una orden que cerró a «denegado» lo que sostiene una pieza. Solo si le consta a quien ordena, que entonces puede deshacerla."""
+
+    correction_id: ObjId
+    op_es: str
+    author: str
+    created_at: str
+
+
 class PiezaSinCitaView(Modelo):
     """Algo que se abre y aun así no se verá: ninguna de sus citas se ve con ese nivel, y sin citas solo se le enseña a quien se le reveló."""
 
     elemento: ElementoRef
     texto_es: str
     citas: list[CitaCerradaView] = Field(description="Vacía: no ve cuáles. No se le dice que las hay.")
+    denegada_por: list[OrdenQueDeniegaView] = Field(default_factory=list, description="Lo que la sostiene está «denegado» por estas órdenes. Si "
+                                                    "hay alguna que no le consta, no se le dice.")
 
 
 class ReveladaView(Modelo):
