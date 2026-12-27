@@ -6,7 +6,8 @@ ahora lo ocultado; ante la duda, cierra y avisa:
 1. lo que dice algo de ello lo hereda (`hereda_de`): un trozo de `TROZO` palabras seguidas o, si no está entero en el texto
    nuevo, una sola de sus palabras propias: las que lo distinguen (`distintivas`) y no se leen en nada que esté a la vista;
 2. mientras falte algo y nadie haya dicho qué es ahora, todo texto nuevo del documento espera decisión (`cautela_de`);
-3. lo que ya estaba a la vista, con las mismas palabras, sigue a la vista.
+3. un fragmento que ya estaba a la vista, con las mismas palabras, sigue a la vista. Una cita así conserva su nivel, pero si llega en un
+   fragmento que se cierra por lo anterior no se lee hasta que se abra él (`citas`).
 
 Solo una persona vuelve a abrir (`Contexto.clasificar_humano` pasa esas listas a `decidido_de` y `decidido_cautela`), y solo
 lo que nombra: su decisión suelta los trozos que dice ESE texto (`_activos`), y una sobre un fragmento no suelta lo que se

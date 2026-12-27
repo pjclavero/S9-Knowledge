@@ -36,6 +36,7 @@ from escritor_fabrica import P1, P2, V, Lote
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Correction
 from s9k_integracion.escritor import modelo as M, niveles
+from s9k_integracion.escritor.citas import cerrado_por_alguien
 from s9k_integracion.escritor.contexto import Contexto, NoAplicable, ref_de
 from s9k_integracion.escritor.lectura import ver_afirmacion, visible
 from s9k_integracion.escritor.ocultacion import Herencia, Seguimiento
@@ -98,6 +99,7 @@ class Historia:
         self.primera: dict[tuple[str, tuple], int] = {}      # (clase, texto) -> cuándo se publicó por primera vez
         self.ordenes: list[dict] = []
         self.borradas: list[tuple] = []
+        self.fragmento_de: dict[str, str] = {}               # cita -> su fragmento
         self.fragmentos = [[self.frase()], [self.frase(), self.frase(citada=False)],
                            [self.frase(citada=i % 3 == 0) for i in range(4)] + [self.frase(largo=25, citada=False)], [self.frase()]]
         self.publicar()
@@ -182,6 +184,7 @@ class Historia:
                     e = derive_id("evd", V, fragmento, str(ini), texto)
                     l.evs[e], l.tramos[e], citas[e] = len(l.frases) - 1, (ini, ini + len(texto)), t
                     self.anota("cita", e, t)
+                    self.fragmento_de[e] = fragmento
                 ini += len(" ".join(palabras(ts))) + 1
             citado = any(x in citas for x, n in l.evs.items() if n == len(l.frases) - 1)
             for m in dict.fromkeys(p for p, _ in entero if p in self.unicas) if propio and citado else ():
@@ -281,7 +284,7 @@ class Historia:
         if not self.corrige("cambiar_visibilidad", objetivo, payload={"nivel": nivel, **payload}):
             return
         self.ordenes.append(dict(n=self.n, clase=clase, id=objetivo, cierra=not abre, dice=dice, rev=self.version_de.get(objetivo, self.rev),
-                                 antes={palabras(self.dicho[i]) for i in antes}, hito=len(self.historia)))
+                                 antes={palabras(self.dicho[i]) for i in antes}, hito=len(self.historia), fragmentos=self.sus_fragmentos(antes)))
         self.cuenta[f"{clase} {'abre' if abre else 'cierra'}"] += 1
         if abre:                                             # por su nombre: manda sobre lo que la fusión le hizo
             self.fundidas.pop(objetivo, None)
@@ -326,12 +329,14 @@ class Historia:
         if not any(x["clase"] == "documento" for x in self.ordenes):
             ahora = self.a_la_vista()
             mal = {i for i in antes - ahora - esperan if not {x for t in self.dicho[i] for x in t} & jamas}
+            mal -= self.por_su_fragmento(mal, self.sus_fragmentos(antes), True)
             quedan = self.como_esta() if mal else {}
             self.exige(not mal, f"deshacer cierra sin avisar lo que nadie ocultó: {mal}" + "".join(
                 f"\n    {i}\n      antes: {estaban[i]}\n      ahora: {quedan[i]}" for i in sorted(mal)))
         # Desde ella solo se han publicado versiones: lo que se veía antes vuelve a verse, o alguien sabe que no.
         if o["cierra"] and all(x[0].startswith("versión") or x[-2:-1] == ("rechazado",) for x in self.historia[o["hito"]:-1]):
             faltan = {i for i in self.de_ahora() - self.a_la_vista() - esperan if palabras(self.dicho[i]) in o["antes"]}
+            faltan -= self.por_su_fragmento(faltan, o["fragmentos"], True)
             self.exige(not faltan, f"se deshizo lo que las ocultó y siguen cerradas sin aviso: {faltan}")
 
     def como_esta(self):
@@ -627,15 +632,32 @@ class Historia:
         return {e["id"] for e in nodos(self.esc, M.EVIDENCIA) if {e["id"], e["chunk_id"]} & suyas}
 
     def siguen(self, antes, cuando):
-        """Lo que se leía, si nadie lo ha ocultado nunca y sigue en el texto con las mismas palabras, se lee."""
+        """Lo que se leía, si nadie lo ha ocultado nunca y sigue en el texto con las mismas palabras, se lee. Salvo si llega en un fragmento
+        que ya no es el que se leía y que una persona tiene cerrado: entonces no se lee nada de él."""
         jamas = {s for o in self.ordenes if o["cierra"] for _, s in o["dice"]}
         *_, cerrado = self.oculto()
         if cerrado is not None:                              # entero: no se ve ninguna cita suya (`no_debe_leerse`)
             return
         textos = {self.dicho[i] for i in antes if not {s for _, s in self.dicho[i]} & jamas}
         deben = {i for i in self.de_ahora() if self.dicho[i] in textos}
+        deben -= self.por_su_fragmento(deben, self.sus_fragmentos(antes))
         self.exige(not (mal := deben - self.a_la_vista()), f"{cuando} deja de verse lo que nadie ocultó: {mal}")
         self.cuenta["sigue a la vista"] += len(deben)
+
+    def sus_fragmentos(self, citas):
+        """Lo que dicen los fragmentos de esas citas."""
+        return {self.dicho[self.fragmento_de[i]] for i in citas}
+
+    def por_su_fragmento(self, citas, leidos, al_deshacer=False):
+        """Las de un fragmento que tiene cerrado una persona, si no es, palabra por palabra, uno de los que se leían. Al deshacer una orden,
+        también si dice algo que otra, que sigue en pie, ocultó: vuelve a estar cerrado por ella."""
+        cerrados = {f["id"] for f in nodos(self.esc, M.FRAGMENTO) if cerrado_por_alguien(f)}
+        ocultas = [o["dice"] for o in self.ordenes if al_deshacer and o["cierra"] and not o.get("deshecha")]
+
+        def dice_algo_oculto(ts):
+            return any({s for _, s in ts} & {s for _, s in dice} or dentro(palabras(dice), palabras(ts)) for dice in ocultas if dice)
+        return {i for i in citas if (f := self.fragmento_de[i]) in cerrados and (
+            self.dicho[f] not in leidos or dice_algo_oculto(self.dicho[f]))}
 
     def comprobar(self):
         leidas, estado = self.se_lee(), self.oculto()

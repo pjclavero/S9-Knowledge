@@ -57,6 +57,9 @@ DE_REPASO = ("confirmados", "repasado", "por_repasar", "con_oculto")
 #: Su id lleva la revisión que los crea: no pueden existir ya, y si existieran la unicidad del almacén revertiría la orden.
 SIN_MIRAR = frozenset({CLASIFICACION, PARTICIPACION})
 
+#: Lo que hay que ver para leer una cita. Llevan en `cerrada_en` la revisión de la última orden que las cerró; 0, si la última las devolvió al
+#: nivel de su fuente (`citas`).
+DE_UNA_CITA = frozenset({DOCUMENTO, FRAGMENTO, EVIDENCIA})
 #: Registros que solo se añaden: el borrador rechaza cualquier cambio posterior.
 SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, MIGRACION, RECIBO, LOTE, TEXTO})
 

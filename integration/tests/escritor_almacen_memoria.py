@@ -23,16 +23,34 @@ def _copia(r: dict) -> dict:
     return {k: list(v) if isinstance(v, list) else v for k, v in r.items()}
 
 
+class _Nodos(dict):
+    """Cuenta los cambios: el índice de `_Tx` no puede quedarse viejo si una prueba escribe a mitad de una lectura."""
+    cambios = 0
+
+    def __setitem__(self, clave, r) -> None:
+        self.cambios += 1
+        super().__setitem__(clave, r)
+
+    def __delitem__(self, clave) -> None:
+        self.cambios += 1
+        super().__delitem__(clave)
+
+    def update(self, *otros, **mas) -> None:
+        self.cambios += 1
+        super().update(*otros, **mas)
+
+
 class _Tx:
     """No modifica ningún registro: escribir lo sustituye por otro. Así basta con copiar el diccionario, y al leer nada."""
 
     def __init__(self, nodos: dict, vault_id: str, fallar: bool) -> None:
-        self.nodos, self.vault_id, self.fallar = nodos, vault_id, fallar
-        self._por_etiqueta: dict | None = None
+        self.nodos, self.vault_id, self.fallar = _Nodos(nodos), vault_id, fallar
+        self._por_etiqueta: dict = {}
+        self._indexados = -1
 
     def _de(self, etiqueta):
-        if self._por_etiqueta is None:                       # recorrerlos todos en cada lectura era casi todo el tiempo
-            self._por_etiqueta = {}
+        if self._indexados != self.nodos.cambios:            # recorrerlos todos en cada lectura era casi todo el tiempo
+            self._por_etiqueta, self._indexados = {}, self.nodos.cambios
             for (e, v, _), r in self.nodos.items():
                 if v == self.vault_id:
                     self._por_etiqueta.setdefault(e, []).append(r)
@@ -51,7 +69,6 @@ class _Tx:
         return sorted((_copia(r) for r in self._de(etiqueta)), key=lambda r: r["id"])
 
     def ejecutar(self, plan):
-        self._por_etiqueta = None
         for etiqueta, filas in plan.cambiar.items():
             for ident, props in filas:
                 clave = (etiqueta, self.vault_id, ident)
@@ -81,8 +98,7 @@ class AlmacenMemoria:
         self.escrituras = 0
 
     def en_transaccion(self, vault_id, trabajo):
-        copia = dict(self.nodos)
-        tx = _Tx(copia, vault_id, self.fallar)
+        tx = _Tx(self.nodos, vault_id, self.fallar)
         ejecutar = tx.ejecutar
 
         def contar(plan):
@@ -90,11 +106,11 @@ class AlmacenMemoria:
             ejecutar(plan)
         tx.ejecutar = contar
         r = trabajo(tx)
-        self.nodos = copia
+        self.nodos = dict(tx.nodos)
         return r
 
     def leer_con(self, vault_id, trabajo):
-        return trabajo(_Tx(dict(self.nodos), vault_id, False))
+        return trabajo(_Tx(self.nodos, vault_id, False))
 
     def volcado(self, vault_id) -> dict:
         return {(e, i): dict(sorted(r.items())) for (e, v, i), r in sorted(self.nodos.items()) if v == vault_id}

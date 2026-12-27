@@ -260,8 +260,8 @@ class PlanificadorLote:
         region = self._de_su_region(e)
         h = self._herencia_cita(e) if r is None else None
         f = self.b.nodo(M.FRAGMENTO, e.chunk_id)
-        # Idéntica y a la vista en la versión anterior: sigue a la vista aunque el resto de su fragmento quede restringido
-        # por lo que se ocultó entonces. No si una persona ocultó ESTE fragmento.
+        # Idéntica y a la vista en la versión anterior: conserva su nivel aunque su fragmento quede restringido por lo que se ocultó
+        # entonces. No se lee hasta que se abra él (`citas`), y entonces no hay que decidir también sobre ella.
         aparte = (h.ya_visible if h is not None else bool(r.get("ya_visible"))) and (f is None or heredado(f))
         niveles = [self._nivel_declarado(e.chunk_id) if aparte else self._nivel_fragmento(e.chunk_id),
                    *([region] if region else []), *(h.niveles if h is not None else [N(r["nivel"])])]
@@ -582,7 +582,7 @@ class PlanificadorLote:
             if (texto := texto_de(ch)) is not None:
                 self.b.crear(M.TEXTO, cid, document_id=ch.document_id, **texto)
             if h:
-                self.b.cambiar(M.FRAGMENTO, cid, **h.marcas())
+                self.b.cambiar(M.FRAGMENTO, cid, **h.marcas(), **self.cx.cierre(M.FRAGMENTO))
             if h.con_aviso:
                 self.cx.por_decidir(cid)
         else:
@@ -663,7 +663,7 @@ class PlanificadorLote:
                     inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
                     caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value,
                     nivel_declarado=self._declarado_aparte(e.chunk_id, nivel))
-                self.b.cambiar(M.EVIDENCIA, ident, **(h.marcas() if h else {"ya_visible": h.ya_visible or None}))
+                self.b.cambiar(M.EVIDENCIA, ident, **({**h.marcas(), **self.cx.cierre(M.EVIDENCIA)} if h else {"ya_visible": h.ya_visible or None}))
                 self.citas_nuevas.add(ident)
             antes = self.b.nodo(M.EVIDENCIA, ident)["nivel"]
             if region is not None and not expreso(r := self.b.nodo(M.EVIDENCIA, ident)):
