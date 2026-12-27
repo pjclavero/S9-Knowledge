@@ -197,14 +197,15 @@ def _como_llego(e: Registro | None) -> N | None:
     return combinar_restrictivo(suyo, N(e["nivel_propio"])) if suyo and e.get("nivel_propio") and not e["nivel_humano"] else suyo
 
 
-def nivel_de_origen(b: Borrador, r: Registro) -> N | None:
+def nivel_de_origen(b: Borrador, r: Registro, dichas: Iterable[tuple[tuple[str, ...], N | None]] | None = None) -> N | None:
     """El que le dio la fuente que menos la cierra: el de sus citas al llegar y lo que propuso el motor, sin nada de lo que decidió una persona
-    de ella, de sus citas ni de su documento. None: no consta (la puso una persona, o falta algún dato)."""
+    de ella, de sus citas ni de su documento. None: no consta (la puso una persona, o falta algún dato). `dichas`: si solo cuentan esas fuentes
+    (`lo_que_la_dice`)."""
     motor = r.get("propio_de_su_fuente")
     if motor is None and not r["nivel_humano"] and not se_apoya(b, r):
         motor = r.get("nivel_propio")
     niveles = []
-    for ids, propio in lo_que_la_dice(b, r):
+    for ids, propio in lo_que_la_dice(b, r) if dichas is None else dichas:
         de = [_como_llego(b.nodo(M.EVIDENCIA, i)) for i in ids]
         if None in de:
             return None
@@ -213,13 +214,14 @@ def nivel_de_origen(b: Borrador, r: Registro) -> N | None:
     return min(niveles, key=_ORDEN.index, default=None)
 
 
-def cierra_lo_de_su_fuente(b: Borrador, r: Registro, nivel: N) -> bool:
+def cierra_lo_de_su_fuente(b: Borrador, r: Registro, nivel: N, dichas: list[tuple[tuple[str, ...], N | None]] | None = None) -> bool:
     """¿Es cerrarla ponerle ese nivel, nombrándola? No, si es menos de lo que dijo la fuente que menos la cierra, ni si se le devuelve justo
-    ese. Si no consta cuál era, solo se sabe que no lo es si es menos que todos los que constan."""
-    if (fuente := nivel_de_origen(b, r)) is not None:
+    ese. Si no consta cuál era, solo se sabe que no lo es si es menos que todos los que constan. `dichas`: si solo cuentan esas fuentes."""
+    dichas = lo_que_la_dice(b, r) if dichas is None else dichas
+    if (fuente := nivel_de_origen(b, r, dichas)) is not None:
         como = comparar_restriccion(nivel, fuente)
         return como != "menor" and not (como == "igual" and nivel.value != r["nivel"])
-    citas = [e for ids, _ in lo_que_la_dice(b, r) for i in ids if (e := b.nodo(M.EVIDENCIA, i)) is not None]
+    citas = [e for ids, _ in dichas for i in ids if (e := b.nodo(M.EVIDENCIA, i)) is not None]
     constan = {n for x in citas or [r] for n in x.get("niveles_origen") or [x["nivel"]]}
     return not all(comparar_restriccion(nivel, N(n)) == "menor" for n in constan)
 

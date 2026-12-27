@@ -145,6 +145,10 @@ class ReciboCorreccion(PublicationReceipt):
     #: ella, y seguirá así si se separan; «deja_de_cerrar», si se había cerrado así y al abrir esta se quita de las dos; «sigue_cerrada», si ya
     #: se separaron: abrir una no abre la otra, y hay que nombrarla.
     vale_tambien: dict[str, str] = Field(default_factory=dict)
+    #: De las piezas (entidades, hechos, acontecimientos) que hoy son una con la que se nombra, si quien ordena ve las dos: «etiqueta id» ->
+    #: «vale», si la orden es también para ella y seguirá así cuando se separen (cerrar y retirar, también confirmar el nivel que ya tenía), o
+    #: «no_vale», si es solo para la que se nombra (abrir, o devolverla al nivel que le dio su fuente).
+    al_separarse: dict[str, str] = Field(default_factory=dict)
     #: Al deshacer un cierre o una retirada: las equivalencias que recibieron lo mismo al deshacer una fusión, y siguen así hasta que
     #: alguien las clasifique o las recupere (deshacer la misma orden con `copias`); y las que la orden nombró, pero ya no dicen nada
     #: porque lo que las sostenía pasó a otras.
@@ -434,6 +438,7 @@ def _clasificar(cx: Contexto, etiqueta: str, ident: str, nivel: N, por: str) -> 
     r = cx.b.nodo(etiqueta, ident)
     if etiqueta in (M.ENTIDAD, M.AFIRMACION, M.EVENTO):
         fundidas.anotar(cx, r, nivel.value if cierra_lo_de_su_fuente(cx.b, r, nivel) else fundidas.NO_CIERRA, quien_ordena(cx).ve)      # type: ignore[arg-type]
+        cx.la_cierra[etiqueta, ident] = quien_ordena(cx).la_cierra(cx.b, etiqueta, r, nivel)           # type: ignore[arg-type]
     abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, r)                                       # type: ignore[arg-type]
     cx.clasificar_humano(etiqueta, ident, nivel, por, abierto=abierto)
 

@@ -124,7 +124,7 @@ class EscritorCanonico:
                         siguen_revelados=alcance.siguen_revelados(cx, alcance.las_que_edita(correction)),
                         revelada_aunque_cerrado=alcance.revelada_aunque_cerrado(cx), dejan_de_leer=(dejan := alcance.dejan_de_leer(cx)),
                         con_todo_lo_suyo=alcance.con_todo_lo_suyo(dejan), siguen_sin_verse=alcance.siguen_sin_verse(cx),
-                        vale_tambien=alcance.vale_tambien(cx),
+                        vale_tambien=alcance.vale_tambien(cx), al_separarse=alcance.al_separarse(cx),
                         copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan)
             return ReciboCorreccion(**r.model_dump(), **suyo)
         r = self._orden(correction.vault_id, correction.correction_id, planificar, correccion=correction)
