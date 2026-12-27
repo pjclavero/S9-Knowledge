@@ -54,7 +54,7 @@ class Secuencia:
         op = a.choice(["fusionar"] * 3 + ["separar"] * 2 + ["editar", "renombrar", "retractar", "cambiar_visibilidad"])
         if op == "fusionar":
             x, y = a.sample(vivas, 2)
-            return op, [x], {"superviviente": y}
+            return op, [x], {"superviviente": y, "revela_identidad": True}
         if op == "renombrar":
             return "editar", [a.choice(vivas)], {"nombre": a.choice(["Dora", "El Cuervo", "Otro", "la Dama"])}
         c = a.choice(hechos)

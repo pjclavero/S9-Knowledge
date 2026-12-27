@@ -6,6 +6,7 @@
 <p class="aviso" role="status">{{ que }}</p>
 {% if r %}
 {% if r.aviso_es %}<p>{{ r.aviso_es }}</p>{% endif %}
+{{ m.sin_cita(boveda, r.sin_cita, True) }}
 {% if r.piezas is defined %}
   {% if r.piezas %}
   <h2>El nombre se sigue leyendo en</h2>

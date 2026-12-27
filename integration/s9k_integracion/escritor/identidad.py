@@ -24,6 +24,8 @@ from . import modelo as M, resolucion
 from .contexto import Contexto, NoAplicable, canonica, claves_de, sustituir_ids, volcar
 from .estado import Borrador, Registro
 from .lectura import sostenida, version_completa
+from .niveles import a_su_manera, asentar
+from .ocultacion import libre
 from .quien import quien_ordena
 from .resolucion import referidos_de
 
@@ -57,8 +59,9 @@ def _seguir_en_apoyos(cx: Contexto, afirmacion_id: str, mapa: dict[str, str]) ->
             continue
 
 
-def clave_par(a: str, b: str, ambito_id: str) -> str:
-    return M.huella("par", ambito_id, *sorted([a, b]))
+def clave_par(a: str, b: str, ambito_id: str, nota: Iterable[str] | None = None) -> str:
+    """`nota`: los documentos de la nota personal que lo dice. Como la de las afirmaciones (`claves_de`), es solo suya."""
+    return M.huella("par", ambito_id, *sorted([a, b]), *(["nota", *nota] if nota else []))
 
 
 def orden_apoyo(a: Registro) -> tuple:
@@ -89,12 +92,14 @@ def unir(cx: Contexto, x: str, y: str, clave: str) -> str:
                  claves_anteriores=sorted({*(p.get("claves_anteriores") or []), clave}))
     espera = {*(g.get("en_espera") or []), *(p.get("en_espera") or [])}
     cx.b.cambiar(M.AFIRMACION, ganadora, clave_logica=clave, estado=estado, **({"en_espera": sorted(espera)} if espera else {}))
-    cx.restringir(M.AFIRMACION, ganadora, [N(p["nivel"])], aunque_humano=True)
-    cx.recordar_propio(M.AFIRMACION, ganadora, p.get("nivel_propio"))
+    if not (libre(g) and libre(p)):                      # si no lo decidió nadie, ninguna cierra lo que sostiene la otra (`niveles`)
+        cx.restringir(M.AFIRMACION, ganadora, [N(p["nivel"])], aunque_humano=True)
+        cx.recordar_propio(M.AFIRMACION, ganadora, p.get("nivel_propio"))
     # Lo que se situaba en el tiempo respecto a la perdedora pasa a referirse a la que queda: si no, su
     # reingesta calcularía otra clave y lo duplicaría.
     relativas = [r for r in cx.b.buscar(M.AFIRMACION, "referidos", [perdedora]) if r["id"] not in (ganadora, perdedora)]
     reasignar(cx, relativas, {perdedora: ganadora}, None)
+    asentar(cx, M.AFIRMACION, ganadora, tambien_cerrar=True)
     return ganadora
 
 
@@ -167,6 +172,7 @@ def reasignar(cx: Contexto, afirmaciones: Iterable[Registro], mapa: dict[str, st
         cx.b.cambiar(M.AFIRMACION, r["id"], **props, claves_anteriores=anteriores)
         if absorbida is not None:
             cx.restringir_por_fusion(M.AFIRMACION, r["id"], absorbida)
+            asentar(cx, M.AFIRMACION, r["id"], tambien_cerrar=True)
         if otra is not None:
             unir(cx, r["id"], otra["id"], clave)
 
@@ -227,17 +233,27 @@ def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
         b.cambiar(M.PARTICIPACION, p["id"], entidad_id=superviviente)
     for q in b.buscar(M.EQUIVALENCIA, "entidades", [absorbida]):
         par = sorted(mapa.get(i, i) for i in q["entidades"])
-        clave = clave_par(*par, q["ambito_id"])
+        if q["estado"] != "vigente" and not q.get("clave_par"):
+            if par[0] != par[1]:                             # ya es parte de otra: la sigue, pero no vuelve a ocupar su lugar
+                b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par)
+            continue
+        clave = clave_par(*par, q["ambito_id"], q.get("nota_de"))
         otra = next((o for o in b.buscar(M.EQUIVALENCIA, "clave_par", [clave]) if o["id"] != q["id"]), None)
         if par[0] == par[1] or otra is not None:
             aparte = _se_aparta(cx, q, otra) if otra is not None else None
             se_va, queda = (otra, q) if otra is not None and aparte is otra else (q, otra)
+            # Lo que alguien retiró no sostiene a la que queda.
+            retirada = se_va["estado"] != "vigente"
             b.cambiar(M.EQUIVALENCIA, se_va["id"], estado="retractada", clave_par=None,
                       motivo_estado="absorbida_por_una_fusion", absorbida_en=queda["id"] if queda is not None else None,
-                      union_revision=cx.revision + 1, union_aparte=True if aparte is not None else None)
-            if queda is not None and aparte is None:
-                cx.restringir(M.EQUIVALENCIA, queda["id"], [N(q["nivel"])], aunque_humano=True)
-                cx.restringir_por_fusion(M.EQUIVALENCIA, queda["id"], absorbida)
+                      union_revision=cx.revision + 1, union_aparte=True if aparte is not None else None,
+                      union_retirada=retirada or None)
+            if queda is not None and aparte is None and libre(q) and libre(queda):
+                asentar(cx, M.EQUIVALENCIA, queda["id"])                     # con los apoyos de las dos: ninguna cierra lo que sostiene la otra
+            elif queda is not None and aparte is None and not retirada:
+                # Sin apuntarle la fusión: es la otra la que habla de la absorbida, y ya cuenta mientras siga unida (`Contexto.unidas`).
+                suyo = N(q["nivel"])
+                cx.restringir(M.EQUIVALENCIA, queda["id"], [suyo, *cx.que_cierran(suyo, [b.nodo(M.ENTIDAD, absorbida)])], aunque_humano=True)
             if queda is not q:
                 continue
         b.cambiar(M.EQUIVALENCIA, q["id"], entidades=par, clave_par=clave)
@@ -245,27 +261,24 @@ def llevar(cx: Contexto, absorbida: str, superviviente: str) -> None:
 
 
 def _se_aparta(cx: Contexto, una: Registro, otra: Registro) -> Registro | None:
-    """De dos equivalencias que pasan a decir lo mismo, la que no puede cerrar ni retirar a la otra: la que no ve quien ordena o, si ve
-    las dos, la que solo es la nota de una persona."""
+    """De dos equivalencias que pasan a decir lo mismo, la que no puede cerrar ni retirar a la otra: la que no ve quien ordena."""
     quien = quien_ordena(cx)
-    for cuenta in (lambda q: quien.ve(M.EQUIVALENCIA, q["id"]), lambda q: q["nivel"] != N.usuario.value):
-        if cuenta(una) != cuenta(otra):
-            return otra if cuenta(una) else una
-    return None
+    ve_una, ve_otra = (quien.ve(M.EQUIVALENCIA, q["id"]) for q in (una, otra))
+    return None if ve_una == ve_otra else otra if ve_una else una
 
 
-def dicha_por(cx: Contexto, r: Registro, apoyos: list[Registro]) -> None:
-    """El texto de la afirmación (no su identidad) era el de la primera fuente: pasa a ser el de la primera que queda."""
-    ingesta = Claim.model_validate_json(apoyos[0]["contenido_ingesta"])
+def con_sus_palabras(cx: Contexto, r: Registro, ingesta: Claim) -> str:
+    """Lo que dice hoy la afirmación, con las palabras con que lo dijo esa fuente, también si alguien la editó o separó sus entidades y ya
+    no es exactamente lo que dijo. Las de la pieza solo si no se puede decir de otro modo."""
     hoy = {i: cx.resolver(i) if cx.b.nodo(M.ENTIDAD, i) is not None else resolucion.seguir(cx.b, cx.b.nodo(M.AFIRMACION, i))["id"]
            for i in referidos_de(ingesta)}
     hoy |= {ingesta.subject_id: r["sujeto_id"], **({ingesta.object_entity_id: r["objeto_id"]} if ingesta.object_entity_id else {})}
-    props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"], r.get("nota_de"))
-    if props["clave_logica"] != r["clave_logica"]:           # no debería: antes que cambiar de hecho, no se toca nada
-        raise NoAplicable(C.RESOLUCION_INCOHERENTE, "no se puede reconstruir una afirmación compartida sin el texto del documento", r["id"])
-    cx.b.cambiar(M.AFIRMACION, r["id"], contenido=props["contenido"], predicado_es=props["predicado_es"], lote_id=apoyos[0]["lote_id"])
-    for a in apoyos:
-        cx.b.cambiar(M.APOYO, a["id"], contenido=props["contenido"])
+    try:
+        props = props_afirmacion(canonica(ingesta, hoy, r["id"]), r["ambito_id"], r.get("nota_de"))
+    except ValidationError:                              # sujeto y objeto son hoy la misma entidad
+        return r["contenido"]
+    return props["contenido"] if props["clave_logica"] == r["clave_logica"] else a_su_manera(
+        props["contenido"], json.loads(r["contenido"]), r["ambito_id"], r.get("nota_de"))
 
 
 def _marcas(cx: Contexto, afirmacion_id: str, documento_id: str) -> list[str] | None:

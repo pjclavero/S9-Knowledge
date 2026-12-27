@@ -24,7 +24,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
-from s9k_contrato.comun import NivelVisibilidad as N, PrivacyClass, comparar_restriccion
+from s9k_contrato.comun import NivelVisibilidad as N, PrivacyClass
 from s9k_contrato.conocimiento import Alias, DecidedBy, Decision, Evidence
 from s9k_contrato.errores import CodigoError as C
 from s9k_contrato.ids import ambito_raiz
@@ -36,6 +36,7 @@ from . import modelo as M
 from .contexto import NoAplicable, ambito_ref, mas_reservada
 from .estado import Borrador, Registro
 from .lectura import con_fuente, tipo_visible
+from .niveles import elegir_descripcion, sostenida_para
 
 MAX_EVIDENCIAS = 20                                          # máximo de `EntityCandidate.evidences`
 
@@ -124,19 +125,23 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
             en_alcance(_Clasificado(r["ambito_id"], N(r["nivel"])), b.vault_id, alcance) and con_fuente(b, r, ve)  # type: ignore[arg-type]
 
     entidades = {r["id"]: r for r in b.buscar(M.ENTIDAD, "ambito_id", cadena) if ve(r)}
-    nombres, descripciones = (_por_titular(r for r in b.buscar(e, "titular_id", entidades) if ve(r))
-                              for e in (M.NOMBRE, M.DESCRIPCION))
-    b.precargar(M.EVIDENCIA, {i for r in entidades.values() for i in r.get("evidencias") or []} |
+    nombres = _por_titular(r for r in b.buscar(M.NOMBRE, "titular_id", entidades) if ve(r))
+    dichas = [r for r in b.buscar(M.DESCRIPCION, "titular_id", entidades) if r["estado"] == "vigente"]
+    b.precargar(M.EVIDENCIA, {i for r in [*entidades.values(), *dichas] for i in r.get("evidencias") or []} |
                 {i for rs in nombres.values() for r in rs for i in r.get("evidencias") or []})
-    b.precargar(M.FRAGMENTO, {e["chunk_id"] for r in [*entidades.values(), *(n for ns in nombres.values() for n in ns)]
+    b.precargar(M.FRAGMENTO, {e["chunk_id"] for r in [*entidades.values(), *dichas, *(n for ns in nombres.values() for n in ns)]
                               for i in r.get("evidencias") or [] if (e := b.nodo(M.EVIDENCIA, i)) is not None})
     ofrecidas = {i for i in entidades if nombres.get(i)}
 
     def ve_cita(x: str) -> bool:
         return ve(e := b.nodo(M.EVIDENCIA, x)) and ve(b.nodo(M.FRAGMENTO, e["chunk_id"]))       # type: ignore[index]
-    pares = [r for r in b.buscar(M.EQUIVALENCIA, "entidades", ofrecidas) if ve(r)]
+
+    def en_su_alcance(r: Registro) -> bool:
+        return en_alcance(_Clasificado(r["ambito_id"], N(r["nivel"])), b.vault_id, alcance)                # type: ignore[arg-type]
+    descripciones = _por_titular(r for r in dichas if sostenida_para(b, r, en_su_alcance, ve_cita))
+    pares = [r for r in b.buscar(M.EQUIVALENCIA, "entidades", ofrecidas) if r["estado"] == "vigente"]
     b.precargar(M.EVIDENCIA, {x for r in pares for x in r.get("evidencias") or []})
-    equivalentes = _pares(r for r in pares if not r.get("evidencias") or any(map(ve_cita, r["evidencias"])))
+    equivalentes = _pares(r for r in pares if sostenida_para(b, r, en_su_alcance, ve_cita))
     # Un bloqueo que el lote no puede ver no se le entrega: el escritor lo aplica igualmente al publicar.
     bloqueadas = _pares(r for r in b.buscar(M.BLOQUEO_FUSION, "entidades", ofrecidas) if ve(r))
 
@@ -158,9 +163,8 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
         evidencias = citas([*suyos, r])[:MAX_EVIDENCIAS]
         privacidad |= {e["id"]: mas_reservada(e.get("privacidad")) for e in evidencias}
         # La ficha (nombre, tipo, descripción) es tan privada como la más reservada de las citas de las que sale.
-        nivel, ficha = N(r["nivel"]), _descripcion(descripciones.get(i, []))
-        de_la_ficha = [e for x in (ficha or {}).get("evidencias") or [] if (e := b.nodo(M.EVIDENCIA, x)) is not None]
-        privacidad[i] = mas_reservada(*(e.get("privacidad") for e in [*citas([r, principal]), *de_la_ficha]))
+        nivel, ficha = N(r["nivel"]), elegir_descripcion(descripciones.get(i, []), la_mas_general=True)
+        privacidad[i] = mas_reservada(*(e.get("privacidad") for e in citas([r, principal, *([ficha] if ficha else [])])))
         res.append(EntityCandidate(
             entity_id=i, preferred_label=principal["texto"], entity_type=tipo_visible(r, ve_cita),
             aliases=alias, description_es=ficha["texto"] if ficha else None, evidences=[_evidencia(e) for e in evidencias],
@@ -183,13 +187,6 @@ def _pares(registros: Iterable[Registro]) -> dict[str, set[str]]:
         for i in r["entidades"]:
             res.setdefault(i, set()).update(set(r["entidades"]) - {i})
     return res
-
-
-def _descripcion(registros: list[Registro]) -> Registro | None:
-    """La más general de las visibles: la ficha no mezcla niveles. Ante la duda, la primera por nivel."""
-    def permisividad(r: Registro) -> tuple:
-        return (sum(comparar_restriccion(N(o["nivel"]), N(r["nivel"])) == "menor" for o in registros), r["nivel"], r["id"])
-    return min(registros, key=permisividad) if registros else None
 
 
 def _confirmada(r: Registro) -> bool:

@@ -15,7 +15,7 @@ from puesto import CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
 from s9k_web import textos
 from s9k_web.acceso import Seleccion
-from s9k_web.errores import RevelacionNoAdmitida, SoloLectura
+from s9k_web.errores import RevelacionNoAdmitida, SoloLectura, SoloVistaPrevia, VistaCambiada
 from s9k_web.http import Ajustes, Servicios
 from s9k_web.http.nucleo import Web
 from test_direccion import GRUPO, P1, grupo, membresia
@@ -448,6 +448,39 @@ def test_unir_dos_entidades_solo_se_puede_mirar(w):
     assert "todavía no disponible" in p and not re.search('method="post" action="[^"]*/corregir/', p)
     assert d.enviar(eva, {"csrf": d.csrf(), "que": "fusion", "valor": BRUNO, "motivo": "m", "huella": "x"}).estado == 409
     assert w.mundo.almacen.escrituras == antes
+
+
+def dos_que_son_una(m) -> tuple[str, str]:
+    """Telma y Zenobia, de niveles que no se comparan: al unirlas, lo que se dice de Zenobia quedaría sin clasificar."""
+    l = Lote("dos", ambito=P1, nivel="partida", doc="dos")
+    zenobia, telma = l.entidad("Zenobia", e := l.frase("Zenobia ríe de noche")), l.entidad("Telma", l.frase("Telma calla"))
+    l.afirma(zenobia, "rie", "de noche", e, clave="rie")
+    m.lote(l)
+    corregir(m, "cambiar_visibilidad", [zenobia], {"nivel": "referencia"}, "no se compara con el de la partida")
+    return telma, zenobia
+
+
+def test_unir_ensena_lo_que_no_se_une_y_revelarlo_es_otra_casilla_que_vuelve_a_mirar(w):
+    telma, zenobia = dos_que_son_una(w.mundo)
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    d, antes = dentro(montar(w), "directora"), w.mundo.almacen.escrituras
+    ruta = f"{B}/corregir/entidad/{telma}{DE_P1}"
+    aparte, revelando = (d.ver(f"{ruta}&que=fusion&valor={zenobia}{x}").texto for x in ("", "&revela=si"))
+    leido, otro = (" ".join(a_la_vista(x).split()) for x in (aparte, revelando))
+    assert "No se unirían" in leido and "Se revelaría" not in leido and "Quedaría esta" not in leido
+    assert re.search("No se unirían (Telma y Zenobia|Zenobia y Telma) Seguirían siendo dos", leido)
+    assert "Se revelaría" in otro and "No se unirían" not in otro and "Quedaría esta" in otro
+    quedan = otro.split("hasta que alguien lo clasifique o deshaga el cambio")[1]
+    assert "Zenobia" in quedan and "de noche" in quedan
+    casilla = '<input id="revela" type="checkbox" name="revela" value="si"'
+    assert casilla + ">" in aparte and casilla + " checked>" in revelando
+    for x in (aparte, revelando):
+        assert "Nada de lo publicado cambiaría" not in x and "Es solo una vista previa" in x and not re.search('method="post" action="[^"]*/corregir/', x)
+    v = w.ordenes.fusionar(w["directora"], V, P1_, telma, [zenobia], "m", revela_identidad=True)
+    datos = {"csrf": d.csrf(), "que": "fusion", "valor": zenobia, "motivo": "m", "huella": v.huella}
+    r, sin_marcar = d.enviar(ruta, {**datos, "revela": "si"}), d.enviar(ruta, datos)     # la huella es la de lo marcado, y de nada más
+    assert r.estado == 409 and SoloVistaPrevia.mensaje_es in r.texto and "Se revelaría" in r.texto
+    assert sin_marcar.estado == 409 and VistaCambiada.mensaje_es in sin_marcar.texto and w.mundo.almacen.escrituras == antes
 
 
 def con_una_propuesta(m) -> None:
