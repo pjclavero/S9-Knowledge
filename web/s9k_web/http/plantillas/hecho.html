@@ -8,6 +8,7 @@
 {% if r.aviso_es %}<p>{{ r.aviso_es }}</p>{% endif %}
 {{ m.sin_cita(boveda, r.sin_cita, True) }}
 {{ m.para_otros(boveda, r, True) }}
+<p class="ayuda">{{ LO_QUE_VES }}</p>
 {% if r.piezas is defined %}
   {% if r.piezas %}
   <h2>El nombre se sigue leyendo en</h2>

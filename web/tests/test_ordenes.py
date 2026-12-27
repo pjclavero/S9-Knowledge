@@ -165,19 +165,25 @@ def test_un_dato_contradicho_se_da_por_visto_sin_cambiar_lo_publicado(w):
     assert lugares(w, "jugador") == ["el Valle", "Puerto"]
 
 
-@pytest.mark.parametrize("cerrado", [None, "cronica", "otro lugar"])
-def test_el_aviso_de_dos_datos_no_sale_si_no_se_puede_leer_la_cita_de_uno_de_los_dos(w, cerrado):
-    """La cita sigue abierta y su documento no: no se lee. Sale al que clasifica sin ver lo secreto, y solo si lee las dos."""
+@pytest.mark.parametrize("cual", ["cronica", "otro lugar"])
+@pytest.mark.parametrize("nivel, sale", [(None, True), ("secreto", True), ("denegado", False)])
+def test_el_aviso_de_dos_datos_no_sale_si_no_se_puede_leer_la_cita_de_uno_de_los_dos(w, cual, nivel, sale):
+    """Sale al que clasifica sin ver lo secreto, y solo si lee las dos citas, que siguen abiertas. De un documento secreto por su fuente, que no
+    cerró nadie, la lee sin él, y el aviso no dice de cuál es; de uno denegado, no la lee."""
     l = Lote("otro lugar", doc="otro lugar")
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": decision()})
     w.mundo.lote(l)
-    if cerrado:
-        w.mundo.almacen.nodos[(M.DOCUMENTO, V, derive_id("doc", V, cerrado))]["nivel"] = "secreto"
+    doc = derive_id("doc", V, cual)
+    if nivel:
+        w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["nivel"] = nivel
     w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")   # dirigir ya da lo secreto
     w.lectura.publicado(V)
-    assert len([x for x in w.abrir("general").avisos() if x.clase == "contradiccion"]) == (0 if cerrado else 1)
+    q = w.abrir("general")
+    suyos = [x for x in q.avisos() if x.clase == "contradiccion"]
+    assert len(suyos) == sale and q._p.ve_registro(M.DOCUMENTO, doc) is (nivel is None)
+    assert all((doc in x.model_dump_json()) is (nivel is None) and len(x.evidences) == 2 for x in suyos)
 
 
 def test_un_dato_de_la_partida_que_no_coincide_con_el_de_la_boveda_se_da_por_visto_en_la_partida(w):
@@ -674,6 +680,21 @@ def test_antes_de_denegar_una_entidad_o_una_descripcion_se_dice_quien_dejara_de_
     assert o.clasificar(d, V, P1_, ella, "denegado", "m", vista=v.huella).dejan_de_leer == v.dejan_de_leer
 
 
+def test_antes_de_denegar_un_enlace_se_dice_quien_dejara_de_leerlo(w):
+    o, d = w.ordenes, w["directora"]
+    l = Lote("ermita", ambito=P1, nivel="partida", doc="ermita")
+    olga, gala = (l.entidad(n, l.frase(f"{n} cuida la ermita")) for n in ("Olga", "Gala"))
+    l.opera("equivalencia", [olga, gala], l.frase("Olga es Gala"))
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    idn, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EQUIVALENCIA and {*r["entidades"]} == {olga, gala})
+    enlace = elemento("equivalencia_identidad", idn)
+    revela(w, d, P1_, [enlace], A_ANA, sesion_id(V, P1_, 2), "se lo cuentan")
+    v = o.que_abre(d, V, P1_, enlace, "denegado")
+    assert [(x.elemento, x.quienes) for x in v.dejan_de_leer] == [(enlace, ["Ana"])]
+    assert o.clasificar(d, V, P1_, enlace, "denegado", "m", vista=v.huella).dejan_de_leer == v.dejan_de_leer
+
+
 def test_una_cita_de_un_documento_sin_clasificar_no_se_lee_hasta_clasificarlo_y_se_dice(w):
     """Ni abriéndola ni revelándola. Qué falta se dice si lo ve quien ordena; y el documento le sale en su lista de trabajo."""
     o, d, doc = w.ordenes, w["directora"], derive_id("doc", V, "cartas")
@@ -747,6 +768,7 @@ def test_lo_que_se_decide_de_una_entidad_dice_a_que_otra_alcanza_si_se_ve(w):
         if k[0] == M.NOMBRE and r["texto"] == "Olaya":
             w.mundo.almacen.nodos[k] = {**r, "nivel": "denegado"}
     w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"] += 1
+    w.lectura.publicado(V)                                    # sin esto, durante un rato vale la última que se leyó
     assert de_otra("directora", ids[1]) is None
 
 
@@ -905,7 +927,7 @@ def test_una_frase_que_esta_en_dos_documentos_que_no_ve_sale_una_vez_al_cerrar_u
     v = mira("directora")
     assert citas(v) == [("Cita", "«Fidel teme al agua»"), ("oficios.txt", "«Fidel toca la gaita»")]      # la del que sí ve, con su título
     assert not [x for x in ("abrojo", "brezo", *suyos) if x in v.model_dump_json()]
-    w.ordenes.clasificar(d, V, R, nombre, "referencia", "m", piezas={x.clave: "referencia" for x in v.piezas}, vista=v.huella)
+    w.ordenes.clasificar(d, V, R, nombre, "referencia", "m", piezas={x.clave: "referencia" for x in v.piezas})
     assert {w.mundo.almacen.nodos[(M.EVIDENCIA, V, i)]["nivel"] for i in suyos.values()} == {"referencia"}
 
 
@@ -1018,6 +1040,20 @@ def test_todo_aviso_pendiente_le_sale_a_alguien_o_lo_sabe_quien_administra(w, ni
     x, = [x for x in sin_nadie("administradora") if x.ambito_id == P1_]
     assert x.avisos >= 1 and (x.denegados > 0) == (textos.SIN_NADIE_DENEGADO in x.aviso_es) == (not alguien)
     assert P1_ not in {x.ambito_id for x in w.accesos.avisos_sin_nadie(w.raiz, V, P2_)}
+
+
+def test_un_documento_sin_clasificar_que_no_ve_nadie_lo_sabe_quien_administra(w):
+    """Sus citas no las lee quien juega, y a nadie le sale en su lista. Se dice cuántos hay, y nada de ellos."""
+    doc = derive_id("doc", V, "cartas")
+    mudos = lambda: {x.ambito_id: x for x in w.accesos.avisos_sin_nadie(w["administradora"], V, R) if x.documentos}  # noqa: E731
+    w.lectura.publicado(V)
+    assert doc in {x.document_id for x in w.abrir("directora", ambito_id=P1_).sin_clasificar()} and P1_ not in mudos()
+    for q, amb in (("general", R), ("directora", P1_)):
+        w.accesos.fijar_permisos(w.raiz, V, w[q], amb, sorted({*CASI} - {"dirigir", "clasificar"}), "m")
+    x = mudos()[P1_]
+    suyos = [r for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.DOCUMENTO and r["ambito_id"] == P1_ and r["nivel"] == "pendiente_clasificacion"]
+    assert x.documentos == len(suyos) > 0 and textos.SIN_NADIE_DOCUMENTOS in x.aviso_es
+    assert doc not in x.model_dump_json() and "cartas" not in x.model_dump_json()
 
 
 # ------------------------------------------------------------- historial y deshacer
@@ -1175,6 +1211,18 @@ def test_antes_de_confirmar_se_dice_a_quien_sigue_revelado_lo_que_se_cierra_o_se
         assert w.lectura.publicado(V).revision == antes
     assert siguen(hace(v.huella)) == siguen(v)
     assert ve(w, "jugador", "candil", personaje_id=ANA) is not lo_quita and not ve(w, "jugador", "candil", ambito_id=P1_)
+
+
+def test_de_lo_que_sigue_revelado_no_se_ofrece_anular_lo_que_ya_se_anulo(w):
+    """Se le reveló, se anuló y se le ha vuelto a revelar. Quien dirige ve las dos en el historial."""
+    o, d, (_, hecho, anulada) = w.ordenes, w["directora"], contado(w.mundo)
+    w.lectura.publicado(V)
+    o.revocar(d, V, P1_, anulada, "no se le contó")
+    revela(w, d, P1_, [af("candil")], A_ANA, sesion_id(V, P1_, 3), "ahora sí")
+    suyas = {x.revelacion_id: x.estado.value for x in w.abrir("directora", ambito_id=P1_).revelaciones() if hecho in [e.elemento.id for e in x.elementos]}
+    viva, = (i for i, estado in suyas.items() if estado == "vigente")
+    assert suyas[anulada] == "revocada"                                                                     # si no, no se prueba nada
+    assert siguen(o.que_abre(d, V, P1_, af("candil"), "secreto")) == {hecho: [("Ana", [viva])]}
 
 
 def test_quien_no_dirige_sabe_que_sigue_revelado_pero_no_con_que_ni_a_quien(w):

@@ -197,6 +197,11 @@ def _en_espera(b: Instantanea, a: Registro) -> tuple[list[str], list[str]]:
     return f, c
 
 
+def documentos_por_clasificar(b: Instantanea) -> list[Registro]:
+    """SIN FILTRAR. Los publicados que siguen sin clasificar. Ningún aviso los anuncia."""
+    return [d for d in b.todos(M.DOCUMENTO) if d["nivel"] == NivelVisibilidad.pendiente_clasificacion.value and d["estado"] in _PUBLICADO]
+
+
 def avisos_vivos(b: Instantanea) -> list[Registro]:
     """SIN FILTRAR. Los avisos pendientes sobre algo que sigue publicado: los que alguien tiene que decidir. En los de «sin verlo» no hay
     nada que decidir, y contarlos diría a quien administra, que puede ser quien dio la orden, que tocó algo que no ve."""

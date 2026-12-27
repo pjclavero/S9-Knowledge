@@ -112,8 +112,8 @@ class ServicioLectura:
         return b, *self._en(b, usuario_id, seleccion)
 
     def quien_ve(self, b: Instantanea) -> Callable[[str, str, Registro], bool]:
-        """(persona, ámbito, aviso): ¿le sale en su lista de trabajo de ese ámbito? Mira solo los avisos: no proyecta la bóveda ni pasa por
-        la caché, que es de quien lee."""
+        """(persona, ámbito, aviso o documento sin clasificar): ¿le sale en su lista de trabajo de ese ámbito? Mira solo eso: no proyecta la
+        bóveda ni pasa por la caché, que es de quien lee."""
         miradas: dict[tuple[str, str], Proyeccion | None] = {}
         elegibles: dict[tuple[str, str], bool] = {}
 
@@ -133,9 +133,9 @@ class ServicioLectura:
                     if ambito in (c, *(b.nodo(M.AMBITO, c).get("cadena") or [])))
             return elegibles[persona, ambito]
 
-        def le_sale(persona: str, ambito: str, aviso: Registro) -> bool:
+        def le_sale(persona: str, ambito: str, x: Registro) -> bool:
             p = mirada(persona, ambito)
-            return p is not None and p.le_sale(aviso) and puede_elegir(persona, ambito)
+            return p is not None and (p.le_sale(x) if "clase" in x else p.ve_registro(M.DOCUMENTO, x["id"])) and puede_elegir(persona, ambito)
         return le_sale
 
     def _en(self, b: Instantanea, usuario_id: str | None, seleccion: Seleccion) -> tuple[Lector, Proyeccion, list[AmbitoView]]:

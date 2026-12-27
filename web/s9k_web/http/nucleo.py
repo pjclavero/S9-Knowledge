@@ -153,7 +153,7 @@ class Web:
                                      euros=etiquetas.euros, duracion=etiquetas.duracion, estado_de_cola=etiquetas.estado_de_cola, etapa=etiquetas.etapa,
                                      quien_decide=etiquetas.quien_decide)
         self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas, reservado=etiquetas.reservado, PERIODOS=PERIODOS,
-                                    SIN_NOMBRE=textos.SIN_NOMBRE, SIN_CLASIFICAR=textos.SIN_CLASIFICAR,
+                                    SIN_NOMBRE=textos.SIN_NOMBRE, SIN_CLASIFICAR=textos.SIN_CLASIFICAR, LO_QUE_VES=textos.LO_QUE_VES,
                                     NIVELES=etiquetas.NIVELES, subclave=subclave_texto,
                                     PERMISOS=tuple(Permiso), ADMINISTRAR=Permiso.administrar, CONCEDER_DIRIGIR=textos.CONCEDER_DIRIGIR, ayuda_nivel=etiquetas.AYUDA_NIVEL)
 

@@ -7,19 +7,21 @@ from __future__ import annotations
 import re
 import sqlite3
 import uuid
+from collections import Counter
 from dataclasses import replace
 from typing import Collection, Iterable
 
 from s9k_contrato.ids import VAULT_ID_PATTERN, ambito_raiz, derive_id
 from s9k_contrato.web import AccesoBoveda, Permiso
 from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.estado import Registro
 
 from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion, Sujetos
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
 from .errores import ConcesionPropia, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
-from .proyeccion import avisos_vivos, sin_permiso_que_los_abra, vista_ambito
-from .textos import SIN_NADIE, SIN_NADIE_CONCESION, SIN_NADIE_DENEGADO
+from .proyeccion import avisos_vivos, documentos_por_clasificar, sin_permiso_que_los_abra, vista_ambito
+from .textos import SIN_NADIE, SIN_NADIE_CONCESION, SIN_NADIE_DENEGADO, SIN_NADIE_DOCUMENTOS
 from .vista import DesdeUnaVista, de_lo_excepcional, de_una_boveda, interna, todas_declaradas
 from .vistas import AccesoAmbitoView, AccesoBovedaView, AccesoExcepcionalView, SinNadieView
 
@@ -379,7 +381,8 @@ class AdministracionAccesos(DesdeUnaVista):
 
     @de_una_boveda
     def avisos_sin_nadie(self, actor: str, vault_id: str, ambito_id: str) -> list[SinNadieView]:
-        """Los pendientes de ese ámbito, y de los que cuelgan de él, que no le salen a nadie: por ámbito, cuántos."""
+        """Los pendientes de ese ámbito, y de los que cuelgan de él, que no le salen a nadie, y los documentos sin clasificar que no ve nadie:
+        por ámbito, cuántos."""
         with self._b.leer() as c:
             self._autorizar(c, actor, vault_id, ambito_id, {Permiso.administrar})
             personas = [r[0] for r in c.execute("SELECT DISTINCT persona_id FROM permisos WHERE vault_id=? AND permiso=? ORDER BY persona_id",
@@ -387,17 +390,23 @@ class AdministracionAccesos(DesdeUnaVista):
         b = self._lectura.publicado(vault_id)
         cadenas = {r["id"]: {*(r.get("cadena") or []), r["id"]} for r in b.todos(M.AMBITO)}
         le_sale = self._lectura.quien_ve(b)
+
+        def nadie(x: Registro, *ambitos: str) -> bool:
+            """Desde cualquier ámbito que alcance esos."""
+            desde = sorted((i for i, suya in cadenas.items() if {*ambitos} <= suya), key=lambda i: (len(cadenas[i]), i))
+            return ambito_id in cadenas.get(x["ambito_id"], ()) and not any(le_sale(p, i, x) for i in desde for p in personas)
         cuantos: dict[str, list[tuple[bool, bool]]] = {}
         for a in avisos_vivos(b):
-            # Desde cualquier ámbito que alcance los dos: el de lo avisado y el de la fuente.
-            desde = sorted((i for i, suya in cadenas.items() if {a["ambito_id"], a["ambito_fuente"]} <= suya), key=lambda i: (len(cadenas[i]), i))
-            if ambito_id in cadenas.get(a["ambito_id"], ()) and not any(le_sale(p, i, a) for i in desde for p in personas):
+            if nadie(a, a["ambito_id"], a["ambito_fuente"]):  # el de lo avisado y el de la fuente
                 cuantos.setdefault(a["ambito_id"], []).append(sin_permiso_que_los_abra(b, a))
+        mudos = Counter(d["ambito_id"] for d in documentos_por_clasificar(b) if nadie(d, d["ambito_id"]))
         res = []
-        for i, xs in sorted(cuantos.items()):
+        for i in sorted({*cuantos, *mudos}):
+            xs = cuantos.get(i, [])
             denegados, concedidos = (sum(x[n] for x in xs) for n in (0, 1))
-            avisos = [SIN_NADIE, *([SIN_NADIE_DENEGADO] if denegados else []), *([SIN_NADIE_CONCESION] if concedidos else [])]
-            res.append(SinNadieView(ambito_id=i, avisos=len(xs), denegados=denegados, aviso_es=" ".join(avisos)))
+            avisos = [t for t, hay in ((SIN_NADIE, xs), (SIN_NADIE_DENEGADO, denegados), (SIN_NADIE_CONCESION, concedidos),
+                                       (SIN_NADIE_DOCUMENTOS, mudos[i])) if hay]
+            res.append(SinNadieView(ambito_id=i, avisos=len(xs), documentos=mudos[i], denegados=denegados, aviso_es=" ".join(avisos)))
         return res
 
     # ------------------------------------------------------------- acceso excepcional

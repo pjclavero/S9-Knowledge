@@ -146,11 +146,14 @@ def test_las_pantallas_dicen_que_falta_clasificar_un_documento_y_quien_deja_de_l
         assert textos.SIN_CLASIFICAR in d.ver(f"{B}{ruta}{DE_P1}").texto
     cita, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Bruno conoce la verdad")
     p = d.ver(f"{B}/clasificar/evidencia/{cita}{DE_P1}&documento={doc}&nivel=partida").texto
-    assert "Seguiría sin leerse" in p and "Falta abrir: documento" in p
+    assert "Seguiría sin leerse" in p and "Falta abrir: documento" in p and textos.LO_QUE_VES in p
     w.mundo.ok(w.mundo.esc.apply_revelation(revelacion(P1, [elemento("entidad", EVA)], Destinatario(tipo="personaje", id=ANA), 2)))
     w.lectura.publicado(V)
     p = d.ver(f"{B}/clasificar/entidad/{EVA}{DE_P1}&nivel=denegado").texto
-    assert "Dejaría de leerse lo que se había revelado" in p and "Con ella dejarían de leerse también sus nombres" in p
+    assert "Dejaría de leerse lo que se había revelado" in p and "Con ella dejarían de leerse también sus nombres" in p and textos.LO_QUE_VES in p
+    # Conste siempre: que solo saliera a veces diría que hay otra cita.
+    for nivel in ("partida", "secreto", "denegado"):
+        assert textos.LO_QUE_VES in d.ver(f"{B}/clasificar/afirmacion/{derive_id('clm', V, 'traicion')}{DE_P1}&nivel={nivel}").texto
 
 
 def test_lo_que_se_abre_y_no_se_vera_se_ensena_antes_de_confirmar(w):

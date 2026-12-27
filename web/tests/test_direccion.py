@@ -249,7 +249,8 @@ def test_ver_como_no_ensena_sin_cita_lo_que_a_quien_mira_no_se_le_muestra():
 
 def test_ver_como_da_una_cita_sin_su_documento_mientras_no_lo_cierre_nadie():
     """La carta tiene algo secreto y nace secreta entera, con una cita suya a la vista: quien dirige la partida la lee, sin saber de dónde es, y
-    también al mirar como Ana, aunque a Ana se le revele la carta. Si alguien cierra la carta, solo la lee Ana: mirar como ella no se la da."""
+    también al mirar como Ana, aunque a Ana se le revele la carta. Si alguien cierra la carta, solo la lee Ana: mirar como ella no se la da.
+    Cerrarla cierra lo que se apoya en ella: para volver a leerlo se abren el pasaje, la cita y el hecho."""
     w, x = Mundo(), clm("sello")
     l = Lote("carta", doc="carta")
     l.frase("Nadie más lo sabe", nivel="secreto", citada=False)
@@ -270,7 +271,7 @@ def test_ver_como_da_una_cita_sin_su_documento_mientras_no_lo_cierre_nadie():
     w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("documento", l.doc)], Destinatario(tipo="personaje", id=ANA), 3)))
     assert leen() == [sin, con, sin, con]
     corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, "la carta no la lee nadie")
-    for i in (w.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], cita):
+    for i in (w.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], cita, x):
         corregir(w, "cambiar_visibilidad", [i], {"nivel": "general"}, f"esto sí: {i}")
     assert leen() == [None, con, None, con]
 
@@ -490,6 +491,16 @@ def test_ver_como_no_ensena_un_evento_cerrado_aunque_quien_mira_vea_su_cita():
     assert s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))._p.ve_registro(M.EVIDENCIA, cita)          # si no, no se prueba nada
     assert ve("jugador", personaje_id=ANA) and not ve("director", ambito_id=P1_)
     assert not ve("director", ver_como=ANA, ambito_id=P1_) and ve("general", ver_como=ANA, ambito_id=P1_)
+
+
+def test_de_un_evento_cerrado_que_no_dice_en_que_se_apoya_no_basta_leer_su_cita():
+    """Los que publicó un escritor anterior solo llevan sus citas: manda el nivel del evento."""
+    w, feria = Mundo(), derive_id("ent", V, "la feria")
+    clave = (M.EVENTO, V, feria)
+    r = w.almacen.nodos[clave] = {k: v for k, v in w.almacen.nodos[clave].items() if k != "aportes"}
+    p, g = (servicio(w.almacen).abrir(V, usr(q), Seleccion(ambito_id=P1_))._p for q in ("director", "general"))
+    assert r["nivel"] == "secreto" and all(p.ve_registro(M.EVIDENCIA, i) for i in r["evidencias"])         # si no, no se prueba nada
+    assert not p.muestra(M.EVENTO, r) and feria not in p.eventos and g.muestra(M.EVENTO, r) and feria in g.eventos
 
 
 def test_lo_que_falta_al_ver_como_se_calcula_una_vez_y_otra_si_algo_cambia(monkeypatch):

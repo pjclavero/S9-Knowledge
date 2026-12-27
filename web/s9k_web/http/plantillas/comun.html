@@ -322,6 +322,7 @@
 {% if no_se_ve %}{{ sin_cita(boveda, no_se_ve.sin_cita) }}{% endif %}
 {% set se_lee = no_se_ve or p.cierre %}
 {% if se_lee %}{{ para_otros(boveda, se_lee) }}{% endif %}
+<p class="ayuda">{{ LO_QUE_VES }}</p>
 <form method="post" action="{{ accion }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {% if p.avisa %}<input type="hidden" name="sin_cita" value="{{ p.avisa.huella }}">{% endif +%}
@@ -371,6 +372,7 @@
 {{ grupo("Queda por decidir" if hecho else "Quedaría por decidir", v.esperan) }}
 {{ sin_cita(boveda, v.sin_cita, hecho) }}
 {{ para_otros(boveda, v, hecho) }}
+<p class="ayuda">{{ LO_QUE_VES }}</p>
 {{ sustituidas(v.sustituidas) }}
 {% if v.arrastra is defined and v.arrastra %}
 <h3>Deja de verse con ella <span class="cuenta">({{ v.arrastra|length }})</span></h3>

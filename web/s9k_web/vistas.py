@@ -585,10 +585,12 @@ class EsperaDocumentoView(Modelo):
 
 
 class SinNadieView(Modelo):
-    """Avisos de un ámbito que hoy nadie puede decidir. Solo cuántos: administrar no abre contenido."""
+    """Avisos de un ámbito que hoy nadie puede decidir, y documentos suyos sin clasificar que no ve nadie. Solo cuántos: administrar no abre
+    contenido."""
 
     ambito_id: ObjId
     avisos: int
+    documentos: int = Field(description="Sin clasificar: mientras no los clasifique nadie, sus citas no se leen.")
     denegados: int = Field(description="De ellos, los que ningún permiso ni revelación abre.")
     aviso_es: str
 
