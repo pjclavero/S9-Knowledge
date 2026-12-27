@@ -353,6 +353,7 @@ MUTACIONES = [
     ("O195", "abrir algo que no se verá sin haberlo dicho", O, "            if vista != _huella_sin_cita(abre):", "            if False:"),
     ("O196", "decidir un fragmento sin decir lo que no se verá", O, "if vista is not None and vista != _huella_sin_cita(res):", "if False:"),
     ("O197", "la cita cerrada de lo que se abre, a quien no la ve", P, "for c in citas if self._ve(M.EVIDENCIA, c)]", "for c in citas]"),
+    ("O233", "el documento de una cita cerrada, a quien no lo ve", P, 'document_id=self.documento_de(c["id"])', 'document_id=c["document_id"]'),
     ("O198", "algo que no ve, entre lo que se abre", P, "if x is None or not (i in afectados or self._ve(*x)):", "if x is None:"),
     ("O199", "lo que no se verá, orden a orden y sin contar las demás", O, "            for _, objetivos, cambio in pasos:\n                planificar",
      "            for _, objetivos, cambio in pasos[:1]:\n                planificar"),
