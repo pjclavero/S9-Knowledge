@@ -166,18 +166,26 @@ def test_un_dato_contradicho_se_da_por_visto_sin_cambiar_lo_publicado(w):
 
 
 @pytest.mark.parametrize("cual", ["cronica", "otro lugar"])
-@pytest.mark.parametrize("nivel, sale", [(None, True), ("secreto", True), ("denegado", False)])
+@pytest.mark.parametrize("nivel, sale", [(None, True), ("secreto", True), ("denegado", False), ("lo cerró alguien", False)])
 def test_el_aviso_de_dos_datos_no_sale_si_no_se_puede_leer_la_cita_de_uno_de_los_dos(w, cual, nivel, sale):
     """Sale al que clasifica sin ver lo secreto, y solo si lee las dos citas, que siguen abiertas. De un documento secreto por su fuente, que no
-    cerró nadie, la lee sin él, y el aviso no dice de cuál es; de uno denegado, no la lee."""
+    cerró nadie, la lee sin él, y el aviso no dice de cuál es; de uno denegado, o que cerró una persona, no la
+    lee."""
     l = Lote("otro lugar", doc="otro lugar")
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": decision()})
     w.mundo.lote(l)
     doc = derive_id("doc", V, cual)
-    if nivel:
-        w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["nivel"] = nivel
+    nodos = w.mundo.almacen.nodos
+    if nivel == "lo cerró alguien":
+        antes = copy.deepcopy(nodos)
+        pone(w, doc, "secreto", "no lo lee nadie")
+        # Cerrarlo cierra lo suyo. Se deja como estaba todo menos él: solo él impide leer la cita.
+        nodos.update({k: r for k, r in antes.items() if k[0] not in (M.DOCUMENTO, M.BOVEDA)})
+        assert nodos[(M.DOCUMENTO, V, doc)]["nivel_humano"]
+    elif nivel:
+        nodos[(M.DOCUMENTO, V, doc)]["nivel"] = nivel
     w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")   # dirigir ya da lo secreto
     w.lectura.publicado(V)
     q = w.abrir("general")
@@ -670,7 +678,8 @@ def test_antes_de_denegar_una_entidad_o_una_descripcion_se_dice_quien_dejara_de_
     olga = l.entidad("Olga", x := l.frase("Olga cuida la ermita"), description_es="Ermitaña", description_evidence_ids=[x])
     w.mundo.lote(l)
     w.lectura.publicado(V)
-    ella, suya = elemento("entidad", olga), elemento("descripcion", olga)
+    ella = elemento("entidad", olga)
+    suya, = (ref_de(r) for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.DESCRIPCION and r["titular_id"] == olga)
     for e in (ella, suya):
         revela(w, d, P1_, [e], A_ANA, sesion_id(V, P1_, 2), f"se lo cuentan: {e.tipo}")
     assert [(x.elemento, x.quienes) for x in o.que_cambia_descripcion(d, V, P1_, suya, "denegado").dejan_de_leer] == [(suya, ["Ana"])]
@@ -806,7 +815,8 @@ def test_abrir_un_documento_solo_en_parte_cierra_lo_que_tenia_mas_abierto_y_se_d
 
 
 def test_si_cambia_algo_de_un_documento_mientras_se_abre_solo_en_parte_hay_que_volver_a_mirar(w, monkeypatch):
-    """Lo que se cerraría con él sigue igual; lo que ha cambiado es otro pasaje suyo, que quien ordena veía."""
+    """Lo que se cerraría con él sigue igual; lo que ha cambiado es otro pasaje suyo, que quien ordena veía. «Referencia» y «secreto» no se
+    comparan: también así se abre."""
     o, g, (doc, _) = w.ordenes, w["general"], reservado_por_una_frase(w.mundo, "abrojo", "Ana vio el pozo", "pozo")
     w.lectura.publicado(V)
     trozo, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.FRAGMENTO and r["document_id"] == doc and r["nivel"] == "secreto")

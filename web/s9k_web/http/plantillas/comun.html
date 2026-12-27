@@ -283,7 +283,7 @@
 <h3>{{ "También se ha cerrado" if hecho else "También se cerraría" }}, porque hoy son lo mismo</h3>
 <ul>{% for x in xs %}<li>{{ x.texto_es }}</li>{% endfor %}</ul>
 {% endif %}
-{% if not hecho %}<p class="ayuda">{% if retira %}Si alguien lo unió a otro, retirarlo vale para los dos: aunque después se separen, los dos siguen retirados, y sale un aviso. Deshacerlo recupera los dos.{% else %}Si alguien lo unió a otro, lo que decidas vale para los dos: aunque después se separen, los dos siguen así, y sale un aviso. Cambiarlo otra vez antes de separarlos vale también para los dos; después, solo para el que se nombre.{% endif %} Si está unido a algo que no puedes ver, aquí no se dice.</p>{% endif +%}
+{% if retira %}<p class="ayuda">Si alguien lo unió a otro, retirarlo vale para los dos: aunque después se separen, los dos siguen retirados, y sale un aviso. Deshacerlo recupera los dos. Si está unido a algo que no puedes ver, aquí no se dice.</p>{% endif +%}
 {% endmacro %}
 
 {# Segundo paso: lo que cambia y, con el motivo, la orden. #}
@@ -323,6 +323,8 @@
 {% set se_lee = no_se_ve or p.cierre %}
 {% if se_lee %}{{ para_otros(boveda, se_lee) }}{% endif %}
 <p class="ayuda">{{ LO_QUE_VES }}</p>
+{# Con un nombre se deciden también los hechos en que se lee. #}
+{% if p.lectura or p.tipo in ("entidad", "evento", "afirmacion") %}<p class="ayuda">{{ SI_ESTA_UNIDO }}</p>{% endif +%}
 <form method="post" action="{{ accion }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {% if p.avisa %}<input type="hidden" name="sin_cita" value="{{ p.avisa.huella }}">{% endif +%}

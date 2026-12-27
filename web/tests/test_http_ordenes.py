@@ -312,7 +312,7 @@ def test_el_aviso_de_lo_que_se_cerro_siendo_uno_dice_que_es_y_lleva_a_su_orden_y
 def test_antes_de_cerrar_o_retirar_lo_que_puede_estar_unido_se_dice_que_vale_para_los_dos(w):
     fiesta, _, _ = siendo_uno(w.mundo, True)
     w.lectura.publicado(V)
-    d, solo, los_dos = dentro(montar(w), "directora"), "Cambia solo este elemento", "lo que decidas vale para los dos"
+    d, solo, los_dos = dentro(montar(w), "directora"), "Cambia solo este elemento", textos.SI_ESTA_UNIDO
     leer = lambda r: " ".join(a_la_vista(r.texto).split())  # noqa: E731
     clasificar = f"/clasificar/evento/{fiesta}"
     r = d.ver(f"{B}{clasificar}{DE_P1}&nivel=secreto")
@@ -327,6 +327,19 @@ def test_antes_de_cerrar_o_retirar_lo_que_puede_estar_unido_se_dice_que_vale_par
         assert "retirarlo vale para los dos" in leer(d.ver(f"{B}/corregir/{x}{DE_P1}&que=retirar"))
     otro = leer(d.ver(f"{B}/clasificar/afirmacion/{rumor}{DE_P1}&nivel=secreto"))
     assert los_dos in otro and solo not in otro and "su lugar y su fecha" not in otro
+
+
+@pytest.mark.parametrize("union", ["la ve", "no la ve", "ninguna"])
+def test_que_lo_que_se_cierra_puede_estar_unido_a_otra_cosa_se_dice_igual_lo_este_o_no(w, union):
+    suya, otra, _ = siendo_uno(w.mundo, False) if union != "ninguna" else (EVA, None, None)
+    if union == "no la ve":
+        corregir(w.mundo, "cambiar_visibilidad", [derive_id("doc", V, "Olaya")], {"nivel": "denegado"}, "que no se lea")
+    w.lectura.publicado(V)
+    vale = w.ordenes.que_abre(w["directora"], V, P1_, elemento("entidad", suya), "secreto").vale_tambien
+    assert [x.elemento.id for x in vale] == ([otra] if union == "la ve" else [])                          # si no, no se prueba nada
+    d = dentro(montar(w), "directora")
+    for nivel in ("partida", "secreto", "denegado"):
+        assert d.ver(f"{B}/clasificar/entidad/{suya}{DE_P1}&nivel={nivel}").texto.count(textos.SI_ESTA_UNIDO) == 1
 
 
 @pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
@@ -477,7 +490,7 @@ def test_a_quien_sigue_revelado_se_ensena_antes_de_cerrar_y_despues_con_el_enlac
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, CASI, "m")
     p = d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
     leido = " ".join(a_la_vista(p).split())
-    assert "Seguiría revelado a Ana" in leido and "Si alguien lo unió a otro" in leido and "Cambia solo" not in leido
+    assert "Seguiría revelado a Ana" in leido and textos.SI_ESTA_UNIDO in leido and "Cambia solo" not in leido
     enlace = html.unescape(re.search(r'href="([^"]*una=[^"]*)"', p)[1])
     una = d.ver(enlace).texto
     assert f"/revelaciones/{rev}/anular" in una and una.count("Anularla") == 1

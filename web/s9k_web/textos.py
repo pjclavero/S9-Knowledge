@@ -125,6 +125,9 @@ CONFIRMA_DOCUMENTO = ("Confirmar el nivel que ya tiene un documento también es 
                       f"las que hoy lee sin que se le diga de dónde son, ni lo que solo se apoya en ellas. {_LISTA_DEL_CIERRE}")
 #: Siempre, donde salga o pueda salir la lista de quién deja de leer algo: si constara solo a veces, diría que hay algo que no sale.
 LO_QUE_VES = ("Aquí sale solo lo que ves tú. Puede haber más, y algo que se apoya en lo que cierras puede seguir leyéndose por otra cita que no ves.")
+#: Siempre que se confirma la visibilidad de una entidad, un hecho o un acontecimiento, sin mirar si está unido a otro.
+SI_ESTA_UNIDO = ("Si esto está unido a otra cosa, cerrarlo vale también para ella aunque luego se separen; abrirlo o devolverlo al nivel de su fuente, no. "
+                 "Para cerrar las dos en el nivel que ya tiene, repite la orden.")
 REVELADO_SIGUE = ("Lo que una persona reveló sigue concedido hasta que se revoque. Se cierran, y hay que revelarlas otra vez, las citas de este "
                   "documento y lo que concedió la regla automática de las sesiones y solo se apoya en ellas.")
 SIN_CLASIFICAR = ("Está sin clasificar: hasta que se clasifique, quien juega no leerá ninguna de sus citas, ni siquiera reveladas, ni lo que solo se "

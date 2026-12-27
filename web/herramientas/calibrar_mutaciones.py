@@ -492,6 +492,8 @@ MUTACIONES = [
     ("O40", "decirlo al agotar los reenvíos", O, "raise NoDisponible from None", "raise"),
     ("O41", "lo cerrado que otra persona reabre a medias", O, 'return not any(x["revision"] > cx.b.revision', 'return True or not any(x["revision"] > cx.b.revision'),
     ("O249", "que ha cambiado algo de un documento que se abre solo en parte", O, "            if se_abre:", "            if se_abre and cierre is None:"),
+    ("O255", "que ha cambiado algo de un documento que pasa a un nivel que no se compara", O,
+     'cx.b.nodo(M.DOCUMENTO, e.id)["nivel"])) not in ("igual", "mayor")', 'cx.b.nodo(M.DOCUMENTO, e.id)["nivel"])) == "menor"'),
     ("O42", "documento abierto sin mirar lo que contiene", O, "                v |= self._mirar_fragmentos(c.p.fragmentos(e.id, c.ambito_id))\n", "                pass\n"),
     ("O43", "lo que empieza a esperar entretanto", O, "for x in (*y.elementos, *y.uno_a_uno)]\n", "for x in (*y.elementos, *y.uno_a_uno) if x.id in vistos]\n"),
     ("D35", "que hay documentos sin clasificar que no ve nadie", D, 'mudos = Counter(d["ambito_id"] for', 'mudos = Counter() and Counter(d["ambito_id"] for'),

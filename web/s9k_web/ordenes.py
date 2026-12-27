@@ -543,7 +543,8 @@ class ServicioOrdenes(DesdeUnaVista):
         cierre = self._al_cerrar(cx, e.id, n) if e.tipo == T.documento else None
         if cierre is not None and (cierre.confirma or cierre.cerradas or cierre.siguen_revelados or cierre.dejan_de_leer) and vista != cierre.huella:
             raise CierreSinVer
-        se_abre = e.tipo == T.documento and comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, e.id)["nivel"])) == "menor"
+        # Como `visto._abre`: también con uno que no se compara, que deja de cerrarlo a quien ve ese.
+        se_abre = e.tipo == T.documento and comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, e.id)["nivel"])) not in ("igual", "mayor")
         pasos, deja, suya = [([e.id], [e.id], payload)], None, None
         if e.tipo == T.descripcion:
             d = self._al_cambiar_descripcion(cx, e, n)
