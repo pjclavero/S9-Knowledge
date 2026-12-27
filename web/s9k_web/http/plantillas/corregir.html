@@ -50,11 +50,11 @@
 </form>
 {% endif %}
 {% endif %}
+{% if que == "retirar" and e.tipo in ("entidad", "afirmacion") %}{{ m.si_son_uno(retira=True) }}{% endif %}
 {% if v %}
 <section>
 <h2>Lo que cambiaría</h2>
 {{ m.lo_que_cambia(boveda, v) }}
-{% if que == "retirar" and e.tipo in ("entidad", "afirmacion") %}{{ m.si_son_uno(retira=True) }}{% endif %}
 {% if not solo_se_mira and (v.abre or v.cierra or v.vuelven or v.desaparecen or v.cambian or v.esperan or v.no_se_funden) %}
 <form method="post" action="{{ boveda.enlace(ruta) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">

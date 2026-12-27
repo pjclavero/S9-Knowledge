@@ -18,7 +18,6 @@ from s9k_contrato.ids import ambito_raiz
 from . import modelo as M
 from .contexto import Contexto, NoAplicable, ambito_ref, volcar
 from .estado import Borrador, Registro
-from .identidad import proyeccion_evento
 from .lectura import sostenida
 from .niveles import asentar
 from .resolucion import RETIRADA
@@ -60,11 +59,6 @@ def retirar(cx: Contexto, documento_id: str, autor: str, motivo: str) -> None:
         if r["estado"] == "vigente" and not sostenida(b, b.buscar(M.APOYO, "afirmacion_id", [i])):
             b.cambiar(M.AFIRMACION, i, estado="reemplazada", motivo_estado=FUENTE_RETIRADA)
         asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)    # la sostienen las que quedan, y se dice con sus palabras
-    lotes = {x["lote_id"] for x in b.buscar(M.LOTE, "documentos", [documento_id])}
-    for r in b.listar(M.EVENTO):
-        if r.get("lote_id") in lotes and not r.get("detalle_de") and (r.get("tiempo") or r.get("lugar_id")):
-            b.cambiar(M.EVENTO, r["id"], ingesta_retirada=r["ingesta"], lugar_id=None, tiempo=None, referidos=[r["entidad_id"]],
-                      ingesta=volcar({**json.loads(r["ingesta"]), "lugar": None, "tiempo": None}))
     for r in b.listar(M.PROPUESTA):
         if r["estado"] == "pendiente" and any(b.nodo(M.EVIDENCIA, i)["estado"] == RETIRADA for i in r["evidencias"]):
             b.cambiar(M.PROPUESTA, r["id"], estado="descartada")
@@ -84,10 +78,6 @@ def reponer_por_ingesta(cx: Contexto, revisiones: Iterable[tuple[str, int]]) -> 
         for etiqueta, x in _partes(cx, i):
             if etiqueta != M.DOCUMENTO and cx.b.nodo(etiqueta, x)["estado"] == RETIRADA:
                 cx.b.cambiar(etiqueta, x, baja_anterior=True)
-        lotes = {x["lote_id"] for x in cx.b.buscar(M.LOTE, "documentos", [i])}
-        for r in cx.b.listar(M.EVENTO):                      # ni su lugar ni su fecha volverán si más adelante se repone
-            if r.get("ingesta_retirada") and r.get("lote_id") in lotes:
-                cx.b.cambiar(M.EVENTO, r["id"], ingesta_retirada=None)
         cx.b.cambiar(M.DOCUMENTO, i, estado="vigente", admite_desde=None, readmitida_desde=d["admite_desde"])
 
 
@@ -132,11 +122,6 @@ def reponer(cx: Contexto, documento_id: str, autor: str, motivo: str) -> None:
         if r["estado"] == "reemplazada" and sostenida(b, b.buscar(M.APOYO, "afirmacion_id", [i])):
             b.cambiar(M.AFIRMACION, i, estado="vigente", motivo_estado=None)
         asentar(cx, M.AFIRMACION, i, tambien_cerrar=True)
-    lotes = {x["lote_id"] for x in b.buscar(M.LOTE, "documentos", [documento_id])}
-    for r in b.listar(M.EVENTO):
-        if r.get("ingesta_retirada") and r.get("lote_id") in lotes:
-            b.cambiar(M.EVENTO, r["id"], ingesta=r["ingesta_retirada"], ingesta_retirada=None,
-                      **proyeccion_evento(cx, json.loads(r["ingesta_retirada"])))
 
 
 def cambiar_ruta(cx: Contexto, documento_id: str, ruta: str) -> None:

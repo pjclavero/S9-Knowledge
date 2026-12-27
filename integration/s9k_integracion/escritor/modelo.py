@@ -132,20 +132,25 @@ UNICAS: dict[str, tuple[tuple[str, ...], ...]] = {
 #: apoyos de cada equivalencia y de cada descripción (`niveles`), y todas las descripciones. 5: los apoyos que tenía cada pieza antes y
 #: después de cada corrección (`apoyos_calculados_*`), y lo que cada cita de una afirmación sostiene por sí sola, con sus palabras.
 #: 6: qué abrió quien decidió el nivel de una pieza o la reveló (`nivel_abierto`, `CONCESION.niveles`); sin ello, ninguno de sus apoyos.
-#: 7: para qué entidades, de las que entonces eran una, vale lo que alguien decide nombrando a otra (`CORRECCION.vale_para`, `fundidas`).
-#: 8: las palabras con que se reveló un hecho (`CONCESION.palabras`; sin ellas, a quien ya no alcance ninguna de sus fuentes no se le dice
-#: nada), qué fuentes dicen cada papel y cada contradicción (`dicho_por`) y los apoyos de cada nombre. 10 (9 es la de los acontecimientos):
+#: 7: los apoyos de cada acontecimiento, y su lugar y su fecha siempre aparte (`detalle_de`), con los suyos. 8: para qué piezas, de las que
+#: entonces eran una, vale lo que alguien decide nombrando a otra (`CORRECCION.vale_para`, `fundidas`). 9: las palabras con que se reveló un
+#: hecho (`CONCESION.palabras`; sin ellas, a quien ya no alcance ninguna de sus fuentes no se le dice nada), qué fuentes dicen cada papel y
+#: cada contradicción (`dicho_por`) y los apoyos de cada nombre. 10: el de quien no tiene acontecimientos con apoyos. 11:
 #: `CORRECCION.vale_para` también dice para qué hechos vale lo que alguien decide sobre otro del que son parte.
-FORMATO = 10
+FORMATO = 11
 
 #: Lo que se sostiene en sus apoyos: su nivel es el de ellos (`niveles`). Las afirmaciones los llevan en sus `APOYO`; las demás, en ellas.
-CON_APOYOS = (EQUIVALENCIA, DESCRIPCION, AFIRMACION)
+CON_APOYOS = (EQUIVALENCIA, DESCRIPCION, AFIRMACION, EVENTO)
 #: Las clases de las que una pieza puede pasar a ser parte de otra, y dónde consta de cuál. Lo que alguien cierra o retira mientras lo es vale
 #: también para ella cuando vuelve: de entidades y hechos se ocupa `fundidas`; de equivalencias, `equivalencias.cerradas_mientras`.
 #: La prueba que lo comprueba (`test_lo_cerrado_siendo_uno_vale_para_todo_lo_que_era_parte_de_otra_pieza`) solo ve las clases que se unen al
 #: fundir dos entidades que tienen piezas de esa clase, y que dejan de estar vigentes al unirse. No ve una clase nueva sin piezas en ese ejemplo,
 #: ni la que se una por otro camino (al editar, al trasladar) o sin cambiar de estado: esa hay que añadirla aquí a mano.
 SE_UNEN = {ENTIDAD: "fusionada_en", AFIRMACION: "unida_a", EQUIVALENCIA: "absorbida_en"}
+#: Las que siguen siendo dos registros, pero se leen como uno mientras lo son sus entidades: con su lugar y su fecha, también `fundidas`.
+SE_LEEN_JUNTAS = (EVENTO,)
+#: Las demás que alguien puede cerrar nombrándolas: cada una es siempre ella.
+NUNCA_SE_UNEN = (DOCUMENTO, FRAGMENTO, EVIDENCIA, NOMBRE, DESCRIPCION)
 #: Llevan apoyos, y por tanto qué abrió quien decidió su nivel (`nivel_abierto`). El de un nombre no sale aún de ellos: dicen qué citas ve cada uno.
 SE_ABREN = (*CON_APOYOS, NOMBRE)
 

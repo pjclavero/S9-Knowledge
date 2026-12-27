@@ -33,7 +33,7 @@ class EscritorDoble:
             raise ConnectionError("grafo inaccesible")
         self.retiradas.append((vault_id, document_id, autor, motivo))
         self.recibido = mas
-        return SimpleNamespace(receipt_id="rcp-1", siguen_revelados={"clm-1": ["ent-1"]})
+        return SimpleNamespace(receipt_id="rcp-1", siguen_revelados={"S9KAfirmacion clm-1": ["ent-1"]})
 
     def reponer_fuente(self, vault_id, document_id, *, autor, motivo):
         if self.falla:
@@ -89,7 +89,7 @@ def test_confirmar_baja_retira_por_el_escritor_y_nunca_toca_el_origen(entorno):
         c.execute("UPDATE decisiones SET autor='otro'")                        # registro de solo inserción
 
 
-@pytest.mark.parametrize("lectores, dice", [(None, {}), (("ana",), {"clm-1": ["ent-1"]})])
+@pytest.mark.parametrize("lectores, dice", [(None, {}), (("ana",), {"S9KAfirmacion clm-1": ["ent-1"]})])
 def test_confirmar_baja_dice_a_quien_se_le_revelo_solo_si_se_sabe_quien_mira(entorno, lectores, dice):
     _, cola, lector, doc, _ = entorno
     esc = EscritorDoble()

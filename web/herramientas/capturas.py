@@ -32,7 +32,8 @@ import uvicorn  # noqa: E402
 from escritor_fabrica import decision  # noqa: E402
 from http_cliente import ORIGEN, Navegador  # noqa: E402
 from mundo import ANA, BRUNO, EVA, P1_, P2_, R, T, V, Lote, Mundo, derive_id, ent  # noqa: E402
-from ocultaciones import COMPRA, DAMA, confesion, cuaderno, dama, enlaces_iguales, identidad_copiada, ocultar_pasaje  # noqa: E402
+from ocultaciones import COMPRA, DAMA, cerrado_siendo_uno, confesion, cuaderno, dama, enlaces_iguales  # noqa: E402
+from ocultaciones import identidad_copiada, ocultar_pasaje, siendo_uno  # noqa: E402
 from puesto import CASI, CLAVE, Puesto  # noqa: E402
 from s9k_contrato.comun import ElementoRef, subclave_texto  # noqa: E402
 from s9k_integracion.escritor import modelo as M  # noqa: E402
@@ -66,7 +67,7 @@ def poblar(w: Puesto) -> None:
     e = l.frase("La tregua se firmó en el Valle")
     l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
                       "decision": decision()})
-    m.esc.publish(*l.lote())                                  # «parcial»: queda un aviso
+    m.esc.publish(*l.lote())                                  # no coincide con la crónica: quedan los dos lugares y un aviso
     l = Lote("red", doc="red")
     largo = "Nombre" + "largísimo" * 9
     for i in range(60):
@@ -88,6 +89,8 @@ def poblar(w: Puesto) -> None:
     dos_que_son_una(m)
     otra_descripcion(m)
     identidad_copiada(m, "cambiar_visibilidad", {"nivel": "secreto"})
+    cerrado_siendo_uno(m, "entidad")
+    siendo_uno(m, True)                                       # siguen unidos: cerrar uno cierra el otro
     enlaces_iguales(m)
     confesion(m)
     doc, d = orden_a_ciegas(w), w["directora"]
@@ -132,8 +135,9 @@ def lecturas(w: Puesto) -> list[Pagina]:
     clm = lambda c: derive_id("clm", V, c)  # noqa: E731
     doc = lambda c: {"document_id": derive_id("doc", V, c)}  # noqa: E731
 
-    def aviso(quien: str, clase: str, ambito: str) -> dict[str, str]:
-        return {"aviso_id": next(a.aviso_id for a in w.abrir(quien, ambito_id=ambito).avisos() if a.clase == clase and a.ambito_id == ambito)}
+    def aviso(quien: str, clase: str, ambito: str, copiado: str | None = None) -> dict[str, str]:
+        return {"aviso_id": next(a.aviso_id for a in w.abrir(quien, ambito_id=ambito).avisos()
+                                 if (a.clase, a.ambito_id, a.copiado_es) == (clase, ambito, copiado))}
     trozo = next(v for v in w.ordenes.fragmentos(w["directora"], V, P1_, derive_id("doc", V, "cuaderno")) if v.fragmento.por_decidir)
     clasificar, sub = B + "/clasificar/{tipo}/{elemento_id}", quote(subclave_texto("la Dama Gris"))
     entidad = B + "/entidades/{entity_id}"
@@ -176,7 +180,9 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("aviso-otro-dato", "general", B + "/avisos/{aviso_id}", ids=aviso("general", "contradiccion", R)),
         Pagina("aviso-espera", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "por_decidir", P1_)),
         Pagina("aviso-sin-verlo", "general", B + "/avisos/{aviso_id}", DE_P1, aviso("general", "sin_verlo", P1_)),
-        Pagina("aviso-identidad", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "cierre_copiado", P1_)),
+        Pagina("aviso-identidad", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "cierre_copiado", P1_, "identidad")),
+        Pagina("aviso-siendo-una", "directora", B + "/avisos/{aviso_id}", DE_P1, aviso("directora", "cierre_copiado", P1_, "entidad")),
+        Pagina("clasificar-unidos", "directora", clasificar, DE_P1 + "&nivel=secreto", {"tipo": "evento", "elemento_id": ent("la fiesta")}),
         Pagina("personas", "directora", B + "/personas", DE_P1),
         Pagina("partida", "directora", B + "/partida", DE_P1), Pagina("partida-jugador", "jugador", B + "/partida", DE_P1),
         Pagina("sesion-nueva", "directora", B + "/partida/sesion", DE_P1), Pagina("sesion-cambiar", "directora", B + "/partida/sesion", DE_P1 + "&numero=2"),
