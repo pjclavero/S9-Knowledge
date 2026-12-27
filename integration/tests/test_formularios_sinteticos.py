@@ -75,6 +75,11 @@ def test_leer_pgm(tmp_path):
     assert leer_pgm(tmp_path / "x.pgm") is None
 
 
+def _px(v):
+    """Una posición hallada por el detector, a la decena de píxeles (reduce y vuelve a la original: ±1-2 px)."""
+    return int(round(v, -1))
+
+
 def _tsv(palabras, ancho=1400, alto=500):
     cab = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
     filas = [f"1\t1\t0\t0\t0\t0\t0\t0\t{ancho}\t{alto}\t-1\t"]
@@ -537,7 +542,7 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     img[60 + LADO - 3:60 + LADO, 250:250 + LADO] = 0
     _aspa(img, 250, 60)
     cs = casillas_dibujadas(img, DPI)
-    assert [(round(c.caja.x * 600), c.marcada, c.regla) for c in cs] == [
+    assert [(_px(c.caja.x * 600), c.marcada, c.regla) for c in cs] == [
         (50, None, "fila_sin_recuadro"), (150, None, "fila_sin_recuadro"), (350, None, "fila_sin_recuadro")]
     assert cs.descartadas == {"falta_recuadro": 1}
     # Sin recuadro donde iría (papel, o una etiqueta sin lados): la fila es la que es.
@@ -592,7 +597,7 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     cs_a = casillas_dibujadas(ancha, DPI)
     tsv_a = _tsv([(1, 150, 70, 40, 25, 95, "Sí"), (1, 310, 70, 40, 25, 95, "No"), (1, 850, 70, 30, 25, 95, "Tal")],
                  ancho=900, alto=200)
-    assert [(round(c.caja.x * 900), c.regla) for c in falta_recuadro_junto_a_etiqueta(ancha, tsv_a, cs_a)] == [
+    assert [(_px(c.caja.x * 900), c.regla) for c in falta_recuadro_junto_a_etiqueta(ancha, tsv_a, cs_a)] == [
         (100, "fila_sin_recuadro"), (800, "fila_sin_recuadro")]
     # «Sí [ ] … No» con el del «No» tachado y no visto, a más de `GRUPO_PASO_MAX` lados: también falta. Con otra
     # casilla (de otro tamaño) en medio, el «No» ya no es de su renglón.
@@ -603,10 +608,10 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     _aspa(lejos, 600, 60)
     tsv_l = _tsv([(1, 100, 70, 40, 25, 95, "Sí"), (1, 650, 70, 40, 25, 95, "No")], ancho=900, alto=200)
     r = falta_recuadro_junto_a_etiqueta(lejos, tsv_l, casillas_dibujadas(lejos, DPI))
-    assert [(round(c.caja.x * 900), c.regla) for c in r] == [(50, "fila_sin_recuadro")]
+    assert [(_px(c.caja.x * 900), c.regla) for c in r] == [(50, "fila_sin_recuadro")]
     _recuadro(lejos, 300, 50, lado=60)
     r = falta_recuadro_junto_a_etiqueta(lejos, tsv_l, casillas_dibujadas(lejos, DPI))
-    assert {round(c.caja.x * 900): c.regla for c in r}[50] == "sin_tinta"
+    assert {_px(c.caja.x * 900): c.regla for c in r}[50] == "sin_tinta"
     # El que falta a la IZQUIERDA del grupo («☒ No  [ ] Sí … [ ] Tal», sin otra casilla en medio): el renglón entero
     # es el grupo, también la casilla lejana, que por sí sola no llega al «No» (la de «Sí» le queda en medio).
     # Con una casilla de otro tamaño entre «Sí» y «Tal», solo el grupo de «Sí».
@@ -619,10 +624,10 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     tsv_i = _tsv([(1, 80, 70, 40, 25, 95, "No"), (1, 250, 70, 40, 25, 95, "Sí"), (1, 850, 70, 30, 25, 95, "Tal")],
                  ancho=900, alto=200)
     r = falta_recuadro_junto_a_etiqueta(izq, tsv_i, casillas_dibujadas(izq, DPI))
-    assert {round(c.caja.x * 900): c.regla for c in r} == {200: "fila_sin_recuadro", 800: "fila_sin_recuadro"}
+    assert {_px(c.caja.x * 900): c.regla for c in r} == {200: "fila_sin_recuadro", 800: "fila_sin_recuadro"}
     _recuadro(izq, 400, 50, lado=60)
     r = falta_recuadro_junto_a_etiqueta(izq, tsv_i, casillas_dibujadas(izq, DPI))
-    assert {round(c.caja.x * 900): c.regla for c in r} == {200: "fila_sin_recuadro", 400: "sin_tinta",
+    assert {_px(c.caja.x * 900): c.regla for c in r} == {200: "fila_sin_recuadro", 400: "sin_tinta",
                                                          800: "sin_tinta"}
     # El relleno (la opción elegida rellena o con un aspa gruesa) se descarta, y su grupo alineado, en fila o en
     # columna, queda dudoso: las demás no salen «[ ]».
@@ -645,7 +650,7 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     _recuadro(img, 550, 60)
     img[60:60 + LADO, 550:550 + LADO] = 0
     r = casillas_dibujadas(img, DPI)
-    assert [(round(c.caja.x * 700), c.regla) for c in r] == [(50, "sin_tinta")]
+    assert [(_px(c.caja.x * 700), c.regla) for c in r] == [(50, "sin_tinta")]
     assert r.descartadas == {"rellena": 1, "relleno_en_su_renglon": 1}
     sino = _tsv([(1, 5, 70, 40, 25, 95, "Sí"), (1, 500, 70, 40, 25, 95, "No")], ancho=700, alto=200)
     r2 = falta_recuadro_junto_a_etiqueta(img, sino, r)
@@ -675,11 +680,11 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     assert rd.descartadas == {"rellena": 3, "relleno_en_su_renglon": 1}
     lineas_d = _tsv([(1, 5, 70, 35, 25, 95, "No"), (2, 100, 210, 40, 25, 95, "Uno")], ancho=700, alto=300)
     rd = falta_recuadro_junto_a_etiqueta(dos, lineas_d, rd)
-    assert sorted((round(c.caja.y * 300), c.regla) for c in rd) == [(60, "grupo_con_rellena"), (200, "sin_tinta")]
+    assert sorted((_px(c.caja.y * 300), c.regla) for c in rd) == [(60, "grupo_con_rellena"), (200, "sin_tinta")]
     assert rd.descartadas == {"rellena": 3, "relleno_en_su_renglon": 1}
     _recuadro(img, 280, 50, lado=60)
     r = casillas_dibujadas(img, DPI)
-    assert sorted((round(c.caja.x * 700), c.regla) for c in r) == [(50, "sin_tinta"), (280, "sin_tinta")]
+    assert sorted((_px(c.caja.x * 700), c.regla) for c in r) == [(50, "sin_tinta"), (280, "sin_tinta")]
     assert r.descartadas == {"rellena": 1}
     # El que falta, el último de una fila o de una columna (a un paso): toda la fila o la columna, dudosa.
     for en_fila in (True, False):
