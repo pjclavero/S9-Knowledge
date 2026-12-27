@@ -58,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -748,15 +748,20 @@ def _marca_c(lz: Lienzo, tipo: str, bx: float, by: float, lado: float) -> None:
 
 
 SESIONES_C = [("Lunes", "Taller", "12"), ("Miércoles", "Charla", "30"), ("Viernes", "Visita", "8")]
+#: La lista de C (recuadros en `LISTA_C_X`) y, a su IZQUIERDA y a menos de 72 pt (8 lados de sus recuadros de 9 pt,
+#: `GRUPO_PASO_MAX` del lector), la tabla con bordes: si no, la tabla no comprobaría la búsqueda junto a etiquetas.
+LISTA_C_X = 240.0
+COLS_TABLA_C = [60.0, 120.0, 175.0, 225.0]
 
 
 def dibujar_formulario_c(rng: random.Random, y0: float = 70.0) -> tuple[Lienzo, dict]:
     """COMPROBACIÓN de casillas (no se mira para ajustar): disposición distinta de A y B. Una lista vertical (una
-    opción por renglón, recuadro pequeño a la IZQUIERDA de su texto, varias elegibles) con, a su derecha, una tabla
-    con bordes de renglones de altura parecida a la de los recuadros; una matriz de valoración (frases por filas y
-    grados por columnas, el texto de la columna arriba, una marca por fila) y una casilla grande suelta. Las tres
-    marcas (`MARCAS_C`) en cada página, por turno desde una que sale de la semilla (cada casilla marcada de la
-    verdad dice la suya en `marca`)."""
+    opción por renglón, recuadro pequeño a la IZQUIERDA de su texto, varias elegibles) con, a su izquierda y a menos
+    de 72 pt de sus recuadros, una tabla con bordes de renglones de altura parecida a la de los recuadros; una
+    matriz de valoración (frases por filas y grados por columnas, el texto de la columna arriba, una marca por fila)
+    y una casilla grande suelta. Las tres marcas (`MARCAS_C`) en cada página, por turno desde una que sale de la
+    semilla (cada casilla marcada de la verdad dice la suya en `marca`). Desde 1.15.0 la tabla está a la izquierda
+    de la lista (antes, a más de 72 pt): nadie había visto ningún resultado de C."""
     lz = Lienzo()
     verdad: dict = {"campos": [], "casillas": [], "tabla": []}
     turno = [rng.randrange(len(MARCAS_C))]
@@ -778,11 +783,11 @@ def dibujar_formulario_c(rng: random.Random, y0: float = 70.0) -> tuple[Lienzo, 
     for k, op in enumerate(OPCIONES_C):
         y += 18
         lado = 9.0
-        casilla(op, "Cómo nos conoció", 72.0, y - lado + 1, lado, k in elegidas)
-        lz.texto(72.0 + lado + 7, y, op, 10)
+        casilla(op, "Cómo nos conoció", LISTA_C_X, y - lado + 1, lado, k in elegidas)
+        lz.texto(LISTA_C_X + lado + 7, y, op, 10)
         filas_lista.append(y)
-    # Tabla con bordes a la derecha de la lista, cada renglón a la altura de un recuadro (10 pt frente a 9).
-    cols = [330.0, 410.0, 480.0, 540.0]
+    # Tabla con bordes a la izquierda de la lista, cada renglón a la altura de un recuadro (10 pt frente a 9).
+    cols = COLS_TABLA_C
     filas = [["Día", "Sesión", "Plazas"], *[list(f) for f in SESIONES_C]]
     for yy, fila in zip(filas_lista[:len(filas)], filas):
         arriba, abajo = yy - 8.5, yy + 1.5
@@ -1187,7 +1192,10 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
     distinto = estado_erroneo; leída sin pareja = invención; verdad sin pareja = omisión.
 
     Aparte, lo que el criterio de encendido mira (`criterio_encender`): `marcadas_omitidas` (marcadas de la verdad
-    sin pareja) y `grupos_elegida_omitida`: grupos de opciones (mismo `grupo`, dos o más casillas) con todas sus
+    sin pareja), por separado las de un grupo y las sueltas (`grupo` None: `marcadas_agrupadas…`,
+    `marcadas_sueltas…`); `grupos_enganosos`: grupos de opciones (mismo `grupo`, dos o más casillas) con alguna
+    marcada omitida (o dudosa, que no se escribe) y alguna vacía escrita «[ ]», que se leen como contestados de otra
+    manera; y `grupos_elegida_omitida`, los más claros de ellos: con todas sus
     marcadas omitidas y todas las demás leídas «[ ]», como si nadie hubiera contestado."""
     ext = [e for e in extraidos if e.get("tipo") == "casilla"]
     lineas: dict[tuple, list[dict]] = {}
@@ -1203,7 +1211,9 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
     cuenta = {"acierto": 0, "estado_erroneo": 0, "omision": 0, "invencion": 0, "n": len(verdad),
               # La grave es la [X] inventada; y el estado erróneo, separado por sentido.
               "invencion_marcada": 0, "invencion_vacia": 0, "marcada_leida_vacia": 0, "vacia_leida_marcada": 0,
-              "marcadas_omitidas": 0, "grupos_elegida_omitida": 0}
+              "marcadas_omitidas": 0, "grupos_elegida_omitida": 0, "grupos_enganosos": 0,
+              "marcadas_agrupadas": 0, "marcadas_agrupadas_omitidas": 0, "marcadas_sueltas": 0,
+              "marcadas_sueltas_omitidas": 0}
     resultado: dict[int, str] = {}                 # id de la casilla de la verdad -> acierto / estado_erroneo / omision
     detalle: list[dict] = []
 
@@ -1271,11 +1281,18 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
     for c in verdad:
         if c.get("grupo"):
             grupos.setdefault(c["grupo"], []).append(c)
+        if c["marcada"]:
+            tipo = "agrupadas" if c.get("grupo") else "sueltas"
+            cuenta[f"marcadas_{tipo}"] += 1
+            cuenta[f"marcadas_{tipo}_omitidas"] += resultado.get(id(c)) == "omision"
     for cs in grupos.values():
         marcadas, vacias = [c for c in cs if c["marcada"]], [c for c in cs if not c["marcada"]]
         if len(cs) >= 2 and marcadas and vacias and all(resultado.get(id(c)) == "omision" for c in marcadas) \
                 and all(resultado.get(id(c)) == "acierto" for c in vacias):
             cuenta["grupos_elegida_omitida"] += 1
+        if len(cs) >= 2 and any(resultado.get(id(c)) == "omision" for c in marcadas) and \
+                any(resultado.get(id(c)) == "acierto" for c in vacias):
+            cuenta["grupos_enganosos"] += 1
     # Cada línea leída con casillas y su secuencia de estados (una casilla contada dos veces se ve aquí).
     por_linea = [{"etiqueta": " ".join(x for x in [v[0].get("grupo") and f"{v[0]['grupo']}:",
                                                    *(e.get("etiqueta") or "?" for e in v)] if x),
@@ -1494,40 +1511,78 @@ def resumen(resultados: list[dict]) -> dict:
     return tot
 
 
-#: Criterio para encender recuadros y formularios: PROVISIONAL, fijado por el organizador antes de medir (sin haber
-#: visto la plantilla C); encender exige la decisión del propietario: cumplirlo no autoriza a encender. Sobre la
-#: medición COMPLETA y sin casos con error: 0 estados erróneos, 0 casillas inventadas, 0 grupos con la elegida
-#: omitida y el resto en «[ ]» (en todos los casos), y como mucho esta fracción de omisiones en C.
+#: Criterio para encender recuadros y formularios: PROVISIONAL, fijado por el organizador antes de medir y sin que
+#: NADIE haya visto ningún resultado de la plantilla C; encender exige la decisión del propietario: cumplirlo no
+#: autoriza a encender. Solo puede cumplirse con la medición ENTERA (sin `--solo`, sin una parte suelta, completa, sin
+#: casos con error, con las `C_PAGINAS` páginas de C y sus `C_CASILLAS` casillas) y con la comparación con la lectura
+#: apagada (`--comparar-sin-formularios`). Ningún tope se sube para que salga: es de esperar que hoy NO se cumpla.
+#: - casillas: 0 estados erróneos, 0 inventadas, 0 grupos engañosos (alguna marcada omitida o dudosa y alguna vacía
+#:   escrita «[ ]»), en todos los casos;
+#: - plantilla C: como mucho `CRITERIO_OMISION_C_MAX` de omisiones de sus casillas; y, aparte, de sus marcadas
+#:   omitidas, en grupo y sueltas (`grupo` None) cada una en su línea, con el mismo máximo;
+#: - texto: 0 tiras de recuadros falsas o parciales, y valor erróneo + campos inventados con la lectura encendida no
+#:   más que apagada. Estas dos cifras ya se han visto en las plantillas A y B (no son ciegas).
 CRITERIO_OMISION_C_MAX = 0.4
+C_PAGINAS, C_CASILLAS = 8, 176
 
 
-AVISO_CRITERIO = ("Criterio provisional, fijado por el organizador antes de medir; encender exige la decisión del "
-                  "propietario. Cumplirlo NO autoriza a encender.")
+AVISO_CRITERIO = ("Criterio provisional, fijado por el organizador antes de medir y sin que nadie haya visto ningún "
+                  "resultado de la plantilla C; encender exige la decisión del propietario. Cumplirlo NO autoriza a "
+                  "encender. Las cifras de tiras de recuadros y de campos (encendida frente a apagada) ya se habían "
+                  "visto en las plantillas A y B.")
 
 
-def criterio_encender(totales: dict, completo: bool) -> dict:
-    """El criterio de encendido (`CRITERIO_OMISION_C_MAX`) aplicado a los totales: cada comprobación con su valor,
-    su máximo y si cumple, y si se cumple todo (solo con la medición completa, sin errores y con la plantilla C).
-    Provisional, fijado por el organizador antes de medir: «cumple» NO autoriza a encender (`AVISO_CRITERIO`);
-    encender exige la decisión del propietario."""
+def _fraccion(a: int, b: int) -> float | None:
+    return round(a / b, 4) if b else None
+
+
+def criterio_encender(informe: dict) -> dict:
+    """El criterio de encendido (ver `CRITERIO_OMISION_C_MAX`) aplicado al informe: cada comprobación con su valor,
+    su máximo y si cumple, y si se cumple todo, que solo puede ser con la medición ENTERA. Provisional, fijado por el
+    organizador antes de medir: «cumple» NO autoriza a encender (`AVISO_CRITERIO`); encender exige la decisión del
+    propietario."""
+    totales = informe.get("totales") or {}
     t = (totales.get("todas") or {}).get("casillas") or {}
-    c = (totales.get("plantilla:plantilla_c") or {}).get("casillas") or {}
-    n_c = c.get("n", 0)
+    rec = (totales.get("todas") or {}).get("recuadros") or {}
+    pc = totales.get("plantilla:plantilla_c") or {}
+    c = pc.get("casillas") or {}
+    comparacion = informe.get("sin_formularios") or {}
+
+    def errores_de_texto(lado: str) -> int | None:
+        k = ((comparacion.get(lado) or {}).get("campos")) if comparacion else None
+        return None if k is None else k.get("valor_erroneo", 0) + k.get("invencion", 0)
+    encendida, apagada = errores_de_texto("con_formularios"), errores_de_texto("sin_formularios")
     comprobaciones = [
         {"que": "estados erróneos (todos los casos)", "valor": t.get("estado_erroneo", 0), "maximo": 0},
         {"que": "casillas inventadas (todos los casos)", "valor": t.get("invencion", 0), "maximo": 0},
-        {"que": "grupos con la elegida omitida y el resto en [ ] (todos los casos)",
-         "valor": t.get("grupos_elegida_omitida", 0), "maximo": 0},
+        {"que": "grupos engañosos: alguna marcada omitida o dudosa y alguna vacía escrita [ ] (todos los casos)",
+         "valor": t.get("grupos_enganosos", 0), "maximo": 0},
         {"que": "omisiones en la plantilla C (fracción de sus casillas)",
-         "valor": round(c.get("omision", 0) / n_c, 4) if n_c else None, "maximo": CRITERIO_OMISION_C_MAX}]
+         "valor": _fraccion(c.get("omision", 0), c.get("n", 0)), "maximo": CRITERIO_OMISION_C_MAX},
+        {"que": "marcadas omitidas en la plantilla C, en grupo (fracción de sus marcadas en grupo)",
+         "valor": _fraccion(c.get("marcadas_agrupadas_omitidas", 0), c.get("marcadas_agrupadas", 0)),
+         "maximo": CRITERIO_OMISION_C_MAX},
+        {"que": "marcadas omitidas en la plantilla C, sueltas (fracción de sus marcadas sueltas)",
+         "valor": _fraccion(c.get("marcadas_sueltas_omitidas", 0), c.get("marcadas_sueltas", 0)),
+         "maximo": CRITERIO_OMISION_C_MAX},
+        {"que": "tiras de recuadros falsas o parciales (todos los casos; ya vistas en A y B)",
+         "valor": rec.get("falsas", 0) + rec.get("parciales", 0), "maximo": 0},
+        {"que": "valor erróneo + campos inventados, encendida menos apagada (ya vistos en A y B)",
+         "valor": None if encendida is None or apagada is None else encendida - apagada, "maximo": 0}]
     for x in comprobaciones:
         x["cumple"] = x["valor"] is not None and x["valor"] <= x["maximo"]
     errores = (totales.get("todas") or {}).get("errores", 0)
-    return {"provisional": True, "fijado_por": "organizador, antes de medir",
-            "aviso": AVISO_CRITERIO, "completo": completo, "casos_con_error": errores,
+    par = informe.get("parametros") or {}
+    entera = {"completo": bool(informe.get("completo")), "sin_solo": not par.get("solo"),
+              "sin_parte_suelta": informe.get("parte") is None, "sin_errores": not errores,
+              "paginas_c": pc.get("paginas", 0) == C_PAGINAS, "casillas_c": c.get("n", 0) == C_CASILLAS,
+              # La comparación con la lectura apagada, sobre todos los casos medidos.
+              "comparada_entera": bool(comparacion) and comparacion.get("casos") == len(informe.get("casos") or [])}
+    return {"provisional": True, "fijado_por": "organizador, antes de medir, sin haber visto la plantilla C",
+            "aviso": AVISO_CRITERIO, "entera": entera, "completo": entera["completo"], "casos_con_error": errores,
             "marcadas_omitidas": t.get("marcadas_omitidas", 0),
             "marcadas_omitidas_c": c.get("marcadas_omitidas", 0), "comprobaciones": comprobaciones,
-            "cumple": bool(completo and not errores and all(x["cumple"] for x in comprobaciones))}
+            "cumple": bool(all(entera.values()) and all(x["cumple"] for x in comprobaciones))}
 
 
 def _estado_erroneo(k: dict) -> str:
@@ -1663,18 +1718,24 @@ def markdown(informe: dict) -> str:
                  f"{q.get('sin_tira', 0)}/{q.get('tramos', 0)} | {q.get('fuera_del_texto', 0)} |")
     cr = informe.get("criterio_encender")
     if cr:
+        faltan = [k for k, v in cr["entera"].items() if not v]
+        entera = "ENTERA" if not faltan else "NO ENTERA (no puede cumplir): " + ", ".join(faltan)
         L += ["", "## Criterio para encender recuadros y formularios (provisional, fijado por el organizador antes de "
               "medir; encender exige la decisión del propietario)", "", f"> **{cr['aviso']}**",
-              "", f"Medición {'completa' if cr['completo'] else 'INCOMPLETA'}, {cr['casos_con_error']} casos con "
+              "", f"Medición {entera}; {cr['casos_con_error']} casos con "
               f"error. Marcadas omitidas: {cr['marcadas_omitidas']} (en C: {cr['marcadas_omitidas_c']}). "
               f"**{'CUMPLE (no autoriza a encender)' if cr['cumple'] else 'NO CUMPLE'}.**", "",
               "| Comprobación | Valor | Máximo | Cumple |",
               "|---|---:|---:|---|"]
         L += [f"| {x['que']} | {x['valor']} | {x['maximo']} | {'sí' if x['cumple'] else 'no'} |"
               for x in cr["comprobaciones"]]
-        L += ["", "| Grupo | Marcadas omitidas | Grupos con la elegida omitida y el resto en [ ] |", "|---|---:|---:|"]
-        L += [f"| {nombre} | {t['casillas'].get('marcadas_omitidas', 0)} | "
-              f"{t['casillas'].get('grupos_elegida_omitida', 0)} |" for nombre, t in informe["totales"].items()]
+        L += ["", "| Grupo | Marcadas omitidas (en grupo / sueltas) | Grupos engañosos | De ellos, con la elegida "
+              "omitida y el resto en [ ] |", "|---|---:|---:|---:|"]
+        L += [f"| {nombre} | {k.get('marcadas_omitidas', 0)} ({k.get('marcadas_agrupadas_omitidas', 0)}/"
+              f"{k.get('marcadas_agrupadas', 0)} / {k.get('marcadas_sueltas_omitidas', 0)}/"
+              f"{k.get('marcadas_sueltas', 0)}) | {k.get('grupos_enganosos', 0)} | "
+              f"{k.get('grupos_elegida_omitida', 0)} |"
+              for nombre, k in ((n, t["casillas"]) for n, t in informe["totales"].items())]
     if informe.get("sin_formularios"):
         L += ["", "## Sin el análisis de formularios (casillas dibujadas y unión etiqueta-valor desactivados)", "",
               json.dumps(informe["sin_formularios"], ensure_ascii=False)]
@@ -1972,8 +2033,7 @@ def _parte(texto: str | None) -> tuple[int, int] | None:
 
 def escribir_informe(salida: Path, informe: dict, sufijo: str = "") -> None:
     salida.mkdir(parents=True, exist_ok=True)
-    informe = {**informe, "criterio_encender": criterio_encender(informe.get("totales") or {},
-                                                                 bool(informe.get("completo")))}
+    informe = {**informe, "criterio_encender": criterio_encender(informe)}
     tmp = salida / f".formularios_sinteticos{sufijo}.json.tmp"
     tmp.write_text(json.dumps(informe, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(salida / f"formularios_sinteticos{sufijo}.json")

@@ -1094,6 +1094,9 @@ def test_generador_verdad_y_puntuacion():
     assert all(c.conjunto_casillas is None and len(c.verdad["casillas"]) == 5 + 4 * 4 + 1 for c in pc)
     assert all({x["marca"] for x in c.verdad["casillas"] if x["marcada"]} == set(fs.MARCAS_C) for c in pc)
     assert all(c.verdad["tabla"][0] == ["Día", "Sesión", "Plazas"] for c in pc)
+    assert 0 < fs.LISTA_C_X - fs.COLS_TABLA_C[-1] < 72                 # la tabla, a menos de 72 pt de los recuadros
+    # La medición entera tiene las 8 páginas de C y sus 176 casillas (lo que el criterio exige para cumplir).
+    assert (len(pc), sum(len(c.verdad["casillas"]) for c in pc)) == (fs.C_PAGINAS, fs.C_CASILLAS) == (8, 176)
     assert len({tuple(x["marcada"] for x in c.verdad["casillas"]) for c in pc}) > 1      # semillas distintas
     for c in pc:
         matriz = [x for x in c.verdad["casillas"] if x["grupo"] in fs.FRASES_C]
@@ -1145,29 +1148,49 @@ def test_generador_verdad_y_puntuacion():
             "ganancia_relectura": fs.ganancia(p, p)}
     assert fs.resumen([fila, fila])["conjunto:comprobacion"]["rejillas"] == {"tablas": 6, "por_celdas": 4,
                                                                             "dudosas": 2}
-    # Lo que mira el criterio de encendido: la elegida omitida y las demás leídas «[ ]» es un grupo «sin contestar»;
-    # con otra leída mal ya no (eso es un estado erróneo). Y el criterio, sobre los totales.
-    grupo = [{"etiqueta": e, "marcada": e == "B", "grupo": "G", "x": x, "y": 0.5} for e, x in (("A", 0.2),
-                                                                                             ("B", 0.4), ("C", 0.6))]
+    # Lo que mira el criterio de encendido. Grupo engañoso: alguna marcada omitida (o dudosa) y alguna vacía escrita
+    # «[ ]» (aunque otra esté mal); el más claro, la elegida omitida y todas las demás en «[ ]». Marcadas omitidas, en
+    # grupo y sueltas por separado.
+    grupo = [{"etiqueta": e, "marcada": e in ("B", "D"), "grupo": "G", "x": x, "y": 0.5}
+             for e, x in (("A", 0.2), ("B", 0.4), ("C", 0.6), ("D", 0.8))]
+    suelta = {"etiqueta": "S", "marcada": True, "grupo": None, "x": 0.5, "y": 0.8}
 
-    def leida(x, m):
-        return {"tipo": "casilla", "marcada": m, "etiqueta": None, "caja": {"x": 0.1, "y": 0.48, "w": 0.7, "h": 0.04},
-                "caja_casilla": {"x": x - 0.01, "y": 0.49, "w": 0.02, "h": 0.02}}
-    k = fs.puntuar_casillas(grupo, [leida(0.2, False), leida(0.6, False)])["cuenta"]
-    assert (k["omision"], k["marcadas_omitidas"], k["grupos_elegida_omitida"]) == (1, 1, 1)
-    k = fs.puntuar_casillas(grupo, [leida(0.2, False), leida(0.6, True)])["cuenta"]
-    assert (k["marcadas_omitidas"], k["grupos_elegida_omitida"], k["estado_erroneo"]) == (1, 0, 1)
+    def leida(x, m, y=0.5):
+        return {"tipo": "casilla", "marcada": m, "etiqueta": None,
+                "caja": {"x": 0.1, "y": y - 0.02, "w": 0.8, "h": 0.04},
+                "caja_casilla": {"x": x - 0.01, "y": y - 0.01, "w": 0.02, "h": 0.02}}
+    k = fs.puntuar_casillas([*grupo, suelta], [leida(0.2, False), leida(0.6, False)])["cuenta"]
+    assert (k["marcadas_omitidas"], k["grupos_enganosos"], k["grupos_elegida_omitida"]) == (3, 1, 1)
+    assert (k["marcadas_agrupadas"], k["marcadas_agrupadas_omitidas"], k["marcadas_sueltas"],
+            k["marcadas_sueltas_omitidas"]) == (2, 2, 1, 1)
+    k = fs.puntuar_casillas(grupo, [leida(0.2, False), leida(0.6, True), leida(0.8, True)])["cuenta"]
+    assert (k["grupos_enganosos"], k["grupos_elegida_omitida"], k["estado_erroneo"]) == (1, 0, 1)
+    k = fs.puntuar_casillas(grupo, [leida(0.2, False), leida(0.4, True), leida(0.6, False), leida(0.8, True)])
+    assert k["cuenta"]["grupos_enganosos"] == 0
 
-    def totales(c_omision, grupos=0, errores=0):
-        return {"todas": {"errores": errores, "casillas": {"estado_erroneo": 0, "invencion": 0,
-                                                           "grupos_elegida_omitida": grupos}},
-                "plantilla:plantilla_c": {"casillas": {"n": 10, "omision": c_omision}}}
-    cr = fs.criterio_encender(totales(4), True)
+    def informe(c_omision=4, grupos=0, errores=0, tiras=0, encendida=3, solo=(), parte=None, completo=True,
+                paginas_c=8, n_c=176, marcadas=(40, 16, 4, 1)):
+        ag, ag_om, su, su_om = marcadas
+        return {"completo": completo, "parte": parte, "parametros": {"solo": list(solo)}, "casos": [{}] * 3,
+                "totales": {"todas": {"errores": errores, "recuadros": {"falsas": tiras, "parciales": 0},
+                                      "casillas": {"estado_erroneo": 0, "invencion": 0, "grupos_enganosos": grupos}},
+                            "plantilla:plantilla_c": {"paginas": paginas_c, "casillas": {
+                                "n": n_c, "omision": round(c_omision * n_c / 10), "marcadas_agrupadas": ag,
+                                "marcadas_agrupadas_omitidas": ag_om, "marcadas_sueltas": su,
+                                "marcadas_sueltas_omitidas": su_om}}},
+                "sin_formularios": {"casos": 3, "sin_formularios": {"campos": {"valor_erroneo": 2, "invencion": 1}},
+                                    "con_formularios": {"campos": {"valor_erroneo": encendida, "invencion": 0}}}}
+    cr = fs.criterio_encender(informe())
     assert cr["cumple"] is True and cr["fijado_por"].startswith("organizador") and "NO autoriza" in cr["aviso"]
-    assert [fs.criterio_encender(t, True)["cumple"] for t in (totales(5), totales(0, grupos=1), totales(0, errores=1))] \
-        == [False, False, False]
-    assert fs.criterio_encender(totales(0), False)["cumple"] is False                      # incompleta
-    assert fs.criterio_encender({"todas": totales(0)["todas"]}, True)["cumple"] is False   # sin la plantilla C
+    assert "nadie haya visto" in cr["aviso"] and "plantillas A y B" in cr["aviso"]
+    malos = [informe(c_omision=5), informe(grupos=1), informe(errores=1), informe(tiras=1), informe(encendida=4),
+             informe(marcadas=(40, 17, 4, 1)), informe(marcadas=(40, 16, 4, 2)),
+             informe(solo=["c-limpio-1"]), informe(parte="1/8"), informe(completo=False), informe(paginas_c=7),
+             informe(n_c=154)]
+    assert [fs.criterio_encender(x)["cumple"] for x in malos] == [False] * len(malos)
+    sin_comparar = {**informe(), "sin_formularios": None}
+    a_medias = {**informe(), "casos": [{}] * 4}                  # comparada en 3 casos de 4
+    assert [fs.criterio_encender(x)["cumple"] for x in (sin_comparar, a_medias)] == [False, False]
     t = fs.resumen([{**fila, "disposicion": "plantilla_c"}])
     assert t["plantilla:plantilla_c"]["paginas"] == 1 and "plantilla:plantilla_b" not in fs.resumen([fila])
     # Las casillas de la plantilla B cuentan en ajuste (con sus vistos se ajustó); lo demás, en comprobación.
