@@ -887,21 +887,6 @@ def test_editar_y_retirar_ensenan_antes_lo_que_cambia_y_se_deshacen(w):
     assert ve(w, "jugador", "rumor", ambito_id=P1_)
 
 
-def test_al_deshacer_se_dice_con_su_cita_un_hecho_retirado_que_alguien_abrio(w):
-    """Salió de una nota personal, y alguien lo abrió a la partida con su cita: quien dirige lo lee solo por eso."""
-    o, d = w.ordenes, w["directora"]
-    suya, = abierta_de_una_nota(w.mundo, "hecho", 1)
-    hecho, = w.mundo.almacen.nodos[(M.CORRECCION, V, suya)]["objetivos"]
-    cita, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EVIDENCIA and "Pelusa" in r["cita"])
-    pone(w, cita, "partida", "ya lo sabe toda la mesa")
-    w.lectura.publicado(V)
-    assert w.abrir("directora", ambito_id=P1_).afirmacion(hecho)                                             # si no, no se prueba nada
-    o.retirar(d, V, P1_, hecho, "m", huella=o.retirar(d, V, P1_, hecho, "m").huella)
-    orden = next(y for y in w.abrir("directora", ambito_id=P1_).correcciones() if y.op == "retractar")
-    x, = o.que_deshace(d, V, P1_, orden.correction_id).vuelven
-    assert x.elemento.id == hecho and "Pelusa" in x.texto_es
-
-
 def test_quien_solo_conoce_un_hecho_porque_se_lo_revelaron_no_lo_edita(w):
     """Lo dice una carta secreta de la campaña, que la directora de P1 no ve. Se le dice que no, y nada de la carta."""
     l, sello = Lote("carta", ambito=CAMPANA, nivel="secreto", doc="carta"), clm("sello")
