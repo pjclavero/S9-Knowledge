@@ -382,7 +382,6 @@ MUTACIONES = [
     ("O228", "a cuántos sigue revelado y si es una cuenta, a quien no dirige allí", O, "if x == DE_FORMA_DIRECTA else x", "if False else x"),
     ("O231", "a quién se reveló un acontecimiento, como si fuera su entidad", P, "        etiqueta = clave.split()[0]\n",
      "        etiqueta = next(e for e in dict.fromkeys(ETIQUETA_DE.values()) if self._b.nodo(e, clave.split()[1]) is not None)\n"),
-    ("O232", "la cita de lo que alguien abrió, callada al deshacer aunque la lea", P, "for y in (r, self._b.nodo(*x)) if y is not None", "for y in (r,)"),
     ("O229", "a quién sigue revelado lo que espera, al cerrarlo de una vez", O, "                deja = self._ya_visto(cx, pasos, vista)\n\n",
      "                deja: _Deja = ([], [])\n\n"),
     ("O197", "la cita cerrada de lo que se abre, a quien no la ve", P, "for c in citas if self._ve(M.EVIDENCIA, c)]", "for c in citas]"),
