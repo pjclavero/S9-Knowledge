@@ -212,24 +212,6 @@ class Web:
         nombres = [res.get(v) for v in cuales]
         return {v: f"{res[v]} ({v})" if v in res and nombres.count(res[v]) > 1 else res.get(v, v) for v in cuales}
 
-    def con_algo_sin_nadie(self, yo: str) -> tuple[dict[str, str], bool]:
-        """Las bóvedas en las que hay algo pendiente que no ve nadie, con su nombre, y si se ha podido mirar en todas."""
-        cuales: set[str] = set()
-        completo = True
-        try:
-            todas = self.todas()
-        except ListaNoDisponible:
-            return {}, False
-        for v in sorted(todas):
-            try:
-                if self.accesos().avisos_sin_nadie(yo, v, ambito_raiz(v)):
-                    cuales.add(v)
-            except NoEncontrado:                              # aún no se ha publicado nada en ella
-                continue
-            except NoDisponible:
-                completo = False
-        return self.nombres_de_bovedas(yo, cuales) if cuales else {}, completo
-
     # ------------------------------------------------------------- respuestas
     def html(self, plantilla: str, estado: int = 200, **datos: Any) -> HTMLResponse:
         base = {"nombre": None, "administra": False, "csrf": "", "aviso": None, "boveda": None, "avisos_cuenta": [], "en_administracion": False}

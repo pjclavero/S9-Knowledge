@@ -592,6 +592,8 @@ class SinNadieView(Modelo):
     avisos: int
     documentos: int = Field(description="Sin clasificar: mientras no los clasifique nadie, sus citas no se leen.")
     denegados: int = Field(description="De ellos, los que ningún permiso ni revelación abre.")
+    con_permisos: int = Field(description="De avisos y documentos, cada uno una vez, los que se abren concediendo permisos. Los demás pueden ser de una "
+                                          "persona: la pantalla no dice cuántos son.")
     aviso_es: str
 
 

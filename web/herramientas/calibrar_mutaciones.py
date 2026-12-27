@@ -295,7 +295,9 @@ MUTACIONES = [
     ("O58", "deshacer sin decir qué se vio", O, "{\"vista\": {\"revision\": revision}, **suyas}, motivo, correction_id", "suyas, motivo, correction_id"),
     ("O59", "deshacer reenviado aunque cambie lo que ve", O, "if ahora.huella != v.huella:", "if False:"),
     ("O60", "decir que cambió algo que no ve, al deshacer", O, "if ahora.huella != v.huella:", "if True:"),
-    ("D22", "lo denegado, sin decirlo", D, "(SIN_NADIE_DENEGADO, denegados), ", ""),
+    ("D22", "que ningún permiso lo abre, solo cuando lo hay", D, "(SIN_NADIE_CERRADO, True)", "(SIN_NADIE_CERRADO, any(x[0] for x in xs))"),
+    ("D37", "un aviso que ningún permiso abre, contado como que sí", D, "sum(not any(x) for x in xs)", "len(xs)"),
+    ("D38", "un documento de una sola persona, contado como que un permiso lo abre", D, "for d in sin_leer if not documento_sin_permiso_que_lo_abra(d))", "for d in sin_leer)"),
     ("B46", "pieza que delata que espera otra que no ve", P, "if r[\"id\"] in piezas or", "if r[\"id\"] in self._esperan or"),
     ("I13", "una carga entera por lectura tras no conseguirlo", I, "if fallo is None or self._cronometro() - fallo >= self.PAUSA_S:", "if True:"),
     ("I14", "respaldo sin caducar tras un fallo", I, ">= self.PAUSA_S:", ">= 1e9:"),
@@ -519,13 +521,15 @@ MUTACIONES = [
     ("K1", "proyección de otro lector", K, "return b.vault_id, b.revision, f\"{ctx.model_dump_json()}{variante}\"", "return b.vault_id, b.revision, ctx.usuario_id or ''"),
     ("K2", "proyección de otra revisión", K, "            if par is None or par[0] is not b:\n                return None", "            if par is None:\n                return None"),
     ("I3", "registros de otra bóveda", I, 'if any(r.get("vault_id") != vault_id for r in rs):', "if False:"),
-    ("H1", "la portada de la administración calla lo que no ve nadie", "http/nucleo.py", "if self.accesos().avisos_sin_nadie(yo, v, ambito_raiz(v)):", "if False:"),
+    ("H1", "la portada de la administración no lleva a lo que no ve nadie", "http/plantillas/cuentas.html", "{% if bovedas %}", "{% if false %}"),
     ("H2", "a quien solo dirige se le trata como a quien administra, en las personas", "http/rutas_accesos.py",
      "gestiona = administra(yo, vault_id, b.activo) ", "gestiona = True "),
     ("H3", "cuánto no ve nadie, a quien dirige sin administrar", D,
      "{Permiso.administrar})\n            personas = [r[0]", "GESTION)\n            personas = [r[0]"),
     ("H4", "el identificador de un ámbito, a la vista", "http/plantillas/sin_nadie.html", '<h2>{{ nombres.get(x.ambito_id, "Un ámbito de la bóveda") }}</h2>',
      "<h2>{{ x.ambito_id }}</h2>"),
+    ("H5", "en las personas no se dice que hay algo que no ve nadie", "http/rutas_accesos.py", "sin_nadie=bool(gestiona and ", "sin_nadie=bool(False and "),
+    ("H6", "se propone conceder un permiso que no abriría nada", "http/plantillas/sin_nadie.html", "{% if x.con_permisos %}", "{% if true %}"),
 ]
 
 

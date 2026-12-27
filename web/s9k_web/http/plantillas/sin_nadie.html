@@ -9,9 +9,9 @@
 <h2>{{ nombres.get(x.ambito_id, "Un ámbito de la bóveda") }}</h2>
 <p>{% if x.avisos %}{{ x.avisos|cuantos("aviso pendiente", "avisos pendientes") }}{% endif %}{% if x.avisos and x.documentos %} y {% endif %}{% if x.documentos %}{{ x.documentos|cuantos("documento sin clasificar", "documentos sin clasificar") }}{% endif %}.</p>
 <p class="advertencia">{{ x.aviso_es }}</p>
-{% if x.documentos or x.avisos > x.denegados %}
+{% if x.con_permisos %}
 <h3>Qué permiso conceder</h3>
-<p>La misma persona necesita estos: {% for p in hacen_falta %}<strong>{{ p|es }}</strong>{% if not loop.last %}, {% endif %}{% endfor %}. Los que tenga en un ámbito que contiene a este valen también aquí, aunque no salgan en la lista. Quien solo administra no puede concedérselos a sí mismo.</p>
+<p>La misma persona necesita estos: {% for p in hacen_falta %}<strong>{{ p|es }}</strong>{% if not loop.last %}, {% endif %}{% endfor %}. En una campaña o en una partida, además, tiene que <strong>pertenecer a ella</strong>. Los permisos que tenga en un ámbito que contiene a este valen también aquí, aunque no salgan en la lista. Quien solo administra no puede concedérselos a sí mismo.</p>
 {% if personas %}
 <div class="tabla"><table>
   <caption>A quién concedérselo</caption>
@@ -30,8 +30,6 @@
 {% else %}
 <p>Nadie tiene acceso a la bóveda todavía: se da desde la <a href="/administracion/cuentas">cuenta</a> de cada persona.</p>
 {% endif %}
-{% else %}
-<p>Aquí no serviría de nada conceder un permiso.</p>
 {% endif %}
 </section>
 {% else %}

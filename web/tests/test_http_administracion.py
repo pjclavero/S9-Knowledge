@@ -13,7 +13,7 @@ from mundo import P1_, R, T, V, Mundo, derive_id
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
 from s9k_integracion.escritor import modelo as M
-from s9k_web import AdministracionAccesos
+from s9k_web import AdministracionAccesos, textos
 from s9k_web.errores import NoDisponible
 from s9k_web.http import etiquetas
 from test_http_lectura import dentro
@@ -168,23 +168,30 @@ def test_lo_que_no_ve_nadie_lo_sabe_quien_administra_y_a_quien_dar_permiso(w, mo
         r = n.ver(pagina)
         leido = " ".join(a_la_vista(r.texto).split())
         assert r.estado == 200 and all(x.aviso_es in leido for x in xs) and "Partida 1" in leido
-        assert all(p in leido for p in ("Clasificar", "Dirigir", "Ver lo secreto", "Ver lo futuro"))
+        assert all(p in leido for p in ("Clasificar", "Dirigir", "Ver lo secreto", "Ver lo futuro", "pertenecer a ella", textos.SIN_NADIE_CERRADO))
         assert f'href="/administracion/accesos/{w["directora"]}/{V}/{P1_}"' in r.texto
         assert not [x["id"] for x in de_nodos if x["id"] in r.texto] and V not in leido and P1_ not in leido
         assert not [t for x in de_nodos for t in (x.get("titulo"), x.get("ruta")) if t and x.get("ambito_id") == P1_ and t in leido]
-    assert "Hay algo pendiente que no ve nadie" in raiz.ver("/administracion/cuentas").texto and pagina in raiz.ver("/administracion/cuentas").texto
     assert "Hay algo pendiente que no ve nadie" in a.ver(f"{B}/personas").texto and pagina in a.ver(f"{B}/personas").texto
     suya = d.ver(f"{B}/personas?ambito={P1_}")                 # solo dirige
     assert suya.estado == 200 and "no ve nadie" not in suya.texto
     assert {n.ver(f"/administracion/sin-nadie/{V}/{P1_}").estado for n in (d, j)} == {403}
-    monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", lambda *_: [])
-    assert "No hay nada pendiente" in a.ver(pagina).texto and "Hay algo pendiente" not in raiz.ver("/administracion/cuentas").texto + a.ver(f"{B}/personas").texto
 
     def parada(*_):
         raise NoDisponible
-    monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", parada)
-    portada = raiz.ver("/administracion/cuentas")              # sin poder mirar, no se da por bueno
-    assert portada.estado == 200 and "no se ha podido mirar en todas las bóvedas" in portada.texto
+    with monkeypatch.context() as m:                           # otra bóveda no contesta: sin los nombres, la página vale igual
+        m.setattr(AdministracionAccesos, "accesos_de", parada)
+        r = a.ver(pagina)
+        assert r.estado == 200 and "Un ámbito de la bóveda" in r.texto and "Partida 1" not in r.texto
+    with monkeypatch.context() as m:                           # la portada lleva a cada bóveda sin mirar en ninguna
+        m.setattr(AdministracionAccesos, "avisos_sin_nadie", parada)
+        portada = raiz.ver("/administracion/cuentas")
+        assert portada.estado == 200 and f'href="{pagina}"' in portada.texto
+    cerrado = [x.model_copy(update={"con_permisos": 0}) for x in xs]
+    monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", lambda *_: cerrado)
+    assert "/administracion/accesos/" not in a.ver(pagina).texto and "Qué permiso conceder" not in a.ver(pagina).texto
+    monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", lambda *_: [])
+    assert "No hay nada pendiente" in a.ver(pagina).texto and "Hay algo pendiente" not in a.ver(f"{B}/personas").texto
 
 
 def test_un_proveedor_externo_exige_su_limite_y_cada_permiso_por_separado(w):

@@ -3,6 +3,8 @@
 Cada orden la comprueba `AdministracionAccesos`, que también impide concederse algo a uno mismo."""
 from __future__ import annotations
 
+import contextlib
+
 from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import Response
@@ -101,11 +103,19 @@ def registrar(app: FastAPI, web: Web) -> None:
     def sin_nadie(request: Request, vault_id: str, ambito_id: str) -> Response:
         """Cuánto hay pendiente que no ve nadie en ese ámbito y en los que cuelgan de él, y a quién darle el permiso. De qué es, no se dice."""
         yo = web.exigir_persona(request)
-        xs = a.avisos_sin_nadie(yo, vault_id, ambito_id)
-        personas = a.miembros(yo, vault_id, ambito_id)
+        try:
+            xs, personas = a.avisos_sin_nadie(yo, vault_id, ambito_id), a.miembros(yo, vault_id, ambito_id)
+        except NoEncontrado:                                  # aún no se ha publicado nada en ella: a quien administra el sistema, que no hay nada
+            if not (ambito_id == ambito_raiz(vault_id) and web.administra(yo) and vault_id in web.todas()):
+                raise
+            xs, personas = [], []
         # Los nombres de los ámbitos los da la administración de accesos, por cualquiera que entre en la bóveda.
-        nombres = {x.ambito.ambito_id: x.ambito.nombre for v in (a.accesos_de(yo, personas[0]["persona_id"]) if personas else [])
-                   if v.vault_id == vault_id for x in v.ambitos}
+        nombres: dict[str, str] = {}
+        for p in personas:
+            with contextlib.suppress(NoDisponible):           # mira en todas las bóvedas de esa persona: si otra no contesta, la página vale igual
+                nombres = {x.ambito.ambito_id: x.ambito.nombre for v in a.accesos_de(yo, p["persona_id"]) if v.vault_id == vault_id for x in v.ambitos}
+            if nombres:
+                break
         try:                                                  # quien administra puede no entrar en ese ámbito: sin enlace a él
             entra = ambito_id in {x.ambito_id for x in web.s.lectura.abrir(vault_id, yo).ambitos()}
         except (NoEncontrado, NoDisponible):
