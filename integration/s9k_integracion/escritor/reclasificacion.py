@@ -55,6 +55,7 @@ from .niveles import (
     nivel_por,
     partes,
     poner_palabras,
+    como_lo_dijeron,
     se_dice_con,
     sumar,
 )
@@ -378,6 +379,9 @@ def _nombrar(cx: Contexto, entidad: str, perdidos: list[Registro], cadena: list[
            for n in b.buscar(M.NOMBRE, "titular_id", [entidad])):
         return True
     con: dict[str, list[N]] = {}                             # cita -> con qué nivel se dice cada cosa con ella, que puede ser más cerrado
+    dicho: dict[str, list[N]] = {}                           # lo mismo, sin lo que cerró una persona: lo que se guarda como propio de la fuente
+    for i, suyo in (x for r in usos for x in como_lo_dijeron(cx, r).items()):
+        dicho.setdefault(i, []).append(suyo)
     for ids, suyo in (x for r in usos for x in se_dice_con(cx, r)):
         for e in (b.nodo(M.EVIDENCIA, i) for i in ids):
             if e["estado"] == "vigente":
@@ -395,7 +399,8 @@ def _nombrar(cx: Contexto, entidad: str, perdidos: list[Registro], cadena: list[
                           propio=N(n["nivel_propio"]) if n.get("nivel_propio") else None,
                           por_fusion=cx.absorbidas([ref.id]), titular_id=entidad, texto=n["texto"], clase=n["clase"],
                           preferido=not puesto and ref.tipo == TipoElemento.nombre, evidencias=[e["id"] for e in suyas],
-                          aportes=sumar((), (aporte([e["id"]], combinar_restrictivo(x, N(n["nivel"])), [ref.id]) for e, x in zip(suyas, niveles))))
+                          aportes=sumar((), (aporte([e["id"]], combinar_restrictivo(mas_permisivo(dicho.get(e["id"]) or [x]), N(n["nivel"])), [ref.id])
+                                           for e, x in zip(suyas, niveles))))
         puesto = True
     return puesto
 

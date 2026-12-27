@@ -80,6 +80,7 @@ from .niveles import (
     asentar,
     citas_de_lo_dicho,
     de_lectura,
+    nivel_de_origen,
     nivel_de_sus_fuentes,
     dicho,
     nivel_por,
@@ -439,10 +440,16 @@ def _clasificar(cx: Contexto, etiqueta: str, ident: str, nivel: N, por: str) -> 
 
 
 def _cierra(cx: Contexto, etiqueta: str, r: Registro, nivel: N) -> bool:
-    """¿Es cerrarla ponerle ese nivel? No, si es menos de lo que ya dicen sus fuentes, ni si se le devuelve justo ese tras haberla cerrado."""
-    fuentes = nivel_de_sus_fuentes(cx.b, r) if etiqueta == M.EVENTO else mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]])
-    como = comparar_restriccion(nivel, fuentes) if fuentes is not None else "mayor"
-    return como != "menor" and not (como == "igual" and comparar_restriccion(nivel, N(r["nivel"])) == "menor")
+    """¿Es cerrarla ponerle ese nivel? No, si es menos de lo que ya dicen sus fuentes, ni si se le devuelve justo ese tras haberla cerrado. Se
+    mira lo que dijeron al llegar y lo que dicen hoy, porque alguien puede haber cerrado o abierto sus citas: basta con que cierre algo respecto
+    a uno de los dos. Si no consta, la cierra."""
+    hoy = nivel_de_sus_fuentes(cx.b, r) if etiqueta == M.EVENTO else mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]])
+    baja = comparar_restriccion(nivel, N(r["nivel"])) == "menor"
+
+    def no_cierra(fuentes: N | None) -> bool:
+        como = comparar_restriccion(nivel, fuentes) if fuentes is not None else "mayor"
+        return como == "menor" or (como == "igual" and baja)
+    return not all(map(no_cierra, (nivel_de_origen(cx.b, r), hoy)))
 
 
 def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
