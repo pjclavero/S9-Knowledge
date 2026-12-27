@@ -3,18 +3,21 @@ from __future__ import annotations
 
 import importlib.util
 import random
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
 from escritor_almacen_memoria import AlmacenMemoria
 from escritor_fabrica import CAMPANA, P1, RAIZ, V, Lote, Reloj
 from s9k_contrato.ids import derive_id
+from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
+from s9k_integracion.escritor.alcance import _INTERNAS
 from s9k_integracion.escritor.estado import Borrador, Enlace, _enlaces
 from s9k_integracion.escritor.repaso import Repaso
 from test_escritor import corregir, esc, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
-from test_escritor_quien import poblar
+from test_escritor_quien import orden, poblar, quien_dirige_sin_secretos
 
 _GUION = Path(__file__).resolve().parents[1] / "herramientas" / "medir_escritor.py"
 
@@ -23,13 +26,19 @@ class AlmacenContado(AlmacenMemoria):
     def __init__(self) -> None:
         super().__init__()
         self.consultas = self.leidos = self.escritos = 0
-        self.por_id: set[str] = set()                        # las etiquetas de las que se ha pedido algo por su id
+        self.por_id: Counter[str] = Counter()                # cuántas veces se ha pedido algo por su id, por etiqueta
+
+    def leer_con(self, vault_id, trabajo):
+        return super().leer_con(vault_id, self._contando(trabajo))
 
     def en_transaccion(self, vault_id, trabajo):
+        return super().en_transaccion(vault_id, self._contando(trabajo))
+
+    def _contando(self, trabajo):
         def contada(leer):
             def leida(*a):
                 filas = list(leer(*a))
-                self.por_id |= {a[0]} if leer.__name__ == "leer" else set()
+                self.por_id.update([a[0]] if leer.__name__ == "leer" else [])
                 self.consultas, self.leidos = self.consultas + 1, self.leidos + len(filas)
                 return filas
             return leida
@@ -42,7 +51,7 @@ class AlmacenContado(AlmacenMemoria):
                 ejecutar(plan)
             tx.leer, tx.buscar, tx.listar, tx.ejecutar = contada(tx.leer), contada(tx.buscar), contada(tx.listar), escribir
             return trabajo(tx)
-        return super().en_transaccion(vault_id, envuelto)
+        return envuelto
 
 
 def libro_de(citas, por_fragmento=5, revision=1, lectura="a"):
@@ -93,14 +102,22 @@ def test_las_consultas_de_deshacer_no_dependen_de_cuanto_vuelve():
         for lote, suyos in partes:
             assert e.publish(lote, suyos, version=chunks).state == "publicado"
 
-        def niveles():
-            return {k: r["nivel"] for k, r in almacen.volcado(V).items() if k[0] in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA, M.AFIRMACION)}
-        antes = niveles()
+        def publicado():
+            """Todo lo publicado, con sus avisos y de dónde sale cada nivel; sin el historial ni la cuenta de lo que se ha repasado."""
+            return {k: {c: v for c, v in r.items() if c not in M.DE_REPASO} for k, r in almacen.volcado(V).items() if k[0] not in _INTERNAS}
+        antes = publicado()
         corregir(e, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"})
-        assert set(niveles().values()) == {"secreto"}
-        almacen.consultas, almacen.por_id = 0, set()
-        corregir(e, "deshacer", [l.doc], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"))
-        assert niveles() == antes
+        assert {r["nivel"] for (x, _), r in publicado().items() if x in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA, M.AFIRMACION)} == {"secreto"}
+        cierra = derive_id("cor", V, "cambiar_visibilidad", "1")
+        ve_todo = quien_dirige_sin_secretos(e, Permiso.dirigir, Permiso.clasificar, Permiso.ver_secreto)
+        almacen.por_id.clear()
+        previsto = e.alcance_de(orden("deshacer", [l.doc], undo_of=cierra), lectores=ve_todo)
+        assert previsto.codigo is None and {M.EVIDENCIA, M.AFIRMACION} <= {x.etiqueta for x in previsto.elementos}
+        assert almacen.por_id[M.EVIDENCIA] and not almacen.por_id[M.CLASIFICACION], almacen.por_id       # ni para decir antes qué haría
+        almacen.consultas = 0
+        almacen.por_id.clear()
+        corregir(e, "deshacer", [l.doc], undo_of=cierra)
+        assert publicado() == antes
         assert M.EVIDENCIA in almacen.por_id and M.CLASIFICACION not in almacen.por_id       # el historial de esa orden no se lee para nada
         return almacen.consultas
     poco, mucho = deshacer(40), deshacer(160)                # una por pieza que vuelve: cuatro veces más
