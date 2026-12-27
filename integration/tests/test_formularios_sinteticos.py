@@ -597,6 +597,10 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     roce = _tsv([(1, 5, 68, 100, 25, 95, "Referencia"), (2, 100, 100, 40, 20, 95, "Día")], ancho=600, alto=200)
     nuevo, _ = tsv_con_recuadros(roce, [(uno, "7", 0.95)])
     assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["Referencia 7", "Día"]
+    # Aunque cubra media tira: sin lo leído dentro, menos de la mitad de la palabra encima, entera (ni «Expedient»).
+    medio = _tsv([(1, 20, 68, 100, 25, 95, "Expediente")], ancho=600, alto=200)
+    nuevo, _ = tsv_con_recuadros(medio, [(uno, "7", 0.95)])
+    assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["Expediente 7"]
     # Una lectura aceptada no se pierde porque la línea de su etiqueta sea ilegible (confianza media por debajo del
     # suelo): queda como tramo propio, señalado y sin la etiqueta; no se une con ninguna «Etiqueta:».
     borrosa = _tsv([(1, 5, 68, 40, 25, 20, "Fcna"), (1, 100, 62, 94, 40, 15, "Ena"), (2, 5, 150, 40, 25, 95, "Firma")],
