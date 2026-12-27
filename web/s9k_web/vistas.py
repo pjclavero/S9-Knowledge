@@ -408,6 +408,7 @@ class AlcanceView(Modelo):
                                            "o no se ha mirado.")
     sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Se abre, y no se verá.")
     siguen_revelados: list[SigueReveladoView] = Field(default_factory=list, description="Se cierra, y alguien lo seguirá leyendo.")
+    confirma: bool = Field(default=False, description="El documento ya tiene ese nivel, y confirmarlo también cierra: exige su `huella`.")
     dejan_de_leer: list[DejaDeLeerView] = Field(default_factory=list, description="Citas que alguien leía porque se le revelaron, y dejará de leer.")
     vale_tambien: list[ValeTambienView] = Field(default_factory=list, description="Otras a las que alcanza lo que se decide de esta.")
     aviso_es: str | None = None

@@ -256,6 +256,19 @@ def test_una_frase_que_lee_con_su_documento_no_sale_otra_vez_sin_el():
     assert q._p.ve_registro(M.EVIDENCIA, cita) and cita not in q.exportar().decode() and doc not in q.exportar().decode()
 
 
+def test_entre_lo_revelado_una_frase_no_sale_dos_veces_si_no_se_ve_de_donde_es_una():
+    w, citas = Mundo(), []
+    for doc, nivel in (("pregón", None), ("abrojo", "secreto")):
+        l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
+        l.frase(f"Nadie más sabe lo del {doc}", nivel=nivel, citada=False)
+        citas.append(l.frase("Ana guarda la llave"))
+        l.afirma(l.referir(ANA), "guarda", "la llave", citas[-1], clave=f"llave-{doc}")
+        w.lote(l)
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("evidencia", i) for i in citas], Destinatario(tipo="personaje", id=BRUNO), 3)))
+    dice = lambda quien: [x.elemento.id for r in abrir(w, quien).revelaciones() for x in r.elementos if x.elemento.id in citas]  # noqa: E731
+    assert dice("bruno") == citas[:1] and sorted(dice("directora de P1")) == sorted(citas)
+
+
 def test_el_documento_de_una_cita_es_el_que_dice_el_escritor(m):
     """`documento_de` no repite decisiones: tiene que dar lo mismo que `documento_de_la_cita` a cada lector."""
     w, casos = Mundo(), set()

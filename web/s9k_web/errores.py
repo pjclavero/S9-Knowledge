@@ -108,7 +108,7 @@ class AmbitoYaRegistrado(OrdenNoAplicable):
 class CierreSinVer(OrdenNoAplicable):
     """La orden lleva la huella de lo que se enseñó antes; falta, o ya no es eso."""
 
-    mensaje_es = "Hacer más reservado este documento cierra también otras cosas. Revisa la lista antes de confirmarlo."
+    mensaje_es = "Cerrar este documento, o confirmar el nivel que ya tiene, cierra también otras cosas. Revisa cuáles antes de confirmarlo."
 
 
 class AbiertasSinCita(OrdenNoAplicable):

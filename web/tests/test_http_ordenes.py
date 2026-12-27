@@ -16,6 +16,7 @@ from puesto import CASI, Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
 from s9k_web.proyeccion import Proyeccion
+from s9k_web import textos
 from test_http_lectura import dentro
 from test_ordenes import perder
 
@@ -81,6 +82,9 @@ def test_cerrar_un_documento_ensena_lo_que_se_cierra_con_el(w):
     app = montar(w)
     g, j, ruta = dentro(app, "general"), dentro(app, "jugador"), f"/clasificar/documento/{l.doc}"
     mapa = f"{B}/afirmaciones/{derive_id('clm', V, 'posada-mapa')}"
+    p = g.ver(f"{B}{ruta}?nivel=general").texto                # el que ya tiene: confirmarlo también es cerrarlo
+    assert textos.CONFIRMA_DOCUMENTO in html.unescape(p) and "no queda más reservado" not in p
+    assert g.enviar(B + ruta, {**campos(p, ruta), "motivo": "m", "vista": ""}).estado == 409
     p = g.ver(f"{B}{ruta}?nivel=secreto").texto
     datos = {**campos(p, ruta), "motivo": "m"}
     assert "También se cierra" in p and "Ana esconde un mapa en la posada" in p
