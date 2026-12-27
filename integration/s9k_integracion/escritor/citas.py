@@ -12,7 +12,8 @@ cerrar; si no consta qué fue antes, cerrada. Deshacer un cierre es como si no s
 sí la cita, por su nombre, manda el contrato: la concesión sigue abriéndola, y para quitarla se revoca.
 
 Eso, si se la reveló una persona. Lo que concede la regla automática no es una orden: el cierre de una persona gana siempre, el de la cita, el de
-su fragmento o el de su documento, antes o después (`lectura.estado_de` no cuenta esa concesión sobre lo que está cerrado así).
+su fragmento o el de su documento, antes o después (`lectura.estado_de` no cuenta esa concesión sobre lo que está cerrado así). Vale para todo
+lo que concede, no solo para las citas (`lectura.la_cerro_alguien`).
 
 Cuándo se cerró cada pieza lo lleva ella (`cerrada_en`): quien lee no recorre las órdenes ni el historial, que la web no carga.
 """
@@ -30,6 +31,7 @@ from .ocultacion import expreso, restringe
 
 #: En lugar de la revisión en que una persona reveló algo: lo concedió la regla automática.
 DE_LA_REGLA = -1
+_DE_UNA_CITA = ("documento", "fragmento", "evidencia")
 
 
 def cerrado_por_alguien(x: Registro) -> bool:
@@ -37,6 +39,8 @@ def cerrado_por_alguien(x: Registro) -> bool:
     fuente; o con lo mismo, si lo último que ordenó nombrándolo fue eso: no, si lo que hizo fue devolverlo a ese nivel (`cerrada_en`, 0)."""
     if not x["nivel_humano"]:
         return False
+    if expreso(x) and x.get("cerrada_en") == 0 and x["elemento_clave"].split("|")[0] not in _DE_UNA_CITA:
+        return False                                         # sus niveles de origen son el de su cita y, además, los que la restringen a ella
     origenes = x.get("niveles_origen") or [x["nivel"]]
     if any(restringe(N(x["nivel"]), N(n)) for n in origenes):
         return True
@@ -69,10 +73,8 @@ def vuelta_a_cerrar(b: Borrador, e: Registro, revelada: int) -> bool:
 
 def _manda_el_cierre(e: Registro, encima: list[Registro], revelada: int) -> bool:
     """Entre haberla revelado en esa revisión y lo que tiene encima, ¿manda lo que cerró una persona? Si encima no cerró nada, no. Si no consta
-    cuándo lo cerró, sí."""
+    cuándo lo cerró, sí. Sobre lo que concedió la regla, siempre: `DE_LA_REGLA` es anterior a todas."""
     cerradas = [x for x in encima if cerrado_por_alguien(x)]
-    if revelada == DE_LA_REGLA:
-        return bool(cerradas) or cerrado_por_alguien(e)
     if cerradas and cerrado_por_alguien(e):
         cerradas.append(e)
     return any((x.get("cerrada_en") or inf) >= revelada for x in cerradas)
