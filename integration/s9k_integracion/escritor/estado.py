@@ -73,13 +73,21 @@ def _limpio(props: Mapping[str, Any]) -> Registro:
     return {k: v for k, v in props.items() if v is not None}
 
 
-def _enlaces(etiqueta: str, r: Registro) -> set[Enlace]:
-    res: set[Enlace] = set()
-    for campo, (tipo, destino) in REFERENCIAS.get(etiqueta, {}).items():
+def _destinos(etiqueta: str, r: Registro) -> dict[tuple[str, str], set[str]]:
+    """(tipo de relación, etiqueta de destino) -> ids. Junta los campos que dan la misma relación: que uno la pierda no la quita del otro."""
+    res: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for campo, relacion in REFERENCIAS.get(etiqueta, {}).items():
         v = r.get(campo)
-        for x in (v if isinstance(v, list) else [v] if v else []):
-            res.add(Enlace(tipo, etiqueta, r["id"], destino, x))
+        res[relacion].update(v if isinstance(v, list) else [v] if v else [])
     return res
+
+
+def _enlaces(etiqueta: str, r: Registro, salvo: Registro | None = None) -> set[Enlace]:
+    """Las relaciones de ese registro, sin las que ya tenía `salvo`. Una entidad puede llevar miles de citas y el plan se hace varias veces
+    por orden: solo se construyen las que cambian."""
+    ya = _destinos(etiqueta, salvo) if salvo is not None else {}
+    return {Enlace(tipo, etiqueta, r["id"], destino, x) for (tipo, destino), ids in _destinos(etiqueta, r).items()
+            for x in ids - ya.get((tipo, destino), set())}
 
 
 def _valores(r: Mapping[str, Any], campo: str) -> set[str]:
@@ -223,7 +231,6 @@ class Borrador:
         p = Plan(self.vault_id)
         for (etiqueta, ident), r in self._actual.items():
             base = self._base.get((etiqueta, ident))
-            nuevos, viejos = _enlaces(etiqueta, r), set()
             if base is None:
                 p.crear.setdefault(etiqueta, []).append(r)
             else:
@@ -232,8 +239,7 @@ class Borrador:
                     continue
                 p.cambiar.setdefault(etiqueta, []).append((ident, {k: r.get(k) for k in claves}))
                 p.antes.setdefault(etiqueta, {})[ident] = {k: base.get(k) for k in claves}
-                viejos = _enlaces(etiqueta, base)
             orden = (lambda e: (e.tipo, e.de, e.a))
-            p.enlazar += sorted(nuevos - viejos, key=orden)
-            p.desenlazar += sorted(viejos - nuevos, key=orden)
+            p.enlazar += sorted(_enlaces(etiqueta, r, base), key=orden)
+            p.desenlazar += sorted(_enlaces(etiqueta, base, r), key=orden) if base is not None else []
         return p
