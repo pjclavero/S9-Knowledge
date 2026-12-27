@@ -194,7 +194,7 @@ def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
         if expreso(r) and {"nivel", "nivel_humano"} & set(props) and r["nivel"] not in (N.usuario.value, N.denegado.value):
             # Con el nivel que les deja esta orden, que puede abrir la cita a la vez, y sin contar el que se le pone a la pieza.
             suyos = [a for a in _los_que_ve(cx, quien, etiqueta, {**r, "nivel_propio": None}) if not a.aparte]
-            abiertos = [a for a in suyos if abre(r.get("nivel_abierto"), a.origenes) or abre(r["nivel"], a.origenes)]
+            abiertos = [a for a in suyos if abre(r.get("nivel_abierto"), a.que_abrir) or abre(r["nivel"], a.que_abrir)]
             cerradas = [[i for i in a.citas if not se_ve(i, r["nivel"])] for a in abiertos]             # ninguno: tampoco se verá
             if all(cerradas):
                 res[i] = sorted({x for xs in cerradas for x in xs})
@@ -203,8 +203,8 @@ def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
 
 def denegado_por(cx: Contexto) -> dict[str, list[str]]:
     """De las piezas que alguien abre nombrándolas y no se verán porque todo lo que las sostiene está denegado (una cita, un hecho que ya es parte
-    de él): las órdenes que lo denegaron, que habría que deshacer. Solo de lo que quien ordena veía antes de que se denegara, y si conoce lo
-    que sostiene la pieza."""
+    de él): las órdenes que lo denegaron, que habría que deshacer; de cada cosa, la última. Solo de lo que quien ordena veía antes de que se
+    denegara, y si entonces conocía la pieza por alguna de sus fuentes: que vea la cita no basta, lo que dice con ella puede ser secreto."""
     b, quien, res = cx.b, quien_ordena(cx), {}
     antes, denegado = b.publicado(), N.denegado.value
     for etiqueta, i, props in ((e, i, props) for e in M.CON_APOYOS for i, props in b.plan().cambiar.get(e, ())):
@@ -219,16 +219,20 @@ def denegado_por(cx: Contexto) -> dict[str, list[str]]:
         dichas = [partes(x) for q in (sus_apoyos(b, r) if etiqueta == M.AFIRMACION else unidas) for x in q.get("aportes") or []]      # type: ignore
         de = {(etiqueta, q["id"]) for q in unidas if q["id"] != i} | {(M.EVIDENCIA, x) for citas, *_ in dichas for x in citas}      # type: ignore
         de |= {(M.ENTIDAD, e["id"]) for *_, entidades in dichas for e in cx.absorbidas(entidades)}
-        ordenes: dict[Clave, set[str]] = {}
-        for c in antes.listar(M.CORRECCION):
+        ordenes: dict[Clave, str | None] = {}                # None: lo denegó una que no se le puede decir
+        for c in sorted(antes.listar(M.CORRECCION), key=lambda c: c["revision"]):
             for e, x, cambia in json.loads(c["cambios"])["cambios"] if c["estado"] == "vigente" else ():
                 hoy = antes.nodo(e, x) if (e, x) in de and cambia.get("nivel", [None, None])[1] == denegado else None
                 # Como estaba, y sin contar el hecho del que hoy es parte: a ese también lo cierra lo que se denegó.
-                if hoy is not None and hoy["nivel"] == denegado and quien.veria(
-                        e, {**hoy, **{k: era for k, (era, _) in cambia.items()}, "union_aparte": True}):
-                    ordenes.setdefault((e, x), set()).add(c["id"])
-        if ordenes and any(all(quien.ve(M.EVIDENCIA, x) or (M.EVIDENCIA, x) in ordenes for x in a.citas) for a in suyos):
-            res[i] = sorted(set().union(*ordenes.values()))
+                if hoy is not None and hoy["nivel"] == denegado:
+                    ordenes[e, x] = c["id"] if quien.veria(
+                        e, {**hoy, **{k: era for k, (era, _) in cambia.items()}, "union_aparte": True}) else None
+
+        def conocia(a: Apoyo) -> bool:
+            return all(quien.ve(M.EVIDENCIA, x) or ordenes.get((M.EVIDENCIA, x)) for x in a.citas) and quien.alcanzaria(
+                r, [n for n in a.origenes if n != denegado])                                          # type: ignore[arg-type]
+        if any(ordenes.values()) and any(map(conocia, suyos)):
+            res[i] = sorted({c for c in ordenes.values() if c})
     return res
 
 
