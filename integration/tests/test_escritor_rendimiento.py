@@ -41,17 +41,21 @@ class AlmacenContado(AlmacenMemoria):
         return super().en_transaccion(vault_id, envuelto)
 
 
-def por_lote(citas, por_fragmento):
-    """paso -> (consultas, registros leídos) de media por lote."""
+def libro_de(citas, por_fragmento=5, revision=1, lectura="a"):
     spec = importlib.util.spec_from_file_location("medir_escritor", _GUION)
     medir = importlib.util.module_from_spec(spec)            # type: ignore[arg-type]
     spec.loader.exec_module(medir)                           # type: ignore[union-attr]
+    return medir.libro(citas, por_fragmento, 1, revision=revision, lectura=lectura)
+
+
+def por_lote(citas, por_fragmento):
+    """paso -> (consultas, registros leídos) de media por lote."""
     almacen, res = AlmacenContado(), {}
     e = EscritorCanonico(almacen, Reloj())
     for a in (RAIZ, CAMPANA, P1):
         assert e.registrar_ambito(a, "x", "d").state == "publicado"
     for paso, revision, lectura in (("publicar", 1, "a"), ("reingesta igual", 1, "b"), ("otra versión", 2, "c")):
-        partes, chunks, _ = medir.libro(citas, por_fragmento, 1, revision=revision, lectura=lectura)
+        partes, chunks, _ = libro_de(citas, por_fragmento, revision, lectura)
         almacen.consultas = almacen.leidos = almacen.escritos = 0
         for lote, suyos in partes:
             r = e.publish(lote, suyos, version=chunks)
@@ -73,6 +77,29 @@ def test_las_consultas_de_un_lote_no_dependen_de_cuanto_trae():
     poco, mucho = por_lote(40, 5), por_lote(160, 20)         # los mismos lotes, con cuatro veces más en cada uno
     for paso, (consultas, _) in poco.items():
         assert mucho[paso][0] <= 1.5 * consultas, (paso, poco, mucho)
+
+
+def test_las_consultas_de_deshacer_no_dependen_de_cuanto_vuelve():
+    def deshacer(citas):
+        almacen = AlmacenContado()
+        e = EscritorCanonico(almacen, Reloj())
+        for a in (RAIZ, CAMPANA, P1):
+            assert e.registrar_ambito(a, "x", "d").state == "publicado"
+        partes, chunks, l = libro_de(citas)
+        for lote, suyos in partes:
+            assert e.publish(lote, suyos, version=chunks).state == "publicado"
+
+        def niveles():
+            return {k: r["nivel"] for k, r in almacen.volcado(V).items() if k[0] in (M.DOCUMENTO, M.FRAGMENTO, M.EVIDENCIA, M.AFIRMACION)}
+        antes = niveles()
+        corregir(e, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"})
+        assert set(niveles().values()) == {"secreto"}
+        almacen.consultas = 0
+        corregir(e, "deshacer", [l.doc], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"))
+        assert niveles() == antes
+        return almacen.consultas
+    poco, mucho = deshacer(40), deshacer(160)                # una por pieza que vuelve: cuatro veces más
+    assert mucho <= 1.5 * poco, (poco, mucho)
 
 
 def test_lo_que_una_orden_deja_sin_sosten_lo_ve_el_siguiente_lote(esc):  # noqa: F811

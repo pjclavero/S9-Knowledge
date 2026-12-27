@@ -219,6 +219,12 @@ def _leer_de_una_vez(cx: Contexto, c: Correction) -> None:
         for etiqueta, suyos in ids.items():
             cx.b.precargar(etiqueta, suyos)
         documentos = sorted(ids.get(M.DOCUMENTO, ()))
+        # Lo que se mira de cada pieza que vuelve: sus avisos, y si otra tiene hoy su clave o la aprendió.
+        vuelven = [r for e, suyos in ids.items() if e not in _HISTORIAL for i in suyos if (r := cx.b.nodo(e, i)) is not None]
+        claves = {r["clave_logica"] for r in vuelven if r.get("clave_logica")}
+        cx.b.buscar(M.AVISO, "elemento_clave", {r["elemento_clave"] for r in vuelven if r.get("elemento_clave")})
+        cx.b.buscar(M.AFIRMACION, "clave_logica", claves)
+        cx.b.precargar(M.CLAVE_HISTORICA, claves)
     precargar_documentos(cx.b, documentos)
 
 
