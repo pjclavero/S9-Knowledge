@@ -1284,13 +1284,15 @@ def test_generador_verdad_y_puntuacion():
         return {"campos": {"detalle": [{"etiqueta": f"E{k}", "resultado": r} for k, r in enumerate(resultados)],
                            "inventados": [{"etiqueta": e, "valor": "1"} for e in inventados]},
                 "tabla_por_fila": filas, "obligatorios_faltan": faltan}
-    apagada = lectura(["acierto", "valor_erroneo", "acierto", "aproximado"], ["Viejo"], [[True, True], [True, None]],
-                      ["Pie"])
-    encendida = lectura(["valor_erroneo", "acierto", "omision", "aproximado"], ["Viejo", "Nuevo"],
-                        [[True, False], [True, None]], ["Pie", "Título"])
+    # Al valor erróneo desde bien, desde omitido o sin valor (el del campo vecino) y de acierto a aproximado; un
+    # erróneo que ya lo era no es nuevo.
+    apagada = lectura(["acierto", "valor_erroneo", "acierto", "aproximado", "omision", "acierto", "valor_erroneo"],
+                      ["Viejo"], [[True, True], [True, None]], ["Pie"])
+    encendida = lectura(["valor_erroneo", "acierto", "omision", "aproximado", "valor_erroneo", "aproximado",
+                         "valor_erroneo"], ["Viejo", "Nuevo"], [[True, False], [True, None]], ["Pie", "Título"])
     assert fs.nuevos_al_encender(apagada, encendida) == {
-        "errores": 2, "campos_erroneos": 1, "campos_inventados": 1, "perdidas": 3, "campos_perdidos": 1,
-        "filas_rotas": 1, "obligatorios_perdidos": 1}
+        "errores": 4, "campos_erroneos": 2, "campos_aproximados": 1, "campos_inventados": 1, "perdidas": 3,
+        "campos_perdidos": 1, "filas_rotas": 1, "obligatorios_perdidos": 1}
     igual = fs.nuevos_al_encender(apagada, apagada)
     assert igual["errores"] == igual["perdidas"] == 0
     sin_comparar = {**informe(), "sin_formularios": None}

@@ -500,7 +500,10 @@ def _propagar_dudas(cs: Sequence["CasillaDibujada"]) -> Sequence["CasillaDibujad
     (`_alineadas`, en fila, por renglón, y en columna): `grupo_dudoso`. Si alguna de ellas tenía tinta (otra [X]),
     también su grupo, hasta que no cambie nada. Si no, las demás saldrían «[ ]» con la elegida callada. También una
     `sin_etiqueta` con tinta (la elegida sin texto leído): un icono alineado con casillas de su tamaño cuesta
-    dudosas, nunca un estado falso. Sin cambios, devuelve la misma lista."""
+    dudosas, nunca un estado falso. Sin cambios, devuelve la misma lista.
+
+    PENDIENTE para encender (no hecho): frenar la cascada; una [X] teñida solo por su columna no debería caer si su
+    fila está completa (una marca y las demás vacías leídas)."""
     if len(cs) < 2:
         return cs
     cajas = [c.caja for c in cs]

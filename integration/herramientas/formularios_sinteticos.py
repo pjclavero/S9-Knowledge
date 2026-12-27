@@ -1337,12 +1337,14 @@ def _tabla_por_fila(filas: list[list[str]], texto: str, por_celdas: bool | None)
 
 def nuevos_al_encender(apagada: dict, encendida: dict) -> dict:
     """Lo que encender estropea en UN caso, campo a campo (no restando totales, que esconden un arreglo y un
-    estropicio): `errores` = campos bien leídos apagada (acierto o aproximado) que encendida tienen otro valor, más
-    los inventados que apagada no estaban; `perdidas` = campos bien leídos que encendida se omiten o quedan sin
+    estropicio): `errores` = campos con valor erróneo encendida que apagada no lo tenían (bien, omitidos o sin
+    valor: el valor del campo vecino), los acertados que pasan a aproximados (un dígito cambiado en un valor
+    largo) y los inventados que apagada no estaban; `perdidas` = campos bien leídos que encendida se omiten o quedan sin
     valor, filas de tabla bien leídas que se rompen (en orden o por celdas) y textos obligatorios que desaparecen."""
     bien = ("acierto", "aproximado")
     pares = list(zip(apagada["campos"]["detalle"], encendida["campos"]["detalle"]))
-    erroneos = sum(1 for a, e in pares if a["resultado"] in bien and e["resultado"] == "valor_erroneo")
+    erroneos = sum(1 for a, e in pares if a["resultado"] != "valor_erroneo" and e["resultado"] == "valor_erroneo")
+    aproximados = sum(1 for a, e in pares if a["resultado"] == "acierto" and e["resultado"] == "aproximado")
     perdidos = sum(1 for a, e in pares if a["resultado"] in bien and e["resultado"] in ("omision", "sin_valor"))
 
     def inventados(p: dict) -> Counter:
@@ -1352,7 +1354,8 @@ def nuevos_al_encender(apagada: dict, encendida: dict) -> dict:
     filas = sum(1 for a, e in zip(apagada.get("tabla_por_fila") or [], encendida.get("tabla_por_fila") or [])
                 if any(x is True and y is not True for x, y in zip(a, e)))
     obligatorios = len(set(encendida.get("obligatorios_faltan") or []) - set(apagada.get("obligatorios_faltan") or []))
-    return {"errores": erroneos + inv, "campos_erroneos": erroneos, "campos_inventados": inv,
+    return {"errores": erroneos + aproximados + inv, "campos_erroneos": erroneos, "campos_aproximados": aproximados,
+            "campos_inventados": inv,
             "perdidas": perdidos + filas + obligatorios, "campos_perdidos": perdidos, "filas_rotas": filas,
             "obligatorios_perdidos": obligatorios}
 
@@ -1623,7 +1626,8 @@ def criterio_encender(informe: dict) -> dict:
          "nota": f"de {rec.get('tiras', 0)} tiras que entraron en el texto ({rec.get('correctas', 0)} correctas)"},
         *({"que": f"{que} al encender, por caso y campo ({lectura.replace('_', ' ')})",
            "valor": nuevo(lectura, clave), "maximo": 0}
-          for clave, que in (("errores", "errores nuevos (bien → mal, o inventado)"),
+          for clave, que in (("errores", "errores nuevos (a valor erróneo desde cualquier otro, acierto → aproximado, "
+                                         "o inventado)"),
                              ("perdidas", "pérdidas nuevas (bien → omitido, fila de tabla rota, texto obligatorio "
                                           "que desaparece)"))
           for lectura in ("producto", "misma_lectura"))]
@@ -1793,7 +1797,9 @@ def markdown(informe: dict) -> str:
               "|---|---:|---:|---|"]
         L += [f"| {x['que']} | {x['valor']}{' (' + x['nota'] + ')' if x.get('nota') else ''} | {x['maximo']} | "
               f"{'sí' if x['cumple'] else 'no'} |" for x in cr["comprobaciones"]]
-        L += ["", f"> {cr['declaracion_previa_c']}", "", "| Bloque de C | Omitidas | Casillas | Fracción |",
+        L += ["", "La lectura apagada no relee: frente a la del producto (con relectura), lo nuevo al encender incluye "
+              "también lo que cambie la relectura.", "", f"> {cr['declaracion_previa_c']}", "",
+              "| Bloque de C | Omitidas | Casillas | Fracción |",
               "|---|---:|---:|---:|"]
         L += [f"| {b['bloque']} | {b['omitidas']} | {b['casillas']} | {b['fraccion']} |"
               for b in cr["omisiones_c_por_bloque"]]
@@ -2030,10 +2036,10 @@ def comparacion_sin_formularios(resultados: list[dict]) -> dict | None:
     busqueda = sum((r["sin_formularios"].get("pagina") or {}).get("segundos_recuadros") or 0.0 for r in pares)
     lectura = sum((r.get("segundos") or {}).get("sin_formularios") or 0.0 for r in pares)
     nuevos: dict = {}
-    for lectura, clave in (("producto", "con_relectura"), ("misma_lectura", "sin_relectura")):
+    for contra, clave in (("producto", "con_relectura"), ("misma_lectura", "sin_relectura")):
         for r in pares:
             for k, n in nuevos_al_encender(r["sin_formularios"], r[clave]).items():
-                nuevos.setdefault(lectura, {})[k] = nuevos.get(lectura, {}).get(k, 0) + n
+                nuevos.setdefault(contra, {})[k] = nuevos.get(contra, {}).get(k, 0) + n
     return {"casos": len(pares), "sin_formularios": resumen(sin).get("todas"),
             "con_formularios": resumen(con).get("todas"),
             # Lo nuevo al encender, por caso y campo: frente a la lectura del producto (con relectura; la apagada no
