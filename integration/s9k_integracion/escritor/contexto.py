@@ -54,6 +54,14 @@ def sin_los_de_dentro(niveles: Iterable[str]) -> list[str]:
     return sorted(n.value for n in todos if not any(comparar_restriccion(otro, n) == "mayor" for otro in todos))
 
 
+def los_que_cierran(r: Registro) -> list[NivelVisibilidad]:
+    """El nivel de esa pieza o, si es que son varios que no se comparan y constan, esos: lo que se combine con ellos queda igual, y se sabe
+    cuáles son."""
+    sin, nivel = NivelVisibilidad.pendiente_clasificacion, NivelVisibilidad(r["nivel"])
+    origenes = [NivelVisibilidad(n) for n in sin_los_de_dentro(r.get("niveles_origen") or [])] if nivel == sin else []
+    return origenes if origenes and combinar_restrictivo(*origenes) == sin else [nivel]
+
+
 def volcar(obj: Any) -> str:
     if hasattr(obj, "model_dump"):
         obj = obj.model_dump(mode="json")
@@ -114,7 +122,7 @@ class Contexto:
         #: Ámbito de la fuente que se está publicando: sus avisos solo los ve quien alcanza ese ámbito.
         self.ambito_fuente: str | None = None
         #: Lo que una persona había decidido antes y esta orden, más reciente, cambia.
-        self.sustituidas: dict[str, str] = {}                # id -> etiqueta
+        self.sustituidas: set[tuple[str, str]] = set()       # (etiqueta, id): una entidad y su acontecimiento tienen el mismo id
         #: Qué ve quien da la orden (`quien`). None: no consta.
         self.lectores: tuple[ContextoLector, ...] | None = None
         self.quienes: dict[int | None, Any] = {}             # `quien_ordena`, por la revisión que se le enseñó
@@ -225,7 +233,7 @@ class Contexto:
         origenes = [N(n) for n in antes.get("niveles_origen") or [antes["nivel"]]]
         propio = antes["nivel_humano"] and not heredado(antes)
         if cambia and propio:
-            self.sustituidas[ident] = etiqueta
+            self.sustituidas.add((etiqueta, ident))
         if propio and any(restringe(N(antes["nivel"]), n) for n in origenes):
             return cambia
         if hereda_de is not None:                            # aunque ya estuviera cerrado por otro motivo, que puede acabarse
@@ -276,7 +284,7 @@ class Contexto:
                 ambito = ambito_ref(self.b, e["ambito_id"])
                 return ambito.nivel not in AMBITOS_PARTICULARES and any(restringe(suyo, n) for n in origenes)      # type: ignore[union-attr]
             return True
-        return [N(e["nivel"]) for e in absorbidas if cierra(e)]
+        return [n for e in absorbidas if cierra(e) for n in los_que_cierran(e)]
 
     def por_sus_fusiones(self, etiqueta: str, r: Registro, desde: int = -1) -> list[Registro]:
         """Las entidades absorbidas de las que hablaba su fuente, o de las que hablaba cuando se absorbieron porque una

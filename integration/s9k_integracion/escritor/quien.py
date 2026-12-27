@@ -295,6 +295,14 @@ class QuienOrdena:
         estado = estado_de(self._b, r)
         return any(decidir_visibilidad(estado, x).visible for x in self._lectores)
 
+    def alcanzaria(self, r: Registro, niveles: Sequence[str]) -> bool:
+        """¿Vería por sí misma una pieza como esa, si solo la cerraran esos niveles? Lo que se le reveló no cuenta. Sin ninguno, sí."""
+        if self._lectores is None or not niveles:
+            return True
+        nivel = combinar_restrictivo(*map(N, niveles)).value
+        estado = estado_de(self._b, {**r, "nivel": nivel, "niveles_origen": list(niveles)}).model_copy(update={"concesiones": []})
+        return any(decidir_visibilidad(estado, x).visible for x in self._lectores)
+
     def _nivel_que_vio(self, r: Registro) -> str | None:
         """El que tenía en la revisión que se le enseñó, si ya estaba: que desde entonces se haya cerrado también es un cambio."""
         if self._vio is None:

@@ -120,7 +120,7 @@ class ReciboCorreccion(PublicationReceipt):
     #: De lo que alguien abre nombrándolo y no se verá porque lo que lo sostiene está denegado: pieza -> las órdenes que lo denegaron, y habría
     #: que deshacer. Solo las de algo que quien ordena veía antes.
     denegado_por: dict[str, list[str]] = Field(default_factory=dict)
-    #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: pieza -> a quiénes
+    #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: «etiqueta id» -> a quiénes
     #: (ids o, si no toca decirlo, `alcance.DE_FORMA_DIRECTA` o `A_ALGUIEN`). Un hecho, como se le contó. Para que deje de leerlo hay que
     #: revocárselo. También al retirar una fuente.
     siguen_revelados: dict[str, list[str]] = Field(default_factory=dict)
@@ -171,7 +171,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
                aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, apoyos_sin_ver=_apoyos_sin_ver(cx, c, plan),
                **_calculados(cx.b, plan),
                identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
-               decisiones_sustituidas=sorted(cx.sustituidas) or None,
+               decisiones_sustituidas=sorted({i for _, i in cx.sustituidas}) or None,
                decidido_de=sorted(cx.decidido) or None, vale_para=sorted(cx.vale_para) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
@@ -458,7 +458,8 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
                 _clasificar(cx, etiqueta, r["id"], nivel, c.author)
                 cx.nombradas.add((etiqueta, r["id"]))
         return
-    for i in c.target_ids:
+    # Lo que se dice con una cita, después que ella: lo que abre depende de cómo la deje esta misma orden, y no del orden en que se nombren.
+    for i in sorted(c.target_ids, key=lambda i: POR_PREFIJO.get(prefijo_de(i) or "") in M.SE_ABREN):
         etiqueta, previo = _vigente(cx, i)
         _clasificar(cx, etiqueta, i, nivel, c.author)
         if etiqueta == M.FRAGMENTO:                          # una cita es parte de él: no puede quedar más a la vista
