@@ -46,7 +46,7 @@ _TEXTOS: dict[type[StrEnum], dict[str, str]] = {
         "comunicacion_ambigua": "El texto no deja claro que se haya comunicado.",
         "evidencia_insuficiente": "La cita no basta para sostenerlo.",
         "nivel_no_admisible": "Contiene algo que solo puede revelar una persona.",
-        "cierre_incompleto": "Falta algo que los destinatarios necesitan ver para entenderlo.",
+        "cierre_incompleto": "Los destinatarios no verían algo que hace falta para entenderlo, o alguien había cerrado la cita. Si deben saberlo, revélalo tú.",
         "elemento_no_publicado": "Algún elemento no está publicado.",
         "sin_destinatarios": "No hay nadie a quien revelárselo."},
 }
@@ -59,7 +59,8 @@ OCULTACION_DUDOSA = ("En esta versión se ha retocado o borrado algo que alguien
                      "oculto hasta que lo decidas.")
 TEXTO_NUEVO_ESPERA = ("Hay texto nuevo en un documento en el que falta algo que alguien ocultó: podría ser eso mismo con otras palabras. Queda "
                       "oculto hasta que lo decidas; puedes hacerlo de una vez.")
-DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Solo se abren uno a uno, después de mirarlos."
+DICE_OCULTADO = ("Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Mientras, no se lee nada de ellos, tampoco lo que antes "
+                 "se leyera. Solo se abren uno a uno, después de mirarlos.")
 SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
 ORDEN_SIN_VERLO = ("Una orden ha cambiado también esto, que quien la dio no ve, y no se le ha dicho. Míralo: si está bien así, da el aviso por "
                    "visto; si no, corrígelo o deshaz la orden.")

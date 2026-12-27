@@ -95,5 +95,6 @@ def podar(almacen, ctx) -> AlmacenMemoria:
         if (M.DOCUMENTO, r["document_id"]) in tapados:
             r.update(inicio=0, fin=len(r["cita"]), pagina=None)
     for etiqueta, i in tapados:
-        a.nodos[(etiqueta, V, i)].update({"titulo": "Vacío", "ruta": "vacio.txt"} if etiqueta == M.DOCUMENTO else {"session_id": None, "session_order": None})
+        a.nodos[(etiqueta, V, i)].update({"titulo": "Vacío", "ruta": "vacio.txt"} if etiqueta == M.DOCUMENTO else {
+            "session_id": None, "session_order": None, "revision_documento": None})
     return a

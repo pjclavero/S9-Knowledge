@@ -243,6 +243,19 @@ def test_una_cita_cuyo_documento_no_ve_va_sin_nada_de_el_ni_que_diga_que_falta()
     assert not [x for x in ("abrojo", "brezo", "cardo", *suyos) if x in dicho]
 
 
+def test_una_frase_que_lee_con_su_documento_no_sale_otra_vez_sin_el():
+    """La dicen la crónica y un documento que no ve: dos citas, una sin pie, dirían que hay otro. Quien ve los dos lee las dos."""
+    w, texto = Mundo(), "Ana guarda la llave"
+    doc, cita = reservado_por_una_frase(w, "abrojo", texto, "pozo")
+    l = Lote("pregón", doc="pregón")
+    l.afirma(l.referir(ANA), "vio", "el pozo", l.frase(texto), clave="pozo")
+    w.lote(l)
+    q, todo = abrir(w, "anónimo"), abrir(w, "dirección general")
+    lee = lambda q: [(c.quote, bool(c.document_title)) for c in q.afirmacion(clm("pozo")).evidences]  # noqa: E731
+    assert lee(q) == [(texto, True)] and lee(todo) == [(texto, True)] * 2
+    assert q._p.ve_registro(M.EVIDENCIA, cita) and cita not in q.exportar().decode() and doc not in q.exportar().decode()
+
+
 def test_el_documento_de_una_cita_es_el_que_dice_el_escritor(m):
     """`documento_de` no repite decisiones: tiene que dar lo mismo que `documento_de_la_cita` a cada lector."""
     w, casos = Mundo(), set()
