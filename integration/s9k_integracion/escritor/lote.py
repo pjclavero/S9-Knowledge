@@ -11,7 +11,6 @@ retiene: el resto sigue siendo coherente por construcción.
 from __future__ import annotations
 
 import contextlib
-import json
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 
@@ -66,6 +65,7 @@ from .contexto import (
 )
 from .identidad import (
     anotar_quien_la_dice,
+    avisar_de_las_otras,
     clave_par,
     comprobar_fusion,
     con_sus_palabras,
@@ -88,7 +88,6 @@ FRAGMENTOS_AUSENTES = "FRAGMENTOS_AUSENTES"
 CORRECCION_HUMANA = "CORRECCION_HUMANA_PREVALECE"
 VERSION_ANTERIOR = "VERSION_DOCUMENTAL_ANTERIOR"
 OPERACION_EN_REVISION = "OPERACION_EN_REVISION"
-EN_REVISION = "DATO_CONTRADICTORIO_EN_REVISION"
 
 Motivo = tuple[str, str]
 #: Propiedades del documento cuando su última versión no es la publicada (es más restrictiva).
@@ -446,6 +445,7 @@ class PlanificadorLote:
     def _precargar_eventos(self) -> None:
         b, ids = self.b, {ev.event_id for ev in self.lote.events}
         b.precargar(M.EVENTO, ids)
+        b.buscar(M.CORRECCION, "vale_para", ids)              # lo que se cerró siendo uno con otro (`fundidas`)
         suyos = {r["id"] for r in b.buscar(M.EVENTO, "entidad_id", {self.cx.resolver(i) for i in ids})}
         b.precargar(M.AFIRMACION, {p["afirmacion_id"] for p in b.buscar(M.PARTICIPACION, "evento_id", {*ids, *suyos})})
 
@@ -1087,25 +1087,24 @@ class PlanificadorLote:
         if motivo:
             self.retener(clave, motivo, ev.evidence_ids)
             return
-        entidad = self.cx.resolver(ev.event_id)
         ns = self._niveles(ev.evidence_ids) or [N.pendiente_clasificacion]
         nivel, origenes, origen = self._con_restriccion(combinar_restrictivo(*ns), ns, ev.restriccion_propuesta)
-        ids, r = self._evidencias(ev.evidence_ids), resolucion.evento(self.b, ev.event_id, entidad)
+        ids, r = self._evidencias(ev.evidence_ids), resolucion.evento(self.b, ev.event_id)
         ident = r["id"] if r is not None else ev.event_id
         lugar, tiempo = ev.place_entity_id, ev.time.model_dump(mode="json") if ev.time else None
         if tiempo:
             tiempo = sustituir_ids(tiempo, self.id_ingesta)
         clasificacion = dict(nivel=nivel, origenes=origenes, origen=origen, propio=self._propio(ev.restriccion_propuesta))
+        suyo = aporte(ids, clasificacion["propio"], [ev.event_id])
         if r is None:
-            self._crear_evento(ident, ev, lugar, tiempo, ids, clasificacion)
-        else:
-            if r["ambito_id"] == self.ambito_id and r["estado"] == "vigente":
-                self._consolidar(M.EVENTO, ident, nivel, origenes, ids, r.get("evidencias") or [], clasificacion["propio"])
-                self.b.cambiar(M.EVENTO, ident, evidencias=sorted({*(r.get("evidencias") or []), *ids}))
-            if lugar and r["estado"] == "vigente":
-                self._detalle_evento(clave, r, ev, "lugar", lugar, None, ids, clasificacion)
-            if tiempo and r["estado"] == "vigente":
-                self._detalle_evento(clave, r, ev, "tiempo", None, tiempo, ids, clasificacion)
+            r = self._crear_evento(ident, ev, None, None, ids, clasificacion, suyo)
+        elif r["ambito_id"] == self.ambito_id and r["estado"] == "vigente":
+            self._sostener_evento(r, suyo, ids, clasificacion)
+        if r["estado"] == "vigente":                         # cada uno por su lado: que haya fecha puede decirlo solo una de sus fuentes
+            if lugar:
+                self._detalle_evento(r, ev, "lugar", lugar, None, ids, clasificacion)
+            if tiempo:
+                self._detalle_evento(r, ev, "tiempo", None, tiempo, ids, clasificacion)
         for p in ev.participants:
             motivo = falta(p.entity_id) or falta(p.claim_id)
             if motivo:
@@ -1127,46 +1126,44 @@ class PlanificadorLote:
         self._contar(M.EVENTO, ident)
 
     def _crear_evento(self, ident: str, ev: Event, lugar: str | None, tiempo: dict | None, ids: list[str],
-                      clasificacion: dict, detalle_de: str | None = None) -> None:
+                      clasificacion: dict, suyo: str, detalle_de: str | None = None) -> dict:
         ingesta = {"entidad": ev.event_id, "lugar": lugar, "tiempo": tiempo}
-        proyeccion = proyeccion_evento(self.cx, ingesta)
         self.cx.crear_elemento(M.EVENTO, ident, ElementoRef(tipo=T.evento, id=ident), self.ambito_id,
-                               clasificacion["nivel"], clasificacion["origenes"], origen=clasificacion["origen"], propio=clasificacion["propio"],
-                               por_fusion=self.cx.absorbidas([ev.event_id, lugar, *ids_de_tiempo(tiempo)]), **proyeccion,
-                               ingesta=volcar(ingesta), detalle_de=detalle_de, evidencias=ids, lote_id=self.lote.batch_id,
-                               revision=self.cx.revision + 1)
+                               clasificacion["nivel"], clasificacion["origenes"], origen=clasificacion["origen"], aportes=[suyo],
+                               por_fusion=self.cx.absorbidas([ev.event_id, lugar, *ids_de_tiempo(tiempo)]),
+                               **proyeccion_evento(self.cx, ingesta), ingesta=volcar(ingesta), detalle_de=detalle_de, evidencias=ids,
+                               lote_id=self.lote.batch_id, revision=self.cx.revision + 1)
         self.nacidas.add((M.EVENTO, ident))
+        r = self.b.nodo(M.EVENTO, ident)
+        fundidas.avisar(self.cx, [r])                         # type: ignore[list-item]
+        return r                                              # type: ignore[return-value]
 
-    def _detalle_evento(self, clave: str, base: dict, ev: Event, campo: str, lugar: str | None, tiempo: dict | None,
-                        ids: list[str], clasificacion: dict) -> None:
-        """Lugar o fecha que aporta otra fuente a un evento ya publicado: un registro propio, con SU evidencia y SU
-        clasificación (el evento no cambia). Si contradice lo publicado no se publica: revisión y aviso."""
-        def valor(r: dict) -> str | None:
-            if campo == "lugar":
-                return r.get("lugar_id")
-            t = json.loads(r["tiempo"]) if r.get("tiempo") else None
-            return volcar({k: v for k, v in t.items() if k != "original_text"}) if t else None
+    def _sostener_evento(self, r: dict, suyo: str, ids: list[str], clasificacion: dict) -> bool:
+        """Otra fuente que lo dice: un apoyo más. ¿Lo es, o ya estaba?"""
+        if suyo in (r.get("aportes") or []):
+            return False
+        if not libre(r):                                     # su nivel lo decidió alguien: solo se avisa
+            self._consolidar(M.EVENTO, r["id"], clasificacion["nivel"], clasificacion["origenes"], ids, r.get("evidencias") or [])
+        sumar_a(self.cx, M.EVENTO, r["id"], [suyo])
+        return True
 
+    def _detalle_evento(self, base: dict, ev: Event, campo: str, lugar: str | None, tiempo: dict | None, ids: list[str],
+                        clasificacion: dict) -> None:
+        """El lugar o la fecha de un acontecimiento: siempre un registro aparte, con las fuentes que lo dicen y con sus palabras. Que
+        otra diga otra cosa no impide publicarlo, porque a quien no la ve se le notaría: se avisa a quien ve las dos."""
         ingesta = {"entidad": ev.event_id, "lugar": lugar, "tiempo": tiempo}
-        nuevo = valor(proyeccion_evento(self.cx, ingesta))
-        conocidos = [e for e in self.b.buscar(M.EVENTO, "entidad_id", [base["entidad_id"]])
-                     if e["ambito_id"] in self.cadena and e["estado"] != resolucion.ANULADA and valor(e) is not None]
-        igual = next((e for e in conocidos if valor(e) == nuevo), None)
-        if igual is not None:
-            if igual.get("detalle_de") and igual["estado"] == "vigente" and igual["ambito_id"] == self.ambito_id:
-                self._consolidar(M.EVENTO, igual["id"], clasificacion["nivel"], clasificacion["origenes"], ids, igual["evidencias"],
-                                 clasificacion["propio"])
-                self.b.cambiar(M.EVENTO, igual["id"], evidencias=sorted({*igual["evidencias"], *ids}))
+        hoy, suyo = proyeccion_evento(self.cx, ingesta), aporte(
+            ids, clasificacion["propio"], [ev.event_id, *([lugar] if lugar else ids_de_tiempo(tiempo))])
+        aqui = [e for e in self.b.buscar(M.EVENTO, "entidad_id", [base["entidad_id"]])
+                if (e.get("detalle_de"), e["ambito_id"]) == (base["id"], self.ambito_id) and e["estado"] != resolucion.ANULADA]
+        ya = next((e for e in aqui if e["ingesta"] == volcar(ingesta)), None) or next(
+            (e for e in aqui if set(ids) <= set(e["evidencias"]) and all(e.get(k) == hoy[k] for k in ("lugar_id", "tiempo"))), None)
+        if ya is None:
+            ident = derive_id("ent", self.cx.vault, "detalle", base["id"], campo, volcar(ingesta), self.ambito_id)
+            ya = self._crear_evento(ident, ev, lugar, tiempo, ids, clasificacion, suyo, detalle_de=base["id"])
+        elif ya["estado"] != "vigente" or not self._sostener_evento(ya, suyo, ids, clasificacion):
             return
-        vigentes = [e for e in conocidos if e["estado"] == "vigente"]
-        if vigentes:
-            self.cx.avisar_contradiccion(vigentes[0], campo, nuevo, clasificacion["nivel"], ids)
-            self.retener(f"{clave}/{campo}", (EN_REVISION, f"{campo} distinto del publicado para el mismo evento: lo decide "
-                                              "una persona"))
-            return
-        ident = derive_id("ent", self.cx.vault, "detalle", base["id"], campo, volcar(ingesta), self.ambito_id)
-        if resolucion.publicado(self.b, M.EVENTO, ident) is None:
-            self._crear_evento(ident, ev, lugar, tiempo, ids, clasificacion, detalle_de=base["id"])
+        avisar_de_las_otras(self.cx, self.b.nodo(M.EVENTO, ya["id"]))                                   # type: ignore[arg-type]
 
     def _contradicciones(self) -> None:
         for ct in self.lote.contradictions:
@@ -1242,7 +1239,7 @@ class PlanificadorLote:
                     r = self.b.nodo(M.DESCRIPCION, self.id_descripcion.get(e.id))
                     registros = [*(registros or []), *([r["id"]] if r is not None else [])]
                 elif publicado and e.tipo == T.evento:
-                    r = resolucion.evento(self.b, e.id, publicado)
+                    r = resolucion.evento(self.b, e.id)
                 nuevo = ref_de(r) if r is not None else nuevo
             else:
                 publicado, nuevo = None, e

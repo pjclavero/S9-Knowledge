@@ -997,7 +997,7 @@ def test_al_cerrar_un_hecho_se_dice_a_quien_se_revelo_el_que_ya_es_parte_de_el()
     hecho = fundidos(w)
     assert hecho != suyo["id"]
     r = w.apply_correction(orden("cambiar_visibilidad", [hecho], {"nivel": "secreto"}), lectores=quien_dirige_sin_secretos(w))
-    assert (r.state, r.siguen_revelados) == ("publicado", {hecho: [bruno]}) and lee(w, suyo["id"], bruno)[0]
+    assert (r.state, r.siguen_revelados) == ("publicado", {f"{M.AFIRMACION} {hecho}": [bruno]}) and lee(w, suyo["id"], bruno)[0]
 
 
 def test_se_dice_a_quien_se_revelo_el_que_se_quedo_aparte_solo_a_quien_lo_ve():
@@ -1012,7 +1012,7 @@ def test_se_dice_a_quien_se_revelo_el_que_se_quedo_aparte_solo_a_quien_lo_ve():
     assert w.apply_correction(funde, lectores=dirige).state == "publicado" and nodo(w, M.AFIRMACION, suyo)["union_aparte"]
     cierra = orden("cambiar_visibilidad", [hecho], {"nivel": "secreto"})
     dicen = [w.alcance_de(cierra, lectores=x).siguen_revelados for x in (quien_dirige_sin_secretos(w, *LECTORES["secretos"]), dirige)]
-    assert dicen == [{hecho: [bruno]}, {}]
+    assert dicen == [{f"{M.AFIRMACION} {hecho}": [bruno]}, {}]
 
 
 def test_a_quien_se_le_revelo_solo_se_le_dice_a_quien_dirige():
@@ -1028,7 +1028,8 @@ def test_a_quien_se_le_revelo_solo_se_le_dice_a_quien_dirige():
     revela(w, hecho, bruno)
     cierra = orden("cambiar_visibilidad", [hecho], {"nivel": "secreto"})
     dicen = {quien: w.alcance_de(cierra, lectores=quien_dirige_sin_secretos(w, *LECTORES[quien])).siguen_revelados for quien in ("dirige", "nadie")}
-    assert dicen == {"dirige": {hecho: sorted([*personas, bruno])}, "nadie": {hecho: [A_ALGUIEN, DE_FORMA_DIRECTA]}}
+    suyo = f"{M.AFIRMACION} {hecho}"
+    assert dicen == {"dirige": {suyo: sorted([*personas, bruno])}, "nadie": {suyo: [A_ALGUIEN, DE_FORMA_DIRECTA]}}
 
 
 @pytest.mark.parametrize("con_otro", [False, True])
@@ -1043,7 +1044,7 @@ def test_al_cerrar_un_hecho_se_dice_a_quien_sigue_revelado_si_se_ve_esa_revelaci
     rev = revelacion(P1, [elemento("afirmacion", i) for i in suyos], Destinatario(tipo="personaje", id=bruno), 3, concedida_por="p")
     assert w.apply_correction(orden("revelar", suyos, {"revelacion": rev.model_dump(mode="json")})).state == "publicado"
     dirige, secretos = (quien_dirige_sin_secretos(w, *LECTORES[quien]) for quien in ("dirige", "secretos"))
-    cierra, sigue = orden("cambiar_visibilidad", [hecho], {"nivel": "secreto"}), {hecho: [bruno]}
+    cierra, sigue = orden("cambiar_visibilidad", [hecho], {"nivel": "secreto"}), {f"{M.AFIRMACION} {hecho}": [bruno]}
     assert w.alcance_de(cierra, lectores=secretos).siguen_revelados == sigue
     assert w.alcance_de(cierra, lectores=dirige).siguen_revelados == ({} if con_otro else sigue)
     # Denegarlo o retirarlo manda sobre lo revelado: nadie lo sigue leyendo.
@@ -1064,7 +1065,7 @@ def test_al_corregir_o_retirar_la_fuente_de_lo_revelado_se_dice_quien_lo_sigue_l
         r = w.apply_correction(orden("cambiar_visibilidad", [uno.doc], {"nivel": "secreto"}), lectores=secretos)
     else:
         r = w.apply_correction(orden("editar", [hecho], {"cambios": {"polarity": "negativa"}}), lectores=secretos)
-    assert (r.state, r.siguen_revelados) == ("publicado", {hecho: [bruno]}) and lee(w, hecho, bruno) == (True, "guarda")
+    assert (r.state, r.siguen_revelados) == ("publicado", {f"{M.AFIRMACION} {hecho}": [bruno]}) and lee(w, hecho, bruno) == (True, "guarda")
 
 
 def en_la_fiesta(doc, papel=None, va_a=None, no_baila=None):

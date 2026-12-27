@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from escritor_fabrica import decision
-from mundo import ANA, BRUNO, EVA, P1, P1_, PUERTO, R, V, Lote, corregir, derive_id, elemento, ent
+from mundo import ANA, BRUNO, EVA, P1, P1_, PUERTO, R, V, Destinatario, Lote, corregir, derive_id, elemento, ent, revelacion
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import ref_de
 
@@ -128,6 +128,48 @@ def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:
     return next(r["id"] for r in suyas() if r["id"] != junta), gala
 
 
+def siendo_uno(m, evento: bool) -> tuple[str, str, str]:
+    """Dos acontecimientos con su fecha, o dos entidades, de P1 y cada uno en su documento, que se funden. (el que queda, el otro, la fusión)"""
+    ids, nombres = [], ("la fiesta", "la verbena") if evento else ("Olga", "Olaya")
+    for n in nombres:
+        l = Lote(n, ambito=P1, nivel="partida", doc=n)
+        x = l.frase(f"En 1204 se habló de {n}")
+        ids.append(l.entidad(n, x, is_event=evento))
+        if evento:
+            l.eventos.append({"event_id": ids[-1], "evidence_ids": [x], "decision": decision(),
+                              "time": {"precision": "exacta", "calendar": "de Puerto", "start": "1204", "original_text": "1204"}})
+        m.lote(l)
+    return *ids, corregir(m, "fusionar", [ids[1]], {"superviviente": ids[0], "revela_identidad": True}, f"{nombres[1]} es {nombres[0]}")
+
+
+def fecha_de(m, evento: str) -> str:
+    return next(r["id"] for (e, _, _), r in m.almacen.nodos.items() if e == M.EVENTO and r.get("detalle_de") == evento)
+
+
+def cerrado_siendo_uno(m, que: str) -> tuple[str, str, str]:
+    """`que`: evento, fecha, entidad o retirada. Se decide nombrando a uno y se separan. (lo que nadie nombró, lo nombrado, la orden)"""
+    una, otra, fusion = siendo_uno(m, que in ("evento", "fecha"))
+    nombrada, copia = (fecha_de(m, una), fecha_de(m, otra)) if que == "fecha" else (una, otra)
+    donde = {"ambito_id": P1_, "elementos": [{"tipo": "evento", "id": nombrada}]} if que in ("evento", "fecha") else {}
+    op, datos = ("retractar", {}) if que == "retirada" else ("cambiar_visibilidad", {"nivel": "secreto", **donde})
+    orden = corregir(m, op, [nombrada], datos, f"cosa de dos: {que}")
+    corregir(m, "deshacer", [otra], motivo=f"no eran lo mismo: {que}", undo_of=fusion)
+    return copia, nombrada, orden
+
+
+def enlaces_iguales(m) -> tuple[str, str]:
+    """El mismo par, dicho por un documento de todos y por otro de la partida: son dos enlaces, cada uno con su nivel. (el de todos, el de P1)"""
+    l = Lote("faro", doc="faro")
+    severo, farero = (l.entidad(n, l.frase(f"{n} vive en el faro")) for n in ("Severo", "el Torrero"))
+    m.lote(l)
+    for doc, datos in (("farola", {}), ("bitácora", {"ambito": P1, "nivel": "partida"})):
+        l = Lote(doc, doc=doc, **datos)
+        l.opera("equivalencia", [l.referir(severo), l.referir(farero)], l.frase(f"Severo es el Torrero, según la {doc}"))
+        m.lote(l)
+    de = {r["ambito_id"]: r["id"] for (e, _, _), r in m.almacen.nodos.items() if e == M.EQUIVALENCIA and {*r["entidades"]} == {severo, farero}}
+    return de[R], de[P1_]
+
+
 def hecho_copiado(m, orden: str, datos: dict, nivel="partida") -> tuple[str, str]:
     """Como `identidad_copiada`, con un hecho que se dice de las dos, cada uno en un documento de ese nivel. Da el que no nombró nadie y la
     orden que lo cerró o lo retiró."""
@@ -146,6 +188,39 @@ def hecho_copiado(m, orden: str, datos: dict, nivel="partida") -> tuple[str, str
     corregir(m, "deshacer", [suyos["Noa"]], motivo="no son la misma", undo_of=fusion)
     copia, = (i for i in hechos().values() if i != junto)
     return copia, cierre
+
+
+def contado(m, reservado: bool = True) -> tuple[str, str, str]:
+    """Un hecho que dicen un pregón, donde el motor propone reservarlo a la dirección, y en secreto un recado; y se le revela a Ana en
+    la sesión 3: solo por eso lo lee. Sin `reservado` lo lee la partida, también quien clasifica en ella sin dirigirla. Da el documento
+    del pregón, el hecho y la revelación."""
+    motor = {"nivel": "director", "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
+    docs = []
+    for doc, nivel, palabras, suyo in (("pregón", "partida", "guarda", motor if reservado else None), ("recado", "secreto", "esconde", None)):
+        l = Lote(doc, ambito=P1, nivel=nivel, doc=doc)
+        hecho = l.afirma(l.referir(EVA), "guarda", "el candil", l.frase(f"Eva {palabras} el candil"), clave="candil", predicate_original=palabras,
+                         restriccion_propuesta=suyo)
+        m.lote(l)
+        docs.append(l.doc)
+    r = revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=ANA), 3)
+    m.ok(m.esc.apply_revelation(r))
+    return docs[0], hecho, r.revelacion_id
+
+
+def contado_que_espera(m) -> tuple[str, str]:
+    """Lo dice una cita de la primera versión del cuaderno, que espera porque podría decir lo que se reservó a la dirección en la segunda, y un
+    apunte de la dirección; y se le revela a Ana. Da el hecho y la revelación."""
+    dice = "Nora dejó la plata junto al pozo, según Eva"
+    cuaderno(m, 1, frases=[CANTA, dice])
+    l = Lote("apunte", ambito=P1, nivel="director", doc="apunte")
+    hecho = l.afirma(l.referir(ent("Nora")), "cuenta", dice, l.frase(dice), clave="cuaderno-1-1")
+    m.lote(l)
+    cuaderno(m, 2)
+    trozo, = [r["chunk_id"] for (e, _, _), r in m.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == RETOCADO]
+    corregir(m, "cambiar_visibilidad", [trozo], {"nivel": "director"}, "el pasaje")
+    r = revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=ANA), 3)
+    m.ok(m.esc.apply_revelation(r))
+    return hecho, r.revelacion_id
 
 
 def confesion(m) -> tuple[str, str, str]:

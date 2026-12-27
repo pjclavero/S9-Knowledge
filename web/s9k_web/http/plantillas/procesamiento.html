@@ -83,7 +83,11 @@
 <p>Lo que se publicó de ellos sigue publicado hasta que alguien decida. Darlos de baja no borra nada: su fuente deja de verse y de sostener lo publicado.</p>
 {% for d in desaparecidos %}
 <p class="ruta">{{ d.ruta }}</p>
-{% if boveda.dirige() %}{{ m.orden(boveda.enlace("/procesamiento/documentos/" ~ d.document_id), csrf, "Decidir", [("conservar", "Conservar lo publicado"), ("baja", "Darlo de baja")], "ido-" ~ loop.index) }}{% endif %}
+{% if boveda.dirige() %}
+{% set ya = mirar and mirar[0] == d.document_id %}
+{% if ya %}{{ m.siguen_revelados(boveda, mirar[1].siguen_revelados) }}{% endif %}
+{{ m.orden(boveda.enlace("/procesamiento/documentos/" ~ d.document_id), csrf, "Decidir", [("conservar", "Conservar lo publicado"), ("baja", "Darlo de baja")], "ido-" ~ loop.index, {"huella": mirar[1].huella} if ya else {}, ya, mirar[2] if ya else "") }}
+{% endif %}
 {% endfor %}
 </section>
 {% endif %}

@@ -4,11 +4,13 @@ from __future__ import annotations
 import importlib.util
 import random
 from pathlib import Path
+from types import SimpleNamespace
 
 from escritor_almacen_memoria import AlmacenMemoria
 from escritor_fabrica import CAMPANA, P1, RAIZ, V, Lote, Reloj
 from s9k_contrato.ids import derive_id
 from s9k_integracion.escritor import EscritorCanonico, modelo as M
+from s9k_integracion.escritor.estado import Borrador, Enlace, _enlaces
 from s9k_integracion.escritor.repaso import Repaso
 from test_escritor import corregir, esc, nodo, nodos, publicar  # noqa: F401
 from test_escritor_ambito import _escritor_en_memoria
@@ -103,6 +105,37 @@ def test_las_consultas_de_deshacer_no_dependen_de_cuanto_vuelve():
         return almacen.consultas
     poco, mucho = deshacer(40), deshacer(160)                # una por pieza que vuelve: cuatro veces más
     assert mucho <= 1.5 * poco, (poco, mucho)
+
+
+def con_citas(etiqueta, antes, despues, **props):
+    """El plan de cambiarle las citas a una pieza ya publicada, con lo que tenía y lo que tiene."""
+    r = {"id": "una", "vault_id": V, "estado": "vigente", "evidencias": antes, **props}
+    b = Borrador(SimpleNamespace(vault_id=V, leer=lambda _, ids: [r] if "una" in ids else [], buscar=lambda *_: [], listar=lambda _: []))
+    b.cambiar(etiqueta, "una", evidencias=despues)
+    return b.plan(), r, b.nodo(etiqueta, "una")
+
+
+def test_el_plan_solo_construye_las_relaciones_que_cambian(monkeypatch):
+    """Una entidad que sale en todo el libro lleva miles de citas; cada lote le añade unas pocas, y el plan se hace varias veces."""
+    hechas = []
+    monkeypatch.setattr("s9k_integracion.escritor.estado.Enlace", lambda *a: hechas.append(a) or Enlace(*a))
+    citas = [f"cita{i}" for i in range(200)]
+    plan, *_ = con_citas(M.ENTIDAD, citas, [*citas[1:], "nueva"], ambito_id="aqui")
+    assert ([x.a for x in plan.enlazar], [x.a for x in plan.desenlazar]) == (["nueva"], ["cita0"])
+    assert len(hechas) == 2, len(hechas)
+
+
+def test_las_relaciones_del_plan_son_las_que_van_de_lo_que_habia_a_lo_que_hay(monkeypatch):
+    # Dos campos que dan la misma relación: que uno la pierda no la quita si el otro la sigue teniendo.
+    monkeypatch.setitem(M.REFERENCIAS, M.ENTIDAD, {**M.REFERENCIAS[M.ENTIDAD], "otras": M.REFERENCIAS[M.ENTIDAD]["evidencias"]})
+    azar = random.Random(7)
+    for _ in range(60):
+        antes, despues, otras = (azar.sample("abcdef", azar.randint(0, 5)) for _ in range(3))
+        plan, era, es = con_citas(M.ENTIDAD, antes, despues, ambito_id="aqui", otras=otras)
+        habia, hay = _enlaces(M.ENTIDAD, era), _enlaces(M.ENTIDAD, es)
+        assert {x.a for x in hay} == {"aqui", *despues, *otras}
+        assert (set(plan.enlazar), set(plan.desenlazar)) == (hay - habia, habia - hay), (antes, despues, otras)
+        assert len(plan.enlazar) + len(plan.desenlazar) == len(hay ^ habia)
 
 
 def test_lo_que_una_orden_deja_sin_sosten_lo_ve_el_siguiente_lote(esc):  # noqa: F811

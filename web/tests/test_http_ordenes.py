@@ -7,15 +7,18 @@ import re
 from urllib.parse import quote, unquote
 
 import pytest
+from escritor_fabrica import decision
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
-from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, hecho_copiado, identidad_copiada, ocultar_pasaje
-from puesto import Puesto
+from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, hecho_copiado, identidad_copiada
+from ocultaciones import cerrado_siendo_uno, contado, contado_que_espera, ocultar_pasaje, siendo_uno
+from puesto import CASI, Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
 from s9k_web.proyeccion import Proyeccion
 from test_http_lectura import dentro
+from test_ordenes import perder
 
 B = f"/bovedas/{V}"
 DE_P1 = f"?ambito={P1_}"
@@ -165,6 +168,27 @@ def test_un_aviso_de_nivel_se_resuelve_en_su_ambito(w):
     assert ruta not in g.ver(f"{B}/avisos").texto and g.ver(B + ruta).estado == 404
 
 
+def test_dos_fuentes_que_no_coinciden_se_ensenan_cada_una_con_su_cita_y_se_da_por_visto(w):
+    l, VALLE, CRONICA = Lote("otro lugar", doc="otro lugar"), "La tregua se firmó en el Valle", "Ana y Bruno firmaron la tregua en 1302"
+    e = l.frase(VALLE)
+    tregua = l.entidad("la tregua", e, is_event=True)
+    l.eventos.append({"event_id": tregua, "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e], "decision": decision()})
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    g, j = dentro(montar(w), "general"), dentro(montar(w), "jugador")
+    a = next(a for a in w.abrir("general").avisos() if a.clase == "contradiccion")
+    ruta, suyo = f"/avisos/{a.aviso_id}", f"/clasificar/evento/{a.lugares[0].piezas[0].elemento.id}"
+    p, evento = g.ver(B + ruta).texto, g.ver(f"{B}/eventos/{tregua}").texto
+    assert "Una fuente lo sitúa en <bdi>el Valle</bdi>; otra, en <bdi>Puerto</bdi>." in g.ver(f"{B}/avisos").texto and "Los dos datos siguen como están" in p
+    for x in (p, evento):
+        assert x.count(VALLE) == x.count(CRONICA) == 1 and "las fuentes no coinciden" in x and suyo in x
+        assert x.index("el Valle</a>") < x.index(VALLE) < x.index("Puerto</a>") < x.index(CRONICA)           # cada uno, con la suya
+    assert "la tregua, lugar: el Valle" in g.ver(f"{B}{suyo}").texto
+    de_quien_juega = j.ver(f"{B}/eventos/{tregua}").texto
+    assert VALLE in de_quien_juega and suyo not in de_quien_juega
+    assert g.enviar(B + ruta, {**campos(p, ruta), "motivo": "no se sabe cuál"}).estado == 303 and g.ver(B + ruta).estado == 404
+
+
 def orden_a_ciegas(w) -> str:
     """La posta, con una cita más reservada dentro. La directora se queda solo con «clasificar»: puede cerrar el documento, y esa cita no la ve."""
     l = Lote("posta", ambito=P1, nivel="general", doc="posta")
@@ -230,7 +254,7 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_
     assert [x.elemento.id for x in a.afectados] == [copia] and "Gala" in a.texto_es and "son la misma identidad" in a.texto_es
     aviso, lista = f"/avisos/{a.aviso_id}", d.ver(f"{B}/avisos{DE_P1}").texto
     p = d.ver(f"{B}{aviso}{DE_P1}").texto
-    assert aviso in lista and "Cerrado o retirado por lo que se decidió de otra cosa" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
+    assert aviso in lista and "Cerrado o retirado con una orden que no lo nombraba" in lista and a.texto_es in lista and j.ver(f"{B}{aviso}{DE_P1}").estado != 200
     assert a.texto_es in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
     abrir = f"/clasificar/equivalencia_identidad/{copia}"                      # retirada no se puede: no se ofrece
     assert (abrir in p, "quedó retirada" in p) == ((False, True) if orden == "retractar" else (True, False))
@@ -240,6 +264,98 @@ def test_una_identidad_que_sigue_igual_por_lo_que_se_decidio_de_otra_se_avisa_y_
     assert not avisos() and suyas() == antes and d.ver(f"{B}{aviso}{DE_P1}").estado == 404
 
 
+@pytest.mark.parametrize("que, titulo", [("evento", "Un acontecimiento quedó cerrado con una orden que no lo nombraba"),
+                                         ("fecha", "Una fecha quedó cerrada con una orden que no la nombraba"),
+                                         ("entidad", "Una entidad quedó cerrada con una orden que no la nombraba"),
+                                         ("retirada", "Una entidad quedó retirada con una orden que no la nombraba")])
+def test_el_aviso_de_lo_que_se_cerro_siendo_uno_dice_que_es_y_lleva_a_su_orden_y_a_lo_suyo(w, que, titulo):
+    copia, _, orden = cerrado_siendo_uno(w.mundo, que)
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    a, = (a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "cierre_copiado")
+    aviso, deshacer = f"/avisos/{a.aviso_id}", f"/correcciones/{orden}/deshacer"
+    clasificar = f"/clasificar/{'evento' if que in ('evento', 'fecha') else 'entidad'}/{copia}"
+    assert a.texto_es in d.ver(f"{B}/avisos{DE_P1}").texto
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    leido, enlaces = " ".join(a_la_vista(p).split()), unquote(html.unescape(p))
+    assert titulo in leido and a.texto_es in leido and deshacer in enlaces and "copia=" not in enlaces
+    assert (clasificar in enlaces) == (que != "retirada")       # retirada no se puede: no se ofrece
+    assert d.ver(f"{B}{deshacer}{DE_P1}").estado == 200 and (que == "retirada" or d.ver(f"{B}{clasificar}{DE_P1}").estado == 200)
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
+    assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
+
+
+def test_antes_de_cerrar_o_retirar_lo_que_puede_estar_unido_se_dice_que_vale_para_los_dos(w):
+    fiesta, _, _ = siendo_uno(w.mundo, True)
+    w.lectura.publicado(V)
+    d, solo, los_dos = dentro(montar(w), "directora"), "Cambia solo este elemento", "lo que decidas vale para los dos"
+    leer = lambda r: " ".join(a_la_vista(r.texto).split())  # noqa: E731
+    clasificar = f"/clasificar/evento/{fiesta}"
+    r = d.ver(f"{B}{clasificar}{DE_P1}&nivel=secreto")
+    assert "vale también para su lugar y su fecha" in leer(r)
+    assert los_dos in leer(r) and solo not in leer(r) and "También se cerraría" in leer(r) and "En 1204 se habló de la verbena" in leer(r)
+    hecho = leer(d.enviar(f"{B}{clasificar}{DE_P1}", {**campos(r.texto, clasificar), "motivo": "m"}))
+    assert "También se ha cerrado" in hecho and "En 1204 se habló de la verbena" in hecho
+    una = leer(d.ver(f"{B}/clasificar/entidad/{EVA}{DE_P1}&nivel=secreto"))      # sin otra a la que esté unida se dice igual: no se nota
+    assert los_dos in una and solo not in una and "También se cerraría" not in una
+    rumor = derive_id("clm", V, "rumor")                     # un hecho también puede estar unido a otro
+    for x in (f"entidad/{EVA}", f"afirmacion/{rumor}"):
+        assert "retirarlo vale para los dos" in leer(d.ver(f"{B}/corregir/{x}{DE_P1}&que=retirar"))
+    otro = leer(d.ver(f"{B}/clasificar/afirmacion/{rumor}{DE_P1}&nivel=secreto"))
+    assert los_dos in otro and solo not in otro and "su lugar y su fecha" not in otro
+
+
+@pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
+def test_al_deshacer_se_lee_lo_que_sigue_igual_y_se_recupera_desde_su_aviso(w, orden, datos):
+    copia, _ = identidad_copiada(w.mundo, orden, datos)
+    w.lectura.publicado(V)
+    d, deshacer = dentro(montar(w), "directora"), f"/correcciones/{derive_id('cor', V, orden, 'no lo son')}/deshacer"
+    a, = (a for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "cierre_copiado")
+    de_su_aviso = lambda: next(x for x in map(html.unescape, re.findall(r'href="([^"]*)"', d.ver(f"{B}/avisos/{a.aviso_id}{DE_P1}").texto))  # noqa: E731
+                               if deshacer in unquote(x) and f"copia={copia}" in unquote(x))
+    assert "Deshacer la orden y recuperarla" in d.ver(f"{B}/avisos/{a.aviso_id}{DE_P1}").texto and de_su_aviso()
+    p = d.ver(f"{B}{deshacer}{DE_P1}").texto
+    assert "Siguen cerradas o retiradas por esa orden" in p and f'name="copia" value="{copia}"' in html.unescape(p)
+    datos = {**campos(p, deshacer), "motivo": "sí lo son"}
+    assert "copia" not in datos                                # sin marcarla no va
+    r = d.enviar(f"{B}{deshacer}{DE_P1}", datos)
+    assert r.estado == 200 and "Siguen como estaban" in r.texto and "Recuperadas" not in r.texto
+    assert "Recuperar lo que sigue igual" in d.ver(f"{B}/correcciones{DE_P1}").texto
+    otra = d.enviar(f"{B}{deshacer}{DE_P1}", datos)            # repetida: vuelve a decir la que queda
+    assert otra.estado == 409 and "Siguen cerradas o retiradas por esa orden" in otra.texto
+    datos = {**campos(d.ver(de_su_aviso()).texto, deshacer), "motivo": "ella también"}
+    assert datos["copia"] == copia
+    r = d.enviar(f"{B}{deshacer}{DE_P1}", datos)
+    assert r.estado == 200 and "Recuperadas" in r.texto and "Siguen como estaban" not in r.texto
+    assert "Recuperar lo que sigue igual" not in d.ver(f"{B}/correcciones{DE_P1}").texto
+    assert d.enviar(f"{B}{deshacer}{DE_P1}", datos).estado == 409
+
+
+@pytest.mark.parametrize("lo_ve", [True, False])
+def test_antes_y_despues_de_retirar_un_enlace_se_llega_a_los_que_dicen_lo_mismo(w, lo_ve):
+    de_todos, de_p1 = enlaces_iguales(w.mundo)
+    if not lo_ve:
+        corregir(w.mundo, "cambiar_visibilidad", [de_todos], {"nivel": "secreto"}, "no lo sabe la mesa")
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    retirar, cerrar = f"/corregir/equivalencia_identidad/{de_p1}", f"/clasificar/equivalencia_identidad/{de_p1}"
+
+    def dice(p, siguen):
+        enlaces = [unquote(html.unescape(x)) for x in re.findall(r'href="([^"]*)"', p)]
+        assert (siguen in p, any("/entidades/" in x and f"ambito={R}" in x for x in enlaces)) == (lo_ve, lo_ve)
+        assert ("No ves ningún otro enlace que diga lo mismo." in p) is not lo_ve and "Si lo hay y no lo puedes ver, aquí no se dice." in p
+        assert "En otras partidas puede haber otros iguales; aquí no se miran." in p                           # siempre: no depende de que los haya
+    antes, cierre = d.ver(f"{B}{retirar}{DE_P1}&que=retirar").texto, d.ver(f"{B}{cerrar}{DE_P1}&nivel=secreto").texto
+    dice(antes, "seguirían como están")
+    dice(cierre, "seguirían como están")
+    de_la_raiz = dentro(d.app, "general").ver(f"{B}/clasificar/equivalencia_identidad/{de_todos}?ambito={R}&nivel=secreto").texto
+    assert "seguirían como están" in de_la_raiz and "aquí no se miran" not in de_la_raiz                      # desde ella se miran todas
+    assert d.enviar(f"{B}{cerrar}{DE_P1}", {**campos(cierre, cerrar), "motivo": "m", "vista": ""}).estado == 409
+    r = d.enviar(f"{B}{retirar}{DE_P1}", {**campos(antes, retirar), "motivo": "no son la misma"})
+    assert r.estado == 200
+    dice(r.texto, "siguen como están")
+
+
 def test_un_hecho_que_sigue_cerrado_por_lo_que_se_decidio_de_otro_se_avisa_con_la_orden_de_la_que_le_viene(w):
     copia, cierre = hecho_copiado(w.mundo, "cambiar_visibilidad", {"nivel": "secreto"})
     w.lectura.publicado(V)
@@ -247,7 +363,7 @@ def test_un_hecho_que_sigue_cerrado_por_lo_que_se_decidio_de_otro_se_avisa_con_l
     a, = (x for x in w.abrir("directora", ambito_id=P1_).avisos() if x.clase == "cierre_copiado")
     aviso, deshacer = f"/avisos/{a.aviso_id}", f"/correcciones/{cierre}/deshacer"
     p = d.ver(f"{B}{aviso}{DE_P1}").texto
-    assert "Un hecho quedó cerrado por lo que se decidió de otro" in p and a.texto_es in p and f"/clasificar/afirmacion/{copia}" in p
+    assert "Un hecho quedó cerrado con una orden que no lo nombraba" in p and a.texto_es in p and f"/clasificar/afirmacion/{copia}" in p
     assert deshacer in p and d.ver(f"{B}{deshacer}{DE_P1}").estado == 200
     assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303
     assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
@@ -324,3 +440,80 @@ def test_si_entretanto_se_ofrece_otra_descripcion_se_vuelve_a_ensenar(w):
     assert "Cambia la descripción «<bdi>Vecina de Puerto</bdi>»" in p and "Cambia la descripción «<bdi>Alfarera de Puerto</bdi>»" in r.texto
     assert r.estado == 409 and w.mundo.almacen.escrituras == antes
     assert g.enviar(orden, {**campos(r.texto, "/clasificar/"), "motivo": "m"}).estado == 200
+
+
+def test_a_quien_sigue_revelado_se_ensena_antes_de_cerrar_y_despues_con_el_enlace_para_anularlo(w):
+    _, hecho, rev = contado(w.mundo, reservado=False)
+    w.lectura.publicado(V)
+    d, ruta = dentro(montar(w), "directora"), f"/clasificar/afirmacion/{hecho}"
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir"}), "m")
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto          # sin dirigir, ni a quién ni con qué
+    leido = " ".join(a_la_vista(p).split())
+    assert "Seguiría revelado a <bdi>alguien</bdi>; esta orden no se lo quita" in p and "revelado a Ana" not in leido and "una=" not in p
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, CASI, "m")
+    p = d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
+    leido = " ".join(a_la_vista(p).split())
+    assert "Seguiría revelado a Ana" in leido and "Si alguien lo unió a otro" in leido and "Cambia solo" not in leido
+    enlace = html.unescape(re.search(r'href="([^"]*una=[^"]*)"', p)[1])
+    una = d.ver(enlace).texto
+    assert f"/revelaciones/{rev}/anular" in una and una.count("Anularla") == 1
+    datos = {**campos(p, ruta), "motivo": "m"}
+    assert d.enviar(f"{B}{ruta}{DE_P1}", {**datos, "vista": ""}).estado == 409
+    assert "Sigue revelado a Ana" in " ".join(a_la_vista(d.enviar(f"{B}{ruta}{DE_P1}", datos).texto).split())
+    # Una que no existe, como una que no ve: la lista entera, sin decir que falta.
+    otra = lambda x: d.ver(f"{B}/revelaciones{DE_P1}&una={x}").texto  # noqa: E731
+    assert "Verlas todas" in una and "Verlas todas" not in otra(derive_id("rev", V, "no existe")) and otra("x").count("Anularla") > 1
+
+
+def test_cerrar_de_una_vez_lo_que_espera_se_para_a_ensenar_a_quien_sigue_revelado(w):
+    contado_que_espera(w.mundo)
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    espera, = w.abrir("directora", ambito_id=P1_).esperas()
+    aviso = f"/avisos/{espera.aviso_id}"
+    orden = f"{B}{aviso}{DE_P1}"
+    r = d.enviar(orden, {**campos(d.ver(orden).texto, aviso), "nivel": "secreto", "motivo": "que no conste"})
+    datos = campos(r.texto, aviso)
+    assert r.estado == 409 and "Seguiría revelado a Ana" in " ".join(a_la_vista(r.texto).split()) and datos["nivel"] == "secreto"
+    r = d.enviar(orden, {**datos, "motivo": "que no conste"})
+    assert r.estado == 200 and "Sigue revelado a Ana" in " ".join(a_la_vista(r.texto).split())
+    assert aviso not in d.ver(f"{B}/avisos{DE_P1}").texto
+
+
+def test_lo_que_sigue_denegado_enlaza_la_orden_que_habria_que_deshacer(w, monkeypatch):
+    hecho, sin_cita = derive_id("clm", V, "rumor"), Proyeccion.sin_cita
+    orden = corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "general"}, "la que consta")
+    w.lectura.publicado(V)
+    d, ver = dentro(montar(w), "directora"), f"{B}/clasificar/afirmacion/{hecho}{DE_P1}&nivel=partida"
+    for ordenes in ([orden], []):                            # lo que diría el escritor
+        monkeypatch.setattr(Proyeccion, "sin_cita", lambda p, abiertas, afectados=(), por=None: sin_cita(p, {hecho: []}, (), {hecho: ordenes}))
+        # Solo en lo que avisa: más abajo, en la lista de correcciones, la orden enlaza siempre.
+        p = re.search(r"<h3>Quedaría abierto, pero no se vería.*?(?=<h[23]|<form|</section>)", d.ver(ver).texto, re.S)[0]
+        assert (f"/correcciones/{orden}/deshacer" in p) == ("«denegado»: así no lo lee nadie" in p) == bool(ordenes)
+        assert ("No se verá hasta abrir su fuente" in p) is not bool(ordenes)
+
+
+def test_dar_de_baja_un_documento_se_para_a_ensenar_a_quien_sigue_revelado(w):
+    doc, _, _ = contado(w.mundo)
+    perder(w, w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["ruta"])
+    d, ruta = dentro(montar(w), "directora"), f"/procesamiento/documentos/{doc}"
+
+    def baja(p):
+        """Con el formulario de decidir: puede haber otro para procesarlo."""
+        suyo = next(x for x in re.findall(r'<form method="post".*?</form>', p, re.S) if ruta in x and 'value="baja"' in x)
+        return d.enviar(f"{B}{ruta}{DE_P1}", {**campos(suyo, ruta), "que": "baja", "motivo": "se borró"})
+    r = baja(d.ver(f"{B}/procesamiento{DE_P1}").texto)
+    assert r.estado == 409 and "Seguiría revelado a Ana" in " ".join(a_la_vista(r.texto).split())
+    r = baja(r.texto)
+    assert r.estado == 200 and "Documento dado de baja" in r.texto and "Sigue revelado a Ana" in " ".join(a_la_vista(r.texto).split())
+
+
+def test_el_aviso_de_un_hecho_que_quedo_denegado_no_dice_que_es_ni_ofrece_cambiarlo(w):
+    copia, _ = hecho_copiado(w.mundo, "cambiar_visibilidad", {"nivel": "denegado"})
+    w.lectura.publicado(V)
+    d = dentro(montar(w), "directora")
+    a, = (x for x in w.abrir("directora", ambito_id=P1_).avisos() if x.clase == "cierre_copiado")
+    aviso = f"/avisos/{a.aviso_id}"
+    p = d.ver(f"{B}{aviso}{DE_P1}").texto
+    assert "«denegado»" in p and "llave" not in p and f"/clasificar/afirmacion/{copia}" not in p and "/avisos/" in d.ver(f"{B}/avisos{DE_P1}").texto
+    assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303

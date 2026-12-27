@@ -11,7 +11,7 @@ from starlette.responses import Response
 
 from s9k_contrato.ejecucion import JobState
 
-from ..errores import NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
+from ..errores import NoEncontrado, OrdenNoAplicable, PeticionInvalida, SiguenRevelados, SinPermiso
 from .nucleo import LIMITE, Boveda, Web, entero, falta_motivo, formulario, ir, periodo
 
 BASE = "/bovedas/{vault_id}"
@@ -26,7 +26,9 @@ REGISTRO_CORTO, REGISTRO_LARGO = 100, 500
 
 
 def registrar(app: FastAPI, web: Web) -> None:
-    def pantalla(request: Request, b: Boveda, estado: int = 200, errores: list[str] | None = None) -> Response:
+    def pantalla(request: Request, b: Boveda, estado: int = 200, errores: list[str] | None = None,
+                 mirar: tuple[str, SiguenRevelados, str] | None = None) -> Response:
+        """`mirar`: el documento cuya baja hay que confirmar otra vez, lo que se seguiría leyendo y el motivo ya escrito."""
         try:
             v, trabajos, idos, vueltos = (b.ordenar(x) for x in ("progreso_boveda", "trabajos", "desaparecidos", "regresos"))
         except OrdenNoAplicable:                              # este servidor no tiene cola
@@ -45,7 +47,7 @@ def registrar(app: FastAPI, web: Web) -> None:
         en_marcha = any(x in vivos for x in (*(d.estado for d in v.por_documento), *(t.progreso.state for t in otros)))
         return web.pagina(request, "procesamiento.html", estado, boveda=b, disponible=True, en_marcha=en_marcha, v=v, docs=docs[desde:desde + LIMITE], total=len(docs), desde=desde,
                           limite=LIMITE, cual=cual, otros=otros, desaparecidos=idos, regresos=vueltos, pausas=pausas, errores=errores or [],
-                          a_medias=ACABADOS_A_MEDIAS, sin_acabar=SIN_ACABAR, sin_empezar=SIN_EMPEZAR)
+                          a_medias=ACABADOS_A_MEDIAS, sin_acabar=SIN_ACABAR, sin_empezar=SIN_EMPEZAR, mirar=mirar)
 
     @app.get(BASE + "/procesamiento", response_model=None)
     def procesamiento(request: Request, vault_id: str) -> Response:
@@ -56,15 +58,19 @@ def registrar(app: FastAPI, web: Web) -> None:
         """La misma página, para la que ya está abierta: está en `PASIVAS`, así que no cuenta como uso de la sesión."""
         return pantalla(request, Boveda(web, request, vault_id))
 
-    def ordenar(request: Request, b: Boveda, hacer: Any) -> Response:
-        """`hacer(motivo)` da la clave del aviso. Lo que no se pueda hacer se dice en la misma página."""
+    def ordenar(request: Request, b: Boveda, hacer: Any, de: str = "") -> Response:
+        """`hacer(motivo)` da la clave del aviso, o la página que hay que leer. `de`: el documento, si es de uno. Lo que no se pueda hacer se dice en la misma página."""
         motivo = formulario(request).texto("motivo")
         if errores := falta_motivo(motivo):
             return pantalla(request, b, PeticionInvalida.estado, errores)
         try:
             aviso = hacer(motivo)
+        except SiguenRevelados as e:                          # se vuelve a enseñar con lo que hay que mirar antes de confirmarlo
+            return pantalla(request, b, e.estado, [e.mensaje_es], (de, e, motivo))
         except OrdenNoAplicable as e:
             return pantalla(request, b, e.estado, [e.mensaje_es])
+        if isinstance(aviso, Response):
+            return aviso
         return ir(b.enlace("/procesamiento", aviso=aviso))
 
     @app.post(BASE + "/procesamiento", response_model=None)
@@ -99,18 +105,21 @@ def registrar(app: FastAPI, web: Web) -> None:
         b, f = Boveda(web, request, vault_id), formulario(request)
         que = f.texto("que")
 
-        def hacer(motivo: str) -> str:
+        def hacer(motivo: str) -> str | Response:
             if que == "procesar":
                 r = b.ordenar("procesar_documento", document_id, motivo)
                 return "cola_" + r.resultado + ("_en_pausa" if r.en_pausa and r.resultado == "encolado" else "")
             if que in ("conservar", "baja"):
-                b.ordenar("resolver_desaparecido", document_id, que == "conservar", motivo)
+                r = b.ordenar("resolver_desaparecido", document_id, que == "conservar", motivo, huella=f.texto("huella") or None)
+                if r is not None and r.siguen_revelados:      # hace falta leerlo: no se resume en un aviso
+                    b.al_dia()
+                    return web.pagina(request, "hecho.html", boveda=b, que="Documento dado de baja.", r=r, volver="/procesamiento")
                 return "documento_conservado" if que == "conservar" else "documento_de_baja"
             if que in ("readmitir", "mantener"):              # se decide donde dice el aviso, y sobre el contenido que se enseñó
                 b.ordenar("resolver_regreso", document_id, f.texto("huella"), que == "readmitir", motivo, ambito=f.texto("donde"))
                 return "documento_readmitido" if que == "readmitir" else "baja_mantenida"
             raise PeticionInvalida
-        return ordenar(request, b, hacer)
+        return ordenar(request, b, hacer, document_id)
 
     @app.get(BASE + "/incidencias", response_model=None)
     def incidencias(request: Request, vault_id: str) -> Response:
