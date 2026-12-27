@@ -55,7 +55,7 @@ class Cuenta:
         """Se la revelaron a quien juega, y nadie ha cerrado después su documento."""
         doc = self.fuentes[cita]["doc"]
         return quien == "juega" and cita in self.cita_revelada_en and (
-            doc not in self.cerrados or self.cita_revelada_en[cita] > self.cerrado_en[doc])
+            doc not in self.cerrados or self.cita_revelada_en[cita] >= self.cerrado_en[doc])    # en el mismo paso, se revela después
 
     def puede(self, quien: str, por: str, cita: str) -> bool:
         """En el alcance sale lo que hay publicado, también de una fuente retirada. `por` «sola»: la cita, sin lo que se dice con ella."""
