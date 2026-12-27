@@ -10,6 +10,7 @@ import pytest
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import P1_, R, T, V, Mundo, derive_id
+from ocultaciones import COMPRA, cuaderno, ocultar_pasaje
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
 from s9k_integracion.escritor import modelo as M
@@ -157,41 +158,54 @@ def test_el_registro_dice_quien_y_que_pero_no_sobre_que(w):
 
 def test_lo_que_no_ve_nadie_lo_sabe_quien_administra_y_a_quien_dar_permiso(w, monkeypatch):
     """Cuánto hay y qué conceder. De qué es, nada; y a quien no administra el ámbito, ni que lo hay."""
+    cuaderno(w.mundo, 1)                                       # sin esto, en la partida no hay ningún aviso, solo documentos
+    ocultar_pasaje(w.mundo)
+    cuaderno(w.mundo, 2, COMPRA)
     w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"dirigir", "clasificar"}), "m")
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, ["dirigir"], "m")
     xs = w.accesos.avisos_sin_nadie(w["administradora"], V, R)
-    assert any(x.ambito_id == P1_ and x.avisos and x.documentos for x in xs)
-    app, pagina = montar(w), f"/administracion/sin-nadie/{V}/{R}"
+    de_p1, = [x for x in xs if x.ambito_id == P1_]
+    assert 0 not in (de_p1.avisos, de_p1.documentos, de_p1.con_permisos)
+    app, pagina, hay = montar(w), f"/administracion/sin-nadie/{V}/{R}", "Hay algo pendiente que no ve nadie"
     raiz, a, d, j = (dentro(app, n) for n in ("raíz", "administradora", "directora", "jugador"))
-    de_nodos = [r for (e, _, _), r in w.mundo.almacen.nodos.items() if e in (M.AFIRMACION, M.AVISO, M.DOCUMENTO, M.ENTIDAD, M.EVIDENCIA)]
+
+    def ve(n, ruta: str) -> str:
+        r = n.ver(ruta)
+        assert (ruta, r.estado) == (ruta, 200)
+        return r.texto
+
+    def faltan(texto: str, *partes: str) -> list[str]:
+        return [x for x in partes if x not in texto]
+
+    def sobran(texto: str, *partes: str) -> list[str]:
+        return [x for x in partes if x in texto]
+    de_nodos = [(i, r) for (e, _, i), r in w.mundo.almacen.nodos.items() if e in (M.AFIRMACION, M.AVISO, M.DOCUMENTO, M.ENTIDAD, M.EVIDENCIA)]
+    de_que_es = {t for _, r in de_nodos if r.get("ambito_id") == P1_ for t in (r.get("titulo"), r.get("ruta"), r.get("cita")) if t}
     for n in (a, raiz):                                        # la segunda no entra en la bóveda
-        r = n.ver(pagina)
-        leido = " ".join(a_la_vista(r.texto).split())
-        assert r.estado == 200 and all(x.aviso_es in leido for x in xs) and "Partida 1" in leido
-        assert all(p in leido for p in ("Clasificar", "Dirigir", "Ver lo secreto", "Ver lo futuro", "pertenecer a ella", textos.SIN_NADIE_CERRADO))
-        assert f'href="/administracion/accesos/{w["directora"]}/{V}/{P1_}"' in r.texto
-        assert not [x["id"] for x in de_nodos if x["id"] in r.texto] and V not in leido and P1_ not in leido
-        assert not [t for x in de_nodos for t in (x.get("titulo"), x.get("ruta")) if t and x.get("ambito_id") == P1_ and t in leido]
-    assert "Hay algo pendiente que no ve nadie" in a.ver(f"{B}/personas").texto and pagina in a.ver(f"{B}/personas").texto
-    suya = d.ver(f"{B}/personas?ambito={P1_}")                 # solo dirige
-    assert suya.estado == 200 and "no ve nadie" not in suya.texto
-    assert {n.ver(f"/administracion/sin-nadie/{V}/{P1_}").estado for n in (d, j)} == {403}
+        p = ve(n, pagina)
+        leido = " ".join(a_la_vista(p).split())
+        assert faltan(leido, "Partida 1", *(x.aviso_es for x in xs), textos.SIN_NADIE_CERRADO) == []
+        assert faltan(leido, "Clasificar", "Dirigir", "Ver lo secreto", "Ver lo futuro", "pertenecer a ella") == []
+        assert faltan(p, f'href="/administracion/accesos/{w["directora"]}/{V}/{P1_}"') == []
+        assert sobran(p, *(i for i, _ in de_nodos)) == [] and sobran(leido, V, R, P1_, *de_que_es) == []
+    assert faltan(ve(a, f"{B}/personas"), hay, f'href="{pagina}"') == []
+    assert sobran(ve(d, f"{B}/personas?ambito={P1_}"), "no ve nadie") == []                  # solo dirige
+    assert [n.ver(f"/administracion/sin-nadie/{V}/{P1_}").estado for n in (d, j)] == [403, 403]
 
     def parada(*_):
         raise NoDisponible
     with monkeypatch.context() as m:                           # otra bóveda no contesta: sin los nombres, la página vale igual
         m.setattr(AdministracionAccesos, "accesos_de", parada)
-        r = a.ver(pagina)
-        assert r.estado == 200 and "Un ámbito de la bóveda" in r.texto and "Partida 1" not in r.texto
+        p = ve(a, pagina)
+        assert (faltan(p, "Un ámbito de la bóveda"), sobran(p, "Partida 1")) == ([], [])
     with monkeypatch.context() as m:                           # la portada lleva a cada bóveda sin mirar en ninguna
         m.setattr(AdministracionAccesos, "avisos_sin_nadie", parada)
-        portada = raiz.ver("/administracion/cuentas")
-        assert portada.estado == 200 and f'href="{pagina}"' in portada.texto
+        assert faltan(ve(raiz, "/administracion/cuentas"), f'href="{pagina}"') == []
     cerrado = [x.model_copy(update={"con_permisos": 0}) for x in xs]
     monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", lambda *_: cerrado)
-    assert "/administracion/accesos/" not in a.ver(pagina).texto and "Qué permiso conceder" not in a.ver(pagina).texto
+    assert sobran(ve(a, pagina), "/administracion/accesos/", "Qué permiso conceder") == []
     monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", lambda *_: [])
-    assert "No hay nada pendiente" in a.ver(pagina).texto and "Hay algo pendiente" not in a.ver(f"{B}/personas").texto
+    assert (faltan(ve(a, pagina), "No hay nada pendiente"), sobran(ve(a, f"{B}/personas"), hay)) == ([], [])
 
 
 def test_un_proveedor_externo_exige_su_limite_y_cada_permiso_por_separado(w):
