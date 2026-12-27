@@ -371,7 +371,7 @@ def test_a_quien_sigue_revelado_se_ensena_antes_de_cerrar_y_despues_con_el_enlac
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir"}), "m")
     p = d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto          # sin dirigir, ni a quién ni con qué
     leido = " ".join(a_la_vista(p).split())
-    assert "Seguiría revelado a alguien; esta orden no se lo quita" in leido and "revelado a Ana" not in leido and "una=" not in p
+    assert "Seguiría revelado a <bdi>alguien</bdi>; esta orden no se lo quita" in p and "revelado a Ana" not in leido and "una=" not in p
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, CASI, "m")
     p = d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
     leido = " ".join(a_la_vista(p).split())
@@ -409,7 +409,8 @@ def test_lo_que_sigue_denegado_enlaza_la_orden_que_habria_que_deshacer(w, monkey
     d, ver = dentro(montar(w), "directora"), f"{B}/clasificar/afirmacion/{hecho}{DE_P1}&nivel=partida"
     for ordenes in ([orden], []):                            # lo que diría el escritor
         monkeypatch.setattr(Proyeccion, "sin_cita", lambda p, abiertas, afectados=(), por=None: sin_cita(p, {hecho: []}, (), {hecho: ordenes}))
-        p = d.ver(ver).texto
+        # Solo en lo que avisa: más abajo, en la lista de correcciones, la orden enlaza siempre.
+        p = re.search(r"<h3>Quedaría abierto, pero no se vería.*?(?=<h[23]|<form|</section>)", d.ver(ver).texto, re.S)[0]
         assert (f"/correcciones/{orden}/deshacer" in p) == ("«denegado»: así no lo lee nadie" in p) == bool(ordenes)
         assert ("No se verá hasta abrir su fuente" in p) is not bool(ordenes)
 
