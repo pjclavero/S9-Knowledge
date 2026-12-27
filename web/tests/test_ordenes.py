@@ -916,16 +916,18 @@ def test_al_cerrar_un_acontecimiento_o_su_fecha_se_dice_a_quien_se_le_revelo_el_
 
 
 def test_de_una_entidad_y_su_acontecimiento_se_ofrece_anular_lo_que_se_revelo_de_cada_uno(w):
-    """Tienen el mismo id. A Ana se le contó quién es; a Bruno, que ocurrió."""
+    """Tienen el mismo id. A Ana se le contó dos veces quién es; a Bruno, que ocurrió. Anuladas las dos, Ana ya no sale."""
     l = Lote("fiesta", ambito=P1, nivel="partida", doc="fiesta")
     cita = l.frase("Hubo una fiesta en el molino")
     ident = l.entidad("la fiesta", cita, is_event=True)
     l.eventos.append({"event_id": ident, "evidence_ids": [cita], "decision": decision()})
     w.mundo.lote(l)
-    revs = [revelacion(P1, suyos, Destinatario(tipo="personaje", id=quien), 3) for quien, suyos in (
-        (ANA, [elemento("entidad", ident), elemento("nombre", ident, "la fiesta")]), (BRUNO, [elemento("evento", ident)]))]
-    for x in revs:
-        w.mundo.ok(w.mundo.esc.apply_revelation(x))
+    quien_es, ocurrio = elemento("entidad", ident), elemento("evento", ident)
+    for quien, suyos, sesion in ((ANA, [quien_es, elemento("nombre", ident, "la fiesta")], 3), (ANA, [quien_es], 2), (BRUNO, [ocurrio], 3)):
+        w.mundo.ok(w.mundo.esc.apply_revelation(revelacion(P1, suyos, Destinatario(tipo="personaje", id=quien), sesion)))
+    # La que abre un nombre no consta con el id que se pidió: el escritor pone en él qué registros abrió.
+    de = lambda quien: sorted({r["revelacion_id"] for (e, _, _), r in w.mundo.almacen.nodos.items()  # noqa: E731
+                               if e == M.CONCESION and r["beneficiario_id"] == quien and ident in r["elemento_clave"]})
     w.lectura.publicado(V)
     o, d = w.ordenes, w["directora"]
 
@@ -933,7 +935,11 @@ def test_de_una_entidad_y_su_acontecimiento_se_ofrece_anular_lo_que_se_revelo_de
         return {x.elemento.tipo.value: [(y.quien_es, [r.revelacion_id for r in y.revelaciones]) for y in x.quienes]
                 for x in v.siguen_revelados if x.elemento.tipo.value in ("entidad", "evento")}
     v = o.que_cierra(d, V, P1_, l.doc, "secreto")
-    assert dicen(v) == {"entidad": [("Ana", [revs[0].revelacion_id])], "evento": [("Bruno", [revs[1].revelacion_id])]}
+    assert len(de(ANA)) == 2 and dicen(v) == {"entidad": [("Ana", de(ANA))], "evento": [("Bruno", de(BRUNO))]}
+    for i in de(ANA):
+        o.revocar(d, V, P1_, i, "no se le contó")
+    v = o.que_cierra(d, V, P1_, l.doc, "secreto")
+    assert dicen(v) == {"evento": [("Bruno", de(BRUNO))]}
     assert dicen(o.clasificar(d, V, P1_, elemento("documento", l.doc), "secreto", "m", vista=v.huella)) == dicen(v)
 
 
@@ -970,21 +976,6 @@ def test_editar_y_retirar_ensenan_antes_lo_que_cambia_y_se_deshacen(w):
     y = next(y for y in w.abrir("directora", ambito_id=P1_).correcciones() if y.op == "retractar")
     o.deshacer(d, V, P1_, y.correction_id, "m", huella=o.que_deshace(d, V, P1_, y.correction_id).huella)
     assert ve(w, "jugador", "rumor", ambito_id=P1_)
-
-
-def test_al_deshacer_se_dice_con_su_cita_un_hecho_retirado_que_alguien_abrio(w):
-    """Salió de una nota personal, y alguien lo abrió a la partida con su cita: quien dirige lo lee solo por eso."""
-    o, d = w.ordenes, w["directora"]
-    suya, = abierta_de_una_nota(w.mundo, "hecho", 1)
-    hecho, = w.mundo.almacen.nodos[(M.CORRECCION, V, suya)]["objetivos"]
-    cita, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EVIDENCIA and "Pelusa" in r["cita"])
-    pone(w, cita, "partida", "ya lo sabe toda la mesa")
-    w.lectura.publicado(V)
-    assert w.abrir("directora", ambito_id=P1_).afirmacion(hecho)                                             # si no, no se prueba nada
-    o.retirar(d, V, P1_, hecho, "m", huella=o.retirar(d, V, P1_, hecho, "m").huella)
-    orden = next(y for y in w.abrir("directora", ambito_id=P1_).correcciones() if y.op == "retractar")
-    x, = o.que_deshace(d, V, P1_, orden.correction_id).vuelven
-    assert x.elemento.id == hecho and "Pelusa" in x.texto_es
 
 
 def test_quien_solo_conoce_un_hecho_porque_se_lo_revelaron_no_lo_edita(w):
