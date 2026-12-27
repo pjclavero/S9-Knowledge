@@ -439,17 +439,17 @@ def test_bajar_la_cita_que_alguien_cerro_junto_con_su_documento_tampoco():
 
 
 def test_cerrar_lo_que_alguien_abrio_y_bajarlo_despues_no_devuelve_lo_que_concedio_la_regla():
-    """Era secreto y alguien lo dejó en el grupo; lo cierra y luego lo pasa a la dirección, que es menos que lo que decía su fuente."""
+    """Era secreto y alguien lo dejó a la vista de la partida; lo cierra y luego lo pasa a la dirección, que es menos que lo que decía su fuente."""
     w = _escritor_en_memoria()
     bruno = tres(w)
     etiqueta, ident = del_grupo(w, "hecho", motor={**GRUPO, "nivel": "secreto"})
-    da(w, clasifica(w, etiqueta, ident, "grupo", "abre"))
+    da(w, clasifica(w, etiqueta, ident, "partida", "abre"))
     _activar(w)
     comparten(w, bruno)
-    assert la_lee(w, etiqueta, ident, bruno)
+    assert valen(w, etiqueta, ident) == {ent("Ana"), bruno}  # lo concedió la regla
     for nivel in ("secreto", "director"):
         da(w, clasifica(w, etiqueta, ident, nivel, nivel))
-        assert not la_lee(w, etiqueta, ident, bruno)
+        assert not la_lee(w, etiqueta, ident, bruno) and valen(w, etiqueta, ident) == set()
 
 
 # ----------------------------------------------------------------- el documento sin clasificar o denegado

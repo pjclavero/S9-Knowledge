@@ -44,6 +44,7 @@ from s9k_contrato.conocimiento import Claim
 from s9k_contrato.publicacion import OrigenClasificacion
 
 from . import modelo as M
+from .citas import cerrado_por_alguien
 from .contexto import ESCRITOR, Contexto, claves_de, los_que_cierran, mas_permisivo, sin_los_de_dentro, volcar
 from .estado import Borrador, Registro
 from .fundidas import cierres
@@ -310,6 +311,16 @@ def se_dice_con(cx: Contexto, r: Registro) -> list[tuple[tuple[str, ...], N | No
     if se_apoya(cx.b, r):
         return [(a.citas, a.nivel) for a in apoyos_de(cx, r) if not a.aparte]
     return [((i,), None) for i in r.get("evidencias") or []]
+
+
+def como_lo_dijeron(cx: Contexto, r: Registro) -> dict[str, N]:
+    """Cita -> lo menos cerrado que se dice con ella, sin lo que una persona cerró después, de la pieza o de la cita: eso puede dejar de valer."""
+    citas = {i: e for ids, _ in se_dice_con(cx, r) for i in ids if (e := cx.b.nodo(M.EVIDENCIA, i)) is not None}
+    llego = {i: (_como_llego(e) if cerrado_por_alguien(e) else None) or N(e["nivel"]) for i, e in citas.items()}
+    if not se_apoya(cx.b, r):
+        return llego
+    dichas = [(a.citas, a.nivel) for a in apoyos_de(cx, _sin_lo_decidido(r), llego) if not a.aparte]
+    return {i: mas_permisivo(n for ids, n in dichas if i in ids) for i in llego if any(i in ids for ids, _ in dichas)}
 
 
 def apoyos_en_texto(cx: Contexto, etiqueta: str, r: Registro) -> list[str]:

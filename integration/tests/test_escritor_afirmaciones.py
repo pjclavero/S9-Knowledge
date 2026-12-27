@@ -846,6 +846,58 @@ def fundidos(w, nivel=None):
     return nodos(w, M.AFIRMACION, estado="vigente")[0]["id"]
 
 
+@pytest.mark.parametrize("llega", ["ya estaba", "después"])
+@pytest.mark.parametrize("que", ["el hecho", "la entidad"])
+def test_cerrar_lo_que_ya_cerraba_su_documento_vale_para_la_otra(que, llega):
+    """Las dos, del grupo, y fundidas. Alguien cierra el documento de una a «secreto», que con «grupo» no se compara, y luego a ella por su nombre."""
+    w = _escritor_en_memoria()
+    tres(w)
+
+    def suya(nombre, doc, guarda=True):
+        l = Lote(doc, ambito=P1, nivel="grupo", doc=doc)
+        ella = l.entidad(nombre, e := l.frase(f"{nombre} guarda la llave, dice {doc}" if guarda else f"{nombre} calla"))
+        if guarda:
+            l.afirma(ella, "guarda", "la llave", e)
+        assert w.publish(*l.lote()).state != "rechazado"
+        return l
+    zoe, uma = ent("Zoe"), ent("Uma")
+    uno = suya("Zoe", "uno")
+    suya("Uma", "calla", guarda=False)
+    if llega == "ya estaba":
+        suya("Uma", "dos")
+    corregir(w, "fusionar", [uma], {"superviviente": zoe, "revela_identidad": True})
+    hecho, = nodos(w, M.AFIRMACION, estado="vigente")
+    corregir(w, "cambiar_visibilidad", [uno.doc], {"nivel": "secreto"}, n="el documento")
+    corregir(w, "cambiar_visibilidad", [zoe if que == "la entidad" else hecho["id"]], {"nivel": "secreto"}, n="por su nombre")
+    if llega == "después":
+        suya("Uma", "dos")
+    corregir(w, "deshacer", [uma], undo_of=derive_id("cor", V, "fusionar", "1"), n="separa")
+    otra = nodo(w, M.ENTIDAD, uma) if que == "la entidad" else nodos(w, M.AFIRMACION, sujeto_id=uma)[0]
+    assert otra["nivel"] in ("secreto", "pendiente_clasificacion")
+
+
+@pytest.mark.parametrize("dicen, alguien", [("partida", "secreto"), ("secreto", "partida")])
+def test_cerrar_un_hecho_vale_para_el_otro_aunque_alguien_haya_cambiado_antes_sus_citas(dicen, alguien):
+    """A la dirección es menos que «secreto», pero no que «partida»: cuenta lo que dijo su fuente y lo que hoy se ve de ella."""
+    w = _escritor_en_memoria()
+    tres(w)
+    ls = [fuente(DORA, "uno", dicen, "guarda", nombre="Dora"), fuente(EVA, "dos", dicen, "guarda", nombre="Eva")]
+    for l in ls:
+        publicar(w, l)
+    corregir(w, "fusionar", [EVA], {"superviviente": DORA, "revela_identidad": True})
+    hecho = nodos(w, M.AFIRMACION, estado="vigente")[0]["id"]
+
+    def poner(nivel, n):
+        for l in ls:
+            corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": nivel}, n=f"{n} {l.doc}")
+            corregir(w, "cambiar_visibilidad", [l.frases[0]["id"], *l.evs], {"nivel": nivel}, n=f"{n} citas {l.doc}")
+    poner(alguien, "cambia")
+    assert nodo(w, M.AFIRMACION, hecho)["nivel"] == alguien
+    corregir(w, "cambiar_visibilidad", [hecho], {"nivel": "director"}, n="cierra")
+    poner("partida", "abre")
+    assert separa(w)[0] == ["director", "director"]
+
+
 def separa(w):
     corregir(w, "deshacer", [EVA], undo_of=derive_id("cor", V, "fusionar", "1"), n="separa")
     return [nodos(w, M.AFIRMACION, sujeto_id=quien)[0]["nivel"] for quien in (DORA, EVA)], nodos(w, M.AFIRMACION, sujeto_id=EVA)[0]["id"]

@@ -648,9 +648,9 @@ class Historia:
     def siguen(self, antes, cuando):
         """Lo que se leía, si nadie lo ha ocultado nunca y sigue en el texto con las mismas palabras, se lee. Salvo si llega en un fragmento
         que ya no es el que se leía y que dice algo de lo que cerró una orden que sigue en pie, o que está avisado. Con las mismas palabras y un
-        dibujo que no estaba, tampoco es el que se leía: lo que se ve en él nadie lo había leído. Entonces, solo si está avisado."""
+        dibujo que no estaba, tampoco es el que se leía: lo que se ve en él nadie lo había leído. Entonces, solo si está avisado y falta en el texto algo de lo ocultado, que podría ser eso."""
         jamas = {s for o in self.ordenes if o["cierra"] for _, s in o["dice"]}
-        *_, cerrado = self.oculto()
+        ocultas, *_, cerrado = self.oculto()
         if cerrado is not None:                              # entero: no se ve ninguna cita suya (`no_debe_leerse`)
             return
         textos = {self.dicho[i] for i in antes if not {s for _, s in self.dicho[i]} & jamas}
@@ -658,7 +658,9 @@ class Historia:
         leidos = {(self.dicho[f], self.dibujos.get(f)) for f in map(self.fragmento_de.get, antes)}
         otros = {i for i in deben if self.dicho[self.fragmento_de[i]] not in {ts for ts, _ in leidos}}
         con_dibujo = {i for i in deben - otros if self.dibujos.get(f := self.fragmento_de[i]) and (self.dicho[f], self.dibujos[f]) not in leidos}
-        deben -= self.dicen_lo_cerrado(otros) | ((otros | con_dibujo) & self.avisadas())
+        entero = palabras(t for f in self.fragmentos for ts, _ in f for t in ts)
+        falta = any(o["clase"] != "nombre" and not dentro(palabras(o["dice"]), entero) for o in ocultas)
+        deben -= self.dicen_lo_cerrado(otros) | ((otros | (con_dibujo if falta else set())) & self.avisadas())
         self.exige(not (mal := deben - self.a_la_vista()), f"{cuando} deja de verse lo que nadie ocultó: {mal}")
         self.cuenta["sigue a la vista"] += len(deben)
 
