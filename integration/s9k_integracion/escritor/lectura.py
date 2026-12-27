@@ -43,11 +43,11 @@ from .niveles import (
     como_la_ve,
     con_el_nivel_de,
     con_su_id,
+    hasta_donde_abre,
     la_que_se_ensena,
     lo_dicho,
     los_que_abre,
     los_que_lee,
-    nivel_de_sus_fuentes,
     palabras,
     rango,
     se_apoya,
@@ -204,10 +204,11 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
 
 def _veia_el_otro(b: Borrador, junto_a: str, ctx: ContextoLector) -> bool:
     """El aviso dice que dos hechos son el mismo: también hay que ver, como estaba y con alguna de sus fuentes, el que la orden cerró o
-    retiró."""
+    retiró. Las del que se quedó aparte cuelgan hoy de él, pero quien solo ve esas no sabe que lo diga nadie más."""
     ident, nivel = junto_a.split()
     r = {**b.nodo(M.AFIRMACION, ident), "nivel": nivel, "niveles_origen": [nivel]}                    # type: ignore[dict-item]
-    return r["estado"] != ANULADA and _alcanza_una_fuente(b, r, ctx)
+    return r["estado"] != ANULADA and _alcanza_una_fuente(b, r, ctx) and (
+        concedida(b, r, ctx) or any(not a.aparte for a in _vistos(b, r, ctx)))
 
 
 def _citas_del_aviso(b: Borrador, a: Registro, ctx: ContextoLector) -> list[str]:
@@ -551,7 +552,7 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             if r is None or not all(ve_referido(i) for i in r["referidos"]):
                 return False
             # La cita tiene que ser de lo que se va a abrir: la de una fuente más cerrada que el hecho no se revela con él.
-            suyos = {a.registro for a in los_que_abre(b, r, nivel_de_sus_fuentes(b, r))}
+            suyos = {a.registro for a in los_que_abre(b, r, hasta_donde_abre(b, r))}
             apoyos = [a for a in b.buscar(M.APOYO, "afirmacion_id", [e.id]) if a["id"] in suyos]
             if not any(a["anclada"] and a["sustenta"] and all(ve(b.nodo(M.EVIDENCIA, i)) for i in a["evidencias_conjuntas"])
                        for a in apoyos):

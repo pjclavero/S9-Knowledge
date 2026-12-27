@@ -120,7 +120,7 @@ class EscritorCanonico:
             r = self._recibo_efecto(cx, correction.correction_id, efecto)
             suyo = dict(decisiones_sustituidas=alcance.sustituidas(cx), equivalencias=efecto.equivalencias,
                         identidad_revelada=efecto.identidad_revelada, sin_clasificar=alcance.quedan_sin_clasificar(cx),
-                        abiertas_sin_cita=alcance.abiertas_sin_cita(cx),
+                        abiertas_sin_cita=alcance.abiertas_sin_cita(cx), denegado_por=alcance.denegado_por(cx),
                         siguen_revelados=alcance.siguen_revelados(cx, alcance.las_que_edita(correction)),
                         copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan)
             return ReciboCorreccion(**r.model_dump(), **suyo)

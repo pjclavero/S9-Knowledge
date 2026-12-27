@@ -530,7 +530,7 @@ class _Humano:
 def _decidido(registro: Registro, piezas: list[Registro], ademas: Iterable[N] = ()) -> _Humano:
     return _Humano(registro, any(bool(p.get("corregida")) for p in piezas), any(p["estado"] == "retractada" for p in piezas),
                    [*(N(p["nivel"]) for p in piezas if p["nivel_humano"]), *ademas], {p["id"] for p in piezas},
-                   any(p["nivel"] != p.get("nivel_abierto") and abre(p.get("nivel_abierto"), p["nivel"]) for p in piezas if expreso(p)))
+                   any(p["nivel"] != p.get("nivel_abierto") and abre(p.get("nivel_abierto"), [p["nivel"]]) for p in piezas if expreso(p)))
 
 
 def _que_dato(r: Registro) -> tuple[bool, bool]:
