@@ -66,6 +66,9 @@ def test_cada_lector_ve_la_equivalencia_por_la_fuente_que_ve(esc, forma, otra, n
     lotes = dicen(*fuentes, doc="junto") if forma == "en el mismo lote" else dicen(*(fuentes if forma == "en orden" else fuentes[::-1]))
     for l in lotes:
         publicar(esc, l)
+    if forma == "en el mismo lote":                          # sus partes no se comparan: hasta que alguien lo clasifique no se lee nada de él
+        assert nodo(esc, M.DOCUMENTO, lotes[0].doc)["nivel"] == "pendiente_clasificacion"
+        corregir(esc, "cambiar_visibilidad", [lotes[0].doc], {"nivel": "partida"}, n="clasifica")
     esperado = {q: sorted(frase[x] for x in xs) if xs else None for q, xs in esperado.items()}
     igual, = nodos(esc, M.EQUIVALENCIA)
     assert (ven(esc), igual["nivel"]) == (esperado, nivel)
@@ -1213,6 +1216,7 @@ def test_revelar_un_acontecimiento_abre_su_fecha_y_no_la_que_es_mas_secreta(esc)
     se_habla_de_ella(esc)
     celebran(esc, "una", "director", "1204")
     celebran(esc, "dos", "director", "1210", {**MOTOR, "nivel": "secreto"})
+    celebran(esc, "cita a la vista", "partida", "1214", {**MOTOR, "nivel": "secreto"})      # ve la cita, y no por eso la fecha
 
     def fechas():
         return [f for f, _ in leer(esc, lambda b: fiestas(b, jugador(b, P1, bruno, 99)))[0]]

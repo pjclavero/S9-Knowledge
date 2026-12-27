@@ -473,12 +473,16 @@ def test_una_cita_no_se_lee_mientras_su_documento_este_sin_clasificar_o_denegado
     assert se_leen() == (False, False)
     avisa = {dicha(M.EVIDENCIA, cita): [dicha(M.DOCUMENTO, l.doc)]}
     abre = orden("cambiar_visibilidad", [l.frases[0]["id"], cita, hecho], {"nivel": "partida"}, n="abre")
-    assert w.alcance_de(abre).siguen_sin_verse == da(w, abre).siguen_sin_verse == avisa
+    previsto, r = w.alcance_de(abre), da(w, abre)
+    assert previsto.siguen_sin_verse == r.siguen_sin_verse == avisa
+    # Lo que se dice con una cita que alguien denegó no se abre por su nombre: se dice qué orden habría que deshacer.
+    deniega = {hecho: [derive_id("cor", V, "cambiar_visibilidad", "deniega")]} if como == "alguien lo denegó" else {}
+    assert previsto.denegado_por == r.denegado_por == deniega
     assert nodo(w, M.EVIDENCIA, cita)["nivel"] == "partida" and se_leen() == (False, False)
     r = da(w, revelar("evidencia", cita, bruno))
     assert (r.siguen_sin_verse, r.revelada_aunque_cerrado) == (avisa, {}) and not se_leen()[0]
     r = da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "partida"}, n="el documento"))
-    assert r.siguen_sin_verse == {} and se_leen() == (True, True)
+    assert r.siguen_sin_verse == {} and se_leen() == (True, not deniega)
 
 
 def test_la_regla_no_concede_una_cita_de_un_documento_sin_clasificar():
@@ -562,16 +566,17 @@ def test_cerrar_un_acontecimiento_que_concedio_la_regla_cierra_tambien_su_fecha(
 
 @pytest.mark.parametrize("caso", ["cerrado", "vuelve a cerrarse"])
 def test_la_regla_automatica_no_abre_una_cita_de_un_fragmento_que_cerro_una_persona(caso):
-    """La propuesta lleva la cita. Ella y el hecho los abrió alguien después; el fragmento, no, o se deshizo que lo abrieran."""
+    """La propuesta lleva la cita. A ella la abrió alguien después; el fragmento, no, o se deshizo que lo abrieran. Del hecho nadie decide:
+    confirmar su nivel sería cerrarlo, y la regla no lo concedería por eso."""
     w = _escritor_en_memoria()
     bruno = tres(w)
-    l, cita, hecho = lo_que_oyen_todos(w)
+    l, cita, _ = lo_que_oyen_todos(w)
     trozo = l.frases[0]["id"]
     corregir(w, "cambiar_visibilidad", [trozo], {"nivel": "personaje"}, n="cierra")
     abre = orden("cambiar_visibilidad", [trozo], {"nivel": "grupo"}, n="abre")
     if caso == "vuelve a cerrarse":
         da(w, abre)
-    corregir(w, "cambiar_visibilidad", [cita, hecho], {"nivel": "grupo"}, n="lo demás")
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "grupo"}, n="la cita")
     _activar(w)
     assert w.registrar_sesion(sesion(P1, 3, [ent("Ana"), bruno], compartida=True)).state == "publicado"
     if caso == "vuelve a cerrarse":

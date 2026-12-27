@@ -1907,7 +1907,7 @@ MUTACIONES = [
      'tests/test_escritor_orden.py::test_lo_cerrado_manda_tambien_sobre_una_fuente_de_su_mismo_nivel'),
     ('DO245', 'al cerrar un documento se nota que la nota de una persona habla del mismo acontecimiento', 'escritor/apoyos.py',
      'return sin_notas(b, r, es) or es', 'return es',
-     'tests/test_escritor_quien.py::test_la_nota_de_otra_persona_no_cambia_una_orden_ni_deshacerla'),
+     'tests/test_escritor_quien.py::test_la_nota_que_habla_de_un_acontecimiento_que_alguien_cerro_no_cambia_como_queda_al_cerrar_el_documento'),
     ('DO246', 'las parejas con las que se fundió no se buscan si la fusión se deshizo', 'escritor/equivalencias.py',
      'for r in b.buscar(M.BLOQUEO_FUSION, "entidades", sorted(faltan)) for', 'for r in () for',
      'tests/test_escritor_orden.py::test_lo_que_se_sumo_a_otra_pareja_sigue_cerrado_con_ella'),
@@ -2599,10 +2599,10 @@ def main() -> int:
             shutil.copytree(RAIZ / d, base / d, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
         verdes = set()
         for prueba in sorted({m[5] for m in mutaciones}):
-            rc, _ = _pytest(base, prueba)
+            rc, salida = _pytest(base, prueba)
             verdes |= {prueba} if rc == 0 else set()
             print(f"BASE {prueba}: rc={rc} {'OK' if rc == 0 else 'FALLO (la base debe estar verde)'}"
-                  f"{' (se cuelga)' if rc is None else ''}", flush=True)
+                  f"{' (se cuelga)' if rc is None else ''}", *([] if rc == 0 else salida.splitlines()[-25:]), sep="\n    ", flush=True)
             fallos += rc != 0
         for mid, garantia, fichero, orig, mut, prueba, *mensaje in mutaciones:
             if prueba not in verdes:                         # con la base en rojo, que falle no demuestra nada

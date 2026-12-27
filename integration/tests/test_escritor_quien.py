@@ -356,6 +356,23 @@ def test_la_nota_que_habla_de_un_acontecimiento_sin_apuntar_su_nombre_no_cambia_
     assert [r["nivel"] for r in nodos(esc, M.NOMBRE, titular_id=ent("la boda"))] == ["secreto"]
 
 
+@pytest.mark.parametrize("con_nota", [True, False])
+def test_la_nota_que_habla_de_un_acontecimiento_que_alguien_cerro_no_cambia_como_queda_al_cerrar_el_documento(con_nota):
+    """Decidido por una persona, no tiene el nivel de sus apoyos: se cierra con sus citas, y la de la nota no cuenta."""
+    esc = _escritor_en_memoria()  # noqa: F811
+    l, n = Lote("uno", ambito=P1, nivel="partida", doc="uno"), Lote("nota", ambito=P1, nivel="usuario", doc="nota")
+    cita, boda = l.frase("Dora baila en la boda"), ent("la boda")
+    celebra(l, l.entidad("Dora", cita), "la boda", cita)
+    publicar(esc, l)
+    if con_nota:
+        n.eventos.append({**l.eventos[0], "event_id": n.referir(boda), "evidence_ids": [n.frase("Me da miedo la boda")], "claim_ids": []})
+        publicar(esc, n)
+    for o in (orden("cambiar_visibilidad", [boda], {"nivel": "director", "ambito_id": P1.ambito_id, "elementos": [{"tipo": "evento", "id": boda}]}),
+              orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="el documento")):
+        assert esc.apply_correction(o).state == "publicado"
+    assert nodo(esc, M.EVENTO, boda)["nivel"] == "secreto"
+
+
 def test_llevarse_un_documento_a_otra_partida_no_cierra_lo_que_queda_por_una_nota(esc):  # noqa: F811
     docs = []
     for doc, nivel, hace in (("uno", "partida", "canta"), ("dos", "partida", "baila"), ("nota", "usuario", "miente")):
