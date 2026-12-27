@@ -528,6 +528,18 @@ def test_de_lo_que_no_se_vera_no_se_nombra_ninguna_cita_que_no_vea_quien_ordena(
     assert dice("jugador", hecho) == [] and [c.evidence_id for c in dice("directora", hecho)[0].citas] == [cita]
 
 
+def test_de_una_cita_cerrada_no_se_dice_su_documento_a_quien_no_lo_ve(w):
+    """Se abren la cita y su fragmento, y la carta sigue siendo secreta: el identificador de la carta diría que la hay, y cuál."""
+    doc, cita, _ = confesion(w.mundo)
+    for i in (cita, w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"]):
+        pone(w, i, "partida", f"que se sepa: {i}")
+    w.lectura.publicado(V)
+    dice = lambda quien: w.abrir(quien, ambito_id=P1_)._p.sin_cita({clm("rumor"): [cita]})[0]  # noqa: E731
+    suya, = dice("jugador").citas
+    assert (suya.evidence_id, suya.document_id, suya.decidible) == (cita, None, False) and doc not in dice("jugador").model_dump_json()
+    assert [c.document_id for c in dice("directora").citas] == [doc]
+
+
 def test_un_pasaje_ocultado_que_se_edita_espera_a_que_alguien_lo_decida(w):
     o, d = w.ordenes, w["directora"]
     cuaderno(w.mundo, 1)
