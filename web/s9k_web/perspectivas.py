@@ -142,7 +142,8 @@ def _de_todos(suyas: dict[str, list[Concesion]], quienes: set[str]) -> list[tupl
 def _lo_comun(suyas: dict[str, list[Concesion]], suyos: dict[str, dict], hasta: int) -> list[str] | None:
     """Hasta qué nivel abren TODOS cada registro (`CONCESION.niveles`), con lo que se les concedió hasta esa sesión: a uno se le pudo abrir
     una fuente más cerrada que a otro. Si lo común son varios niveles que no se comparan, el que
-    más abre de ellos. Límite: si a todos se les abrieron los dos («director,grupo»), por el otro el grupo lee de menos, nunca de más."""
+    más abre de ellos. Límite: si a todos se les abrieron los dos («director,grupo»), por el otro el grupo lee de menos, nunca de más; y si lo que
+    se les abrió estaba sin clasificar, que se guarda por sus citas y no por un nivel, el grupo tampoco lo lee."""
     abren = {q: [(c, dict(x.split() for x in suyos[c.concesion_id].get("niveles") or ())) for c in cs if _orden(c) <= hasta]
              for q, cs in suyas.items()}
     res = []
