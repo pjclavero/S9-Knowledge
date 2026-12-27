@@ -220,7 +220,12 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
     Devuelve las líneas (las que tienen casillas, con el texto normalizado; el resto, iguales) y los campos con
     página, caja, confianza y procedencia. Un campo sin valor (`Fecha: ____`) sale con `valor` None. Cada casilla
     lleva SU etiqueta (por posición si la lectura trae la caja de cada casilla, `caja_casilla`; si no, por el texto)
-    y el título de su grupo (`grupo`): un error en una no desplaza las etiquetas de las demás."""
+    y el título de su grupo (`grupo`): un error en una no desplaza las etiquetas de las demás.
+
+    Una línea con casillas vistas (escritas o dudosas, `antes_de_casillas` no None): lo que va desde la primera
+    casilla no da campos, ni la etiqueta que las encabeza («Estado civil: Soltero Casado» con las casillas dudosas
+    no es un campo); solo un campo con valor que acaba claramente antes de ellas («Fecha: 3 de mayo    [ ] Urgente»).
+    Sin casillas vistas (y siempre con formularios apagados), como siempre."""
     out, campos = [], []
     for x in lineas:
         texto, estados = normalizar_casillas(x.texto)
@@ -230,6 +235,10 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
         conf = round(x.confianza, 4) if getattr(x, "palabras", 1) else None
         base = {"pagina": pagina, "caja": dataclasses.asdict(x.caja), "confianza": conf,
                 "procedencia": getattr(x, "lectura", None) or "ocr"}
+        antes = getattr(x, "antes_de_casillas", None)
+        if antes is not None:
+            campos += [{"tipo": "campo", "etiqueta": etiqueta, "valor": valor, **base}
+                       for etiqueta, valor in campos_de_linea(antes) if valor is not None]
         if estados:
             grupo, propias = _etiquetas_de_casillas(texto, len(estados))
             pos = tuple(getattr(x, "casillas_pos", ()) or ())
@@ -240,7 +249,7 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
                 if por_posicion:
                     c["caja_casilla"] = dict(zip(("x", "y", "w", "h"), pos[k][1:5]))
                 campos.append(c)
-        else:
+        elif antes is None:
             for etiqueta, valor in campos_de_linea(texto):
                 campos.append({"tipo": "campo", "etiqueta": etiqueta, "valor": valor, **base})
         out.append(x)

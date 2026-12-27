@@ -1138,6 +1138,51 @@ def test_unir_etiqueta_y_valor_de_la_misma_fila():
     assert out[0].palabras == 4 and abs(out[0].confianza - (0.9 + 0.8 * 3) / 4) < 1e-3
 
 
+def test_una_linea_con_casillas_no_da_campos_y_el_valor_unido_sale_sin_ruido():
+    """Encender no debe inventar campos: una línea con casillas vistas (escritas o dudosas) no da campos desde la
+    primera casilla, ni el título del grupo; un campo con valor claramente antes de ellas se queda, y si no se sabe
+    dónde acaba, se pierde. Apagada, como siempre. El valor unido a su etiqueta, sin el ruido de sus extremos."""
+    from s9k_integracion import ocr
+    from s9k_integracion.estructura import casillas_y_campos
+    from s9k_integracion.ocr import CasillaDibujada
+
+    def cas(x, marcada):
+        regla = "sin_tinta" if marcada is False else "tinta_marcada"
+        return CasillaDibujada(Caja(x / 1400, 200 / 500, LADO / 1400, LADO / 500), marcada,
+                               0.0 if marcada is False else 0.3, 0, regla)
+
+    def campos(palabras, casillas):
+        lineas, *_ = lineas_de_tsv(_tsv([(1, x, 205, w, 32, 95, t) for x, w, t in palabras]), casillas=casillas)
+        return lineas, [(c["tipo"], c["etiqueta"], c.get("valor", c.get("marcada")))
+                        for c in casillas_y_campos(lineas, 1)[1]]
+    # Las casillas de «Estado civil» dudosas (no se escriben): la línea no es «Estado civil: Soltero Casado».
+    grupo = [(100, 80, "Estado"), (185, 70, "civil:"), (360, 110, "Soltero"), (620, 100, "Casado")]
+    dudosas = [cas(300, None), cas(560, None)]
+    assert campos(grupo, dudosas)[1] == []
+    # Apagada (sin casillas): la línea de siempre, con el campo de siempre.
+    lineas, apagada = campos(grupo, [])
+    assert all(x.antes_de_casillas is None for x in lineas) and apagada == [
+        ("campo", "Estado civil", "Soltero Casado")]
+    # Un título solo, lejos de las casillas («Avisos:   [?] Correo»): tampoco es un campo.
+    assert campos([(100, 110, "Avisos:"), (460, 100, "Correo")], [cas(400, None)])[1] == []
+    # «Fecha: 3 de mayo» lejos de «[ ] Urgente»: se queda; con «mayo» al lado de la casilla no se sabe: se pierde.
+    fecha = [(100, 70, "Fecha:"), (180, 15, "3"), (200, 25, "de"), (230, 60, "mayo")]
+    assert campos([*fecha, (960, 120, "Urgente")], [cas(900, False)])[1] == [
+        ("campo", "Fecha", "3 de mayo"), ("casilla", "Urgente", False)]
+    assert [c for c in campos([*fecha, (390, 120, "Urgente")], [cas(330, False)])[1] if c[0] == "campo"] == []
+    # Con las etiquetas delante de sus casillas («… Urgente [ ]») lo de antes puede ser la primera: tampoco.
+    assert [c for c in campos([*fecha, (760, 120, "Urgente")], [cas(900, False)])[1] if c[0] == "campo"] == []
+    # El valor unido, sin ruido en sus extremos; un signo que es parte del valor se queda.
+    quitar = ocr._sin_ruido_en_los_bordes
+    assert [quitar(x) for x in ("+ | Camino Viejo 50", "266 759 889 *", "| . 7 .")] == [
+        "Camino Viejo 50", "266 759 889", "7"]
+    assert [quitar(x) for x in ("+34 600 111 222", "50 %", "(s/n)", "-5")] == [
+        "+34 600 111 222", "50 %", "(s/n)", "-5"]
+    out, _ = unir_etiqueta_valor([_l("Nombre:", 0.1, 0.10, 0.1), _l("+ | Lucía Ferrer Soto *", 0.45, 0.101, 0.25),
+                                  _l("Localidad:", 0.1, 0.20, 0.12), _l("Robledo", 0.45, 0.25)])
+    assert out[0].texto == "Nombre: Lucía Ferrer Soto"
+
+
 def test_la_busqueda_de_casillas_tiene_plazo_tope_y_reduce_sin_perder_posiciones(monkeypatch):
     from s9k_integracion import ocr
     from s9k_integracion.documentos import _marcar_dudosas
