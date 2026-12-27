@@ -58,6 +58,7 @@ from s9k_contrato.web import (
 )
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, ElementoAfectado
+from s9k_integracion.escritor.apoyos import apoyado_en
 from s9k_integracion.escritor.citas import cita_a_la_vista
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.fundidas import cierres, con_los_unidos, sigue_aparte
@@ -89,7 +90,7 @@ from s9k_integracion.escritor.lectura import (
     visible as sostenido,
 )
 from s9k_integracion.escritor.niveles import (
-    Apoyo, apoyos_vistos, con_el_nivel_de, con_su_id, la_que_se_ensena, partes, se_apoya, sostenida_para, su_acontecimiento)
+    Apoyo, apoyos_vistos, con_el_nivel_de, con_su_id, de_lectura, la_que_se_ensena, partes, se_apoya, sostenida_para, su_acontecimiento)
 from s9k_integracion.escritor.ocultacion import libre
 from s9k_integracion.escritor.quien import DE_CONTROL, DE_OTRAS
 from s9k_integracion.escritor.resolucion import ANULADA, RETIRADA
@@ -229,14 +230,14 @@ def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
     if a["clase"] == CIERRE_COPIADO:                         # lo que quedó «denegado» se avisa igual: a quien lo vería con el nivel del aviso
         rs = [r for r in rs if not _denegada(r)]
     niveles = {NivelVisibilidad(n) for n in (a.get("nivel_publicado"), a.get("nivel_fuente"), *(r["nivel"] for r in rs)) if n}
-    origen = {n for r in rs if r["nivel"] == NivelVisibilidad.pendiente_clasificacion.value for n in r.get("niveles_origen") or ()}
-    return NivelVisibilidad.denegado in niveles, NivelVisibilidad.usuario in niveles or NivelVisibilidad.usuario.value in origen
+    return NivelVisibilidad.denegado in niveles, NivelVisibilidad.usuario in niveles or any(
+        r["nivel"] == NivelVisibilidad.pendiente_clasificacion.value and sin_clasificar_que_ningun_permiso_abre(r) for r in rs)
 
 
-def documento_sin_permiso_que_lo_abra(d: Registro) -> bool:
-    """De uno sin clasificar: ¿sale de algo que solo puede ver una persona? La regla es la del contrato (`decidir_visibilidad`): si no consta
-    del todo de qué niveles sale, basta con tener todos los permisos de contenido."""
-    origen = {*(d.get("niveles_origen") or ())}
+def sin_clasificar_que_ningun_permiso_abre(r: Registro) -> bool:
+    """De un documento, o de una pieza, sin clasificar: ¿sale de algo que solo puede ver una persona? La regla es la del contrato
+    (`decidir_visibilidad`): si no consta del todo de qué niveles sale, basta con tener todos los permisos de contenido."""
+    origen = {*(r.get("niveles_origen") or ())}
     return NivelVisibilidad.usuario.value in origen and not origen & {NivelVisibilidad.pendiente_clasificacion.value, NivelVisibilidad.denegado.value}
 
 
@@ -1325,6 +1326,23 @@ class Proyeccion:
                 bool(d.get("ultimo_hash")) and de_version(f, d["ultimo_hash"], d["ultima_revision"]))
             if v is not None and (actual or any(x.por_decidir or x.dice_ocultado for x in (v.fragmento, *v.citas, *v.afirmaciones))):
                 res.append(v)
+        return res
+
+    def lo_de_un_documento(self, documento_id: str) -> dict[tuple[str, str], str]:
+        """De lo que el escritor vuelve a mirar al abrirlo (`visto._de_que_trata`), y de lo que se apoya en él (`apoyado_en`): lo que se le
+        enseña a quien mira, y cómo lo lee. Lo que no ve no consta: que cambie no se nota."""
+        citas = [e for e in self._b.buscar(M.EVIDENCIA, "document_id", [documento_id]) if e["estado"] != ANULADA]
+        apoyado = apoyado_en(de_lectura(self._b), documento_id, {e["id"] for e in citas})      # type: ignore[arg-type]
+        res = {}
+        for etiqueta, r in (*((M.FRAGMENTO, f) for f in self._b.buscar(M.FRAGMENTO, "document_id", [documento_id])),
+                            *((M.EVIDENCIA, e) for e in citas), *((e, r) for e, r, _ in apoyado)):
+            if not self.muestra(etiqueta, r) or (texto := self._texto_elemento(ref_de(r))) is None:
+                continue
+            hecho = self.afirmaciones.get(r["id"]) if etiqueta == M.AFIRMACION else None
+            espera = etiqueta in (M.FRAGMENTO, M.EVIDENCIA, M.AFIRMACION) and self.por_decidir(etiqueta, r)
+            res[(etiqueta, r["id"])] = json.dumps([
+                r["texto"] if etiqueta == M.DESCRIPCION else texto, self.nivel_visto(etiqueta, r), espera,
+                bool(r.get("hereda_de") or r.get("cautela_de")), hecho.vista.model_dump_json() if hecho is not None else None])
         return res
 
     def sin_clasificar_visible(self, vault_id: str, ambito_id: str) -> bool:

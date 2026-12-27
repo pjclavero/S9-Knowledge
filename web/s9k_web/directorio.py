@@ -20,7 +20,7 @@ from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion, Sujetos
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
 from .errores import ConcesionPropia, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
-from .proyeccion import avisos_vivos, documento_sin_permiso_que_lo_abra, documentos_por_clasificar, sin_permiso_que_los_abra, vista_ambito
+from .proyeccion import avisos_vivos, documentos_por_clasificar, sin_clasificar_que_ningun_permiso_abre, sin_permiso_que_los_abra, vista_ambito
 from .textos import SIN_NADIE, SIN_NADIE_CERRADO, SIN_NADIE_CONCEDER, SIN_NADIE_DOCUMENTOS
 from .vista import DesdeUnaVista, de_lo_excepcional, de_una_boveda, interna, todas_declaradas
 from .vistas import AccesoAmbitoView, AccesoBovedaView, AccesoExcepcionalView, SinNadieView
@@ -401,7 +401,7 @@ class AdministracionAccesos(DesdeUnaVista):
                 cuantos.setdefault(a["ambito_id"], []).append(sin_permiso_que_los_abra(b, a))
         sin_leer = [d for d in documentos_por_clasificar(b) if nadie(d, d["ambito_id"])]
         mudos = Counter(d["ambito_id"] for d in sin_leer)
-        abribles = Counter(d["ambito_id"] for d in sin_leer if not documento_sin_permiso_que_lo_abra(d))
+        abribles = Counter(d["ambito_id"] for d in sin_leer if not sin_clasificar_que_ningun_permiso_abre(d))
         res = []
         for i in sorted({*cuantos, *mudos}):
             xs = cuantos.get(i, [])

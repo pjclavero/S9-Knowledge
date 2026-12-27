@@ -543,7 +543,8 @@ class ServicioOrdenes(DesdeUnaVista):
         cierre = self._al_cerrar(cx, e.id, n) if e.tipo == T.documento else None
         if cierre is not None and (cierre.confirma or cierre.cerradas or cierre.siguen_revelados or cierre.dejan_de_leer) and vista != cierre.huella:
             raise CierreSinVer
-        # Como `visto._abre`: también con uno que no se compara, que deja de cerrarlo a quien ve ese.
+        # Como `visto._abre`, también con uno que no se compara, que deja de cerrarlo a quien ve ese. Salvo de «pendiente» a «denegado», que
+        # allí cuenta como abrirlo y aquí no: lo cierra, y lo que cambia con él lo mira `_al_cerrar`.
         se_abre = e.tipo == T.documento and comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, e.id)["nivel"])) not in ("igual", "mayor")
         pasos, deja, suya = [([e.id], [e.id], payload)], None, None
         if e.tipo == T.descripcion:
@@ -567,7 +568,8 @@ class ServicioOrdenes(DesdeUnaVista):
                 ahora = cierre if c is cx else self._al_cerrar(c, e.id, n)
                 v["cierre"] = (ahora.huella if ahora is not None else "", frozenset())
             if se_abre:                                      # cuenta lo que contiene, también si algo de ello se cierra
-                v |= self._mirar_fragmentos(c.p.fragmentos(e.id, c.ambito_id))
+                v |= {f"{lector.ctx.ambito_activo_id}|{de}|{i}": (como, frozenset({i})) for lector, p in self._alcances(c)
+                      for (de, i), como in p.lo_de_un_documento(e.id).items()}
             return v
         self._visibilidad(cx, pasos, mirar, motivo)
         return self._alcance(cx, cierre, deja=deja or _Deja()).model_copy(

@@ -828,6 +828,63 @@ def test_si_cambia_algo_de_un_documento_mientras_se_abre_solo_en_parte_hay_que_v
     assert o.que_cierra(g, V, R, doc, "referencia").huella == v.huella                   # si no, no se prueba nada
 
 
+def ermita(w):
+    """Un documento de P1 del que salen dos entidades con su descripción, su enlace y un acontecimiento. Da el documento y qué registro es cada uno."""
+    l, suyas = Lote("ermita", ambito=P1, nivel="partida", doc="ermita"), {}
+    for n in ("Olga", "Gala"):
+        suyas[n] = l.entidad(n, x := l.frase(f"{n} cuida la ermita"), description_es=f"{n}, ermitaña", description_evidence_ids=[x])
+    l.opera("equivalencia", [*suyas.values()], l.frase("Olga es Gala"))
+    fiesta = l.entidad("la romería", x := l.frase("La romería fue en la ermita"), is_event=True)
+    l.eventos.append({"event_id": fiesta, "place_entity_id": l.entidad("la ermita", x), "evidence_ids": [x], "decision": decision()})
+    w.mundo.lote(l)
+    rs = [(e, r) for (e, _, _), r in w.mundo.almacen.nodos.items()]
+    de = {(M.ENTIDAD, "Olga"): [r for e, r in rs if e == M.ENTIDAD and r["id"] == suyas["Olga"]],
+          (M.EVENTO, None): [r for e, r in rs if e == M.EVENTO and r["entidad_id"] == fiesta and not r.get("detalle_de")],
+          (M.EQUIVALENCIA, None): [r for e, r in rs if e == M.EQUIVALENCIA and {*r["entidades"]} == {*suyas.values()}],
+          **{(t, n): [r for e, r in rs if e == t and r["titular_id"] == i] for t in (M.NOMBRE, M.DESCRIPCION) for n, i in suyas.items()}}
+    return l.doc, {k: r for k, (r,) in de.items()}
+
+
+def otra_persona(w, r, nivel, motivo):
+    """Clasifica ese registro."""
+    e = ref_de(r)
+    con = {"elementos": [e.model_dump(mode="json")], "ambito_id": r["ambito_id"]} if e.tipo in ("nombre", "alias", "descripcion", "evento") else {}
+    corregir(w.mundo, "cambiar_visibilidad", [e.id], {"nivel": nivel, **con}, motivo)
+
+
+@pytest.mark.parametrize("cual", [(M.ENTIDAD, "Olga"), (M.NOMBRE, "Olga"), (M.DESCRIPCION, "Olga"), (M.EVENTO, None), (M.EQUIVALENCIA, None)])
+def test_si_cambia_algo_que_se_apoya_en_un_documento_mientras_se_abre_hay_que_volver_a_mirar(w, monkeypatch, cual):
+    """No solo sus pasajes, sus citas y los hechos: todo lo que el escritor vuelve a mirar, si quien ordena lo ve."""
+    d, (doc, suyos) = w["directora"], ermita(w)
+    w.lectura.publicado(V)
+    mandadas = entremedias(w, monkeypatch, lambda n: otra_persona(w, suyos[cual], "secreto", "entretanto"))
+    assert error(lambda: w.ordenes.clasificar(d, V, P1_, elemento("documento", doc), "general", "m"))[0] is VistaCambiada
+    assert len(mandadas) == 1 and w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["nivel"] == "partida"
+
+
+def test_si_cambia_algo_que_no_ve_y_se_apoya_en_un_documento_mientras_se_abre_no_se_nota(w, monkeypatch):
+    d, (doc, suyos) = w["directora"], ermita(w)
+    a_la_vista, oculta = suyos[(M.DESCRIPCION, "Olga")], suyos[(M.DESCRIPCION, "Gala")]
+
+    def ida_y_vuelta_de_la_que_ve(n):
+        otra_persona(w, a_la_vista, "secreto", f"ida {n}")
+        otra_persona(w, a_la_vista, "partida", f"vuelta {n}")
+
+    def entretanto(n):
+        ida_y_vuelta_de_la_que_ve(n)                         # para que el escritor avise: ella la ve igual que antes
+        otra_persona(w, oculta, "usuario", "entretanto")
+    ida_y_vuelta_de_la_que_ve(0)
+    otra_persona(w, oculta, "denegado", "que no se lea")
+    w.lectura.publicado(V)
+    la_ve = lambda r: w.abrir("directora", ambito_id=P1_)._p.ve_registro(M.DESCRIPCION, r["id"])  # noqa: E731
+    assert la_ve(a_la_vista) and not la_ve(oculta)
+    mandadas = entremedias(w, monkeypatch, entretanto)
+    w.ordenes.clasificar(d, V, P1_, elemento("documento", doc), "general", "m")
+    assert len(mandadas) == 2 and w.registro()[-1]["resultado"] == "hecha"
+    w.lectura.publicado(V)
+    assert w.mundo.almacen.nodos[(M.DESCRIPCION, V, oculta["id"])]["nivel"] == "usuario" and not la_ve(oculta)
+
+
 def test_resolver_el_aviso_de_un_documento_con_el_nivel_publicado_tambien_lo_cierra(w):
     o, d, (doc, _, _) = w.ordenes, w["directora"], confesion(w.mundo)
     r, ident = w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)], M.huella("aviso", "de prueba")
@@ -1077,6 +1134,24 @@ def test_un_documento_sin_clasificar_que_no_ve_nadie_lo_sabe_quien_administra(w)
     l.afirma(l.entidad("Tomás", f), "vive_en", "el pozo", f, clave="otra cosa")
     w.mundo.lote(l)
     assert antes - documentos_que_se_abren() == 1 and mudos()[P1_].documentos == x.documentos
+
+
+@pytest.mark.parametrize("uno, otro, ninguno", [
+    (["usuario"], ["usuario", "denegado"], True), (["usuario", "pendiente_clasificacion"], ["usuario", "denegado"], False),
+    (["secreto"], ["usuario"], True), (["secreto", "denegado"], ["secreto"], False)])
+def test_que_ningun_permiso_abre_un_aviso_se_decide_pieza_a_pieza_como_en_el_contrato(w, uno, otro, ninguno):
+    """Si consta que una sale solo de lo que ve una persona, no lo abre nadie. Si no consta del todo de qué sale, quien tenga todos los permisos."""
+    l = Lote("otro lugar", doc="otro lugar")
+    e = l.frase("La tregua se firmó en el Valle")
+    l.eventos.append({"event_id": l.entidad("la tregua", e, is_event=True), "place_entity_id": l.entidad("el Valle", e), "evidence_ids": [e],
+                      "decision": decision()})
+    antes = {*w.mundo.almacen.nodos}
+    w.mundo.lote(l)
+    a, = (r for k, r in w.mundo.almacen.nodos.items() if k[0] == M.AVISO and r["clase"] == "contradiccion" and k not in antes)
+    for i, origen in zip(a["registros"], (uno, otro), strict=True):
+        w.mundo.almacen.nodos[(M.EVENTO, V, i)].update(nivel="pendiente_clasificacion", niveles_origen=origen)
+    w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"] += 1
+    assert sin_permiso_que_los_abra(w.lectura.publicado(V), a) == (False, ninguno)
 
 
 # ------------------------------------------------------------- historial y deshacer
