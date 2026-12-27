@@ -497,6 +497,63 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     # La etiqueta lejos de todo recuadro (o sin nada con lados a su lado): la fila es la que es.
     lejos = _tsv([(1, 150, 70, 40, 25, 95, "Sí"), (1, 450, 70, 40, 25, 95, "No")], ancho=600, alto=200)
     assert [c.regla for c in falta_recuadro_junto_a_etiqueta(img, lejos, cs)] == ["sin_tinta"]
+    # Con un lado vertical y la línea que acaba en él, aunque por el otro lado siga: falta.
+    img_v = np.full((200, 600), 255, np.uint8)
+    _recuadro(img_v, 100, 60)
+    img_v[60:63, 260:340] = 0
+    img_v[60 + LADO - 3:60 + LADO, 260:340] = 0
+    img_v[60:60 + LADO, 260:263] = 0
+    _aspa(img_v, 260, 60)
+    cs_v = casillas_dibujadas(img_v, DPI)
+    assert [c.regla for c in falta_recuadro_junto_a_etiqueta(img_v, tsv, cs_v)] == ["fila_sin_recuadro"]
+    # Un renglón de tabla de altura parecida (líneas que siguen, sin lados que acaben) junto a una palabra no es
+    # un recuadro que falta.
+    tabla = np.full((200, 600), 255, np.uint8)
+    _recuadro(tabla, 100, 60)
+    tabla[60:63, 220:580] = 0
+    tabla[60 + LADO - 3:60 + LADO, 220:580] = 0
+    for xv in (220, 400, 577):
+        tabla[60:60 + LADO, xv:xv + 3] = 0
+    tabla[72:90, 240:300] = 0                       # «Lunes»
+    tabla[72:90, 318:338] = 0                       # «12»
+    cs_t = casillas_dibujadas(tabla, DPI)
+    celda = _tsv([(1, 150, 70, 40, 25, 95, "Sí"), (1, 240, 70, 60, 25, 95, "Lunes"), (1, 318, 70, 20, 25, 95, "12")],
+                 ancho=600, alto=200)
+    assert [c.regla for c in falta_recuadro_junto_a_etiqueta(tabla, celda, cs_t)] == ["sin_tinta"]
+    # Solo el grupo contiguo de la fila: una casilla lejos, en la misma fila, sigue siendo lo que es.
+    ancha = np.full((200, 900), 255, np.uint8)
+    ancha[:, :600] = img
+    _recuadro(ancha, 800, 60)
+    cs_a = casillas_dibujadas(ancha, DPI)
+    tsv_a = _tsv([(1, 150, 70, 40, 25, 95, "Sí"), (1, 310, 70, 40, 25, 95, "No"), (1, 850, 70, 30, 25, 95, "Tal")],
+                 ancho=900, alto=200)
+    assert [(round(c.caja.x * 900), c.regla) for c in falta_recuadro_junto_a_etiqueta(ancha, tsv_a, cs_a)] == [
+        (100, "fila_sin_recuadro"), (800, "sin_tinta")]
+    # El relleno (la opción elegida rellena o con un aspa gruesa) se descarta, y su grupo alineado, en fila o en
+    # columna, queda dudoso: las demás no salen «[ ]».
+    for en_fila in (True, False):
+        img = np.full((200, 400), 255, np.uint8)
+        for k in range(3):
+            x, y = (50 + 100 * k, 60) if en_fila else (100, 10 + 60 * k)
+            _recuadro(img, x, y)
+            if k == 1:
+                img[y:y + LADO, x:x + LADO] = 0
+        r = casillas_dibujadas(img, DPI)
+        assert [(c.marcada, c.regla) for c in r] == [(None, "grupo_con_rellena")] * 2, en_fila
+        assert r.descartadas == {"rellena": 1}
+    # El que falta, el último de una fila o de una columna (a un paso): toda la fila o la columna, dudosa.
+    for en_fila in (True, False):
+        img = np.full((200, 500), 255, np.uint8)
+        pos = [(50 + 100 * k, 60) for k in range(4)] if en_fila else [(100, 10 + 60 * k) for k in range(3)]
+        for x, y in pos[:-1]:
+            _recuadro(img, x, y)
+        x, y = pos[-1]
+        img[y:y + 3, x:x + LADO] = 0
+        img[y + LADO - 3:y + LADO, x:x + LADO] = 0
+        _aspa(img, x, y)
+        r = casillas_dibujadas(img, DPI)
+        assert [c.regla for c in r] == ["fila_sin_recuadro"] * (len(pos) - 1), en_fila
+        assert r.descartadas == {"falta_recuadro": 1}, en_fila
 
 
 def test_un_recuadro_que_no_se_ve_deja_fuera_el_numero(monkeypatch):
@@ -528,9 +585,10 @@ def test_un_recuadro_que_no_se_ve_deja_fuera_el_numero(monkeypatch):
     con_cinco = img.copy()
     con_cinco[60:63, 150:192] = 0
     con_cinco[99:102, 150:192] = 0
-    con_cinco[72:90, 164:178] = 0
     el = _tsv([(1, 152, 70, 36, 25, 95, "El")], ancho=600, alto=200)
     assert ocr._junto_a_recuadro_sin_ver(img, el, None, dos, [[], []]) == set()
+    assert ocr._junto_a_recuadro_sin_ver(con_cinco, el, None, dos, [[], []]) == {0, 1}    # vacío: bastan sus lados
+    con_cinco[72:90, 164:178] = 0
     assert ocr._junto_a_recuadro_sin_ver(con_cinco, el, None, dos, [[], []]) == {0, 1}
     # Un trozo de dos recuadros (paso 52) y, a su paso, un recuadro sin lados verticales con un dígito dentro.
     for x in (100, 152):
@@ -798,9 +856,12 @@ _NO_VISTOS = {
     "1 con pie": (((0.22, 0.55, 0.78, 0.55), (0.34, 0.38, 0.22, 0.55), (0.78, 0.38, 0.78, 0.72)), 0.12),
     "dos manchas": (((0.26, 0.62, 0.38, 0.74), (0.62, 0.26, 0.74, 0.38)), 0.15),
     "mancha descentrada": (((0.55, 0.55, 0.7, 0.7),), 0.2),
-    # Un trazo de visto con tinta suelta arriba a la izquierda (lo que ocupa un dígito o una letra, nunca un visto):
-    # pasa por trazo continuo (la pieza mayor con casi toda la tinta) y solo lo para el cuadrante vacío.
-    "visto con tinta arriba a la izquierda": ((*_VISTO, (0.3, 0.27, 0.3, 0.33)), 0.117),
+    # Una «V» con el brazo izquierdo alto (de 0,4 a 0,83 del lado): un trazo continuo con el vértice abajo, el brazo
+    # largo hasta arriba a la derecha y nada en la franja de arriba a la izquierda, así que pasa todas las
+    # comprobaciones del trazo; solo la para el cuadrante de arriba a la izquierda, con tinta de sobra (en torno al
+    # 20 % del cuadrante frente al 5 % de `VISTO_VACIO_MAX`, a 200, 300 y 400 ppp). (La tinta suelta que se probó
+    # antes caía en la franja de arriba y la paraba el brazo largo: no probaba esta regla.)
+    "V con el brazo izquierdo alto": (((0.4, 0.22, 0.83, 0.42), (0.83, 0.42, 0.17, 0.83)), 0.117),
     # Cuatro manchas donde iría un visto (no es un trazo continuo).
     "manchas en visto": (tuple((y, x - 0.06, y, x + 0.06) for y, x in ((0.55, 0.25), (0.72, 0.42), (0.47, 0.6),
                                                                       (0.3, 0.74))), 0.14),
@@ -968,6 +1029,13 @@ def test_la_busqueda_de_casillas_tiene_plazo_tope_y_reduce_sin_perder_posiciones
     # Casillas dudosas y búsqueda cortada: aviso visible con la página.
     _, _, avisos = _marcar_dudosas([], {3: {"casillas_dudosas": 2, "casillas_no_buscadas": "plazo_agotado"}})
     assert sorted((a["code"], a["pagina"]) for a in avisos) == [("casillas_dudosas", 3), ("casillas_no_buscadas", 3)]
+    # Una lectura de recuadros que no entra por pegada a su etiqueta se cuenta y se avisa con su página.
+    from types import SimpleNamespace
+
+    from s9k_integracion.documentos import _etiqueta_pegada
+    assert _etiqueta_pegada(SimpleNamespace(recuadros_tiras=[{"motivo": "etiqueta_pegada"}, {"motivo": "error"}])) == 1
+    _, _, avisos = _marcar_dudosas([], {2: {"recuadros_etiqueta_pegada": 1}})
+    assert [(a["code"], a["pagina"]) for a in avisos] == [("recuadros_etiqueta_pegada", 2)]
 
 
 def test_no_se_une_a_traves_de_un_medianil_ni_con_otra_etiqueta_ni_sin_formulario():

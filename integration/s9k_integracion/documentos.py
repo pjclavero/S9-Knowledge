@@ -211,6 +211,12 @@ def _tiras_fallidas(r: Any) -> int:
     return sum(1 for t in getattr(r, "recuadros_tiras", None) or [] if t.get("motivo") in ("error", "tiempo_agotado"))
 
 
+def _etiqueta_pegada(r: Any) -> int:
+    """Tiras leídas que no entraron porque la palabra de encima no se separa de su etiqueta (`etiqueta_pegada`): su
+    contenido falta del texto."""
+    return sum(1 for t in getattr(r, "recuadros_tiras", None) or [] if t.get("motivo") == "etiqueta_pegada")
+
+
 def _versiones_texto(informe: dict[int, dict], texto: str) -> list[str]:
     """`formularios-v1` si los formularios cambiaron el texto. Y la huella del texto (`huella-…`) cuando intervienen
     formularios o algo dependió del reloj: el mismo id no puede llevar dos textos. Un documento sin formularios que
@@ -253,7 +259,9 @@ MOTIVO_DUDOSA = {"glifo_contradice": "un glifo leído en el recuadro que contrad
                  "letra_dudosa": "una letra leída dentro sin confianza, en un aspa que no es clara",
                  "letra_sin_comprobar": "no poder leer lo que hay dentro (error o sin tiempo)",
                  "fila_sin_recuadro": "faltar otro recuadro de su fila de opciones (el grupo no se da por contestado)",
-                 "cruzado_sin_tinta": "cruzarla un trazo sin tinta dentro (una marca que solo toca una esquina)"}
+                 "cruzado_sin_tinta": "cruzarla un trazo sin tinta dentro (una marca que solo toca una esquina)",
+                 "grupo_con_rellena": "estar en fila o columna con un recuadro relleno (la opción elegida rellena "
+                                      "o con un aspa gruesa no se escribe: el grupo no se da por contestado)"}
 
 
 def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tuple[list[TramoPagina], list[int], list[dict]]:
@@ -322,6 +330,11 @@ def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tupl
             avisos.append({"code": "recuadros_no_buscados", "pagina": n,
                            "message_es": f"página {n}: no se buscaron recuadros con contenido "
                                          f"({f['recuadros_no_buscados']}); puede faltar contenido: revisar a mano"})
+        if f.get("recuadros_etiqueta_pegada"):
+            avisos.append({"code": "recuadros_etiqueta_pegada", "pagina": n,
+                           "message_es": f"página {n}: {f['recuadros_etiqueta_pegada']} lecturas de recuadros no "
+                                         "entran: el OCR las leyó pegadas a su etiqueta y no se pueden separar; ese "
+                                         "contenido falta del texto: revisar a mano"})
         if f.get("recuadros_sin_su_linea"):
             avisos.append({"code": "recuadros_sin_su_linea", "pagina": n,
                            "message_es": f"página {n}: {f['recuadros_sin_su_linea']} lecturas de recuadros quedan "
@@ -650,6 +663,8 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 fila["recuadros_sin_su_linea"] = r.recuadros_sin_su_linea
             if _tiras_fallidas(r):
                 fila["recuadros_tiras_fallidas"] = _tiras_fallidas(r)
+            if _etiqueta_pegada(r):
+                fila["recuadros_etiqueta_pegada"] = _etiqueta_pegada(r)
             if getattr(r, "recuadros_sin_tiempo", False):
                 fila["recuadros_sin_tiempo"] = True
             if getattr(r, "recuadros_no_buscados", None):
@@ -868,6 +883,8 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
             informe[r.pagina]["recuadros_sin_su_linea"] = r.recuadros_sin_su_linea
         if _tiras_fallidas(r):
             informe[r.pagina]["recuadros_tiras_fallidas"] = _tiras_fallidas(r)
+        if _etiqueta_pegada(r):
+            informe[r.pagina]["recuadros_etiqueta_pegada"] = _etiqueta_pegada(r)
         if getattr(r, "recuadros_sin_tiempo", False):
             informe[r.pagina]["recuadros_sin_tiempo"] = True
         if getattr(r, "recuadros_no_buscados", None):
