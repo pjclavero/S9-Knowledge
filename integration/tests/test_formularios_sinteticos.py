@@ -1153,7 +1153,9 @@ def test_generador_verdad_y_puntuacion():
     assert not {d.nombre for d in fs.DEGRADACIONES_C} & {d.nombre for d in fs.DEGRADACIONES}
     assert all(c.conjunto_casillas is None and len(c.verdad["casillas"]) == 5 + 4 * 4 + 1 for c in pc)
     assert all({x["marca"] for x in c.verdad["casillas"] if x["marcada"]} == set(fs.MARCAS_C) for c in pc)
-    assert all(c.verdad["tabla"][0] == ["Día", "Sesión", "Plazas"] for c in pc)
+    assert all(c.verdad["tabla"][0] == ["Día", "Plazas", "Sesión"] for c in pc)    # palabras junto a los recuadros
+    assert {b: sum(x["bloque"] == b for x in pc[0].verdad["casillas"]) for b in fs.BLOQUES_C} == {
+        "lista": 5, "matriz": 16, "suelta": 1}
     assert 0 < fs.LISTA_C_X - fs.COLS_TABLA_C[-1] < 72                 # la tabla, a menos de 72 pt de los recuadros
     # La medición entera tiene las 8 páginas de C y sus 176 casillas (lo que el criterio exige para cumplir).
     assert (len(pc), sum(len(c.verdad["casillas"]) for c in pc)) == (fs.C_PAGINAS, fs.C_CASILLAS) == (8, 176)
@@ -1211,7 +1213,7 @@ def test_generador_verdad_y_puntuacion():
     # Lo que mira el criterio de encendido. Grupo engañoso: alguna marcada omitida (o dudosa) y alguna vacía escrita
     # «[ ]» (aunque otra esté mal); el más claro, la elegida omitida y todas las demás en «[ ]». Marcadas omitidas, en
     # grupo y sueltas por separado.
-    grupo = [{"etiqueta": e, "marcada": e in ("B", "D"), "grupo": "G", "x": x, "y": 0.5}
+    grupo = [{"etiqueta": e, "marcada": e in ("B", "D"), "grupo": "G", "x": x, "y": 0.5, "bloque": "lista"}
              for e, x in (("A", 0.2), ("B", 0.4), ("C", 0.6), ("D", 0.8))]
     suelta = {"etiqueta": "S", "marcada": True, "grupo": None, "x": 0.5, "y": 0.8}
 
@@ -1222,32 +1224,52 @@ def test_generador_verdad_y_puntuacion():
     k = fs.puntuar_casillas([*grupo, suelta], [leida(0.2, False), leida(0.6, False)])["cuenta"]
     assert (k["marcadas_omitidas"], k["grupos_enganosos"], k["grupos_elegida_omitida"]) == (3, 1, 1)
     assert (k["marcadas_agrupadas"], k["marcadas_agrupadas_omitidas"], k["marcadas_sueltas"],
-            k["marcadas_sueltas_omitidas"]) == (2, 2, 1, 1)
+            k["marcadas_sueltas_omitidas"]) == (2, 2, 1, 1) and (k["n_lista"], k["omision_lista"]) == (4, 2)
     k = fs.puntuar_casillas(grupo, [leida(0.2, False), leida(0.6, True), leida(0.8, True)])["cuenta"]
     assert (k["grupos_enganosos"], k["grupos_elegida_omitida"], k["estado_erroneo"]) == (1, 0, 1)
     k = fs.puntuar_casillas(grupo, [leida(0.2, False), leida(0.4, True), leida(0.6, False), leida(0.8, True)])
     assert k["cuenta"]["grupos_enganosos"] == 0
 
-    def informe(c_omision=4, grupos=0, errores=0, tiras=0, encendida=3, solo=(), parte=None, completo=True,
-                paginas_c=8, n_c=176, marcadas=(40, 16, 4, 1)):
+    def informe(c_omision=4, grupos=0, errores=0, tiras=0, nuevos=(0, 0, 0, 0), solo=(), parte=None, completo=True,
+                paginas_c=8, n_c=176, marcadas=(40, 16, 4, 1), semilla=7, dpi=300, idiomas="spa"):
         ag, ag_om, su, su_om = marcadas
         return {"completo": completo, "parte": parte, "parametros": {"solo": list(solo)}, "casos": [{}] * 3,
+                "semilla": semilla, "dpi_ocr": dpi, "idiomas": idiomas,
                 "totales": {"todas": {"errores": errores, "recuadros": {"falsas": tiras, "parciales": 0},
                                       "casillas": {"estado_erroneo": 0, "invencion": 0, "grupos_enganosos": grupos}},
                             "plantilla:plantilla_c": {"paginas": paginas_c, "casillas": {
                                 "n": n_c, "omision": round(c_omision * n_c / 10), "marcadas_agrupadas": ag,
                                 "marcadas_agrupadas_omitidas": ag_om, "marcadas_sueltas": su,
                                 "marcadas_sueltas_omitidas": su_om}}},
-                "sin_formularios": {"casos": 3, "sin_formularios": {"campos": {"valor_erroneo": 2, "invencion": 1}},
-                                    "con_formularios": {"campos": {"valor_erroneo": encendida, "invencion": 0}}}}
+                "sin_formularios": {"casos": 3, "nuevos_al_encender": {
+                    "producto": {"errores": nuevos[0], "perdidas": nuevos[1]},
+                    "misma_lectura": {"errores": nuevos[2], "perdidas": nuevos[3]}}}}
     cr = fs.criterio_encender(informe())
     assert cr["cumple"] is True and cr["fijado_por"].startswith("organizador") and "NO autoriza" in cr["aviso"]
     assert "nadie haya visto" in cr["aviso"] and "plantillas A y B" in cr["aviso"]
-    malos = [informe(c_omision=5), informe(grupos=1), informe(errores=1), informe(tiras=1), informe(encendida=4),
+    assert "16 casillas" in cr["declaracion_previa_c"] and "no puede cumplir" in cr["declaracion_previa_c"]
+    malos = [informe(c_omision=5), informe(grupos=1), informe(errores=1), informe(tiras=1),
+             *(informe(nuevos=tuple(int(i == k) for i in range(4))) for k in range(4)),
+             informe(semilla=8), informe(dpi=200), informe(idiomas="spa+eng"),
              informe(marcadas=(40, 17, 4, 1)), informe(marcadas=(40, 16, 4, 2)),
              informe(solo=["c-limpio-1"]), informe(parte="1/8"), informe(completo=False), informe(paginas_c=7),
              informe(n_c=154)]
     assert [fs.criterio_encender(x)["cumple"] for x in malos] == [False] * len(malos)
+    # Lo nuevo al encender, por caso y campo: un campo arreglado no tapa otro estropeado; un inventado que ya estaba
+    # no es nuevo; una fila de tabla rota y un texto obligatorio que desaparece son pérdidas.
+    def lectura(resultados, inventados, filas, faltan):
+        return {"campos": {"detalle": [{"etiqueta": f"E{k}", "resultado": r} for k, r in enumerate(resultados)],
+                           "inventados": [{"etiqueta": e, "valor": "1"} for e in inventados]},
+                "tabla_por_fila": filas, "obligatorios_faltan": faltan}
+    apagada = lectura(["acierto", "valor_erroneo", "acierto", "aproximado"], ["Viejo"], [[True, True], [True, None]],
+                      ["Pie"])
+    encendida = lectura(["valor_erroneo", "acierto", "omision", "aproximado"], ["Viejo", "Nuevo"],
+                        [[True, False], [True, None]], ["Pie", "Título"])
+    assert fs.nuevos_al_encender(apagada, encendida) == {
+        "errores": 2, "campos_erroneos": 1, "campos_inventados": 1, "perdidas": 3, "campos_perdidos": 1,
+        "filas_rotas": 1, "obligatorios_perdidos": 1}
+    igual = fs.nuevos_al_encender(apagada, apagada)
+    assert igual["errores"] == igual["perdidas"] == 0
     sin_comparar = {**informe(), "sin_formularios": None}
     a_medias = {**informe(), "casos": [{}] * 4}                  # comparada en 3 casos de 4
     assert [fs.criterio_encender(x)["cumple"] for x in (sin_comparar, a_medias)] == [False, False]
