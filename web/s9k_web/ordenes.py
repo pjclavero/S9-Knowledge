@@ -582,12 +582,11 @@ class ServicioOrdenes(DesdeUnaVista):
     def _siguen(self, cx: _Contexto, de: Mapping[str, Sequence[str]]) -> list[SigueReveladoView]:
         """Lo que dice el escritor que alguien sigue leyendo solo porque se le reveló (`Alcance.siguen_revelados`: pieza -> a quiénes), con las
         revelaciones que podría anular quien ordena. Se mira también en las partidas que cuelgan del ámbito: de allí son quienes juegan, y allí
-        se sabe cómo se llaman. A quien no dirige se le dice una sola vez, y no si se le reveló a un personaje o a una cuenta."""
-        dirige = cx.p.dirige(cx.ambito_id)
+        se sabe cómo se llaman. Si no dirige donde se reveló, se le dice una sola vez, y no si fue a un personaje o a una cuenta."""
         ps, res = [cx.p, *(p for _, p in self._alcances(cx))] if de else [], []
         for i, quienes in de.items():
             suyos = []
-            for quien in sorted({A_ALGUIEN if x == DE_FORMA_DIRECTA and not dirige else x for x in quienes}):
+            for quien in sorted({A_ALGUIEN if x == DE_FORMA_DIRECTA else x for x in quienes}):
                 vs = [v for p in ps if (v := p.revelado_a(i, quien)) is not None]
                 if vs:
                     por = {x.revelacion_id: x for v in vs for x in v.revelaciones}

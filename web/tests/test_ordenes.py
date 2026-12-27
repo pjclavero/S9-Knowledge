@@ -796,6 +796,9 @@ def test_quien_no_dirige_sabe_que_sigue_revelado_pero_no_con_que_ni_a_quien(w):
     assert dicen() == {hecho: [("Ana", [rev]), ("Una persona", [otra.revelacion_id])]}
     w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {"dirigir"}), "m")
     assert dicen() == {hecho: [(textos.A_ALGUIEN, [])]}
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, CASI, "m")
+    w.accesos.fijar_tope(w.raiz, V, d, P1_, 2, "m")              # dirige la partida, y no llega a la sesión en que se reveló
+    assert dicen() == {hecho: [(textos.A_ALGUIEN, [])]}
 
 
 def test_desde_el_ambito_general_se_dice_a_que_personaje_de_una_partida_sigue_revelado(w):
