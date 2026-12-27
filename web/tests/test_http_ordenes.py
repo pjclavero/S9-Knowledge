@@ -14,6 +14,7 @@ from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, c
 from puesto import Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
+from s9k_web.proyeccion import Proyeccion
 from test_http_lectura import dentro
 
 B = f"/bovedas/{V}"
@@ -27,6 +28,21 @@ def w(tmp_path):
 
 def publicado(w) -> int:
     return w.lectura.publicado(V).revision
+
+
+def test_una_cita_cerrada_cuyo_documento_no_ve_quien_ordena_no_lo_enlaza_ni_lo_nombra(w, monkeypatch):
+    hecho, sin_cita = derive_id("clm", V, "rumor"), Proyeccion.sin_cita
+    l = Lote("carta reservada", ambito=P1, nivel="partida", doc="carta reservada")
+    cita = l.frase("Eva cerró la puerta del molino")
+    l.afirma(l.referir(EVA), "cierra", "la puerta", cita, clave="puerta")
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    d, ver = dentro(montar(w), "directora"), f"{B}/clasificar/afirmacion/{hecho}{DE_P1}&nivel=partida"
+    monkeypatch.setattr(Proyeccion, "sin_cita", lambda p, abiertas, afectados=(), por=None: sin_cita(p, {hecho: [cita]}))
+    trozo = lambda: re.search(r"<h3>Quedaría abierto, pero no se vería.*?</ul>", d.ver(ver).texto, re.S)[0]  # noqa: E731
+    assert "molino" in (antes := trozo()) and l.doc in antes and "su documento" in antes
+    monkeypatch.setattr(Proyeccion, "documento_de", lambda p, i: None)
+    assert "molino" in (sin := trozo()) and l.doc not in sin and "documento" not in sin and "href" not in sin
 
 
 def test_cambiar_la_visibilidad_y_deshacerlo_desde_su_pagina(w):
