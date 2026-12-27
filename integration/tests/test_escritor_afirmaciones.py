@@ -963,6 +963,18 @@ def test_abrir_lo_que_estaba_sin_clasificar_abre_esas_citas_y_no_lo_que_llegue_d
     assert lo_que_leen(w, bruno)["juega"] == []
 
 
+def test_si_alguien_abre_un_hecho_de_su_nota_y_despues_la_cita_se_lee():
+    """El nivel que le pone a la cita no se compara con el de la nota, pero abre: junto con lo que ya había abierto, no cierra nada."""
+    w = _escritor_en_memoria()
+    bruno, nota = tres(w), fuente(DORA, "apunte", "usuario", "guarda", nombre="Dora")
+    publicar(w, nota)
+    hecho, = nodos(w, M.AFIRMACION)
+    corregir(w, "cambiar_visibilidad", [hecho["id"]], {"nivel": "partida"}, n="hecho")
+    assert lo_que_leen(w, bruno)["juega"] == []
+    corregir(w, "cambiar_visibilidad", [*nota.evs], {"nivel": "partida"}, n="cita")
+    assert lo_que_leen(w, bruno)["juega"] == [("la llave", "guarda", ["Dora guarda la llave, dice apunte"])]
+
+
 @pytest.mark.parametrize("primero", ["la del grupo", "la que está sin clasificar"])
 def test_de_lo_que_se_abre_se_guarda_solo_lo_menos_cerrado_de_lo_que_consta(primero):
     """Una fuente la oyó el grupo y se cerró a la dirección; de la otra no consta nivel. Se abren las dos citas, y el hecho por la primera."""

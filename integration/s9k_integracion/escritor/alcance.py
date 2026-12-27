@@ -221,7 +221,8 @@ def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
 def denegado_por(cx: Contexto) -> dict[str, list[str]]:
     """De las piezas que alguien abre nombrándolas y no se verán porque todo lo que las sostiene está denegado (una cita, un hecho que ya es parte
     de él): las órdenes que lo denegaron, que habría que deshacer; de cada cosa, la última. Solo de lo que quien ordena veía antes de que se
-    denegara, y si entonces conocía la pieza por alguna de sus fuentes: que vea la cita no basta, lo que dice con ella puede ser secreto."""
+    denegara, y si entonces conocía la pieza por alguna de sus fuentes: que vea la cita no basta, lo que dice con ella puede ser secreto;
+    ni que conociera un hecho que, al pasar a ser parte de ella, ya estaba denegado: nunca la vio por él."""
     b, quien, res = cx.b, quien_ordena(cx), {}
     antes, denegado = b.publicado(), N.denegado.value
     for etiqueta, i, props in ((e, i, props) for e in M.CON_APOYOS for i, props in b.plan().cambiar.get(e, ())):
@@ -245,8 +246,16 @@ def denegado_por(cx: Contexto) -> dict[str, list[str]]:
                     ordenes[e, x] = c["id"] if quien.veria(
                         e, {**hoy, **{k: era for k, (era, _) in cambia.items()}, "union_aparte": True}) else None
 
+        def dentro(q: Registro | None) -> bool:              # ¿ha llegado a verse como parte de ella?
+            while q is not None and q["id"] != i and q["nivel"] != denegado:
+                q = b.nodo(etiqueta, q.get("unida_a") or q.get("absorbida_en"))                       # noqa: B023
+            return q is not None and q["id"] == i                                                      # noqa: B023
+        por_ella = {(None, tuple(partes(x)[0])) for q in unidas if dentro(q) for x in q.get("aportes") or []} | {      # type: ignore[union-attr]
+            (a["id"], ()) for a in (sus_apoyos(b, r) if etiqueta == M.AFIRMACION else ()) if dentro(b.nodo(etiqueta, a["afirmacion_origen_id"]))}
+
         def conocia(a: Apoyo) -> bool:
-            return all(quien.ve(M.EVIDENCIA, x) or ordenes.get((M.EVIDENCIA, x)) for x in a.citas) and quien.alcanzaria(
+            suyo = (a.registro, ()) if a.registro else (None, a.citas)
+            return suyo in por_ella and all(quien.ve(M.EVIDENCIA, x) or ordenes.get((M.EVIDENCIA, x)) for x in a.citas) and quien.alcanzaria(
                 r, [n for n in a.origenes if n != denegado])                                          # type: ignore[arg-type]
         if any(ordenes.values()) and any(map(conocia, suyos)):
             res[i] = sorted({c for c in ordenes.values() if c})

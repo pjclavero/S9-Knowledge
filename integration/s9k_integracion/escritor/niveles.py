@@ -20,9 +20,9 @@ editó, lo que cambió va en cada apoyo: las palabras que puso, solo en los que 
 
 Abrir una pieza a propósito, decidiendo su nivel o revelándola, abre lo que sostenía entonces su nivel, y nada más cerrado que eso: ni lo que
 ya decía de ella una fuente más reservada, ni lo que queda si la otra se retira. Por eso se guarda el nivel que le daban sus fuentes en ese
-momento: en la pieza (`nivel_abierto`) y en la concesión (`niveles`). Solo el del menos cerrado de los que constan. Si eran dos que no se comparan (`grupo` y `director`), los dos: decir que
-abre hasta «sin clasificar» lo abriría todo. De una fuente sin clasificar no hay nivel que guardar: si no consta el de ninguna, se guardan sus
-citas, por su id, y abre esas; lo que llegue después sin clasificar, no.
+momento: en la pieza (`nivel_abierto`) y en la concesión (`niveles`). Solo el del menos cerrado de los que constan. Si eran dos que no
+se comparan (`grupo` y `director`), los dos: decir que abre hasta «sin clasificar» lo abriría todo. De una fuente sin clasificar no hay nivel que
+guardar: si no consta el de ninguna, se guardan sus citas, por su id, y abre esas; lo que llegue después sin clasificar, no.
 
 Qué apoyos ve cada lector, y con ellos qué citas, qué palabras y qué documentos, lo dice SOLO `apoyos_vistos`: lo usan las lecturas, la
 regla, quien da órdenes, el alcance y los avisos. De lo que aún no lleva `aportes` (eventos) cuenta cada cita por sí sola; en cuanto los
@@ -141,6 +141,12 @@ def _de_la_cita(e: Registro) -> list[N]:
         {"nivel": n.value, "niveles_origen": [*(e.get("niveles_origen") or []), *([e["nivel"]] if expreso(e) else [])]})
 
 
+def _que_abre_la_cita(e: Registro, de: list[N]) -> list[N]:
+    """De los niveles que la cierran, los que tiene que haber abierto quien abra lo que se dice con ella. De una nota personal que alguien deja
+    ver, la nota: el nivel que le pusieron no se compara con el suyo, pero no la cierra más, y a quien no lo alcance ya no se le da la cita."""
+    return [N.usuario] if expreso(e) and N.usuario in de else de
+
+
 def nivel_por(b: Borrador, r: Registro, e: Registro, citas: Mapping[str, N] | None = None) -> N:
     """El que le da esa cita a una pieza que lleva sus apoyos: el de lo que dice de ella, que puede ser más cerrado que la cita (lo propuso el
     motor, o lo dice junto con otra). `citas`: el de algunas, si no es el de hoy. Si no consta para qué se citó, el suyo."""
@@ -177,7 +183,8 @@ def _niveles_de(cx: Contexto, dicha: str, encima: list[N], otras: list[Registro]
     demas = cx.que_cierran(combinar_restrictivo(*ns), [*cx.absorbidas(entidades), *otras]) + encima
     # Sin clasificar una cita, o lo que se dice con ellas («!»): se abren esas, por su id. Si es por otra cosa, no lo abre nada.
     por_su_id = {i for i, de in suyos.items() if sin in de} | {f"{i}!" for i in suyos if propio == sin}
-    que_abrir = {n.value for n in (*ns, *demas) if n != sin} | por_su_id | ({sin.value} if sin in demas or (sin in ns and not por_su_id) else set())
+    abrir = [*(n for e in es if e for n in _que_abre_la_cita(e, suyos[e["id"]])), *([propio] if propio else []), *demas]
+    que_abrir = {n.value for n in abrir if n != sin} | por_su_id | ({sin.value} if sin in demas or (sin in ns and not por_su_id) else set())
     return ns + demas, tuple(sorted(que_abrir))
 
 
