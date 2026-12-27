@@ -100,7 +100,9 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 #: (sin depender del paso): la fila, dudosa.
 #: v11: un recuadro relleno alineado con casillas deja dudoso su grupo; el que falta se busca también en columnas y
 #: antes del primero o tras el último; junto a una etiqueta, solo con lados que acaben o un lado vertical.
-DETECTOR_FORMULARIOS = "casillas-v11"
+#: v12: pasada final: una casilla con tinta (o que era [X]) que acaba dudosa deja dudoso su grupo, en cascada; el
+#: relleno y esa duda alcanzan a su renglón aunque lejos, si no hay otra casilla en medio.
+DETECTOR_FORMULARIOS = "casillas-v12"
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
@@ -432,26 +434,36 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
     return _fila_sin_recuadro(_grupo_con_rellena(res), img0) if _reducir else res
 
 
-#: Dos recuadros alineados son del mismo grupo si entre uno y el siguiente hay como mucho esto (en lados).
+#: Dos recuadros alineados son del mismo grupo si entre uno y el siguiente hay como mucho esto (en lados). Por
+#: renglón (`_alineadas(renglon=True)`), más lejos también, si no hay otra casilla en medio.
 GRUPO_PASO_MAX = 8.0
 
 
-def _alineadas(ref: Caja, cajas: Sequence[Caja], ejes: tuple[bool, ...] = (True, False)) -> set[int]:
+def _alineadas(ref: Caja, cajas: Sequence[Caja], ejes: tuple[bool, ...] = (True, False), *,
+               renglon: bool = False) -> set[int]:
     """Las cajas del tamaño de `ref` (±15 %) en su fila o en su columna (`ejes`: True = fila), seguidas desde ella
-    (entre una y la siguiente, como mucho `GRUPO_PASO_MAX` lados)."""
+    (entre una y la siguiente, como mucho `GRUPO_PASO_MAX` lados). Con `renglon`, en la fila una más lejos también
+    es del grupo si entre las dos no hay otra casilla (de otro tamaño): «Sí [ ]» y «No [relleno]» muy separados
+    siguen siendo la misma pregunta (sin medir: puede juntar dos preguntas de un renglón, y deja dudosa de más)."""
     out: set[int] = set()
     for en_fila in ejes:
         def pos(c: Caja) -> float:
             return c.x if en_fila else c.y
         lado = ref.w if en_fila else ref.h
-        alineadas = [i for i, c in enumerate(cajas) if 0.85 <= c.w / max(ref.w, 1e-9) <= 1.15 and (
-            abs((c.y + c.h / 2) - (ref.y + ref.h / 2)) < ref.h / 2 if en_fila
-            else abs((c.x + c.w / 2) - (ref.x + ref.w / 2)) < ref.w / 2)]
+
+        def en_linea(c: Caja) -> bool:
+            return (abs((c.y + c.h / 2) - (ref.y + ref.h / 2)) < ref.h / 2 if en_fila
+                    else abs((c.x + c.w / 2) - (ref.x + ref.w / 2)) < ref.w / 2)
+        alineadas = [i for i, c in enumerate(cajas) if 0.85 <= c.w / max(ref.w, 1e-9) <= 1.15 and en_linea(c)]
+        ya = set(alineadas)
+        otras = [c for i, c in enumerate(cajas) if i not in ya and en_linea(c)]
         for sentido in (1, -1):
             ultima = pos(ref)
             for i in sorted((i for i in alineadas if sentido * (pos(cajas[i]) - pos(ref)) > 0),
                             key=lambda i: sentido * pos(cajas[i])):
-                if sentido * (pos(cajas[i]) - ultima) > GRUPO_PASO_MAX * lado:
+                lejos = sentido * (pos(cajas[i]) - ultima) > GRUPO_PASO_MAX * lado
+                en_medio = any(min(ultima, pos(cajas[i])) < pos(c) < max(ultima, pos(cajas[i])) for c in otras)
+                if lejos and (not (renglon and en_fila) or en_medio):
                     break
                 out.add(i)
                 ultima = pos(cajas[i])
@@ -460,16 +472,48 @@ def _alineadas(ref: Caja, cajas: Sequence[Caja], ejes: tuple[bool, ...] = (True,
 
 def _grupo_con_rellena(cs: "ResultadoCasillas") -> "ResultadoCasillas":
     """Un recuadro descartado por relleno (`rellena`: la opción elegida rellena o con un aspa gruesa) alineado, en
-    fila o en columna, con casillas de su tamaño: todo ese grupo queda dudoso (`grupo_con_rellena`); si no, las
-    demás saldrían «[ ]» con la elegida callada."""
+    fila (por renglón, aunque lejos) o en columna, con casillas de su tamaño: todo ese grupo queda dudoso
+    (`grupo_con_rellena`); si no, las demás saldrían «[ ]» con la elegida callada."""
     rellenas = getattr(cs, "rellenas", None) or []
     if not rellenas or not cs:
         return cs
     cajas = [c.caja for c in cs]
-    malas = set().union(*(_alineadas(r, cajas) for r in rellenas))
+    malas = set().union(*(_alineadas(r, cajas, renglon=True) for r in rellenas))
     if not malas:
         return cs
     return _con_estados(cs, [replace(c, marcada=None, regla="grupo_con_rellena") if i in malas else c
+                             for i, c in enumerate(cs)])
+
+
+#: Reglas de `MotorOcr._letras_en_marcadas`: la casilla era [X] y quedó dudosa.
+_ERA_MARCADA = frozenset({"letra_leida", "letra_dudosa", "letra_sin_comprobar"})
+
+
+def _propagar_dudas(cs: Sequence["CasillaDibujada"]) -> Sequence["CasillaDibujada"]:
+    """Pasada FINAL, tras todas las reglas (`casillas_en_lineas`, con lo que dejaron `_letras_en_marcadas` y la
+    conciliación): una casilla con tinta, o que era [X], que acaba dudosa deja dudoso su grupo alineado
+    (`_alineadas`, en fila, por renglón, y en columna): `grupo_dudoso`. Si alguna de ellas tenía tinta (otra [X]),
+    también su grupo, hasta que no cambie nada. Si no, las demás saldrían «[ ]» con la elegida callada. Un recuadro
+    `sin_etiqueta` (suelto, icono, contorno fantasma: no es una casilla del formulario) no deja dudoso a nadie. Sin
+    cambios, devuelve la misma lista."""
+    if len(cs) < 2:
+        return cs
+    cajas = [c.caja for c in cs]
+
+    def fuente(c: "CasillaDibujada") -> bool:   # con tinta o era [X], y del formulario
+        return (c.tinta > CASILLA_VACIA_MAX or c.regla in _ERA_MARCADA) and c.regla != "sin_etiqueta"
+    pendientes = [i for i, c in enumerate(cs) if c.marcada is None and fuente(c)]
+    vistas, malas = set(pendientes), set()
+    while pendientes:
+        for j in _alineadas(cajas[pendientes.pop()], cajas, renglon=True):
+            if cs[j].marcada is not None:
+                malas.add(j)
+            if j not in vistas and fuente(cs[j]):
+                vistas.add(j)
+                pendientes.append(j)
+    if not malas:
+        return cs
+    return _con_estados(cs, [replace(c, marcada=None, regla="grupo_dudoso") if i in malas else c
                              for i, c in enumerate(cs)])
 
 
@@ -968,6 +1012,10 @@ def casillas_en_lineas(tsv: str, casillas: Sequence[CasillaDibujada], *, region:
         cc = _con_estados(cc, [replace(c, marcada=None, regla="sin_etiqueta")
                                if c.marcada is not None and not etiquetas.get(k) else c for k, c in enumerate(cc)])
         res = lineas(cc)
+    # Pasada final: la duda de una casilla con tinta (o que era [X]) alcanza a su grupo.
+    dudas = _propagar_dudas(cc)
+    if dudas is not cc:
+        cc, res = dudas, lineas(dudas)
     if any(c.marcada is not None for c in cc):
         cal = calidad_ocr(res[0], dpi, res[1])
         media = cal.get("confianza_media")
@@ -2499,7 +2547,9 @@ class MotorOcr:
         motivo) y los segundos. Con el tiempo común de la página (`presupuesto`): agotado, la tira se queda sin leer
         (`tiempo_agotado`) y no se lee ninguna más."""
         t0 = time.monotonic()
-        cand = [*(getattr(casillas, "quitadas", None) or []), *(c for c in casillas if c.marcada is None)]
+        # Las dudosas solo por su grupo (`grupo_dudoso`: una [X] o un [ ]) no son recuadros con contenido.
+        cand = [*(getattr(casillas, "quitadas", None) or []),
+                *(c for c in casillas if c.marcada is None and c.regla != "grupo_dudoso")]
         if img is None or not cand:
             return tsv, 0, [], time.monotonic() - t0
         presupuesto = presupuesto or PresupuestoRecuadros(None if plazo_s is None else t0 + plazo_s)

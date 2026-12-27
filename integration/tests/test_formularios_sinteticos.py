@@ -285,6 +285,54 @@ def test_sin_etiqueta_o_en_lectura_dudosa_no_se_afirma_y_solo_cuenta_la_palabra_
     assert "E]" not in texto and "SOLICITUD" in texto and "7" in texto
 
 
+def test_la_duda_de_una_casilla_con_tinta_alcanza_a_su_grupo():
+    """Pasada final de `casillas_en_lineas`: una casilla con tinta, o que era [X], que acaba dudosa deja dudoso su
+    grupo (fila y columna), y una [X] que cae así, el suyo, hasta que no cambie nada: ningún grupo sale con «[ ]» y
+    la elegida callada. Las dudosas solo por su grupo no se leen aparte como recuadros con contenido."""
+    from dataclasses import replace
+
+    from s9k_integracion import ocr
+    from s9k_integracion.ocr import CasillaDibujada, casillas_en_lineas
+
+    def cas(x, y, marcada, tinta, regla):
+        return CasillaDibujada(Caja(x / 1400, y / 500, LADO / 1400, LADO / 500), marcada, tinta, 0, regla)
+
+    def mira(cs):
+        filas = sorted({round(c.caja.y * 500) for c in cs})
+        tsv = _tsv([(k + 1, round(c.caja.x * 1400) + 60, y + 5, 80, 32, 95, f"Op{k}{j}")
+                    for k, y in enumerate(filas)
+                    for j, c in enumerate(c for c in cs if round(c.caja.y * 500) == y)])
+        cc, (lineas, *_) = casillas_en_lineas(tsv, cs)
+        return ({(round(c.caja.x * 1400), round(c.caja.y * 500)): (c.marcada, c.regla) for c in cc},
+                sum(x.texto.count("[ ]") for x in lineas))
+    # Matriz: fila 1 columna 2 rellena (descartada; su fila y su columna, `grupo_con_rellena`) y fila 3 columna 2
+    # marcada (dudosa por la columna): la fila 3 no sale «[ ]» con su [X] callada.
+    vacia, rell = (False, 0.0, "sin_tinta"), (None, 0.0, "grupo_con_rellena")
+    matriz = [cas(300, 60, *rell), cas(700, 60, *rell),
+              cas(300, 160, *vacia), cas(500, 160, *rell), cas(700, 160, *vacia),
+              cas(300, 260, *vacia), cas(500, 260, None, 0.45, "grupo_con_rellena"), cas(700, 260, *vacia)]
+    estados, en_blanco = mira(matriz)
+    assert [estados[(x, 260)] for x in (300, 700)] == [(None, "grupo_dudoso")] * 2
+    assert [estados[(x, 160)] for x in (300, 700)] == [(False, "sin_tinta")] * 2 and en_blanco == 2
+    # Una [X] vetada por la letra leída (sin tinta: marcada por una marca leída) deja dudosa su columna; la [X] de
+    # debajo cae, y con ella su fila.
+    cascada = [cas(300, 100, None, 0.0, "letra_dudosa"), cas(500, 100, *vacia),
+               cas(300, 200, True, 0.45, "tinta_marcada"), cas(500, 200, *vacia)]
+    estados, en_blanco = mira(cascada)
+    assert [estados[k] for k in ((300, 100), (500, 100), (300, 200), (500, 200))] == \
+        [(None, "letra_dudosa")] + [(None, "grupo_dudoso")] * 3 and en_blanco == 0
+    # En la lectura aparte, una [X] o un [ ] dudosos solo por su grupo no son recuadros con contenido.
+    m = object.__new__(ocr.MotorOcr)
+    m.config = ocr.ConfigOcr(formularios=True)
+    img = np.full((500, 1400), 255, np.uint8)
+    for c in cascada:
+        _recuadro(img, round(c.caja.x * 1400), round(c.caja.y * 500))
+        _aspa(img, round(c.caja.x * 1400), round(c.caja.y * 500))
+    m._tsv = lambda ruta, dpi, psm=None, **k: _tsv([(1, 10, 10, 30, 30, 95, "X")], ancho=200, alto=60)
+    dudosas = [replace(c, marcada=None, regla="grupo_dudoso") for c in cascada]
+    assert m._leer_recuadros(img, DPI, _tsv([]), dudosas, presupuesto=ocr.PresupuestoRecuadros())[2] == []
+
+
 def test_sin_forma_de_marca_no_hay_x_y_un_marco_con_casillas_dentro_no_es_una_casilla():
     """[X] solo con una marca: aspa, visto o relleno, o una marca leída dentro; la tinta de un dígito o una letra no
     basta (dudosa). Un marco que encierra dos o más recuadros menores no es una casilla: mandan los de dentro."""
@@ -541,6 +589,18 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
         r = casillas_dibujadas(img, DPI)
         assert [(c.marcada, c.regla) for c in r] == [(None, "grupo_con_rellena")] * 2, en_fila
         assert r.descartadas == {"rellena": 1}
+    # «Sí [ ] … No [relleno]» más separados que `GRUPO_PASO_MAX` lados: en su renglón y sin otra casilla en medio,
+    # el mismo grupo. Con otra casilla (de otro tamaño) en medio, no.
+    img = np.full((200, 700), 255, np.uint8)
+    _recuadro(img, 50, 60)
+    _recuadro(img, 550, 60)
+    img[60:60 + LADO, 550:550 + LADO] = 0
+    r = casillas_dibujadas(img, DPI)
+    assert [(round(c.caja.x * 700), c.regla) for c in r] == [(50, "grupo_con_rellena")]
+    assert r.descartadas == {"rellena": 1}
+    _recuadro(img, 280, 50, lado=60)
+    assert [(round(c.caja.x * 700), c.regla) for c in casillas_dibujadas(img, DPI)] == [(50, "sin_tinta"),
+                                                                                        (280, "sin_tinta")]
     # El que falta, el último de una fila o de una columna (a un paso): toda la fila o la columna, dudosa.
     for en_fila in (True, False):
         img = np.full((200, 500), 255, np.uint8)
