@@ -320,12 +320,13 @@ def revelada_aunque_cerrado(cx: Contexto) -> dict[str, list[str]]:
     """Las citas que revela la orden y cuyo documento o fragmento cerró una persona (de los que ve quien ordena): cita -> cuáles. A quien se le
     revela las lee igual, y solo esa persona (`citas`)."""
     b, quien, res = cx.b, quien_ordena(cx), {}
-    for r in b.plan().crear.get(M.CONCESION, ()):
+    otra_vez = [i for i, props in b.plan().cambiar.get(M.REVELACION, ()) if props.get("repetida_en")]
+    for r in [*b.plan().crear.get(M.CONCESION, ()), *b.buscar(M.CONCESION, "revelacion_id", otra_vez)]:
         c = Concesion.model_validate_json(r["contenido"])
         if c.elemento.tipo != TipoElemento.evidencia or (e := b.nodo(M.EVIDENCIA, c.elemento.id)) is None or not quien.ve(M.EVIDENCIA, e["id"]):
             continue
         ctx = quien_lo_recibe(cx, c)
-        if cierran := {x["id"] for de, x in encima_de(b, e) if cerrado_por_alguien(b, de, x) and quien.ve(de, x["id"])
+        if cierran := {x["id"] for de, x in encima_de(b, e) if cerrado_por_alguien(x) and quien.ve(de, x["id"])
                        and not decidir_visibilidad(estado_de(b, x), ctx).visible}:
             res[e["id"]] = sorted(cierran)
     return res
@@ -337,7 +338,7 @@ def dejan_de_leer(cx: Contexto) -> dict[str, list[str]]:
     b, antes, quien, res = cx.b, cx.b.publicado(), quien_ordena(cx), {}
     decididas = {c["registro_id"] for c in b.plan().crear.get(M.CLASIFICACION, ())}
     nombradas = [r for i in sorted(decididas) if (e := POR_PREFIJO.get(prefijo_de(i) or "")) in (M.DOCUMENTO, M.FRAGMENTO)
-                 and (r := b.nodo(e, i)) is not None and cerrado_por_alguien(b, e, r)]
+                 and (r := b.nodo(e, i)) is not None and cerrado_por_alguien(r)]
     citas = {e["id"]: e for r in nombradas for e in b.buscar(M.EVIDENCIA, "document_id", [r.get("document_id") or r["id"]])
              if r["id"] in (e["document_id"], e["chunk_id"]) and quien.ve(M.EVIDENCIA, e["id"])}
     por_clave: dict[str, list[Registro]] = {}

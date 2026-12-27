@@ -84,7 +84,7 @@ def ocultar(esc, l, pieza):  # noqa: F811
 @pytest.mark.parametrize("caso, fragmentos, visto, por_decidir", [
     ("editar otro párrafo", [[CANTA], [SECRETO], [NUEVA]], [CANTA, NUEVA], []),
     ("mover el pasaje", [[SECRETO], [CANTA], [MAR]], [CANTA, MAR], []),
-    ("cambiar los límites", [[CANTA, SECRETO], [MAR, NUEVA]], [CANTA, MAR, NUEVA], None),
+    ("cambiar los límites", [[CANTA, SECRETO], [MAR, NUEVA]], [MAR, NUEVA], None),
     ("partir el pasaje", [[CANTA], [SECRETO[:23]], [SECRETO[24:]], [MAR]], [CANTA, MAR], None),
     ("retocar una palabra", [[CANTA], [RETOCADO], [MAR]], [CANTA, MAR], [1]),
     ("retocar y editar otro", [[NUEVA], [RETOCADO], [MAR]], [MAR], [0, 1]),
@@ -99,6 +99,8 @@ def test_lo_oculto_sigue_a_su_texto_en_la_version_siguiente(esc, pieza, caso, fr
     publicar(esc, l := version(2, fragmentos))
     vistos, citas = a_la_vista(esc)
     assert vistos == hechos(*visto)
+    # «CANTA» llega en el mismo fragmento que lo ocultado: está cerrado entero, así que solo consta en la versión anterior.
+    assert CANTA in citas
     # Ocultar solo la afirmación dejó su cita a la vista: idéntica, sigue como estaba; retocada o partida, no.
     assert {c for c in citas if c in (RETOCADO, SECRETO, SECRETO[:23], SECRETO[24:])} == ({SECRETO} if pieza == "afirmacion" else set())
     if por_decidir is not None:
@@ -162,6 +164,23 @@ def test_lo_que_no_se_puede_descartar_en_otra_version_se_oculta_y_se_avisa(esc):
     corregir(esc, "cambiar_visibilidad", [v2.doc], {"nivel": "partida", "por_decidir": True}, n="de-una-vez", estado="rechazado")
     corregir(esc, "cambiar_visibilidad", [corta], {"nivel": "partida"}, n="mirada")
     assert "llave de plata" in a_la_vista(esc)[1] and not nodos(esc, M.AVISO, estado="pendiente")
+
+
+def test_una_cita_que_ya_se_veia_no_se_lee_si_una_persona_tiene_cerrado_su_fragmento(esc):  # noqa: F811
+    """Se cerrara por lo que heredó o de una vez, sin nombrarlo. La cita conserva su nivel: se lee al abrirlo."""
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "fragmento")
+    publicar(esc, l := version(2, [[CANTA], [NUEVA, MAR]]))
+    mar, junto = cita_de(esc, 2, MAR)["id"], l.frases[1]["id"]
+
+    def se_lee():
+        return nodo(esc, M.EVIDENCIA, mar)["nivel"], leer(esc, lambda b: visible(b, M.EVIDENCIA, mar, jugador(b, P1, None, 99)))
+    assert nodo(esc, M.FRAGMENTO, junto)["cautela_de"] and se_lee() == ("partida", False)
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto", "por_decidir": True}, n="cierra")
+    assert nodo(esc, M.FRAGMENTO, junto)["en_bloque"] and se_lee() == ("partida", False)
+    deshacer(esc, l, "cierra", "d")
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "partida", "por_decidir": True}, n="abre")
+    assert se_lee() == ("partida", True)
 
 
 @pytest.mark.parametrize("pieza", ["fragmento", "cita"])
@@ -295,7 +314,8 @@ def test_lo_ocultado_en_una_cita_no_se_suelta_al_abrir_su_fragmento(esc):  # noq
     publicar(esc, l := version(2, [[SECRETO, CANTA], [MAR]]))
     corregir(esc, "cambiar_visibilidad", [l.frases[0]["id"]], {"nivel": "partida"}, n="abre")
     publicar(esc, l := version(3, [[CANTA], [SECRETO, MAR]]))
-    assert a_la_vista(esc) == (hechos(CANTA, MAR), {CANTA, MAR}) and avisados(esc) == {l.frases[1]["id"]}
+    # «MAR» llega en el fragmento que se cierra: solo se lee en las versiones anteriores.
+    assert a_la_vista(esc) == (hechos(CANTA), {CANTA, MAR}) and avisados(esc) == {l.frases[1]["id"]}
 
 
 @pytest.mark.parametrize("pieza", ["fragmento", "cita"])
@@ -811,9 +831,9 @@ def test_lo_que_junta_dos_pasajes_ocultos_con_niveles_que_no_se_comparan_vuelve_
     corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, MAR)["chunk_id"]], {"nivel": "secreto"}, n="otro")
     publicar(esc, version(2, [[CANTA, SECRETO, MAR]]))
     junto = cita_de(esc, 2, CANTA)["chunk_id"]
-    assert nodo(esc, M.FRAGMENTO, junto)["nivel"] == "pendiente_clasificacion" and a_la_vista(esc) == (hechos(CANTA), {CANTA})
+    assert nodo(esc, M.FRAGMENTO, junto)["nivel"] == "pendiente_clasificacion" and a_la_vista(esc) == (set(), {CANTA})
     deshacer(esc, l, "otro", "d1")
-    assert (nodo(esc, M.FRAGMENTO, junto)["nivel"], a_la_vista(esc)[0]) == ("personaje", hechos(CANTA, MAR))
+    assert (nodo(esc, M.FRAGMENTO, junto)["nivel"], a_la_vista(esc)) == ("personaje", (set(), {CANTA, MAR}))
     deshacer(esc, l, "uno", "d2")
     f = nodo(esc, M.FRAGMENTO, junto)
     assert (f["nivel"], f["niveles_origen"], cita_de(esc, 2, CANTA)["nivel"]) == ("partida", ["partida"], "partida")

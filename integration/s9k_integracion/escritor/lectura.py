@@ -16,7 +16,14 @@ from pydantic import ValidationError
 
 from s9k_contrato.comun import ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento
 from s9k_contrato.errores import CodigoError as C
-from s9k_contrato.publicacion import Concesion, Revelacion, RevocacionConcesion, concesion_id, concesiones_efectivas
+from s9k_contrato.publicacion import (
+    Concesion,
+    ProcedenciaRevelacion,
+    Revelacion,
+    RevocacionConcesion,
+    concesion_id,
+    concesiones_efectivas,
+)
 from s9k_contrato.web import (
     AccesoBoveda,
     ApoyoEvidencia,
@@ -292,8 +299,16 @@ def _concesiones_de(b: Borrador, r: Registro, lectores: Iterable[ContextoLector]
 
 
 def revelada_en(b: Borrador, r: Registro, lectores: Iterable[ContextoLector]) -> int | None:
-    """La revisión en que se le reveló a alguno de ellos, la última vez (`citas.cita_a_la_vista`)."""
-    return max(((b.nodo(M.CONCESION, c.concesion_id) or {}).get("revision") or 0 for c in _concesiones_de(b, r, lectores)), default=None)
+    """La revisión en que una persona se lo reveló a alguno de ellos, la última vez (`citas.cita_a_la_vista`)."""
+    return max((concedida_en(b, c) for c in _concesiones_de(b, r, lectores)), default=None)
+
+
+def concedida_en(b: Borrador, c: Concesion) -> int:
+    """La última vez que una persona ordenó esa revelación: al concederla o al repetirla (`revelaciones.aplicar`). 0, si no consta o la
+    concedió la regla automática, que no manda sobre lo que alguien cerró."""
+    de, suya = b.nodo(M.REVELACION, c.revelacion_id) or {}, b.nodo(M.CONCESION, c.concesion_id) or {}
+    al_concederla = 0 if de.get("procedencia") == ProcedenciaRevelacion.regla_sesion_compartida.value else suya.get("revision") or 0
+    return max(al_concederla, de.get("repetida_en") or 0)
 
 
 def documento_de_la_cita(b: Borrador, evidencia_id: str, ctx: ContextoLector) -> Registro | None:
@@ -563,8 +578,12 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx))
 
     def ve_cita(i: str) -> bool:
+        """También la que se va a conceder: la regla no abre lo que una persona cerró, ni diciendo que lo abre (`citas`)."""
         e = b.nodo(M.EVIDENCIA, i)
-        return ve(e) if e is not None and e["elemento_clave"] in incluidos else visible(b, M.EVIDENCIA, i, ctx)
+        if e is None or e["elemento_clave"] not in incluidos:
+            return visible(b, M.EVIDENCIA, i, ctx)
+        return ve(e) and cita_a_la_vista(b, e, lambda x: x["elemento_clave"] in incluidos or decidir_visibilidad(estado_de(b, x), ctx).visible,
+                                         lambda x: revelada_en(b, x, [ctx]) or 0)
 
     def ve_entidad(i: str) -> bool:
         return ve(b.nodo(M.ENTIDAD, i)) and any(ve(n) for n in b.buscar(M.NOMBRE, "titular_id", [i]))
@@ -598,6 +617,6 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             r = b.nodo(M.EQUIVALENCIA, e.id)
             if r is None or not all(ve_entidad(i) for i in r["entidades"]):
                 return False
-        elif e.tipo != T.evidencia:
+        elif e.tipo != T.evidencia or not ve_cita(e.id):
             return False
     return True

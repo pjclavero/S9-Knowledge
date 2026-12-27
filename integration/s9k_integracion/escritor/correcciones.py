@@ -634,7 +634,7 @@ _DERIVADAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores",
 _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo", "predicado_es", "polaridad", "modalidad", "referidos",
                       "corregida", "entidad_id", "lugar_id", "tiempo", "entidades"}) | _DERIVADAS,
            frozenset({"nivel", "niveles_origen", "nivel_declarado", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque",
-                      "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela"}))
+                      "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "cerrada_en"}))
 #: Ha pasado a ser parte de otra: no se le devuelve nada.
 _EN_OTRA = ("unida", "fusionada", ANULADA)
 
@@ -688,7 +688,8 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     for etiqueta, ident, props in huella["cambios"]:
         r = cx.b.nodo(etiqueta, ident)
         # Las claves se derivan del contenido: una migración de claves posterior no impide deshacer.
-        if any(r.get(k) != despues for k, (_, despues) in props.items() if etiqueta != M.AFIRMACION or k not in _DERIVADAS):
+        # Que otra orden lo cerrara también después, sin cambiar nada más, tampoco: si estorba, lo dice `impedimento`.
+        if any(r.get(k) != despues for k, (_, despues) in props.items() if k != "cerrada_en" and (etiqueta != M.AFIRMACION or k not in _DERIVADAS)):
             raise _no("un cambio posterior afecta al mismo objeto: deshazlo antes", ident)
     recalculo = None
     if op == CorrectionOp.cambiar_visibilidad:
@@ -726,7 +727,8 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     cerradas = equivalencias.cerradas_mientras(cx, huella["cambios"], desde)
     situar = [i for e, i, p in huella["cambios"] if "precisa_a" in p and cx.b.nodo(e, i).get("precisa_a") != p["precisa_a"][1]]
     for etiqueta, ident, props in huella["cambios"]:
-        r = cx.b.cambiar(etiqueta, ident, **{k: antes for k, (antes, _) in props.items()})
+        hoy = cx.b.nodo(etiqueta, ident)                     # si se cerró otra vez después, se cerró entonces
+        r = cx.b.cambiar(etiqueta, ident, **{k: antes for k, (antes, despues) in props.items() if k != "cerrada_en" or hoy.get(k) == despues})
         if etiqueta == M.AFIRMACION and r.get("clave_logica"):
             contenido = Claim.model_validate_json(r["contenido"])
             r = cx.b.cambiar(M.AFIRMACION, ident, **{
