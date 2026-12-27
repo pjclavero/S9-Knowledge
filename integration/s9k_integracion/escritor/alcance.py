@@ -223,7 +223,9 @@ def denegado_por(cx: Contexto) -> dict[str, list[str]]:
         for c in antes.listar(M.CORRECCION):
             for e, x, cambia in json.loads(c["cambios"])["cambios"] if c["estado"] == "vigente" else ():
                 hoy = antes.nodo(e, x) if (e, x) in de and cambia.get("nivel", [None, None])[1] == denegado else None
-                if hoy is not None and hoy["nivel"] == denegado and quien.veria(e, {**hoy, **{k: era for k, (era, _) in cambia.items()}}):
+                # Como estaba, y sin contar el hecho del que hoy es parte: a ese también lo cierra lo que se denegó.
+                if hoy is not None and hoy["nivel"] == denegado and quien.veria(
+                        e, {**hoy, **{k: era for k, (era, _) in cambia.items()}, "union_aparte": True}):
                     ordenes.setdefault((e, x), set()).add(c["id"])
         if ordenes and any(all(quien.ve(M.EVIDENCIA, x) or (M.EVIDENCIA, x) in ordenes for x in a.citas) for a in suyos):
             res[i] = sorted(set().union(*ordenes.values()))

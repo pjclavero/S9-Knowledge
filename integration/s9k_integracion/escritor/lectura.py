@@ -124,7 +124,7 @@ def la_abre(concesion: Registro, r: Registro) -> bool:
     pregunta por uno de sus apoyos, ¿no es más cerrado que lo que sostenía la pieza al revelarla?"""
     if concesion.get("registros") is not None and r["id"] not in concesion["registros"]:
         return False
-    return DE_UN_APOYO not in r or abre(dict(x.split() for x in concesion.get("niveles") or ()).get(r["id"]), r[DE_UN_APOYO].split())
+    return DE_UN_APOYO not in r or abre(dict(x.split() for x in concesion.get("niveles") or ()).get(r["id"]), r[DE_UN_APOYO])
 
 
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
@@ -187,10 +187,11 @@ def avisos_para(b: Borrador, ctx: ContextoLector) -> list[Registro]:
 
 def _veia_el_otro(b: Borrador, junto_a: str, ctx: ContextoLector) -> bool:
     """El aviso dice que dos hechos son el mismo: también hay que ver, como estaba y con alguna de sus fuentes, el que la orden cerró o
-    retiró."""
+    retiró. Las del que se quedó aparte cuelgan hoy de él, pero quien solo ve esas no sabe que lo diga nadie más."""
     ident, nivel = junto_a.split()
     r = {**b.nodo(M.AFIRMACION, ident), "nivel": nivel, "niveles_origen": [nivel]}                    # type: ignore[dict-item]
-    return r["estado"] != ANULADA and _alcanza_una_fuente(b, r, ctx)
+    return r["estado"] != ANULADA and _alcanza_una_fuente(b, r, ctx) and (
+        concedida(b, r, ctx) or any(not a.aparte for a in _vistos(b, r, ctx)))
 
 
 def _citas_del_aviso(b: Borrador, a: Registro, ctx: ContextoLector) -> list[str]:
