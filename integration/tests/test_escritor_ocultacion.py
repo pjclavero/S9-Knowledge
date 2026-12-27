@@ -235,6 +235,62 @@ def test_lo_que_espera_decision_sigue_esperando_si_el_documento_cambia_de_ambito
     assert {a["ambito_id"] for a in nodos(esc, M.AVISO, clase="por_decidir", estado="pendiente")} == {P2.ambito_id}
 
 
+def test_lo_cerrado_de_un_documento_del_que_no_se_afirma_nada_tambien_viaja_con_el(esc):  # noqa: F811
+    """Solo nombra a Dora: ni un hecho. Lo cerrado por su nombre, lo que lo heredó y lo que espera siguen igual en el destino."""
+    def solo_la_nombra(rev, *frases):
+        l = Lote(f"v{rev}", ambito=P1, nivel="partida", doc="cuaderno", revision=rev)
+        l.entidad("Dora", *map(l.frase, frases))
+        return l
+    publicar(esc, l1 := solo_la_nombra(1, CANTA, SECRETO, MAR))
+    corregir(esc, "cambiar_visibilidad", [l1.frases[1]["id"]], {"nivel": "secreto"}, n="cierra")
+    publicar(esc, l2 := solo_la_nombra(2, CANTA, NUEVA))
+    esperan = {l2.frases[1]["id"]}
+    assert avisados(esc) == esperan and a_la_vista(esc) == (set(), {CANTA, MAR})
+    mover(esc, l2, P2)
+    assert avisados(esc) == esperan and a_la_vista(esc, P2) == (set(), {CANTA, MAR}) and a_la_vista(esc) == (set(), set())
+
+    def se_ve(i):
+        return leer(esc, lambda b: visible(b, M.FRAGMENTO, i, jugador(b, P2, None, 99)))
+    assert [se_ve(i) for i in (l1.frases[0]["id"], l1.frases[1]["id"], *esperan)] == [True, False, False]
+
+
+@pytest.mark.parametrize("v1", [V1, [[CANTA, SECRETO], [CANTA], [MAR]]], ids=["se juntan", "llega literal"])
+def test_se_avisa_si_un_fragmento_cerrado_tapa_lo_que_se_leia(esc, v1):  # noqa: F811
+    publicar(esc, l := version(1, v1))
+    ocultar(esc, l, "fragmento")
+    assert a_la_vista(esc)[0] == hechos(CANTA, MAR) and avisados(esc) == set()
+    publicar(esc, l2 := version(2, [[CANTA, SECRETO], [MAR]]))
+    esperan = {l2.frases[0]["id"]}
+    assert a_la_vista(esc)[0] == hechos(MAR) and avisados(esc) == esperan
+    publicar(esc, l3 := version(3, [[MAR], [CANTA, SECRETO]]))                # nadie ha contestado: la siguiente también espera
+    esperan |= {l3.frases[1]["id"]}
+    assert avisados(esc) == esperan
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "partida", "por_decidir": True}, n="de una vez", estado="rechazado")
+    corregir(esc, "cambiar_visibilidad", [l3.frases[1]["id"]], {"nivel": "partida"}, n="abre")
+    assert a_la_vista(esc)[0] == hechos(CANTA, MAR) and SECRETO not in a_la_vista(esc)[1]
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto", "por_decidir": True}, n="cierra")
+    assert avisados(esc) == set()
+
+
+def test_no_se_avisa_de_lo_que_se_sigue_leyendo_en_otro_fragmento_ni_de_lo_que_ya_se_decidio(esc):  # noqa: F811
+    def repetida(rev):
+        """«CANTA» se cita dos veces: junto a lo oculto y aparte."""
+        l = Lote(f"v{rev}", ambito=P1, nivel="partida", doc="cuaderno", revision=rev)
+        l.frase(f"{CANTA} {SECRETO}", citada=False)
+        citas = [l.cita(CANTA), l.cita(SECRETO)]
+        l.entidad("Dora", *citas, l.frase(CANTA), l.frase(MAR))
+        return l
+    publicar(esc, l := version(1, V1))
+    ocultar(esc, l, "fragmento")
+    publicar(esc, repetida(2))
+    assert CANTA in a_la_vista(esc)[1] and avisados(esc) == set()
+    publicar(esc, l := version(3, [[CANTA, SECRETO], [MAR]]))
+    assert avisados(esc) == {l.frases[0]["id"]}
+    corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto", "por_decidir": True}, n="cierra")
+    publicar(esc, version(4, [[CANTA, SECRETO], [MAR]]))
+    assert avisados(esc) == set()
+
+
 @pytest.mark.parametrize("nivel", ["partida", "secreto"])
 def test_decidir_sobre_una_parte_no_suelta_el_resto(esc, nivel):  # noqa: F811
     """Oculto «A + S»; llega solo A y alguien decide sobre A (la abre o la confirma); vuelve S con A retocada."""

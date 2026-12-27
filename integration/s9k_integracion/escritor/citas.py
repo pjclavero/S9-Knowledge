@@ -8,8 +8,11 @@ su fuente (un documento con partes de distinto nivel), lo que una parte sostiene
 
 A quien se le reveló la cita, no le hace falta ver su fragmento ni su documento. Pero si alguno de los dos lo cerró una persona, manda lo último
 que se ordenó de cualquiera de los tres: revelarla (o volver a revelarla) después se la abre a esa persona, y cerrarlos después se la vuelve a
-cerrar; si no consta qué fue antes, cerrada; y lo que concedió la regla automática no cuenta como orden. Deshacer un cierre es como si no se
-hubiera dado. Si lo único que se cerró es la cita, por su nombre, manda el contrato: la concesión sigue abriéndola, y para quitarla se revoca.
+cerrar; si no consta qué fue antes, cerrada. Deshacer un cierre es como si no se hubiera dado. Si ninguno de los dos lo cerró una persona, aunque
+sí la cita, por su nombre, manda el contrato: la concesión sigue abriéndola, y para quitarla se revoca.
+
+Eso, si se la reveló una persona. Lo que concede la regla automática no es una orden: el cierre de una persona gana siempre, el de la cita, el de
+su fragmento o el de su documento, antes o después (`lectura.estado_de` no cuenta esa concesión sobre lo que está cerrado así).
 
 Cuándo se cerró cada pieza lo lleva ella (`cerrada_en`): quien lee no recorre las órdenes ni el historial, que la web no carga.
 """
@@ -23,6 +26,10 @@ from s9k_contrato.comun import NivelVisibilidad as N
 from . import modelo as M
 from .estado import Borrador, Registro
 from .ocultacion import expreso, restringe
+
+
+#: En lugar de la revisión en que una persona reveló algo: lo concedió la regla automática.
+DE_LA_REGLA = -1
 
 
 def cerrado_por_alguien(x: Registro) -> bool:
@@ -44,26 +51,31 @@ def encima_de(b: Borrador, e: Registro) -> list[tuple[str, Registro]]:
 
 def cita_a_la_vista(b: Borrador, e: Registro, alcanza: Callable[[Registro], bool], revelada_en: Callable[[Registro], int | None]) -> bool:
     """`alcanza`: si ve, por sí misma, una pieza como esa. `revelada_en`: la revisión en que una persona se la reveló a quien mira, la última
-    vez; 0, si no consta o la concedió la regla; None, si no se le reveló."""
+    vez; 0, si no consta; `DE_LA_REGLA`; None, si no se le reveló."""
     if not alcanza(e):
         return False
-    cierran = [x for _, x in encima_de(b, e) if not alcanza(x)]
-    if not cierran:
+    encima = [x for _, x in encima_de(b, e) if not alcanza(x)]
+    if not encima:
         return True
     cuando = revelada_en(e)
-    return cuando is not None and not _cerrada_desde(cuando, [e, *cierran])
+    return cuando is not None and not _manda_el_cierre(e, encima, cuando)
 
 
 def vuelta_a_cerrar(b: Borrador, e: Registro, revelada: int) -> bool:
-    """Revelada en esa revisión, ¿la ha cerrado después alguien al cerrar su fragmento o su documento? Entonces, revelarla otra vez es otra
-    orden (`revelaciones.aplicar`)."""
-    cierran = [x for _, x in encima_de(b, e) if cerrado_por_alguien(x)]
-    return bool(cierran) and _cerrada_desde(revelada, [e, *cierran])
+    """Revelada en esa revisión, ¿la ha cerrado después alguien? Entonces, revelarla otra vez es otra orden (`revelaciones.aplicar`). Con el mismo
+    criterio que al leerla, para quien no alcance nada de lo que tiene encima."""
+    return _manda_el_cierre(e, [x for _, x in encima_de(b, e)], revelada)
 
 
-def _cerrada_desde(revision: int, piezas: list[Registro]) -> bool:
-    """¿Cerró una persona alguna de esas desde entonces? Sí, si no consta cuándo la cerró."""
-    return any((x.get("cerrada_en") or inf) >= revision for x in piezas if cerrado_por_alguien(x))
+def _manda_el_cierre(e: Registro, encima: list[Registro], revelada: int) -> bool:
+    """Entre haberla revelado en esa revisión y lo que tiene encima, ¿manda lo que cerró una persona? Si encima no cerró nada, no. Si no consta
+    cuándo lo cerró, sí."""
+    cerradas = [x for x in encima if cerrado_por_alguien(x)]
+    if revelada == DE_LA_REGLA:
+        return bool(cerradas) or cerrado_por_alguien(e)
+    if cerradas and cerrado_por_alguien(e):
+        cerradas.append(e)
+    return any((x.get("cerrada_en") or inf) >= revelada for x in cerradas)
 
 
-__all__ = ["cerrado_por_alguien", "cita_a_la_vista", "encima_de", "vuelta_a_cerrar"]
+__all__ = ["DE_LA_REGLA", "cerrado_por_alguien", "cita_a_la_vista", "encima_de", "vuelta_a_cerrar"]

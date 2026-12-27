@@ -6,7 +6,7 @@ import pytest
 from escritor_fabrica import P1, P2, V, Lote, elemento, ent, revelacion, sesion
 from s9k_contrato.ids import derive_id
 from s9k_contrato.motor import AlcanceConsulta
-from s9k_contrato.publicacion import Destinatario
+from s9k_contrato.publicacion import Destinatario, Revelacion
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import A_ALGUIEN
 from s9k_integracion.escritor.candidatas import CandidatasPublicadas
@@ -167,17 +167,86 @@ def test_volver_a_revelar_la_cita_despues_de_cerrar_su_documento_es_otra_orden()
     assert nodos(w, M.REVELACION) == antes and len(nodos(w, M.CONCESION)) == 1
 
 
-@pytest.mark.parametrize("caso", ["cerrado", "vuelve a cerrarse"])
-def test_la_regla_automatica_no_abre_una_cita_de_un_fragmento_que_cerro_una_persona(caso):
-    """La propuesta lleva la cita. Ella y el hecho los abrió alguien después; el fragmento, no, o se deshizo que lo abrieran."""
+@pytest.mark.parametrize("cierra", ["el documento", "el fragmento"])
+def test_un_hecho_no_se_lee_por_una_cita_que_no_se_ve(cierra):
+    """La cita y el hecho se abrieron después; lo que tiene encima, no."""
     w = _escritor_en_memoria()
-    bruno = tres(w)
+    tres(w)
+    l, cita, hecho = con_una_cita(w)
+    encima, demas = [l.doc, l.frases[0]["id"]][::1 if cierra == "el documento" else -1]
+    corregir(w, "cambiar_visibilidad", [encima], {"nivel": "secreto"}, n="cierra")
+    corregir(w, "cambiar_visibilidad", [demas, cita, hecho], {"nivel": "partida"}, n="abre")
+
+    def se_lee():
+        return leer(w, lambda b: ver_afirmacion(b, hecho, jugador(b, P1, None, 99))).visible
+    assert nodo(w, M.EVIDENCIA, cita)["nivel"] == nodo(w, M.AFIRMACION, hecho)["nivel"] == "partida" and not se_lee()
+    corregir(w, "cambiar_visibilidad", [encima], {"nivel": "partida"}, n="lo de encima")
+    assert se_lee()
+
+
+def test_confirmar_la_cita_no_se_la_quita_a_quien_se_la_revelaron():
+    """La cita y su fragmento son secretos por su fuente. Solo cuenta lo que una persona cierra encima de ella."""
+    w = _escritor_en_memoria()
+    tres(w)
+    ana = ent("Ana")
+    l = Lote("uno", ambito=P1, nivel="secreto", doc="uno")
+    l.afirma(l.referir(DORA), "guarda", "la llave", cita := l.frase("Dora guarda la llave"))
+    publicar(w, l)
+    da(w, revelar("evidencia", cita, ana))
+    assert lee(w, cita, ana)[0]
+    assert da(w, orden("cambiar_visibilidad", [cita], {"nivel": "secreto"}, n="confirma")).dejan_de_leer == {}
+    assert lee(w, cita, ana)[0] and da(w, revelar("evidencia", cita, ana, n="de más")).revelaciones_aplicadas == 0
+    da(w, orden("cambiar_visibilidad", [l.frases[0]["id"]], {"nivel": "secreto"}, n="el fragmento"))
+    assert not lee(w, cita, ana)[0]
+    assert da(w, revelar("evidencia", cita, ana, n="otra vez")).revelaciones_aplicadas == 1 and lee(w, cita, ana)[0]
+
+
+def lo_que_oyen_todos(w):
+    """Una fuente propone revelar un hecho y su cita a quienes estaban: lo aplica la regla."""
     l = Lote("oido", ambito=P1, nivel="grupo", sesion=3, doc="oido")
     cita = l.frase("Dora guarda la llave")
     hecho = l.afirma(l.referir(DORA), "guarda", "la llave", cita)
     l.propone([elemento("afirmacion", hecho).model_dump(mode="json"), elemento("evidencia", cita).model_dump(mode="json")],
               {"tipo": "participantes_sesion", "resolution": "resuelta"}, l.frase("Todos lo oyen", nivel="partida"))
     publicar(w, l)
+    return l, cita, hecho
+
+
+def test_lo_que_concedio_la_regla_deja_de_leerse_si_alguien_cierra_la_cita_y_lo_que_revelo_una_persona_no():
+    w = _escritor_en_memoria()
+    bruno, ana = tres(w), ent("Ana")
+    _, cita, hecho = lo_que_oyen_todos(w)
+    _activar(w)
+    assert w.registrar_sesion(sesion(P1, 3, [ana, bruno], compartida=True)).state == "publicado"
+    dada, = nodos(w, M.REVELACION)
+    assert nodos(w, M.CONCESION) and lee(w, cita, bruno)[0]
+    r = da(w, orden("cambiar_visibilidad", [cita], {"nivel": "secreto"}, n="cierra"))
+    assert r.dejan_de_leer == {cita: sorted([ana, bruno])} and not lee(w, cita, bruno)[0]
+    # Una persona ordena la misma revelación: ahora sí cuenta, y desde entonces manda el contrato.
+    dada = Revelacion.model_validate_json(dada["contenido"])
+    misma = revelacion(P1, dada.elementos, dada.destinatario, 3, concedida_por="p")
+    assert misma.revelacion_id == dada.revelacion_id
+    r = da(w, orden("revelar", [hecho, cita], {"revelacion": misma.model_dump(mode="json")}, n="persona"))
+    assert r.revelaciones_aplicadas == 1 and lee(w, cita, bruno)[0]
+    assert da(w, orden("cambiar_visibilidad", [cita], {"nivel": "director"}, n="otra vez")).dejan_de_leer == {} and lee(w, cita, bruno)[0]
+
+
+def test_la_regla_no_concede_una_cita_que_alguien_cerro_por_su_nombre_aunque_ya_la_vean():
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    _, cita, _ = lo_que_oyen_todos(w)
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "grupo"}, n="confirma")
+    _activar(w)
+    assert w.registrar_sesion(sesion(P1, 3, [ent("Ana"), bruno], compartida=True)).state == "publicado"
+    assert not nodos(w, M.CONCESION) and nodos(w, M.PROPUESTA)[0]["motivo_no_aplicada"] == "cierre_incompleto"
+
+
+@pytest.mark.parametrize("caso", ["cerrado", "vuelve a cerrarse"])
+def test_la_regla_automatica_no_abre_una_cita_de_un_fragmento_que_cerro_una_persona(caso):
+    """La propuesta lleva la cita. Ella y el hecho los abrió alguien después; el fragmento, no, o se deshizo que lo abrieran."""
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    l, cita, hecho = lo_que_oyen_todos(w)
     trozo = l.frases[0]["id"]
     corregir(w, "cambiar_visibilidad", [trozo], {"nivel": "personaje"}, n="cierra")
     abre = orden("cambiar_visibilidad", [trozo], {"nivel": "grupo"}, n="abre")

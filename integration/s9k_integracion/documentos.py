@@ -237,7 +237,9 @@ EXTRACTOR_TABLAS = "+tablas-v1"
 MOTIVO_DESCARTE = {"rellena": "estar relleno entero (viñeta o icono)",
                    "peine": "ser recuadros de dígitos o letras pegados",
                    "tope": "superar el tope de casillas por imagen (quedan más sin mirar)",
-                   "no_confirmada": "no confirmarse a la resolución real (puede ser una casilla de trazo fino)"}
+                   "no_confirmada": "no confirmarse a la resolución real (puede ser una casilla de trazo fino)",
+                   "falta_recuadro": "faltar en su fila de opciones (cruzado o tachado por la marca: el grupo no se da "
+                                     "por contestado)"}
 #: Por qué una casilla dibujada quedó sin decidir (regla de `casillas_detalle`, aviso visible).
 MOTIVO_DUDOSA = {"glifo_contradice": "un glifo leído en el recuadro que contradice su tinta",
                  "contornos_contradicen": "contornos del mismo recuadro con estados distintos",
@@ -249,7 +251,8 @@ MOTIVO_DUDOSA = {"glifo_contradice": "un glifo leído en el recuadro que contrad
                  "pagina_dudosa": "estar en una lectura dudosa (no se afirma un estado sobre ella)",
                  "letra_leida": "una letra o una cifra leída dentro (no un aspa)",
                  "letra_dudosa": "una letra leída dentro sin confianza, en un aspa que no es clara",
-                 "letra_sin_comprobar": "no poder leer lo que hay dentro (error o sin tiempo)"}
+                 "letra_sin_comprobar": "no poder leer lo que hay dentro (error o sin tiempo)",
+                 "fila_sin_recuadro": "faltar otro recuadro de su fila de opciones (el grupo no se da por contestado)"}
 
 
 def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tuple[list[TramoPagina], list[int], list[dict]]:

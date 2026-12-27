@@ -210,7 +210,7 @@ def planificar(cx: Contexto, documento_id: str, destino_id: str, nivel: N | None
     niveles = _niveles(d, lotes, nivel)
     inf.lotes, inf.nivel = len(lotes), combinar_restrictivo(*niveles.values()).value
 
-    decisiones = _Decisiones(cx, d["ambito_id"], citas, apoyos, [lote for lote, _ in lotes])
+    decisiones = _Decisiones(cx, d["ambito_id"], documento_id, citas, apoyos, [lote for lote, _ in lotes])
     quitados = _retirar(cx, d, citas, apoyos, por, motivo, inf)
     _conservar(cx, quitados, destino_id, inf)
     _trasladar_fuente(cx, d, destino, niveles, lotes, {i: n for _, i, n in decisiones.fuente})
@@ -552,7 +552,8 @@ class _Decisiones:
     otra): lo retirado o corregido no resucita y lo que alguien ocultó no se abre. Si en el destino ya lo decía otra
     fuente, lo publicado allí no se cierra: se ocultan las citas de este documento y queda aviso."""
 
-    def __init__(self, cx: Contexto, origen: str, citas: set[str], apoyos: list[Registro], lotes: list[KnowledgeBatch]) -> None:
+    def __init__(self, cx: Contexto, origen: str, documento: str, citas: set[str], apoyos: list[Registro],
+                 lotes: list[KnowledgeBatch]) -> None:
         self.cx, self.citas, b = cx, citas, cx.b
         #: Si el documento ya se había reclasificado, sus lotes traen los ids de entonces: id de hoy -> id del lote.
         self.del_lote: dict[str, str] = {}
@@ -597,11 +598,10 @@ class _Decisiones:
         self.elementos = [(e, h) for e in (M.NOMBRE, M.DESCRIPCION, M.EVENTO, M.EQUIVALENCIA) for r in b.listar(e)
                           if set(r.get("evidencias") or []) & citas and (h := _decidido(dict(r), [r], [
                               n for x, n in cerrado_siendo_una(b, r) if x is r]))]
-        documento = apoyos[0]["document_id"] if apoyos else None
-        self.esperan = [(e, i) for e in (M.FRAGMENTO, M.EVIDENCIA) for i in cx.en_espera_de(documento, e)] if documento else []
+        self.esperan = [(e, i) for e in (M.FRAGMENTO, M.EVIDENCIA) for i in cx.en_espera_de(documento, e)]
         self.fuente = [(e, r["id"], N(r["nivel"])) for e, rs in (
             (M.EVIDENCIA, [b.nodo(M.EVIDENCIA, i) for i in sorted(citas)]),
-            (M.FRAGMENTO, b.buscar(M.FRAGMENTO, "document_id", [documento]) if documento else [])) for r in rs if r["nivel_humano"]]
+            (M.FRAGMENTO, b.buscar(M.FRAGMENTO, "document_id", [documento]))) for r in rs if r["nivel_humano"]]
 
     def aplicar(self, destino: AmbitoRef, documento_id: str, mapa: dict[str, str], inf: InformeReclasificacion) -> None:
         mapa.update({hoy: mapa.get(i, i) for hoy, i in self.del_lote.items()})
