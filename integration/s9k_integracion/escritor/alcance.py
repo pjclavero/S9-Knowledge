@@ -106,7 +106,7 @@ class Alcance:
     abiertas_sin_cita: dict[str, list[str]] = field(default_factory=dict)
     #: Como en `ReciboCorreccion`: de lo que se abre y está denegado por otra cosa, las órdenes que habría que deshacer.
     denegado_por: dict[str, list[str]] = field(default_factory=dict)
-    #: Como en `ReciboCorreccion`: de lo que se cierra o pierde una fuente, a quién se le reveló y lo sigue leyendo por eso.
+    #: Como en `ReciboCorreccion`: de lo que se cierra o pierde una fuente («etiqueta id»), a quién se le reveló y lo sigue leyendo por eso.
     siguen_revelados: dict[str, list[str]] = field(default_factory=dict)
     #: Como en `ReciboCorreccion`, al deshacer.
     copias_cerradas: list[str] = field(default_factory=list)
@@ -146,7 +146,7 @@ def planificar_correccion(cx: Contexto, c: Correction) -> Efecto:
 def sustituidas(cx: Contexto) -> list[str]:
     """Lo que alguien había decidido y la orden cambia, si quien la da lo ve."""
     quien = quien_ordena(cx)
-    return sorted(i for i, e in cx.sustituidas.items() if quien.ve(e, i))
+    return sorted({i for e, i in cx.sustituidas if quien.ve(e, i)})
 
 
 def _los_que_ve(cx: Contexto, quien: QuienOrdena, etiqueta: str, r: Registro) -> list[Apoyo]:
@@ -194,7 +194,7 @@ def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
         if expreso(r) and {"nivel", "nivel_humano"} & set(props) and r["nivel"] not in (N.usuario.value, N.denegado.value):
             # Con el nivel que les deja esta orden, que puede abrir la cita a la vez, y sin contar el que se le pone a la pieza.
             suyos = [a for a in _los_que_ve(cx, quien, etiqueta, {**r, "nivel_propio": None}) if not a.aparte]
-            abiertos = [a for a in suyos if abre(r.get("nivel_abierto"), a.origenes) or abre(r["nivel"], a.origenes)]
+            abiertos = [a for a in suyos if abre(r.get("nivel_abierto"), a.que_abrir) or abre(r["nivel"], a.que_abrir)]
             cerradas = [[i for i in a.citas if not se_ve(i, r["nivel"])] for a in abiertos]             # ninguno: tampoco se verá
             if all(cerradas):
                 res[i] = sorted({x for xs in cerradas for x in xs})
@@ -203,8 +203,8 @@ def abiertas_sin_cita(cx: Contexto) -> dict[str, list[str]]:
 
 def denegado_por(cx: Contexto) -> dict[str, list[str]]:
     """De las piezas que alguien abre nombrándolas y no se verán porque todo lo que las sostiene está denegado (una cita, un hecho que ya es parte
-    de él): las órdenes que lo denegaron, que habría que deshacer. Solo de lo que quien ordena veía antes de que se denegara, y si conoce lo
-    que sostiene la pieza."""
+    de él): las órdenes que lo denegaron, que habría que deshacer; de cada cosa, la última. Solo de lo que quien ordena veía antes de que se
+    denegara, y si entonces conocía la pieza por alguna de sus fuentes: que vea la cita no basta, lo que dice con ella puede ser secreto."""
     b, quien, res = cx.b, quien_ordena(cx), {}
     antes, denegado = b.publicado(), N.denegado.value
     for etiqueta, i, props in ((e, i, props) for e in M.CON_APOYOS for i, props in b.plan().cambiar.get(e, ())):
@@ -219,24 +219,29 @@ def denegado_por(cx: Contexto) -> dict[str, list[str]]:
         dichas = [partes(x) for q in (sus_apoyos(b, r) if etiqueta == M.AFIRMACION else unidas) for x in q.get("aportes") or []]      # type: ignore
         de = {(etiqueta, q["id"]) for q in unidas if q["id"] != i} | {(M.EVIDENCIA, x) for citas, *_ in dichas for x in citas}      # type: ignore
         de |= {(M.ENTIDAD, e["id"]) for *_, entidades in dichas for e in cx.absorbidas(entidades)}
-        ordenes: dict[Clave, set[str]] = {}
-        for c in antes.listar(M.CORRECCION):
+        ordenes: dict[Clave, str | None] = {}                # None: lo denegó una que no se le puede decir
+        for c in sorted(antes.listar(M.CORRECCION), key=lambda c: c["revision"]):
             for e, x, cambia in json.loads(c["cambios"])["cambios"] if c["estado"] == "vigente" else ():
                 hoy = antes.nodo(e, x) if (e, x) in de and cambia.get("nivel", [None, None])[1] == denegado else None
                 # Como estaba, y sin contar el hecho del que hoy es parte: a ese también lo cierra lo que se denegó.
-                if hoy is not None and hoy["nivel"] == denegado and quien.veria(
-                        e, {**hoy, **{k: era for k, (era, _) in cambia.items()}, "union_aparte": True}):
-                    ordenes.setdefault((e, x), set()).add(c["id"])
-        if ordenes and any(all(quien.ve(M.EVIDENCIA, x) or (M.EVIDENCIA, x) in ordenes for x in a.citas) for a in suyos):
-            res[i] = sorted(set().union(*ordenes.values()))
+                if hoy is not None and hoy["nivel"] == denegado:
+                    ordenes[e, x] = c["id"] if quien.veria(
+                        e, {**hoy, **{k: era for k, (era, _) in cambia.items()}, "union_aparte": True}) else None
+
+        def conocia(a: Apoyo) -> bool:
+            return all(quien.ve(M.EVIDENCIA, x) or ordenes.get((M.EVIDENCIA, x)) for x in a.citas) and quien.alcanzaria(
+                r, [n for n in a.origenes if n != denegado])                                          # type: ignore[arg-type]
+        if any(ordenes.values()) and any(map(conocia, suyos)):
+            res[i] = sorted({c for c in ordenes.values() if c})
     return res
 
 
 def siguen_revelados(cx: Contexto, editadas: Iterable[str] = ()) -> dict[str, list[str]]:
     """De lo que la orden cierra, corrige (`editadas`) o deja sin alguna de las fuentes que lo decían, lo que alguien sigue leyendo solo porque
-    se le reveló, ella o un hecho que ya es parte de ese: pieza -> a quiénes. Si es un hecho, como se le contó. Para que deje de leerlo hay que
-    revocárselo. Solo de lo que ve quien ordena: la pieza, la fuente, esa revelación. A quién se hizo, solo se le dice a quien ya
-    lo tiene en su lista de revelaciones; a los demás, que no basta con cerrarlo (`DE_FORMA_DIRECTA`, `A_ALGUIEN`)."""
+    se le reveló, ella o un hecho que ya es parte de ese: «etiqueta id» -> a quiénes (un acontecimiento tiene el id de su entidad, y se revelan
+    por separado). Si es un hecho, como se le contó. Para que deje de leerlo hay que revocárselo. Solo de lo que ve quien ordena: la pieza, la
+    fuente, esa revelación. A quién se hizo, solo se le dice a quien ya lo tiene en su lista de revelaciones; a los demás, que no basta con
+    cerrarlo (`DE_FORMA_DIRECTA`, `A_ALGUIEN`)."""
     b, plan, res = cx.b, cx.b.plan().cambiar, {}
     antes, quienes = b.publicado(), (quien_ordena(cx), QuienOrdena(b, cx.lectores))
 
@@ -255,7 +260,7 @@ def siguen_revelados(cx: Contexto, editadas: Iterable[str] = ()) -> dict[str, li
     rs = [(e, i, r) for e, i in sorted(piezas) if (r := b.nodo(e, i)) is not None and r["estado"] in _PUBLICADO]
     b.buscar(M.AFIRMACION, "unida_a", {i for e, i, _ in rs if e == M.AFIRMACION})                      # de una vez, como las concesiones
     q = quienes[0]                                           # y los que se quedaron aparte, si los ve
-    con = {i: [r, *(b.nodo(e, u) for u in sorted(fundidas.con_los_unidos(b, r, q.ve) - {i}))] if e == M.AFIRMACION else [r] for e, i, r in rs}
+    con = {(e, i): [r, *(b.nodo(e, u) for u in sorted(fundidas.con_los_unidos(b, r, q.ve) - {i}))] if e == M.AFIRMACION else [r] for e, i, r in rs}
 
     def claves(r: Registro) -> set[str]:                     # con un acontecimiento se revelan su lugar y su fecha
         return {x["elemento_clave"] for x in (r, su_acontecimiento(b, r)) if x is not None}
@@ -275,10 +280,10 @@ def siguen_revelados(cx: Contexto, editadas: Iterable[str] = ()) -> dict[str, li
     for etiqueta, ident, r in rs:
         if not quienes[0].ve(etiqueta, ident):
             continue
-        suyas = [(x, c) for x in con[ident] if x is not None and claves(x) & reveladas
+        suyas = [(x, c) for x in con[etiqueta, ident] if x is not None and claves(x) & reveladas
                  for c in efectivas(b, [c for c in que_constan(b, claves(x), quienes[0]) if abierta_por(b, c, x)])]
         if quien := {a_quien(c) for x, c in suyas if sigue(etiqueta, r, x, c)}:
-            res[ident] = sorted(quien)
+            res[f"{etiqueta} {ident}"] = sorted(quien)
     return res
 
 

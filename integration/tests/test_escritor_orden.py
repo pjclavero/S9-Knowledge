@@ -1368,3 +1368,16 @@ def test_fundir_dos_acontecimientos_con_fechas_distintas_avisa_a_quien_ve_las_do
             assert esc.resolver_aviso(V, aviso["id"], autor="d", motivo="m").state == "publicado"
         corregir(esc, "deshacer", [VERBENA], undo_of=derive_id("cor", V, "fusionar", n), n=n)
         assert avisados() == (0, 0)
+
+
+def test_al_cerrar_una_entidad_y_su_acontecimiento_se_dice_a_quien_se_revelo_cada_uno(esc):  # noqa: F811
+    """Tienen el mismo id. A Ana se le contó quién es; a Bruno, que ocurrió."""
+    ana, bruno = base_partida(esc)
+    l = celebran(esc, "una", "partida")
+    for quien, suyos in ((ana, [elemento("entidad", FIESTA), elemento("nombre", FIESTA, "la fiesta")]), (bruno, [elemento("evento", FIESTA)])):
+        rev = revelacion(P1, suyos, Destinatario(tipo="personaje", id=quien), 3)
+        corregir(esc, "revelar", [FIESTA], {"revelacion": rev.model_dump(mode="json")}, n=quien)
+    cierra = orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"})
+    dicen = esc.alcance_de(cierra, lectores=quien_dirige_sin_secretos(esc)).siguen_revelados
+    assert [dicen.get(f"{etiqueta} {FIESTA}") for etiqueta in (M.ENTIDAD, M.EVENTO)] == [[ana], [bruno]]
+    assert esc.apply_correction(cierra, lectores=quien_dirige_sin_secretos(esc)).siguen_revelados == dicen
