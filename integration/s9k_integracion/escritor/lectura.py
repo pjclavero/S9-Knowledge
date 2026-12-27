@@ -30,6 +30,7 @@ from s9k_contrato.web import (
 )
 
 from . import modelo as M
+from .citas import cita_a_la_vista
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
 from .fundidas import cierres
@@ -265,6 +266,27 @@ def concedida(b: Borrador, r: Registro, ctx: ContextoLector) -> bool:
         estado.model_copy(update={"nivel": NivelVisibilidad.usuario}), ctx).visible        # ese solo lo abre una concesión
 
 
+def _concesiones_de(b: Borrador, r: Registro, lectores: Iterable[ContextoLector]) -> list[Concesion]:
+    """Las que, cada una por sí sola, se la abren a alguno de ellos."""
+    estado, lectores = estado_de(b, r).model_copy(update={"nivel": NivelVisibilidad.usuario}), list(lectores)      # ese solo lo abre ella
+    return [c for c in estado.concesiones
+            if any(decidir_visibilidad(estado.model_copy(update={"concesiones": [c]}), x).visible for x in lectores)]
+
+
+def revelada_en(b: Borrador, r: Registro, lectores: Iterable[ContextoLector]) -> int | None:
+    """La revisión en que se le reveló a alguno de ellos, la última vez (`citas.cita_a_la_vista`)."""
+    return max(((b.nodo(M.CONCESION, c.concesion_id) or {}).get("revision") or 0 for c in _concesiones_de(b, r, lectores)), default=None)
+
+
+def documento_de_la_cita(b: Borrador, evidencia_id: str, ctx: ContextoLector) -> Registro | None:
+    """El documento de una cita que ve este lector, si también ve el documento. None: la cita se enseña sin título, ruta, página, número de
+    páginas, posición ni enlace, y sin decir que falta algo: no debe saber que el documento tiene partes que no ve."""
+    e = b.nodo(M.EVIDENCIA, evidencia_id)
+    if e is None or not visible(b, M.EVIDENCIA, evidencia_id, ctx) or not visible(b, M.DOCUMENTO, e["document_id"], ctx):
+        return None
+    return b.nodo(M.DOCUMENTO, e["document_id"])
+
+
 def solo_por_revelado(b: Borrador, etiqueta: str, r: Registro, ctx: ContextoLector) -> bool:
     """¿La lee, y únicamente porque se la revelaron: ni por su nivel, ni por ninguna cita que vea?"""
     lee = ver_afirmacion(b, r["id"], ctx).visible if etiqueta == M.AFIRMACION else visible(b, etiqueta, r["id"], ctx)
@@ -281,6 +303,8 @@ def _alcanza(b: Borrador, etiqueta: str, ident: str, ctx: ContextoLector) -> boo
     r = b.nodo(etiqueta, ident)
     if r is None or r["estado"] not in ("vigente", "reemplazada"):
         return False
+    if etiqueta == M.EVIDENCIA:
+        return cita_a_la_vista(b, r, lambda x: decidir_visibilidad(estado_de(b, x), ctx).visible, lambda e: revelada_en(b, e, [ctx]))
     decision = decidir_visibilidad(estado_de(b, r), ctx)
     revelado = concedida(b, r, ctx)
     if etiqueta in M.CON_APOYOS:
@@ -385,11 +409,10 @@ def palabras_reveladas(b: Borrador, r: Registro, lectores: Iterable[ContextoLect
     """Con qué palabras se le reveló a alguno de ellos ese hecho, según lo que hoy dice el hecho (alguien puede haberlo editado o fundido sus
     entidades). Si se le reveló varias veces, las de la fuente menos cerrada de las que se abrieron. None: no se le reveló, o no consta con
     cuáles."""
-    estado, dichas, lectores = estado_de(b, r), [], list(lectores)
-    for c in estado.concesiones:
+    dichas = []
+    for c in _concesiones_de(b, r, lectores):
         n = b.nodo(M.CONCESION, c.concesion_id) or {}
-        sola = estado.model_copy(update={"nivel": NivelVisibilidad.usuario, "concesiones": [c]})       # ese nivel solo lo abre ella
-        if n.get("palabras") and any(decidir_visibilidad(sola, x).visible for x in lectores):
+        if n.get("palabras"):
             abierto = dict(x.split() for x in n.get("niveles") or ()).get(r["id"])
             dichas.append((rango(abierto or NivelVisibilidad.denegado.value), n["palabras"]))
     if not dichas:
@@ -514,6 +537,10 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             r["elemento_clave"] in incluidos or decidir_visibilidad(estado_de(b, r), ctx).visible) and \
             con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx))
 
+    def ve_cita(i: str) -> bool:
+        e = b.nodo(M.EVIDENCIA, i)
+        return ve(e) if e is not None and e["elemento_clave"] in incluidos else visible(b, M.EVIDENCIA, i, ctx)
+
     def ve_entidad(i: str) -> bool:
         return ve(b.nodo(M.ENTIDAD, i)) and any(ve(n) for n in b.buscar(M.NOMBRE, "titular_id", [i]))
 
@@ -529,7 +556,7 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             # La cita tiene que ser de lo que se va a abrir: la de una fuente más cerrada que el hecho no se revela con él.
             suyos = {a.registro for a in los_que_abre(b, r, hasta_donde_abre(b, r))}
             apoyos = [a for a in b.buscar(M.APOYO, "afirmacion_id", [e.id]) if a["id"] in suyos]
-            if not any(a["anclada"] and a["sustenta"] and all(ve(b.nodo(M.EVIDENCIA, i)) for i in a["evidencias_conjuntas"])
+            if not any(a["anclada"] and a["sustenta"] and all(map(ve_cita, a["evidencias_conjuntas"]))
                        for a in apoyos):
                 return False
         elif e.tipo == T.entidad:

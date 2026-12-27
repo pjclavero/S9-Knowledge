@@ -554,6 +554,8 @@ class Historia:
         texto, cuando = palabras(ts), self.primera[(clase, palabras(ts))]
         clases = {"afirmacion": ("afirmacion", "cita"), "cita": ("cita",), "fragmento": ("fragmento",)}[clase]
         nombradas = [o for o in abiertas if o["clase"] in clases and dentro(texto, palabras(o["dice"]))]
+        if cerrado is not None and clase == "cita":          # aunque alguien la abriera después: hay que abrir el documento
+            return "el documento está cerrado"
         if cerrado is not None and clase != "fragmento" and not any(o["n"] > cerrado for o in nombradas):
             return "el documento está cerrado"
         for x in ocultas:
@@ -627,12 +629,8 @@ class Historia:
     def siguen(self, antes, cuando):
         """Lo que se leía, si nadie lo ha ocultado nunca y sigue en el texto con las mismas palabras, se lee."""
         jamas = {s for o in self.ordenes if o["cierra"] for _, s in o["dice"]}
-        _, _, abiertas, cerrado = self.oculto()
-        if cerrado is not None:                              # se cerró entero: solo lo que alguien ha abierto después por su nombre
-            suyas = {o["id"] for o in abiertas if o["clase"] == "cita" and o["n"] > cerrado} & antes & self.de_ahora()
-            suyas = {i for i in suyas if not {s for _, s in self.dicho[i]} & {
-                s for o in self.ordenes if o["cierra"] and o["n"] > cerrado for _, s in o["dice"]}}
-            self.exige(not (mal := suyas - self.a_la_vista()), f"{cuando} deja de verse lo que alguien abrió expresamente: {mal}")
+        *_, cerrado = self.oculto()
+        if cerrado is not None:                              # entero: no se ve ninguna cita suya (`no_debe_leerse`)
             return
         textos = {self.dicho[i] for i in antes if not {s for _, s in self.dicho[i]} & jamas}
         deben = {i for i in self.de_ahora() if self.dicho[i] in textos}

@@ -458,9 +458,13 @@ class Contexto:
         """Alguien ha decidido sobre ella: ya no está cerrada o retirada por lo que se decidió sobre otra (`equivalencias`)."""
         if r.get("copia_de"):
             self.b.cambiar(etiqueta, r["id"], copia_de=None, copia_revision=None, antes_de_copiar=None)
-            for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
-                if (a["clase"], a["estado"], a.get("registro_id")) == (CIERRE_COPIADO, "pendiente", r["id"]):
-                    self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
+            self.resolver_copiado(r)
+
+    def resolver_copiado(self, r: Registro) -> None:
+        """El aviso de que se quedó así por otra."""
+        for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
+            if (a["clase"], a["estado"], a.get("registro_id")) == (CIERRE_COPIADO, "pendiente", r["id"]):
+                self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
 
     def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
         """Deshacer un cambio de nivel también queda en el historial de clasificación. El aviso de una fuente que

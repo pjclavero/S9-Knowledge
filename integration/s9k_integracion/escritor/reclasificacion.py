@@ -44,7 +44,7 @@ from .fuentes import descartada
 from .identidad import orden_apoyo, props_afirmacion
 from .lectura import sostenida
 from .lote import PlanificadorLote
-from .niveles import a_su_manera, abre, aporte, asentar, citas_de_lo_dicho, nivel_por, partes, poner_palabras, se_dice_con, sumar
+from .niveles import a_su_manera, aporte, asentar, citas_de_lo_dicho, la_abrieron, nivel_por, partes, poner_palabras, se_dice_con, sumar
 from .ocultacion import SIN_TEXTO, expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
@@ -507,7 +507,7 @@ class _Humano:
 def _decidido(registro: Registro, piezas: list[Registro]) -> _Humano:
     return _Humano(registro, any(bool(p.get("corregida")) for p in piezas), any(p["estado"] == "retractada" for p in piezas),
                    [N(p["nivel"]) for p in piezas if p["nivel_humano"]], {p["id"] for p in piezas},
-                   any(p["nivel"] != p.get("nivel_abierto") and abre(p.get("nivel_abierto"), [p["nivel"]]) for p in piezas if expreso(p)))
+                   any(la_abrieron(p) for p in piezas if expreso(p)))
 
 
 class _Decisiones:

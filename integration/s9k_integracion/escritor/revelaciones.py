@@ -92,15 +92,16 @@ def _guardar_revelacion(cx: Contexto, r: Revelacion, ident: str | None = None, s
 
 
 def guardar_concesion(cx: Contexto, c: Concesion, registros: list[str] | None = None, *, niveles: list[str],
-                      dichas: str | None = None) -> None:
+                      dichas: str | None = None, revision: int | None = None) -> None:
     """`registros`: los que abre, si puede haber varios con esa clave (`lectura.la_abre`). `niveles`: «id nivel» de cada uno, el que le daban
     entonces las fuentes que veía quien lo revela: lo más cerrado que abre de él. `dichas`: de un hecho, con qué palabras se reveló. Se
-    conservan aunque la fuente se cierre, se mueva o se retire: lo que se contó, contado está, y nunca se dirá con las de otra."""
+    conservan aunque la fuente se cierre, se mueva o se retire: lo que se contó, contado está, y nunca se dirá con las de otra.
+    `revision`: si ya estaba revelado, desde cuándo (`citas`)."""
     cx.b.crear(M.CONCESION, c.concesion_id, elemento_clave=clave_elemento(c.elemento), registros=registros, niveles=niveles or None,
                palabras=dichas,
                revelacion_id=c.revelacion_id,
                beneficiario_id=c.beneficiario.id, ambito_id=c.ambito_id, desde_sesion_orden=c.desde_sesion_orden,
-               contenido=volcar(c), registrado_en=c.registrada_en.isoformat())
+               revision=revision or cx.revision + 1, contenido=volcar(c), registrado_en=c.registrada_en.isoformat())
 
 
 def al_revelar(b: Borrador, quien: QuienOrdena, r: Registro, hasta: str | None) -> str | None:

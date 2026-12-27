@@ -1186,7 +1186,7 @@ class PlanificadorLote:
             if self.b.nodo(M.CONTRADICCION, ident) is not None:      # la de antes de una corrección, ya con otras afirmaciones
                 ident = derive_id("ctr", self.cx.vault, clase, *ids, str(self.cx.revision + 1))
             self.b.crear(M.CONTRADICCION, ident, clase=clase, nota_es=ct.note_es, afirmaciones=ids, ambito_id=self.ambito_id,
-                         lote_id=self.lote.batch_id, afirmaciones_lote=[de[i] for i in ids], evidencias=sorted(suyas),
+                         lote_id=self.lote.batch_id, evidencias=sorted(suyas),
                          dicho_por=[dicho((self.aporte_de[de[i]] for i in ids), ct.note_es)])
 
     # ------------------------------------------------------------- versiones documentales

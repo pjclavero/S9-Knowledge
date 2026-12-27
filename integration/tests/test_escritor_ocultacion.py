@@ -313,9 +313,10 @@ def test_repetir_que_un_documento_es_reservado_cierra_lo_que_se_abrio_entre_medi
     publicar(esc, l := version(1, V1))
     corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="una")
     corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, CANTA)["id"]], {"nivel": "partida"}, n="abre")
-    assert a_la_vista(esc)[1] == {CANTA}
+    canta = cita_de(esc, 1, CANTA)["id"]
+    assert nodo(esc, M.EVIDENCIA, canta)["nivel"] == "partida" and a_la_vista(esc)[1] == set()      # el documento sigue cerrado (`citas`)
     corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="dos")
-    assert a_la_vista(esc)[1] == set()
+    assert nodo(esc, M.EVIDENCIA, canta)["nivel"] == "secreto"
 
 
 def test_lo_movido_y_retocado_se_avisa_aunque_nada_lo_cite(esc):  # noqa: F811
