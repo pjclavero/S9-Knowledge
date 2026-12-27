@@ -15,6 +15,7 @@ from ocultaciones import contado, contado_que_espera, ocultar_pasaje
 from puesto import CASI, Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
+from s9k_web.proyeccion import Proyeccion
 from test_http_lectura import dentro
 from test_ordenes import perder
 
@@ -399,6 +400,18 @@ def test_cerrar_de_una_vez_lo_que_espera_se_para_a_ensenar_a_quien_sigue_revelad
     r = d.enviar(orden, {**datos, "motivo": "que no conste"})
     assert r.estado == 200 and "Sigue revelado a Ana" in " ".join(a_la_vista(r.texto).split())
     assert aviso not in d.ver(f"{B}/avisos{DE_P1}").texto
+
+
+def test_lo_que_sigue_denegado_enlaza_la_orden_que_habria_que_deshacer(w, monkeypatch):
+    hecho, sin_cita = derive_id("clm", V, "rumor"), Proyeccion.sin_cita
+    orden = corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "general"}, "la que consta")
+    w.lectura.publicado(V)
+    d, ver = dentro(montar(w), "directora"), f"{B}/clasificar/afirmacion/{hecho}{DE_P1}&nivel=partida"
+    for ordenes in ([orden], []):                            # lo que diría el escritor
+        monkeypatch.setattr(Proyeccion, "sin_cita", lambda p, abiertas, afectados=(), por=None: sin_cita(p, {hecho: []}, (), {hecho: ordenes}))
+        p = d.ver(ver).texto
+        assert (f"/correcciones/{orden}/deshacer" in p) == ("«denegado»: así no lo lee nadie" in p) == bool(ordenes)
+        assert ("No se verá hasta abrir su fuente" in p) is not bool(ordenes)
 
 
 def test_dar_de_baja_un_documento_se_para_a_ensenar_a_quien_sigue_revelado(w):

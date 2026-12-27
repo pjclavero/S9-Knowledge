@@ -161,6 +161,8 @@
   <li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi>
   {% if x.citas %}<p>Para que se vea tiene que verse {{ "esta cita" if x.citas|length == 1 else "alguna de estas citas" }}: ábrela y, si están más cerrados que ella, abre también su fragmento y su documento. O revélalo a quien deba saberlo.</p>
   <ul>{% for c in x.citas %}<li><bdi>{{ c.texto_es }}</bdi> <a href="{% if c.decidible %}{{ boveda.enlace("/clasificar/evidencia/" ~ c.evidence_id, documento=c.document_id, ambito=c.ambito_id) }}{% else %}{{ boveda.enlace("/cita/" ~ c.evidence_id) }}{% endif %}">{{ "Cambiar quién puede verla" if c.decidible else "Ver la cita" }}</a>{% if c.decidible %} · <a href="{{ boveda.enlace("/documentos/" ~ c.document_id ~ "/fragmentos", ambito=c.ambito_id) }}">Su documento y sus fragmentos</a>{% endif %}</li>{% endfor %}</ul>
+  {% elif x.denegada_por %}<p>Lo que lo sostiene está «denegado»: así no lo lee nadie, tampoco si se revela. Mira qué cambiaría deshacer {{ "la orden que lo cerró" if x.denegada_por|length == 1 else "las órdenes que lo cerraron" }}:</p>
+  <ul>{% for o in x.denegada_por %}<li><a href="{{ boveda.enlace("/correcciones/" ~ o.correction_id ~ "/deshacer") }}">{{ o.op_es }}</a>, {{ o.author }}, {{ o.created_at|fecha }}</li>{% endfor %}</ul>
   {% else %}<p>No se verá hasta abrir su fuente o revelarlo.</p>{% endif %}</li>
 {% endfor %}</ul>
 {% endif %}

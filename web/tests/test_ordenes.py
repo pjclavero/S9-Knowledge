@@ -488,6 +488,18 @@ def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrad
     assert ve(w, "jugador", "faro", ambito_id=P1_)
 
 
+def test_de_lo_que_sigue_denegado_solo_se_dicen_las_ordenes_que_le_constan_a_quien_ordena(w):
+    """La que lo denegó no le consta a nadie: de ella no se dice que exista."""
+    _, cita, hecho = confesion(w.mundo)
+    suya = corregir(w.mundo, "cambiar_visibilidad", [clm("rumor")], {"nivel": "general"}, "la que sí consta")
+    otra = corregir(w.mundo, "cambiar_visibilidad", [cita], {"nivel": "denegado"}, "que no lo lea nadie")
+    w.lectura.publicado(V)
+    dice = lambda quien, ids: w.abrir(quien, ambito_id=P1_)._p.sin_cita({clm("rumor"): []}, (), {clm("rumor"): ids})[0]  # noqa: E731
+    x = dice("directora", [suya, otra, derive_id("cor", V, "no existe")])
+    assert [y.correction_id for y in x.denegada_por] == [suya] and x.citas == [] and "que no lo lea nadie" not in x.model_dump_json()
+    assert dice("directora", [otra]) == dice("directora", []) and dice("jugador", [suya, otra]) == dice("jugador", [])
+
+
 def test_al_decidir_un_fragmento_cuenta_lo_que_se_elige_para_sus_citas(w):
     """Cada nivel es una orden aparte: lo que no se verá sale de todas juntas, no de cada una por su lado."""
     o, d, (doc, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
