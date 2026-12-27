@@ -454,10 +454,11 @@ def test_otra_partida_no_pierde_lo_suyo_al_reclasificar_un_documento_de_la_boved
     estable(mundo, en(l, P1))
 
 
-def test_el_nombre_que_se_queda_no_guarda_como_de_su_fuente_lo_que_cerro_una_persona(mundo):  # noqa: F811
+@pytest.mark.parametrize("cual", ["el que se queda", "el que se va"])
+def test_el_nombre_que_se_queda_no_guarda_como_de_su_fuente_lo_que_cerro_una_persona(mundo, cual):  # noqa: F811
+    """Alguien cierra uno de los documentos. Si se guardara, bajar después el nombre parecería devolverlo a su fuente, y la regla podría concederlo."""
     l, k, b, _ = _de_la_boveda(mundo, "Ana vive en Puerto Gris")
-    """Si lo guardara, bajarlo después parecería devolverlo a su fuente, y la regla podría concederlo."""
-    corregir(mundo, "cambiar_visibilidad", [k.doc], {"nivel": "personaje"})
+    corregir(mundo, "cambiar_visibilidad", [(k if cual == "el que se queda" else l).doc], {"nivel": "personaje"})
     mover(mundo, l, P1)
     n, = nodos(mundo, M.NOMBRE, titular_id=b, ambito_id=P2.ambito_id, estado="vigente")
     assert n["nivel"] == "personaje" and [a.split("|")[1] for a in n["aportes"]] == ["partida"]

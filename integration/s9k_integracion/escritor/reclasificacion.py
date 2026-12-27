@@ -56,6 +56,8 @@ from .niveles import (
     partes,
     poner_palabras,
     como_lo_dijeron,
+    nivel_de_origen,
+    sin_lo_que_cerraron,
     se_dice_con,
     sumar,
 )
@@ -394,12 +396,13 @@ def _nombrar(cx: Contexto, entidad: str, perdidos: list[Registro], cadena: list[
         if not suyas or n["nivel_humano"] or resolucion.nombre(b, ref, entidad, ambito) is not None:
             continue
         niveles = [mas_permisivo(con[e["id"]]) for e in suyas]
+        suyo = sin_lo_que_cerraron(nivel_de_origen(b, n), N(n["nivel"]))
         cx.crear_elemento(M.NOMBRE, resolucion.id_elemento("nombre", ref, ambito), ref, ambito,
                           combinar_restrictivo(mas_permisivo(niveles), N(n["nivel"])), [*niveles, N(n["nivel"])],
                           propio=N(n["nivel_propio"]) if n.get("nivel_propio") else None,
                           por_fusion=cx.absorbidas([ref.id]), titular_id=entidad, texto=n["texto"], clase=n["clase"],
                           preferido=not puesto and ref.tipo == TipoElemento.nombre, evidencias=[e["id"] for e in suyas],
-                          aportes=sumar((), (aporte([e["id"]], combinar_restrictivo(mas_permisivo(dicho.get(e["id"]) or [x]), N(n["nivel"])), [ref.id])
+                          aportes=sumar((), (aporte([e["id"]], combinar_restrictivo(mas_permisivo(dicho.get(e["id"]) or [x]), suyo), [ref.id])
                                            for e, x in zip(suyas, niveles))))
         puesto = True
     return puesto
@@ -482,7 +485,7 @@ def _trasladar_fuente(cx: Contexto, d: Registro, destino: AmbitoRef, niveles: di
     """Documento, fragmentos y citas conservan su id (el del inventario) y empiezan de nuevo en el destino, ya con el
     nivel que les puso una persona (`decididos`). La sesión era de la partida antigua: no se traslada."""
     primero = next(c for lote, cs in lotes for c in cs if c.chunk_id in lote.chunk_ids_processed)
-    comun = {"ambito_id": destino.ambito_id, "nivel_humano": False, "session_id": None, "session_order": None, "cerrada_en": None}
+    comun = {"ambito_id": destino.ambito_id, "nivel_humano": False, "session_id": None, "session_order": None, "cerrada_en": None, "nivel_al_llegar": None}
 
     def nuevo(n: N, *piezas: str) -> dict[str, Any]:
         origen, n = n, combinar_restrictivo(n, *(decididos[i] for i in piezas if i in decididos))

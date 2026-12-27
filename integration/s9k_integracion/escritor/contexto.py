@@ -63,6 +63,14 @@ def lo_del_motor(etiqueta: str, r: Registro) -> dict[str, str]:
     return {"propio_de_su_fuente": "" if expreso(r) else r.get("nivel_propio") or ""}
 
 
+def dicho_por_su_fuente(r: Registro) -> NivelVisibilidad | None:
+    """De una cita, su fragmento o su documento: el nivel que le dio su fuente. De los que constan, el que no cierra más que ninguno, porque lo
+    que una persona cerró encima solo añade niveles. None: no se sabe cuál es."""
+    suyo = r.get("nivel_al_llegar") or r.get("nivel_declarado")
+    dichos = [NivelVisibilidad(n) for n in ([suyo] if suyo else r.get("niveles_origen") or [])]
+    return next((n for n in dichos if all(comparar_restriccion(n, otro) in ("menor", "igual") for otro in dichos)), None)
+
+
 def los_que_cierran(r: Registro) -> list[NivelVisibilidad]:
     """El nivel de esa pieza o, si es que son varios que no se comparan y constan, esos: lo que se combine con ellos queda igual, y se sabe
     cuáles son."""
@@ -240,6 +248,9 @@ class Contexto:
         antes = self.b.nodo(etiqueta, ident)
         cambia = self.restringir(etiqueta, ident, [nivel], aunque_humano=True, por=por)["nivel"] != antes["nivel"]
         origenes = [N(n) for n in antes.get("niveles_origen") or [antes["nivel"]]]
+        if etiqueta in M.DE_UNA_CITA and (suyo := dicho_por_su_fuente(antes)) and dicho_por_su_fuente(self.b.nodo(etiqueta, ident)) != suyo:
+            # Se cierra con un nivel que no se compara con el de su fuente: entre los dos ya no se sabría cuál era.
+            self.b.cambiar(etiqueta, ident, nivel_al_llegar=suyo.value)
         propio = antes["nivel_humano"] and not heredado(antes)
         if etiqueta in M.DE_UNA_CITA and (cambia or hereda_de is not None and any(restringe(nivel, n) for n in origenes)):
             self.b.cambiar(etiqueta, ident, **self.cierre(etiqueta))
