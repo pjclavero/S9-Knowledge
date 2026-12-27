@@ -505,7 +505,7 @@ MUTACIONES = [
      "ollama=m.get(\"ollama\")", "ollama=None", T_PROV),
     # DO-16: reanudación de la relectura, cola y worker, lector de bóvedas, salida segura y evaluación declarada.
     ('DO1', 'la relectura reanudada se repite (Q1)', 'ocr.py',
-     '        guardada = reanudacion.cargar_relectura(t.pagina, repr(topes)) if reanudacion else None',
+     '        guardada = reanudacion.cargar_relectura(t.pagina, _clave_relectura(topes)) if reanudacion else None',
      '        guardada = None', 'tests/test_relectura_formularios.py'),
     ('DO2', 'un worker viejo revive o cierra un trabajo ajeno (CW1)', 'cola.py',
      ' AND estado=? AND bloqueado_por=?",',
@@ -1256,7 +1256,7 @@ MUTACIONES = [
     ('OC141', 'la lectura de recuadros sin su línea se une con una etiqueta', 'ocr.py',
      ' or v.sin_su_linea or e.sin_su_linea:', ':', 'tests/test_formularios_sinteticos.py::test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro'),
     ('OC142', 'con la lectura de recuadros vuelve toda su línea ilegible', 'ocr.py',
-     '_linea_de_palabras(propias, clave, (), sin_su_linea=True)', '_linea_de_palabras(pal, clave, (), sin_su_linea=True)',
+     '_linea_de_palabras(conservar, clave, (), sin_su_linea=True)', '_linea_de_palabras(pal, clave, (), sin_su_linea=True)',
      'tests/test_formularios_sinteticos.py::test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro'),
     ('OC143', 'las palabras leídas aparte en recuadros no se distinguen en el TSV', 'ocr.py',
      '"recuadro" if de_recuadro else None))', 'None))', 'tests/test_formularios_sinteticos.py::test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro'),
@@ -1395,6 +1395,10 @@ MUTACIONES = [
     ('OC269', 'un párrafo de prosa da campos', 'estructura.py', '        elif antes is None and getattr(x, "parrafo", None) not in prosa:', '        elif antes is None:', 'tests/test_estructura.py::test_un_campo_exige_forma_de_etiqueta_y_no_sale_de_la_prosa'),
     ('OC270', 'un párrafo con la mitad o más de líneas con forma de campo pasa por prosa', 'estructura.py', 'and 2 * con_forma < n}', 'and con_forma < n}', 'tests/test_estructura.py::test_un_campo_exige_forma_de_etiqueta_y_no_sale_de_la_prosa'),
     ('OC271', 'la línea sola no exige forma de etiqueta', 'estructura.py', '    forma = m and _forma_de_etiqueta(m.group("etiqueta"))', '    forma = m', 'tests/test_estructura.py::test_un_campo_exige_forma_de_etiqueta_y_no_sale_de_la_prosa'),
+    ('OC272', 'la relectura gana aunque deje una línea con letras sin equivalente', 'ocr.py', '                    and po >= topes.palabras_minimas * pv and not sin_equivalente)', '                    and po >= topes.palabras_minimas * pv)', 'tests/test_relectura_formularios.py::test_la_relectura_no_gana_si_pierde_una_linea_con_letras_y_lo_guardado_antes_no_se_recupera'),
+    ('OC273', 'una línea cubierta por la relectura cuenta como perdida', 'ocr.py', 'and sum(_solape(x.caja, c) for c in cajas) < RELECTURA_EQUIVALENTE_MIN)', 'and True)', 'tests/test_relectura_formularios.py::test_la_relectura_no_gana_si_pierde_una_linea_con_letras_y_lo_guardado_antes_no_se_recupera'),
+    ('OC274', 'la relectura guardada con la elección anterior se recupera', 'ocr.py', '    return f"{ELECCION_RELECTURA}|{topes!r}"', '    return repr(topes)', 'tests/test_relectura_formularios.py::test_la_relectura_no_gana_si_pierde_una_linea_con_letras_y_lo_guardado_antes_no_se_recupera'),
+    ('OC275', 'la línea descartada con recuadro leído pierde sus palabras con letras', 'ocr.py', '                lineas.append(_linea_de_palabras(conservar, clave, (), sin_su_linea=True))', '                lineas.append(_linea_de_palabras(propias, clave, (), sin_su_linea=True))', 'tests/test_formularios_sinteticos.py::test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro'),
     # Control del worker para la web (procesar sin duplicar, pausa).
     ('CTL1', 'la pausa no frena al que está en marcha', 'worker.py',
      'if self.cola.en_pausa(vault):           # una persona',

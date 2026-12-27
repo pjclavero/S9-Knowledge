@@ -854,13 +854,19 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     nuevo, _ = tsv_con_recuadros(derecha, [(uno, "7", 0.95)])
     assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["7 Conforme"]
     # Una lectura aceptada no se pierde porque la línea de su etiqueta sea ilegible (confianza media por debajo del
-    # suelo): queda como tramo propio, señalado y sin la etiqueta; no se une con ninguna «Etiqueta:».
+    # suelo): queda como tramo propio y señalado, con las palabras con letras de su línea (no se pierde texto); no
+    # se une con ninguna «Etiqueta:».
     borrosa = _tsv([(1, 5, 68, 40, 25, 20, "Fcna"), (1, 100, 62, 94, 40, 15, "Ena"), (2, 5, 150, 40, 25, 95, "Firma")],
                    ancho=600, alto=200)
     assert [x.texto for x in lineas_de_tsv(borrosa, confianza_minima=0.6)[0]] == ["Firma"]
     nuevo, _ = tsv_con_recuadros(borrosa, [(dia, "12", 0.94)])
     lineas, descartadas, *_ = lineas_de_tsv(nuevo, confianza_minima=0.6)
-    assert [(x.texto, x.sin_su_linea, x.palabras) for x in lineas] == [("12", True, 1), ("Firma", False, 1)]
+    assert [(x.texto, x.sin_su_linea, x.palabras) for x in lineas] == [("Fcna 12", True, 2), ("Firma", False, 1)]
+    # Las palabras sin letras de la línea descartada («~;») no vuelven.
+    ruido = _tsv([(1, 5, 68, 40, 25, 20, "Fcna"), (1, 50, 68, 20, 25, 20, "~;"), (1, 100, 62, 94, 40, 15, "Ena"),
+                  (2, 5, 150, 40, 25, 95, "Firma")], ancho=600, alto=200)
+    nuevo_ruido, _ = tsv_con_recuadros(ruido, [(dia, "12", 0.94)])
+    assert [x.texto for x in lineas_de_tsv(nuevo_ruido, confianza_minima=0.6)[0]] == ["Fcna 12", "Firma"]
     assert descartadas == 1
     assert ocr.PaginaOcr(1, lineas).recuadros_sin_su_linea == 1
     ficha = [_l("Nombre:", 0.1, 0.1, 0.1), _l("12", 0.45, 0.1), _l("Localidad:", 0.1, 0.13, 0.12),

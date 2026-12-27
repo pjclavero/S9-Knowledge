@@ -1118,7 +1118,7 @@ MARCAS_LEIDAS = "xX×"
 #: v3: la etiqueta pegada a la tira se conserva (o la tira no entra); un recuadro con tinta en el hueco manda sobre
 #: lo leído encima, y el separador exige confianza.
 #: v4: en el hueco entre dos trozos bastan los lados de un recuadro, con tinta o sin ella.
-LECTURA_RECUADROS = "recuadros-v4"
+LECTURA_RECUADROS = "recuadros-v5"
 #: Versión de los campos de un formulario escaneado (entra en la clave con formularios): v1, lo que va desde la
 #: primera casilla vista de una línea no da campos (`LineaOcr.antes_de_casillas`); v2, la línea unida guarda su
 #: texto intacto y la señal `valor_unido`, y una dudosa con lectura aparte de recuadro no cuenta como casilla.
@@ -2002,7 +2002,8 @@ class LineaOcr:
     #: etiqueta por posición, `casillas_por_posicion`). Vacío = sin casillas o sin posiciones (solo texto).
     casillas_pos: tuple = ()
     #: Solo lecturas aparte de recuadros cuya línea (la de su etiqueta) se descartó por confianza o por no tener
-    #: letras: tramo propio y señalado (`PaginaOcr.recuadros_sin_su_linea`); no se une con ninguna etiqueta.
+    #: letras, con las palabras con letras de esa línea: tramo propio y señalado (`PaginaOcr.recuadros_sin_su_linea`);
+    #: no se une con ninguna etiqueta.
     sin_su_linea: bool = False
     #: Con casillas vistas en la línea (escritas o dudosas): lo leído claramente ANTES de la primera (a más de
     #: `ETIQUETA_HUECO_MAX` anchos de casilla, sin ninguna palabra en ese hueco; si no, ""), lo único que puede dar
@@ -2192,10 +2193,12 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         if leidas and ((not any(c.isalnum() for c in texto) and clave not in con_casilla) or conf < confianza_minima):
             descartadas += 1
             # Lo leído aparte en recuadros (aceptado con su propia prueba) no se pierde porque la línea de su
-            # etiqueta sea ilegible: queda como tramo propio, sin la etiqueta ni el resto de la línea, y señalado.
+            # etiqueta sea ilegible: queda como tramo propio y señalado, con las palabras con letras de su línea
+            # (desde recuadros-v5: un texto, aunque dudoso, no se pierde por llevar un recuadro leído).
             propias = [p for p in pal if p[4] == "t" and p[5] == "recuadro"]
             if any(c.isalnum() for p in propias for c in p[0]):
-                lineas.append(_linea_de_palabras(propias, clave, (), sin_su_linea=True))
+                conservar = [p for p in pal if p[4] == "t" and (p[5] == "recuadro" or any(c.isalpha() for c in p[0]))]
+                lineas.append(_linea_de_palabras(conservar, clave, (), sin_su_linea=True))
             continue
         lineas.append(_linea_de_palabras(pal, clave, pos, antes=_antes_de_casillas(grupos[clave])))
     return lineas, descartadas, ancho, alto
@@ -3083,6 +3086,26 @@ class TopesRelectura:
         return max(0, min(self.dpi, int(self.lado_maximo_px / max(w, h)), int((self.pixeles_max / (w * h)) ** 0.5)))
 
 
+#: Una línea con letras de la lectura original tiene equivalente en la relectura si las líneas con letras de esta
+#: cubren al menos esta fracción de su caja (sumando, sobre la página). Provisional, sin medir.
+RELECTURA_EQUIVALENTE_MIN = 0.5
+#: Versión de la elección entre lectura original y relectura (entra en la clave de la relectura guardada): v2, la
+#: relectura no gana una zona si deja sin equivalente una línea con letras de la original.
+ELECCION_RELECTURA = "eleccion-v2"
+
+
+def _clave_relectura(topes: "TopesRelectura") -> str:
+    return f"{ELECCION_RELECTURA}|{topes!r}"
+
+
+def _sin_equivalente(vieja: Sequence[LineaOcr], otra: Sequence[LineaOcr]) -> int:
+    """Líneas con letras de `vieja` (la lectura original de una zona) que ninguna línea con letras de `otra` (la
+    relectura) cubre en `RELECTURA_EQUIVALENTE_MIN` de su caja: texto que la relectura perdería."""
+    cajas = [y.caja for y in otra if any(c.isalpha() for c in y.texto)]
+    return sum(1 for x in vieja if any(c.isalpha() for c in x.texto)
+               and sum(_solape(x.caja, c) for c in cajas) < RELECTURA_EQUIVALENTE_MIN)
+
+
 def _media(lineas: Sequence[LineaOcr]) -> tuple[float | None, int]:
     n = sum(x.palabras for x in lineas)
     return (round(sum(x.confianza * x.palabras for x in lineas) / n, 4) if n else None), n
@@ -3113,7 +3136,8 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
                             ) -> tuple[dict[int, PaginaOcr], dict[int, dict]]:
     """Relee a más resolución solo las páginas o zonas (regiones) cuya calidad pide `releer_mayor_resolucion`.
 
-    Por zona se queda con UNA lectura completa (la original o la relectura), nunca mezcla líneas de dos. Cada
+    Por zona se queda con UNA lectura completa (la original o la relectura), nunca mezcla líneas de dos; la
+    relectura no gana si deja sin equivalente una línea con letras de la original (`_sin_equivalente`). Cada
     línea conserva su caja sobre la página y su procedencia (`lectura`: `ocr@300ppp`, `relectura@400ppp`).
     Devuelve las páginas (las no releídas, sin tocar) y un informe por página con lo intentado y lo elegido.
     Con `reanudacion`, una relectura ya hecha con los mismos topes no se repite: se recupera con su informe."""
@@ -3125,7 +3149,7 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
         previa = previas.get(t.pagina)
         if previa is None or previa.diagnostico is not None:
             continue
-        guardada = reanudacion.cargar_relectura(t.pagina, repr(topes)) if reanudacion else None
+        guardada = reanudacion.cargar_relectura(t.pagina, _clave_relectura(topes)) if reanudacion else None
         if guardada is not None:
             out[t.pagina], informe[t.pagina] = guardada
             releidas += 1                          # cuenta para el tope: al continuar no se releen otras
@@ -3172,10 +3196,13 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
             j = malas.index(i)
             otra = [x for x in nueva.lineas if x.parrafo[0] == j] if nueva.diagnostico is None else []
             (mv, pv), (mo, po) = _media(vieja), _media(otra)
+            # Ni pierde una línea con letras de la original (sin equivalente por solape de cajas).
+            sin_equivalente = _sin_equivalente(vieja, otra)
             gana = (mo is not None and (mv is None or mo >= mv + topes.mejora_minima)
-                    and po >= topes.palabras_minimas * pv)
+                    and po >= topes.palabras_minimas * pv and not sin_equivalente)
             fila["zonas"].append({"region": i, "confianza_original": mv, "palabras_original": pv,
                                   "confianza_relectura": mo, "palabras_relectura": po,
+                                  "lineas_sin_equivalente": sin_equivalente,
                                   "elegida": "relectura" if gana else "original"})
             lineas += _con_lectura(otra, f"relectura@{dpi}ppp", i) if gana else vieja
             # Los contadores de formularios, los de la lectura elegida en esa zona.
@@ -3197,5 +3224,5 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
             if con_zonas:
                 contadores_de_zonas(out[t.pagina], zonas_cont)
         if reanudacion is not None:
-            reanudacion.guardar_relectura(t.pagina, repr(topes), out[t.pagina], fila)
+            reanudacion.guardar_relectura(t.pagina, _clave_relectura(topes), out[t.pagina], fila)
     return out, informe
