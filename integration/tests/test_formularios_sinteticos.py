@@ -456,6 +456,14 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     cs = casillas_dibujadas(img, DPI)
     assert len(cs) == 1 and cs[0].marcada is not False, [(c.caja, c.marcada, c.regla) for c in cs]
     assert abs(cs[0].caja.x * 600 - 100) <= 2 and abs(cs[0].caja.w * 600 - LADO) <= 3
+    # Un trazo que solo cruza una esquina (nada dentro): hallado con holgura, no es «[ ]»: dudosa.
+    img = np.full((200, 600), 255, np.uint8)
+    _recuadro(img, 100, 60)
+    (y0, x0), (y1, x1) = (52, 128), (68, 152)
+    d = np.abs((y1 - y0) * (xx - x0) - (x1 - x0) * (yy - y0)) / np.hypot(y1 - y0, x1 - x0)
+    t = ((yy - y0) * (y1 - y0) + (xx - x0) * (x1 - x0)) / ((y1 - y0) ** 2 + (x1 - x0) ** 2)
+    img[(d <= 3) & (t >= 0) & (t <= 1)] = 0
+    assert [(c.marcada, c.regla) for c in casillas_dibujadas(img, DPI)] == [(None, "cruzado_sin_tinta")]
     # Fila de cuatro a paso 100: la tercera sin lados verticales (no se ve) y con un aspa.
     img = np.full((200, 600), 255, np.uint8)
     for k in (0, 1, 3):
@@ -473,6 +481,22 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     img[70:90, 262:272] = 0
     r = casillas_dibujadas(img, DPI)
     assert [c.regla for c in r] == ["sin_tinta"] * 3 and not r.descartadas
+    # Sin paso ni tres vistos («Sí [ ] No [aspa que no se vio]»): junto a la etiqueta «No», sin recuadro visto a su
+    # lado, la imagen tiene lados de arriba y abajo con tinta dentro: falta uno, la fila no se da por contestada.
+    from s9k_integracion.ocr import falta_recuadro_junto_a_etiqueta
+    img = np.full((200, 600), 255, np.uint8)
+    _recuadro(img, 100, 60)
+    img[60:63, 260:260 + LADO] = 0
+    img[60 + LADO - 3:60 + LADO, 260:260 + LADO] = 0
+    _aspa(img, 260, 60)
+    cs = casillas_dibujadas(img, DPI)
+    assert [c.regla for c in cs] == ["sin_tinta"]
+    tsv = _tsv([(1, 150, 70, 40, 25, 95, "Sí"), (1, 310, 70, 40, 25, 95, "No")], ancho=600, alto=200)
+    r = falta_recuadro_junto_a_etiqueta(img, tsv, cs)
+    assert [(c.marcada, c.regla) for c in r] == [(None, "fila_sin_recuadro")] and r.descartadas == {"falta_recuadro": 1}
+    # La etiqueta lejos de todo recuadro (o sin nada con lados a su lado): la fila es la que es.
+    lejos = _tsv([(1, 150, 70, 40, 25, 95, "Sí"), (1, 450, 70, 40, 25, 95, "No")], ancho=600, alto=200)
+    assert [c.regla for c in falta_recuadro_junto_a_etiqueta(img, lejos, cs)] == ["sin_tinta"]
 
 
 def test_un_recuadro_que_no_se_ve_deja_fuera_el_numero(monkeypatch):
@@ -497,6 +521,17 @@ def test_un_recuadro_que_no_se_ve_deja_fuera_el_numero(monkeypatch):
     mes = _tsv([(1, 150, 70, 40, 25, 90, "Mes")], ancho=600, alto=200)
     assert ocr._junto_a_recuadro_sin_ver(img, mes, None, dos, [[], []]) == set()
     assert ocr._junto_a_recuadro_sin_ver(img, pagina, None, [caja(100), caja(400)], [[], []]) == set()
+    # Un separador leído sin confianza no separa; y si en el hueco se ve un recuadro con tinta (lados de arriba y
+    # abajo, «2 8 [5] 1 3» con el 5 sin ver), no entra ninguno aunque encima se lea «El» con confianza.
+    flojo = _tsv([(1, 155, 70, 20, 25, 40, "/")], ancho=600, alto=200)
+    assert ocr._junto_a_recuadro_sin_ver(img, flojo, None, dos, [[], []]) == {0, 1}
+    con_cinco = img.copy()
+    con_cinco[60:63, 150:192] = 0
+    con_cinco[99:102, 150:192] = 0
+    con_cinco[72:90, 164:178] = 0
+    el = _tsv([(1, 152, 70, 36, 25, 95, "El")], ancho=600, alto=200)
+    assert ocr._junto_a_recuadro_sin_ver(img, el, None, dos, [[], []]) == set()
+    assert ocr._junto_a_recuadro_sin_ver(con_cinco, el, None, dos, [[], []]) == {0, 1}
     # Un trozo de dos recuadros (paso 52) y, a su paso, un recuadro sin lados verticales con un dígito dentro.
     for x in (100, 152):
         _recuadro(img, x, 60)
@@ -597,10 +632,21 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     roce = _tsv([(1, 5, 68, 100, 25, 95, "Referencia"), (2, 100, 100, 40, 20, 95, "Día")], ancho=600, alto=200)
     nuevo, _ = tsv_con_recuadros(roce, [(uno, "7", 0.95)])
     assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["Referencia 7", "Día"]
-    # Aunque cubra media tira: sin lo leído dentro, menos de la mitad de la palabra encima, entera (ni «Expedient»).
-    medio = _tsv([(1, 20, 68, 100, 25, 95, "Expediente")], ancho=600, alto=200)
-    nuevo, _ = tsv_con_recuadros(medio, [(uno, "7", 0.95)])
-    assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["Expediente 7"]
+    # Una etiqueta pegada a la tira que Tesseract lee junto con ella sin lo leído («CP28O» con «280»): se queda la
+    # etiqueta. Sin etiqueta que separar («Expediente» sobre media tira), la palabra se queda entera (ni
+    # «Expedient») y la tira no entra (se dice). Sobresaliendo solo por la derecha y menos de la mitad encima,
+    # entera.
+    tres = Caja(100 / 600, 60 / 200, 126 / 600, 42 / 200)
+    cp = _tsv([(1, 60, 68, 166, 25, 80, "CP28O")], ancho=600, alto=200)
+    nuevo, _ = tsv_con_recuadros(cp, [(tres, "280", 0.95)])
+    assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["CP 280"]
+    medio = _tsv([(1, 30, 68, 100, 25, 95, "Expediente")], ancho=600, alto=200)
+    sin_entrar: list[int] = []
+    nuevo, _ = tsv_con_recuadros(medio, [(uno, "7", 0.95)], None, sin_entrar)
+    assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["Expediente"] and sin_entrar == [0]
+    derecha = _tsv([(1, 125, 68, 100, 25, 95, "Conforme")], ancho=600, alto=200)
+    nuevo, _ = tsv_con_recuadros(derecha, [(uno, "7", 0.95)])
+    assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["7 Conforme"]
     # Una lectura aceptada no se pierde porque la línea de su etiqueta sea ilegible (confianza media por debajo del
     # suelo): queda como tramo propio, señalado y sin la etiqueta; no se une con ninguna «Etiqueta:».
     borrosa = _tsv([(1, 5, 68, 40, 25, 20, "Fcna"), (1, 100, 62, 94, 40, 15, "Ena"), (2, 5, 150, 40, 25, 95, "Firma")],

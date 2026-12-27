@@ -252,7 +252,8 @@ MOTIVO_DUDOSA = {"glifo_contradice": "un glifo leído en el recuadro que contrad
                  "letra_leida": "una letra o una cifra leída dentro (no un aspa)",
                  "letra_dudosa": "una letra leída dentro sin confianza, en un aspa que no es clara",
                  "letra_sin_comprobar": "no poder leer lo que hay dentro (error o sin tiempo)",
-                 "fila_sin_recuadro": "faltar otro recuadro de su fila de opciones (el grupo no se da por contestado)"}
+                 "fila_sin_recuadro": "faltar otro recuadro de su fila de opciones (el grupo no se da por contestado)",
+                 "cruzado_sin_tinta": "cruzarla un trazo sin tinta dentro (una marca que solo toca una esquina)"}
 
 
 def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tuple[list[TramoPagina], list[int], list[dict]]:
