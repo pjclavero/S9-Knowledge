@@ -50,7 +50,8 @@ def lo_que_leen(esc, bruno):
     ve cada uno de esos niveles: a quien le falte alguno, no le podía llegar por el suyo."""
     def mirar(b, ctx):
         def llega(r, n):
-            return decidir_visibilidad(estado_de(b, {**r, "nivel": n, "niveles_origen": [n]}), ctx).visible
+            estado = estado_de(b, {**r, "nivel": n, "niveles_origen": [n]}).model_copy(update={"concesiones": []})      # por sí mismo
+            return decidir_visibilidad(estado, ctx).visible
         res = []
         for r in b.listar(M.AFIRMACION):
             if (d := ver_afirmacion(b, r["id"], ctx)).visible and (entero := afirmacion_para(b, r["id"], ctx)) != r["id"]:
@@ -879,6 +880,53 @@ def test_abrir_lo_que_estaba_sin_clasificar_abre_esas_citas_y_no_lo_que_llegue_d
     # Tampoco si se abre su cita: lo que se dice con ella nadie lo ha abierto.
     corregir(w, "cambiar_visibilidad", [dos.doc, dos.frases[0]["id"], *dos.evs], {"nivel": "partida"}, n="dos")
     assert nodos(w, M.EVIDENCIA, document_id=dos.doc)[0]["nivel"] == "partida" and lo_que_leen(w, bruno)["juega"] == leen
+    # Lo que se guarda son citas, y quien ordena puede no ver alguna: no se le dice.
+    assert any(i in nodo(w, M.AFIRMACION, hecho["id"])["nivel_abierto"] for i in uno.evs)
+    e, = [e for e in w.alcance_de(orden("retractar", [hecho["id"]]), lectores=quien_dirige_sin_secretos(w)).elementos if e.id == hecho["id"]]
+    assert [x.get("nivel_abierto") for x in (e.antes, e.despues)] == [None, None]
+    # Y la que se abrió por su id, si alguien la cierra después por su nombre, deja de leerse.
+    corregir(w, "cambiar_visibilidad", [*uno.evs], {"nivel": "secreto"}, n="tres")
+    assert lo_que_leen(w, bruno)["juega"] == []
+
+
+def test_si_alguien_abre_un_hecho_de_su_nota_y_despues_la_cita_se_lee():
+    """El nivel que le pone a la cita no se compara con el de la nota, pero abre: junto con lo que ya había abierto, no cierra nada."""
+    w = _escritor_en_memoria()
+    bruno, nota = tres(w), fuente(DORA, "apunte", "usuario", "guarda", nombre="Dora")
+    publicar(w, nota)
+    hecho, = nodos(w, M.AFIRMACION)
+    corregir(w, "cambiar_visibilidad", [hecho["id"]], {"nivel": "partida"}, n="hecho")
+    assert lo_que_leen(w, bruno)["juega"] == []
+    corregir(w, "cambiar_visibilidad", [*nota.evs], {"nivel": "partida"}, n="cita")
+    assert lo_que_leen(w, bruno)["juega"] == [("la llave", "guarda", ["Dora guarda la llave, dice apunte"])]
+
+
+@pytest.mark.parametrize("primero", ["la del grupo", "la que está sin clasificar"])
+def test_de_lo_que_se_abre_se_guarda_solo_lo_menos_cerrado_de_lo_que_consta(primero):
+    """Una fuente la oyó el grupo y se cerró a la dirección; de la otra no consta nivel. Se abren las dos citas, y el hecho por la primera."""
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    l = Lote("uno", ambito=P1, nivel="grupo", doc="uno", sesion=3)
+    lotes = [fuente(DORA, "uno", "grupo", "guarda", nombre="Dora", lote=l), fuente(DORA, "dos", "pendiente_clasificacion", "esconde", nombre="Dora")]
+    for x in lotes if primero == "la del grupo" else lotes[::-1]:
+        publicar(w, x)
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "director"}, n="cierra")
+    hecho, = nodos(w, M.AFIRMACION)
+    corregir(w, "cambiar_visibilidad", [hecho["id"], *(i for x in lotes for i in (x.doc, x.frases[0]["id"], *x.evs))], {"nivel": "partida"})
+    assert set(nodo(w, M.AFIRMACION, hecho["id"])["nivel_abierto"].split(",")) <= {"director", "grupo"}
+    assert lo_que_leen(w, bruno)["juega"] == [("la llave", "guarda", ["Dora guarda la llave, dice uno"])]
+
+
+def test_al_trasladar_se_dice_que_se_queda_lo_que_se_abrio_estando_sin_clasificar():
+    w = _escritor_en_memoria()
+    l = Lote("uno", ambito=P1, nivel="pendiente_clasificacion", doc="uno")
+    e = l.frase("Zoe guarda la llave")
+    l.afirma(l.entidad("Zoe", e), "guarda", "la llave", e)
+    publicar(w, l)
+    corregir(w, "cambiar_visibilidad", [nodos(w, M.AFIRMACION)[0]["id"]], {"nivel": "partida"})
+    inf = mover(w, l, P2, nivel=NivelVisibilidad.director)
+    alli, = nodos(w, M.AFIRMACION, estado="vigente")
+    assert inf.aperturas_sin_trasladar == [alli["id"]] and alli["nivel"] == "director"
 
 
 def test_que_orden_denego_un_hecho_se_dice_a_quien_conocia_el_que_abre_y_solo_la_que_manda():
