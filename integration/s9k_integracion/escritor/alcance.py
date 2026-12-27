@@ -318,14 +318,14 @@ def revelada_aunque_cerrado(cx: Contexto) -> dict[str, list[str]]:
 
 
 def dejan_de_leer(cx: Contexto) -> dict[str, list[str]]:
-    """Las citas que se le habían revelado a alguien y que la orden le vuelve a cerrar, al cerrar su documento o su fragmento: cita -> a quiénes
-    (como en `siguen_revelados`). Solo de lo que ve quien ordena."""
+    """Las citas que se le habían revelado a alguien y que la orden le vuelve a cerrar, al cerrar su documento, su fragmento o, si se
+    la había concedido la regla automática, ella misma: cita -> a quiénes (como en `siguen_revelados`). Solo de lo que ve quien ordena."""
     b, antes, quien, res = cx.b, cx.b.publicado(), quien_ordena(cx), {}
     decididas = {c["registro_id"] for c in b.plan().crear.get(M.CLASIFICACION, ())}
-    nombradas = [r for i in sorted(decididas) if (e := POR_PREFIJO.get(prefijo_de(i) or "")) in (M.DOCUMENTO, M.FRAGMENTO)
-                 and (r := b.nodo(e, i)) is not None and cerrado_por_alguien(r)]
-    citas = {e["id"]: e for r in nombradas for e in b.buscar(M.EVIDENCIA, "document_id", [r.get("document_id") or r["id"]])
-             if r["id"] in (e["document_id"], e["chunk_id"]) and quien.ve(M.EVIDENCIA, e["id"])}
+    cerradas = {i: r for i in sorted(decididas) if (e := POR_PREFIJO.get(prefijo_de(i) or "")) in M.DE_UNA_CITA
+                and (r := b.nodo(e, i)) is not None and cerrado_por_alguien(r)}                         # type: ignore[arg-type]
+    citas = {e["id"]: e for e in b.buscar(M.EVIDENCIA, "document_id", {r.get("document_id") or i for i, r in cerradas.items()})
+             if {e["id"], e["document_id"], e["chunk_id"]} & cerradas.keys() and quien.ve(M.EVIDENCIA, e["id"])}
     por_clave: dict[str, list[Registro]] = {}
     for c in que_constan(b, {e["elemento_clave"] for e in citas.values()}, quien):
         por_clave.setdefault(c["elemento_clave"], []).append(c)

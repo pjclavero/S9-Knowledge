@@ -52,6 +52,7 @@ from s9k_contrato.validacion import es_1_2, fusion_revela_equivalencia, pendient
 from s9k_contrato.web import ids_referidos
 
 from . import equivalencias, fundidas, modelo as M, resolucion
+from .citas import cerrado_por_alguien
 from .contexto import (
     ESCRITOR,
     Contexto,
@@ -79,7 +80,7 @@ from .identidad import (
 )
 from .lectura import sostenida
 from .niveles import apoyos_de, aporte, asentar, dicho, sumar, sumar_a
-from .ocultacion import Herencia, Seguimiento, SinOcultos, expreso, heredado, libre, huella_de, huella_de_cita, texto_de
+from .ocultacion import Herencia, Seguimiento, SinOcultos, expreso, heredado, libre, huella_de, huella_de_cita, restringe, texto_de
 from .repaso import Repaso, marcar_ocultos
 from .resolucion import id_elemento, referidos_de
 from .revelaciones import evaluar_propuesta, hay_concesiones
@@ -334,6 +335,7 @@ class PlanificadorLote:
         self._afirmaciones()
         self._eventos()
         self._contradicciones()
+        self._avisar_de_lo_que_se_tapa()
         self._reemplazar_versiones()
         self._confirmar_fragmentos()
         self._propuestas()
@@ -677,6 +679,29 @@ class PlanificadorLote:
                     self.b.nodo(M.EVIDENCIA, ident).get("privacidad"), privacidad).value)
             res.append(ident)
         return sorted(set(res))
+
+    def _avisar_de_lo_que_se_tapa(self) -> None:
+        """Una cita que se leía llega ahora en un fragmento cerrado por lo que alguien ocultó: deja de leerse sin que nadie la ocultara, y solo
+        vuelve si alguien lo abre. También si es lo ocultado, letra a letra: por eso solo, nadie tendría que mirarlo (`ocultacion`). No
+        hace falta avisar si se sigue leyendo en otro fragmento de esta versión."""
+        for i in sorted(self.citas_nuevas):
+            e = self.b.nodo(M.EVIDENCIA, i)
+            f = self.b.nodo(M.FRAGMENTO, e["chunk_id"])                                                # type: ignore[index]
+            if not heredado(f) or (s := self._seguimiento(f["id"])) is None or f["id"] in (            # type: ignore[index,arg-type]
+                    esperan := self.cx.en_espera_de(e["document_id"])):                                # type: ignore[index]
+                continue
+            declarado = self._nivel_declarado(e["chunk_id"])                                           # type: ignore[index]
+
+            def abierta(x: dict, declarado: N = declarado) -> bool:
+                return not restringe(N(x["nivel"]), declarado)
+
+            def se_lee(x: dict) -> bool:
+                return abierta(x) and not cerrado_por_alguien(self.b.nodo(M.FRAGMENTO, x["chunk_id"]))  # type: ignore[arg-type]
+            ahora = [x for x in self.b.buscar(M.EVIDENCIA, "cita_huella", [huella_de_cita(e["document_id"], e["cita"])])   # type: ignore[index]
+                     if self.b.nodo(M.FRAGMENTO, x["chunk_id"]).get("revision_documento") == s.revision]     # type: ignore[union-attr]
+            antes = s.ultimas(e["cita"])                                                               # type: ignore[index]
+            if any(se_lee(x) or (abierta(x) and x["chunk_id"] in esperan) for x in antes) and not any(map(se_lee, ahora)):
+                self.cx.por_decidir(f["id"])                                                           # type: ignore[index]
 
     # ------------------------------------------------------------- entidades, nombres y descripciones
     def _entidades(self) -> None:

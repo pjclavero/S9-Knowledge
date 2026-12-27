@@ -30,7 +30,7 @@ from s9k_contrato.web import (
 )
 
 from . import modelo as M
-from .citas import cita_a_la_vista
+from .citas import DE_LA_REGLA, cerrado_por_alguien, cita_a_la_vista
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
 from .fundidas import cierres
@@ -129,11 +129,14 @@ def la_abre(concesion: Registro, r: Registro) -> bool:
 
 
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
-    ambito = ambito_ref(b, r["ambito_id"])
+    ambito, ref = ambito_ref(b, r["ambito_id"]), ref_de(r)
+    concesiones = efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)])
+    if concesiones and ETIQUETA_DE.get(ref.tipo) in M.DE_UNA_CITA and cerrado_por_alguien(r):      # la regla no abre lo que cerró una persona
+        concesiones = [c for c in concesiones if concedida_en(b, c) != DE_LA_REGLA]
     return EstadoElemento(
-        elemento=ref_de(r), vault_id=b.vault_id, ambito_id=r["ambito_id"],
+        elemento=ref, vault_id=b.vault_id, ambito_id=r["ambito_id"],
         nivel_ambito=ambito.nivel if ambito else None, nivel=NivelVisibilidad(r["nivel"]),
-        concesiones=efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)]),
+        concesiones=concesiones,
         eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
         niveles_origen=r.get("niveles_origen"))
 
@@ -279,11 +282,12 @@ def revelada_en(b: Borrador, r: Registro, lectores: Iterable[ContextoLector]) ->
 
 
 def concedida_en(b: Borrador, c: Concesion) -> int:
-    """La última vez que una persona ordenó esa revelación: al concederla o al repetirla (`revelaciones.aplicar`). 0, si no consta o la
-    concedió la regla automática, que no manda sobre lo que alguien cerró."""
+    """La última vez que una persona ordenó esa revelación: al concederla o al repetirla (`revelaciones.aplicar`). 0, si no consta;
+    `DE_LA_REGLA`, si solo la concedió la regla automática."""
     de, suya = b.nodo(M.REVELACION, c.revelacion_id) or {}, b.nodo(M.CONCESION, c.concesion_id) or {}
-    al_concederla = 0 if de.get("procedencia") == ProcedenciaRevelacion.regla_sesion_compartida.value else suya.get("revision") or 0
-    return max(al_concederla, de.get("repetida_en") or 0)
+    if de.get("repetida_en"):
+        return de["repetida_en"]
+    return DE_LA_REGLA if de.get("procedencia") == ProcedenciaRevelacion.regla_sesion_compartida.value else suya.get("revision") or 0
 
 
 def documento_de_la_cita(b: Borrador, evidencia_id: str, ctx: ContextoLector) -> Registro | None:
@@ -546,12 +550,14 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx))
 
     def ve_cita(i: str) -> bool:
-        """También la que se va a conceder: la regla no abre lo que una persona cerró, ni diciendo que lo abre (`citas`)."""
+        """También la que se va a conceder: la regla no abre lo que una persona cerró, ni diciendo que lo abre (`citas`), ni una cita
+        que cerró por su nombre, aunque quien la recibe ya la vea."""
         e = b.nodo(M.EVIDENCIA, i)
         if e is None or e["elemento_clave"] not in incluidos:
             return visible(b, M.EVIDENCIA, i, ctx)
-        return ve(e) and cita_a_la_vista(b, e, lambda x: x["elemento_clave"] in incluidos or decidir_visibilidad(estado_de(b, x), ctx).visible,
-                                         lambda x: revelada_en(b, x, [ctx]) or 0)
+        return not cerrado_por_alguien(e) and ve(e) and cita_a_la_vista(
+            b, e, lambda x: x["elemento_clave"] in incluidos or decidir_visibilidad(estado_de(b, x), ctx).visible,
+            lambda x: DE_LA_REGLA if (n := revelada_en(b, x, [ctx])) is None else n)
 
     def ve_entidad(i: str) -> bool:
         return ve(b.nodo(M.ENTIDAD, i)) and any(ve(n) for n in b.buscar(M.NOMBRE, "titular_id", [i]))

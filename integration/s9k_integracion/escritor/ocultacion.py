@@ -392,6 +392,12 @@ class Seguimiento:
                 self._por_cita.setdefault(self._clave(e["cita"], e), []).append(e)
         return self._por_cita.get(self._clave(texto), [])
 
+    def ultimas(self, texto: str) -> list[Registro]:
+        """Esa misma cita, en la última versión anterior que la traía."""
+        iguales = self._iguales(texto)
+        ultima = max(map(self._revision, iguales), default=-1)
+        return [r for r in iguales if self._revision(r) == ultima]
+
     def _clave(self, texto: str, r: Registro | None = None) -> object:
         return texto if self._literal else tuple(self._de_cita(r) if r is not None else palabras(texto))
 
