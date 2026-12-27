@@ -96,7 +96,17 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 #: una marca sin comprobar dejan dudosa la casilla (salvo aspa clara); la marca leída en la página exige confianza y
 #: pasa por la misma lectura aparte. v9: un recuadro cruzado por la marca se ve (lados afinados); si falta uno en una
 #: fila de opciones, la fila queda dudosa; una letra sin confianza solo no veta un visto si se confunde con él.
-DETECTOR_FORMULARIOS = "casillas-v9"
+#: v10: un recuadro hallado con holgura sin tinta dentro es dudoso; falta un recuadro junto a una etiqueta de la fila
+#: (sin depender del paso): la fila, dudosa.
+#: v11: un recuadro relleno alineado con casillas deja dudoso su grupo; el que falta se busca también en columnas y
+#: antes del primero o tras el último; junto a una etiqueta, solo con lados que acaben o un lado vertical.
+#: v12: pasada final: una casilla con tinta (o que era [X]) que acaba dudosa deja dudoso su grupo, en cascada; el
+#: relleno y esa duda alcanzan a su renglón aunque lejos, si no hay otra casilla en medio.
+#: v13: también la que queda sin etiqueta, la cruzada sin tinta y la del glifo que contradice; el recuadro que falta
+#: junto a una etiqueta, en todo el renglón.
+#: v14: un relleno lejos en su renglón deja dudoso su grupo si tiene palabras a su izquierda; si abre el renglón
+#: (una viñeta), solo avisa.
+DETECTOR_FORMULARIOS = "casillas-v14"
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
@@ -138,6 +148,8 @@ class ResultadoCasillas(list):
     descartadas: dict | None = None
     #: Recuadros vistos y quitados (peines): con su caja y su tinta, para avisar si tenían contenido que no se leyó.
     quitadas: list | None = None
+    #: Cajas de los recuadros descartados por rellenos (`rellena`): su grupo alineado no se da por contestado.
+    rellenas: list | None = None
 
     def quitar(self, c: "CasillaDibujada") -> None:
         self.quitadas = [*(self.quitadas or []), c]
@@ -306,6 +318,7 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
             if total > CASILLAS_CANDIDATOS_MAX:
                 return ResultadoCasillas.sin_buscar("demasiado_ruido")
     hallados: list[tuple[int, int, int, int]] = []
+    con_holgura: set[tuple[int, int, int, int]] = set()     # hallados con los lados afinados (cruzados)
     usados: set[tuple[int, int]] = set()
 
     def demasiado(n: int) -> bool:
@@ -351,6 +364,7 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
                 if afinado is None:
                     continue
                 hallados.append((afinado[0], y, afinado[1], y2))
+                con_holgura.add(hallados[-1])
                 for yy in range(y - 2, y + 3):
                     usados.add((yy, a))
                 break
@@ -370,6 +384,7 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
     for c in hallados:
         if not any(_solape_px(c, f) >= SOLAPE_MISMO_RECUADRO for f in finales):
             finales.append(c)
+    cruzados = {f for f in finales if any(_solape_px(f, h) >= SOLAPE_MISMO_RECUADRO for h in con_holgura)}
     n_antes = len(finales)
     todas = list(finales)
     finales, parejas = _sin_peines(finales)
@@ -403,11 +418,16 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
         out.quitar(CasillaDibujada(caja_n(x0, y0, x1, y1), None, round(tinta_interior(x0, y0, x1, y1), 4), 0, "peine"))
     for x0, y0, x1, y1 in sorted(finales, key=lambda c: (c[1], c[0])):
         f = tinta_interior(x0, y0, x1, y1)
-        if f >= CASILLA_RELLENA_MIN:              # viñeta «■» o icono relleno: no se escribe, se avisa
+        if f >= CASILLA_RELLENA_MIN:              # viñeta «■», icono o casilla rellena: no se escribe, se avisa
             out.descartar("rellena")
+            out.rellenas = [*(out.rellenas or []), caja_n(x0, y0, x1, y1)]
             continue
         marcada = True if f >= CASILLA_MARCADA_MIN else False if f <= CASILLA_VACIA_MAX else None
         regla = "tinta_marcada" if marcada else "sin_tinta" if marcada is False else "tinta_intermedia"
+        if marcada is False and (x0, y0, x1, y1) in cruzados:
+            # Hallado con holgura (un trazo lo cruza) y sin tinta dentro: una marca que solo cruza una esquina no
+            # es «[ ]»; dudosa.
+            marcada, regla = None, "cruzado_sin_tinta"
         medidas: dict = {}
         if marcada and _forma_de_marca(interior_para_la_forma(x0, y0, x1, y1), medidas) is None:
             # Tinta sin forma de marca (un dígito, una letra, un dibujo): no se escribe [X] solo por la tinta.
@@ -415,7 +435,107 @@ def casillas_dibujadas(img, dpi: int | None, plazo_s: float | None = CASILLAS_PL
         out.append(CasillaDibujada(caja_n(x0, y0, x1, y1), marcada, round(f, 4), parejas.get((x0, y0, x1, y1), 0),
                                    regla, clara=bool(marcada) and marca_clara(medidas), forma=medidas.get("forma", "")))
     res = _en_original(out, img0, dpi0, k) if k > 1 else out
-    return _fila_sin_recuadro(res, img0) if _reducir else res
+    return _fila_sin_recuadro(_grupo_con_rellena(res), img0) if _reducir else res
+
+
+#: Dos recuadros alineados son del mismo grupo si entre uno y el siguiente hay como mucho esto (en lados). Por
+#: renglón (`_alineadas(renglon=True)`), más lejos también, si no hay otra casilla en medio.
+GRUPO_PASO_MAX = 8.0
+
+
+def _alineadas(ref: Caja, cajas: Sequence[Caja], ejes: tuple[bool, ...] = (True, False), *,
+               renglon: bool = False) -> set[int]:
+    """Las cajas del tamaño de `ref` (±15 %) en su fila o en su columna (`ejes`: True = fila), seguidas desde ella
+    (entre una y la siguiente, como mucho `GRUPO_PASO_MAX` lados). Con `renglon`, en la fila una más lejos también
+    es del grupo si entre las dos no hay otra casilla (de otro tamaño): «Sí [ ]» y «No [relleno]» muy separados
+    siguen siendo la misma pregunta (sin medir: puede juntar dos preguntas de un renglón, y deja dudosa de más)."""
+    out: set[int] = set()
+    for en_fila in ejes:
+        def pos(c: Caja) -> float:
+            return c.x if en_fila else c.y
+        lado = ref.w if en_fila else ref.h
+
+        def en_linea(c: Caja) -> bool:
+            return (abs((c.y + c.h / 2) - (ref.y + ref.h / 2)) < ref.h / 2 if en_fila
+                    else abs((c.x + c.w / 2) - (ref.x + ref.w / 2)) < ref.w / 2)
+        alineadas = [i for i, c in enumerate(cajas) if 0.85 <= c.w / max(ref.w, 1e-9) <= 1.15 and en_linea(c)]
+        ya = set(alineadas)
+        otras = [c for i, c in enumerate(cajas) if i not in ya and en_linea(c)]
+        for sentido in (1, -1):
+            ultima = pos(ref)
+            for i in sorted((i for i in alineadas if sentido * (pos(cajas[i]) - pos(ref)) > 0),
+                            key=lambda i: sentido * pos(cajas[i])):
+                lejos = sentido * (pos(cajas[i]) - ultima) > GRUPO_PASO_MAX * lado
+                en_medio = any(min(ultima, pos(cajas[i])) < pos(c) < max(ultima, pos(cajas[i])) for c in otras)
+                if lejos and (not (renglon and en_fila) or en_medio):
+                    break
+                out.add(i)
+                ultima = pos(cajas[i])
+    return out
+
+
+def _relleno_lejos(rellenas: Sequence[Caja], cajas: Sequence[Caja]) -> list[set[int]]:
+    """Por relleno, las casillas de su tamaño lejos en su renglón (sin otra en medio) que no son del grupo seguido
+    de NINGÚN relleno: lo que avisa `_grupo_con_rellena` y descuenta `_relleno_lejano` (la misma cuenta)."""
+    cerca = set().union(*(_alineadas(r, cajas) for r in rellenas))
+    return [_alineadas(r, cajas, (True,), renglon=True) - cerca for r in rellenas]
+
+
+def _grupo_con_rellena(cs: "ResultadoCasillas") -> "ResultadoCasillas":
+    """Un recuadro descartado por relleno (`rellena`: la opción elegida rellena o con un aspa gruesa) alineado, en
+    fila o en columna, con casillas de su tamaño seguidas: todo ese grupo queda dudoso (`grupo_con_rellena`); si no,
+    las demás saldrían «[ ]» con la elegida callada. Más lejos en su renglón (sin otra casilla en medio), un relleno
+    no se distingue en la imagen de una viñeta «■» al principio de una línea con casillas: aquí se avisa
+    (`descartadas["relleno_en_su_renglon"]`, uno por relleno) y lo decide `_relleno_lejano` con las palabras."""
+    rellenas = getattr(cs, "rellenas", None) or []
+    if not rellenas or not cs:
+        return cs
+    cajas = [c.caja for c in cs]
+    malas = set().union(*(_alineadas(r, cajas) for r in rellenas))
+    lejos = sum(1 for x in _relleno_lejos(rellenas, cajas) if x)
+    if not malas and not lejos:
+        return cs
+    out = _con_estados(cs, [replace(c, marcada=None, regla="grupo_con_rellena") if i in malas else c
+                            for i, c in enumerate(cs)])
+    out.descartar("relleno_en_su_renglon", lejos)
+    return out
+
+
+#: Reglas que dejan dudosa una casilla que era, o pudo ser, una marca aunque tenga poca tinta: las de
+#: `MotorOcr._letras_en_marcadas` (era [X]); `cruzado_sin_tinta` (un trazo la cruza); `glifo_contradice` (con poca
+#: tinta, lo leído que la contradice era una marca; con tinta, ya es fuente por la tinta).
+_ERA_MARCADA = frozenset({"letra_leida", "letra_dudosa", "letra_sin_comprobar", "cruzado_sin_tinta",
+                          "glifo_contradice"})
+
+
+def _propagar_dudas(cs: Sequence["CasillaDibujada"]) -> Sequence["CasillaDibujada"]:
+    """Pasada FINAL, tras todas las reglas (`casillas_en_lineas`, con lo que dejaron `_letras_en_marcadas` y la
+    conciliación): una casilla con tinta, o que era [X], que acaba dudosa deja dudoso su grupo alineado
+    (`_alineadas`, en fila, por renglón, y en columna): `grupo_dudoso`. Si alguna de ellas tenía tinta (otra [X]),
+    también su grupo, hasta que no cambie nada. Si no, las demás saldrían «[ ]» con la elegida callada. También una
+    `sin_etiqueta` con tinta (la elegida sin texto leído): un icono alineado con casillas de su tamaño cuesta
+    dudosas, nunca un estado falso. Sin freno: una [X] teñida solo por su columna cae aunque su fila parezca
+    completa (dos listas verticales en paralelo hacen «filas» que no son una pregunta; sin saber si es una matriz de
+    verdad, se prefiere perder a equivocarse). Sin cambios, devuelve la misma lista."""
+    if len(cs) < 2:
+        return cs
+    cajas = [c.caja for c in cs]
+
+    def fuente(c: "CasillaDibujada") -> bool:   # con tinta, o era (o pudo ser) una marca
+        return c.tinta > CASILLA_VACIA_MAX or c.regla in _ERA_MARCADA
+    pendientes = [i for i, c in enumerate(cs) if c.marcada is None and fuente(c)]
+    vistas, malas = set(pendientes), set()
+    while pendientes:
+        for j in _alineadas(cajas[pendientes.pop()], cajas, renglon=True):
+            if cs[j].marcada is not None:
+                malas.add(j)
+            if j not in vistas and fuente(cs[j]):
+                vistas.add(j)
+                pendientes.append(j)
+    if not malas:
+        return cs
+    return _con_estados(cs, [replace(c, marcada=None, regla="grupo_dudoso") if i in malas else c
+                             for i, c in enumerate(cs)])
 
 
 #: Tolerancia del paso de una fila de recuadros (fracción del paso).
@@ -426,53 +546,65 @@ FILA_LADO_MIN = 0.6
 
 
 def _fila_sin_recuadro(cs: "ResultadoCasillas", img) -> "ResultadoCasillas":
-    """Una fila de tres o más recuadros del mismo tamaño a paso regular a la que le falta uno (un hueco de dos o más
-    pasos con tinta donde iría: un recuadro cruzado o tachado que no se vio): ninguna de la fila se da por buena
-    (`fila_sin_recuadro`, dudosas) y se avisa (`descartadas["falta_recuadro"]`): el grupo no se presenta como
-    contestado (con [ ] en las vistas y la elegida callada)."""
-    if len(cs) < 3:
+    """Una fila o una columna de dos o más recuadros del mismo tamaño a la que le falta uno: donde iría (un hueco de
+    dos o más pasos entre dos, o un paso antes del primero o después del último) hay un recuadro con sus lados de
+    arriba y abajo y algo dentro (un recuadro cruzado o tachado que no se vio). Ninguna de esa fila o columna se da
+    por buena (`fila_sin_recuadro`, dudosas) y se avisa (`descartadas["falta_recuadro"]`): el grupo no se presenta
+    como contestado (con [ ] en las vistas y la elegida callada)."""
+    if len(cs) < 2:
         return cs
     tinta = img < UMBRAL_TINTA
     alto, ancho = tinta.shape
     casillas = list(cs)
-    filas: list[list[int]] = []
-    for i in sorted(range(len(casillas)), key=lambda i: (casillas[i].caja.y, casillas[i].caja.x)):
-        c = casillas[i].caja
-        for f in filas:
-            u = casillas[f[0]].caja
-            if abs((u.y + u.h / 2) - (c.y + c.h / 2)) < u.h / 2 and 0.85 <= c.w / max(u.w, 1e-9) <= 1.15:
-                f.append(i)
-                break
-        else:
-            filas.append([i])
-    faltan, malas = 0, set()
-    for f in filas:
-        if len(f) < 3:
-            continue
-        f.sort(key=lambda i: casillas[i].caja.x)
-        xs = [casillas[i].caja.x for i in f]
-        pasos = [b - a for a, b in zip(xs, xs[1:])]
-        base = min(pasos)
-        if base <= 0:
-            continue
-        for k, paso in enumerate(pasos):
-            n = round(paso / base)
-            if n < 2 or abs(paso - n * base) > FILA_PASO_TOL * base * n:
-                continue
-            c = casillas[f[k]].caja
-            for j in range(1, n):
-                x0, y0 = int((c.x + j * base) * ancho), int(c.y * alto)
-                x1, y1 = int((c.x + j * base + c.w) * ancho) + 1, int((c.y + c.h) * alto) + 1
-                zona = tinta[max(0, y0):min(alto, y1), max(0, x0):min(ancho, x1)]
 
-                def lado_h(y: int) -> float:         # el lado horizontal en la fila y (±2 filas), cubierto
-                    banda = tinta[max(0, y - 2):min(alto, y + 3), max(0, x0):min(ancho, x1)]
-                    return float(banda.any(axis=0).mean()) if banda.size else 0.0
-                # Donde iría hay un recuadro (sus lados de arriba y abajo) con algo dentro; no una etiqueta.
-                if (zona.size and float(zona.mean()) > CASILLA_VACIA_MAX
-                        and min(lado_h(y0), lado_h(y1 - 1)) >= FILA_LADO_MIN):
-                    faltan += 1
-                    malas.update(f)
+    def falta_en(x: float, y: float, c: Caja) -> bool:
+        x0, y0 = int(x * ancho), int(y * alto)
+        x1, y1 = int((x + c.w) * ancho) + 1, int((y + c.h) * alto) + 1
+        if x0 < 0 or y0 < 0 or x1 > ancho or y1 > alto:
+            return False
+        zona = tinta[y0:y1, x0:x1]
+
+        def lado_h(yy: int) -> float:              # el lado horizontal en la fila yy (±2 filas), cubierto
+            banda = tinta[max(0, yy - 2):min(alto, yy + 3), x0:x1]
+            return float(banda.any(axis=0).mean()) if banda.size else 0.0
+        # Donde iría hay un recuadro (sus lados de arriba y abajo) con algo dentro; no una etiqueta.
+        return (zona.size > 0 and float(zona.mean()) > CASILLA_VACIA_MAX
+                and min(lado_h(y0), lado_h(y1 - 1)) >= FILA_LADO_MIN)
+    faltan, malas = 0, set()
+    for en_fila in (True, False):
+        def pos(c: Caja) -> float:
+            return c.x if en_fila else c.y
+        lineas: list[list[int]] = []
+        for i in sorted(range(len(casillas)), key=lambda i: (pos(casillas[i].caja), casillas[i].caja.y)):
+            c = casillas[i].caja
+            for f in lineas:
+                u = casillas[f[0]].caja
+                junto = (abs((u.y + u.h / 2) - (c.y + c.h / 2)) < u.h / 2 if en_fila
+                         else abs((u.x + u.w / 2) - (c.x + c.w / 2)) < u.w / 2)
+                if junto and 0.85 <= c.w / max(u.w, 1e-9) <= 1.15:
+                    f.append(i)
+                    break
+            else:
+                lineas.append([i])
+        for f in lineas:
+            if len(f) < 2:
+                continue
+            f.sort(key=lambda i: pos(casillas[i].caja))
+            ps = [pos(casillas[i].caja) for i in f]
+            pasos = [b - a for a, b in zip(ps, ps[1:])]
+            base = min(pasos)
+            if base <= 0:
+                continue
+            huecos: list[tuple[float, Caja]] = []      # (posición donde iría, recuadro de referencia)
+            for k, paso in enumerate(pasos):
+                n = round(paso / base)
+                if n >= 2 and abs(paso - n * base) <= FILA_PASO_TOL * base * n:
+                    huecos += [(ps[k] + j * base, casillas[f[k]].caja) for j in range(1, n)]
+            huecos += [(ps[0] - base, casillas[f[0]].caja), (ps[-1] + base, casillas[f[-1]].caja)]
+            n_f = sum(1 for p, c in huecos if falta_en(p if en_fila else c.x, c.y if en_fila else p, c))
+            if n_f:
+                faltan += n_f
+                malas.update(f)
     if not faltan:
         return cs
     out = _con_estados(cs, [replace(c, marcada=None, regla="fila_sin_recuadro") if i in malas else c
@@ -490,6 +622,7 @@ def _en_original(cs: ResultadoCasillas, img0, dpi0: float, k: int) -> ResultadoC
     res.motivo = cs.motivo
     res.descartadas = dict(cs.descartadas or {}) or None
     res.quitadas = list(cs.quitadas or []) or None
+    res.rellenas = list(cs.rellenas or []) or None
     margen = 2 * k + 2
     vistas: list[Caja] = []
     for c in cs:
@@ -872,6 +1005,7 @@ def _con_estados(base: Sequence[CasillaDibujada], casillas: list[CasillaDibujada
     out.motivo = getattr(base, "motivo", None)
     out.descartadas = getattr(base, "descartadas", None)
     out.quitadas = getattr(base, "quitadas", None)
+    out.rellenas = getattr(base, "rellenas", None)
     return out
 
 
@@ -899,6 +1033,10 @@ def casillas_en_lineas(tsv: str, casillas: Sequence[CasillaDibujada], *, region:
         cc = _con_estados(cc, [replace(c, marcada=None, regla="sin_etiqueta")
                                if c.marcada is not None and not etiquetas.get(k) else c for k, c in enumerate(cc)])
         res = lineas(cc)
+    # Pasada final: la duda de una casilla con tinta (o que era [X]) alcanza a su grupo.
+    dudas = _propagar_dudas(cc)
+    if dudas is not cc:
+        cc, res = dudas, lineas(dudas)
     if any(c.marcada is not None for c in cc):
         cal = calidad_ocr(res[0], dpi, res[1])
         media = cal.get("confianza_media")
@@ -977,7 +1115,10 @@ MARCAS_LEIDAS = "xX×"
 #: Versión de la lectura aparte de recuadros (tiras escritas en el texto y comprobación de marcas): entra en la
 #: clave de reanudación cuando está encendida (`ConfigOcr.lee_recuadros`).
 #: v2: lo que solo roza la tira no se toca ni se recorta a ojo; un número junto a un recuadro no visto no entra.
-LECTURA_RECUADROS = "recuadros-v2"
+#: v3: la etiqueta pegada a la tira se conserva (o la tira no entra); un recuadro con tinta en el hueco manda sobre
+#: lo leído encima, y el separador exige confianza.
+#: v4: en el hueco entre dos trozos bastan los lados de un recuadro, con tinta o sin ella.
+LECTURA_RECUADROS = "recuadros-v4"
 #: Tiempo COMÚN de una página para leer tiras de recuadros y comprobar marcas (s), dentro del plazo de la página:
 #: agotado, se para, se avisa y la página es provisional (no se reanuda como definitiva).
 RECUADROS_PLAZO_S = 60.0
@@ -1010,9 +1151,157 @@ def _caja_de(fila: Sequence[CasillaDibujada]) -> Caja:
     return Caja(x0, y0, max(c.caja.x + c.caja.w for c in fila) - x0, max(c.caja.y + c.caja.h for c in fila) - y0)
 
 
+def _palabras_tsv(tsv: str, pagina_tsv: int | None = None) -> list[tuple[Caja, str]]:
+    """Las palabras del TSV con su caja normalizada sobre la imagen."""
+    filas = list(csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE))
+    ancho = alto = None
+    for f in filas:
+        if f.get("level") == "1" and (pagina_tsv is None or f.get("page_num") == str(pagina_tsv)):
+            try:
+                ancho, alto = int(f["width"]), int(f["height"])
+            except (KeyError, TypeError, ValueError):
+                pass
+            break
+    out = []
+    for f in filas:
+        texto = (f.get("text") or "").strip()
+        if not ancho or not alto or f.get("level") != "5" or not texto or \
+                (pagina_tsv is not None and f.get("page_num") != str(pagina_tsv)):
+            continue
+        try:
+            out.append((Caja(int(f["left"]) / ancho, int(f["top"]) / alto, int(f["width"]) / ancho,
+                             int(f["height"]) / alto), texto))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+#: Junto a una etiqueta, un recuadro se busca a esta distancia como mucho (en lados) a su izquierda o a su derecha.
+ETIQUETA_RECUADRO_MAX = 1.5
+#: Fuera de un recuadro que falta (medio lado a cada lado), sus líneas de arriba y abajo cubren menos que esto: acaban
+#: en él (un renglón de tabla las sigue).
+LINEA_SIGUE_MAX = 0.3
+
+
+def _relleno_lejano(casillas: "ResultadoCasillas | Sequence[CasillaDibujada]", tsv: str,
+                    pagina_tsv: int | None = None) -> "ResultadoCasillas | Sequence[CasillaDibujada]":
+    """Un relleno lejos de casillas de su tamaño en su renglón (`relleno_en_su_renglon`, `_relleno_lejos`) con
+    alguna palabra con letras o cifras que empiece a su IZQUIERDA en ese renglón («Sí [ ] … No [■]», «1 [ ] … 5
+    [■]», «No■» leída en una pieza) no es una viñeta (que abre el renglón): su grupo del renglón queda dudoso
+    (`grupo_con_rellena`) y deja de contarse como aviso (nunca por debajo de 0). Si abre el renglón, solo el aviso.
+    Sin mirar cuán lejos está la palabra: en una página a dos columnas, el texto de la izquierda hace dudosas las
+    casillas de una línea con viñeta de la derecha (pierde, no inventa; acotarlo por el hueco devolvería a «[ ]» el
+    «[ ] Sí … [■] No» con la etiqueta a la derecha)."""
+    rellenas = getattr(casillas, "rellenas", None) or []
+    avisos = (getattr(casillas, "descartadas", None) or {}).get("relleno_en_su_renglon", 0)
+    if not rellenas or not avisos or not casillas or not tsv:
+        return casillas
+    cajas = [c.caja for c in casillas]
+    palabras = [w for w, t in _palabras_tsv(tsv, pagina_tsv) if any(ch.isalnum() for ch in t)]
+    malas: set[int] = set()
+    hechos = 0
+    for r, lejos in zip(rellenas, _relleno_lejos(rellenas, cajas)):
+        if lejos and any(r.y <= w.y + w.h / 2 <= r.y + r.h and w.x < r.x for w in palabras):
+            malas |= lejos | _alineadas(r, cajas)
+            hechos += 1
+    if not malas:
+        return casillas
+    out = _con_estados(casillas, [replace(c, marcada=None, regla="grupo_con_rellena") if k in malas else c
+                                  for k, c in enumerate(casillas)])
+    quedan = {**(out.descartadas or {}), "relleno_en_su_renglon": max(0, avisos - hechos)}
+    out.descartadas = {k: v for k, v in quedan.items() if v} or None
+    return out
+
+
+def falta_recuadro_junto_a_etiqueta(img, tsv: str, casillas: "ResultadoCasillas | Sequence[CasillaDibujada]",
+                                    pagina_tsv: int | None = None) -> "ResultadoCasillas | Sequence[CasillaDibujada]":
+    """Una fila de opciones a la que le falta un recuadro que el detector no vio (cruzado por la marca), sin depender
+    del paso ni de cuántos se vieron («Sí/No», la primera o la última de la fila): por cada palabra con letras de la
+    fila de una casilla vista que no tiene ningún recuadro visto (casilla o quitado) a su lado (a menos de
+    `ETIQUETA_RECUADRO_MAX` lados), se mira la imagen a su izquierda y a su derecha: un recuadro del tamaño de los de
+    la fila con sus lados de arriba y abajo (`FILA_LADO_MIN`) y tinta dentro (no relleno) es uno que falta, si
+    además sus líneas acaban en él (por los dos lados), o tiene un lado vertical y la línea acaba en ese lado (un
+    renglón de tabla de altura parecida, con las líneas que siguen, no lo es). Entonces ninguna de su grupo en el
+    renglón (`_alineadas(renglon=True)`: aunque lejos, si no hay otra casilla en medio) se da por buena
+    (`fila_sin_recuadro`) y se avisa (`descartadas["falta_recuadro"]`). Las palabras se miran en todo el renglón
+    hasta la casilla de otro grupo más cercana («Sí [ ] … No» tachado y no visto, a más de `GRUPO_PASO_MAX` lados).
+    Antes, el relleno lejano con palabras a su izquierda (`_relleno_lejano`)."""
+    casillas = _relleno_lejano(casillas, tsv, pagina_tsv)
+    if img is None or not casillas or not tsv:
+        return casillas
+    tinta = img < UMBRAL_TINTA
+    alto, ancho = tinta.shape
+    palabras = [(c, t) for c, t in _palabras_tsv(tsv, pagina_tsv) if any(ch.isalpha() for ch in t)]
+    vistos = [*(c.caja for c in [*casillas, *(getattr(casillas, "quitadas", None) or [])]),
+              *(getattr(casillas, "rellenas", None) or [])]
+    lista = list(casillas)
+
+    def misma_fila(a: Caja, b: Caja) -> bool:
+        return abs((a.y + a.h / 2) - (b.y + b.h / 2)) < a.h / 2
+
+    def recuadro_en(x: float, c: Caja) -> bool:
+        x0, y0 = int(round(x * ancho)), int(round(c.y * alto))
+        x1, y1 = int(round((x + c.w) * ancho)), int(round((c.y + c.h) * alto))
+        if x0 < 0 or x1 > ancho or x1 - x0 < 4:
+            return False
+        m = max(2, round(RECUADROS_MARGEN * (x1 - x0)))
+        dentro = tinta[y0 + m:y1 - m, x0 + m:x1 - m]
+
+        def lado_h(y: int, xa: int = x0, xb: int = x1) -> float:
+            banda = tinta[max(0, y - 2):min(alto, y + 3), max(0, xa):min(ancho, xb)]
+            return float(banda.any(axis=0).mean()) if banda.size else 0.0
+
+        def acaba(xa: int, xb: int) -> bool:      # fuera del recuadro, las líneas de arriba y abajo no siguen
+            return max(lado_h(y0, xa, xb), lado_h(y1 - 1, xa, xb)) < LINEA_SIGUE_MAX
+
+        def vertical(x: int) -> bool:
+            return max(float(tinta[y0:y1, max(0, xx - 1):xx + 2].any(axis=1).mean())
+                       for xx in range(max(0, x - 3), min(ancho, x + 4))) >= 0.85
+        if not (dentro.size > 0 and CASILLA_VACIA_MAX < float(dentro.mean()) < CASILLA_RELLENA_MIN
+                and min(lado_h(y0), lado_h(y1 - 1)) >= FILA_LADO_MIN):
+            return False
+        media = max(3, (x1 - x0) // 2)
+        izq, der = acaba(x0 - media, x0 - 2), acaba(x1 + 2, x1 + media)
+        return (izq and der) or (izq and vertical(x0)) or (der and vertical(x1 - 1))
+    malas: set[int] = set()
+    faltan = 0
+    hechas: set[int] = set()
+    cajas = [c.caja for c in lista]
+    for i, c in enumerate(lista):
+        if i in hechas:
+            continue
+        fila = sorted({i} | _alineadas(c.caja, cajas, (True,), renglon=True))   # su grupo en el renglón
+        hechas.update(fila)
+        caja, lado = c.caja, c.caja.w
+        cerca = ETIQUETA_RECUADRO_MAX * lado
+        # Las palabras de su renglón hasta la casilla más cercana de otro grupo (no hay otra en medio).
+        x0_f, x1_f = min(cajas[k].x for k in fila), max(cajas[k].x + cajas[k].w for k in fila)
+        otras = [cajas[k] for k in range(len(cajas)) if k not in fila and misma_fila(caja, cajas[k])]
+        desde = max((o.x + o.w for o in otras if o.x + o.w <= x0_f), default=-1.0)
+        hasta = min((o.x for o in otras if o.x >= x1_f), default=2.0)
+        for w, _ in palabras:
+            if not (caja.y <= w.y + w.h / 2 <= caja.y + caja.h) or w.h > 2 * caja.h or \
+                    w.x + w.w < desde or w.x > hasta:
+                continue
+            if any(misma_fila(caja, v) and v.x + v.w >= w.x - cerca and v.x <= w.x + w.w + cerca for v in vistos):
+                continue                          # su recuadro se vio
+            huecos = [w.x - lado - k * lado / 8 for k in range(int(8 * ETIQUETA_RECUADRO_MAX) + 1)] + \
+                [w.x + w.w + k * lado / 8 for k in range(int(8 * ETIQUETA_RECUADRO_MAX) + 1)]
+            if any(recuadro_en(x, caja) for x in huecos):
+                faltan += 1
+                malas.update(fila)
+    if not faltan:
+        return casillas
+    out = _con_estados(casillas, [replace(c, marcada=None, regla="fila_sin_recuadro") if k in malas else c
+                                  for k, c in enumerate(lista)])
+    out.descartar("falta_recuadro", faltan)
+    return out
+
+
 def _separadores_leidos(tsv: str, pagina_tsv: int | None = None) -> list[Caja]:
     """Cajas (normalizadas sobre la imagen) de las palabras del TSV que separan dos grupos de recuadros: con un
-    separador (`SEPARADORES_DE_RECUADROS`) o una etiqueta (dos letras o más: «Mes»)."""
+    separador (`SEPARADORES_DE_RECUADROS`) o una etiqueta (dos letras o más: «Mes»), leídas con confianza
+    (`RECUADROS_CONFIANZA_MIN`): lo leído sin ella sobre un recuadro no visto no separa nada."""
     filas = list(csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE))
     ancho = alto = None
     for f in filas:
@@ -1028,6 +1317,12 @@ def _separadores_leidos(tsv: str, pagina_tsv: int | None = None) -> list[Caja]:
                 (pagina_tsv is not None and f.get("page_num") != str(pagina_tsv)):
             continue
         texto = f.get("text") or ""
+        try:
+            conf = float(f.get("conf") or -1) / 100.0
+        except ValueError:
+            conf = -1.0
+        if conf < RECUADROS_CONFIANZA_MIN:
+            continue
         if any(ch in SEPARADORES_DE_RECUADROS for ch in texto) or sum(ch.isalpha() for ch in texto) >= 2:
             try:
                 out.append(Caja(int(f["left"]) / ancho, int(f["top"]) / alto, int(f["width"]) / ancho,
@@ -1046,9 +1341,13 @@ RECUADRO_CABE_MAX = 3.0
 def _junto_a_recuadro_sin_ver(img, tsv: str, pagina_tsv: int | None, cajas: Sequence[Caja],
                               de_tira: Sequence[Sequence[CasillaDibujada]]) -> set[int]:
     """Tiras (índices de `cajas`) junto a un recuadro que el detector no vio: dos trozos de la misma fila con un
-    hueco donde cabe un recuadro de su tamaño (sin pasar de `RECUADRO_CABE_MAX` lados) y ningún separador ni etiqueta
-    leídos en él (`_separadores_leidos`) (los dos); o un trozo con, a su paso
-    (antes del primero o tras el último), un recuadro de su tamaño con sus lados de arriba y abajo y tinta dentro."""
+    hueco donde cabe un recuadro de su tamaño (sin pasar de `RECUADRO_CABE_MAX` lados) y, en él, los lados de arriba
+    y abajo de un recuadro en la imagen, con tinta o sin ella (diga lo que diga el texto), o ningún separador ni
+    etiqueta leídos con confianza (`_separadores_leidos`) (los dos); o un trozo con, a su paso (antes del primero o tras el último), un recuadro de
+    su tamaño con sus lados de arriba y abajo y tinta dentro.
+
+    Fuera de alcance (declarado): un recuadro suelto (sin paso conocido) junto a un recuadro no visto, y huecos de
+    más de `RECUADRO_CABE_MAX` lados (se toman por dos grupos)."""
     if img is None or not cajas:
         return set()
     alto, ancho = img.shape[:2]
@@ -1058,20 +1357,7 @@ def _junto_a_recuadro_sin_ver(img, tsv: str, pagina_tsv: int | None, cajas: Sequ
 
     def misma(a: Caja, b: Caja) -> bool:
         return abs((a.y + a.h / 2) - (b.y + b.h / 2)) < min(a.h, b.h) / 2
-    orden = sorted(range(len(cajas)), key=lambda i: cajas[i].x)
-    for n, i in enumerate(orden):
-        a = cajas[i]
-        j = next((j for j in orden[n + 1:] if misma(a, cajas[j])), None)
-        if j is None:
-            continue
-        b = cajas[j]
-        lado_x = a.h * alto / ancho
-        hueco = Caja(a.x + a.w, a.y, b.x - (a.x + a.w), a.h)
-        if RECUADRO_CABE_MIN * lado_x <= hueco.w <= RECUADRO_CABE_MAX * lado_x and \
-                not any(_solape(s, hueco) > 0 for s in seps):
-            out.update({i, j})
-
-    def recuadro_con_tinta(x: float, c: Caja) -> bool:
+    def recuadro_con_tinta(x: float, c: Caja, con_tinta: bool = True) -> bool:
         x0, y0 = int(x * ancho), int(c.y * alto)
         x1, y1 = int((x + c.w) * ancho) + 1, int((c.y + c.h) * alto) + 1
         if x0 < 0 or x1 > ancho:
@@ -1082,8 +1368,27 @@ def _junto_a_recuadro_sin_ver(img, tsv: str, pagina_tsv: int | None, cajas: Sequ
         def lado_h(y: int) -> float:
             banda = tinta[max(0, y - 2):min(alto, y + 3), x0:x1]
             return float(banda.any(axis=0).mean()) if banda.size else 0.0
-        return (dentro.size > 0 and float(dentro.mean()) > CASILLA_VACIA_MAX
+        return ((not con_tinta or (dentro.size > 0 and float(dentro.mean()) > CASILLA_VACIA_MAX))
                 and min(lado_h(y0), lado_h(y1 - 1)) >= FILA_LADO_MIN)
+    orden = sorted(range(len(cajas)), key=lambda i: cajas[i].x)
+    for n, i in enumerate(orden):
+        a = cajas[i]
+        j = next((j for j in orden[n + 1:] if misma(a, cajas[j])), None)
+        if j is None:
+            continue
+        b = cajas[j]
+        lado_x = a.h * alto / ancho
+        hueco = Caja(a.x + a.w, a.y, b.x - (a.x + a.w), a.h)
+        if not RECUADRO_CABE_MIN * lado_x <= hueco.w <= RECUADRO_CABE_MAX * lado_x:
+            continue
+        # Primero la imagen: un recuadro (sus lados de arriba y abajo, con tinta dentro o sin ella) en el hueco, diga
+        # lo que diga el texto («El» leído sobre él no lo separa). Si no, un separador o una etiqueta con confianza.
+        uno = Caja(hueco.x, a.y, lado_x, a.h)
+        pasos = max(1, int((hueco.w - lado_x) / (lado_x / 4)) + 1)
+        en_hueco = any(recuadro_con_tinta(hueco.x + k * lado_x / 4, uno, con_tinta=False) for k in range(pasos))
+        if en_hueco or not any(_solape(s, hueco) > 0 for s in seps):
+            out.update({i, j})
+
     for i, recs in enumerate(de_tira):
         if len(recs) < 2:                      # sin paso conocido (un recuadro solo): no se adivina
             continue
@@ -1267,11 +1572,23 @@ def _contiene_en_orden(texto: str, trozos: Sequence[str]) -> bool:
     return True
 
 
-def _parte_de_fuera(texto: str, leidas: Sequence[str], izq: float, der: float) -> str:
-    """De una palabra que toca las tiras leídas (`leidas`, de izquierda a derecha), lo que se queda: nada si
-    sobresale menos de `RECUADROS_PARTE_FUERA_MIN` por cada lado. Si sobresale y contiene lo leído, la palabra sin
-    lo leído ni los bordes leídos (`GLIFOS_DE_RECUADRO`) a su lado («Nº|7|» -> «Nº»). Si no lo contiene, no se
-    recorta a ojo: sale entera si la mitad o más cae sobre las tiras, y si no se queda entera («Referencia»)."""
+#: Una palabra que cae sobre las tiras menos que esto (fracción de su ancho) solo las roza: se queda entera y la tira
+#: entra (sin medir: se declara).
+RECUADROS_ROCE_MAX = 0.2
+_PREFIJO_DE_LETRAS = re.compile(r"[^\W\d_]+")
+
+
+def _parte_de_fuera(texto: str, leidas: Sequence[str], izq: float, der: float) -> str | None:
+    """De una palabra que toca las tiras leídas (`leidas`, de izquierda a derecha), lo que se queda, o None si no se
+    puede separar (la palabra se queda entera y la tira NO entra: no se escriben dos lecturas del mismo sitio).
+
+    - Sobresale menos de `RECUADROS_PARTE_FUERA_MIN` por cada lado: nada (es lo leído encima de las tiras).
+    - Contiene lo leído: la palabra sin lo leído ni los bordes (`GLIFOS_DE_RECUADRO`) a su lado («Nº|7|» -> «Nº»).
+    - Sobresale por la izquierda: si solo roza las tiras (menos de `RECUADROS_ROCE_MAX` encima), entera
+      («Referencia»); si no, la etiqueta: hasta «:» o las letras del principio («CP28O» con «280» -> «CP»); sin
+      etiqueta que separar («Expediente» sobre media tira), None.
+    - Sobresale solo por la derecha: sale si la mitad o más cae sobre las tiras; si no, entera (no se recorta a
+      ojo). Una etiqueta pegada a la derecha de la tira no se separa (fuera de alcance, declarado)."""
     if izq < RECUADROS_PARTE_FUERA_MIN and der < RECUADROS_PARTE_FUERA_MIN:
         return ""
     g = GLIFOS_DE_RECUADRO
@@ -1279,16 +1596,27 @@ def _parte_de_fuera(texto: str, leidas: Sequence[str], izq: float, der: float) -
     i1 = texto.rfind(leidas[-1]) if leidas and leidas[-1] else -1
     if i0 >= 0 and i1 >= i0 and _contiene_en_orden(texto[i0:i1 + len(leidas[-1])], leidas):
         return " ".join(x for x in (texto[:i0].rstrip(g), texto[i1 + len(leidas[-1]):].lstrip(g)) if x)
+    if izq >= RECUADROS_PARTE_FUERA_MIN:
+        if 1 - izq - der < RECUADROS_ROCE_MAX:
+            return texto
+        dos_puntos = texto.find(":")
+        m = _PREFIJO_DE_LETRAS.match(texto)
+        prefijo = texto[:dos_puntos + 1] if dos_puntos >= 0 else m.group(0) if m else ""
+        if prefijo and texto[len(prefijo):].strip(g):
+            return prefijo
+        return None
     return "" if 1 - izq - der >= 0.5 else texto
 
 
-def tsv_con_recuadros(tsv: str, lecturas: Sequence[tuple[Caja, str, float]], pagina_tsv: int | None = None
-                      ) -> tuple[str, list[str]]:
+def tsv_con_recuadros(tsv: str, lecturas: Sequence[tuple[Caja, str, float]], pagina_tsv: int | None = None,
+                      sin_entrar: list[int] | None = None) -> tuple[str, list[str]]:
     """El TSV de la página con lo leído en las tiras (`lecturas`: caja de la tira normalizada sobre la imagen, texto,
     confianza): las palabras que Tesseract leyó encima (la mitad de la palabra o más dentro de las tiras) salen, y la
     lectura entra como una palabra en la línea de su etiqueta (la palabra de su fila más cercana a su izquierda),
     en su sitio. Entre dos tiras seguidas de la misma fila, el separador que hubiera leído encima («/», «:») se
-    conserva. Devuelve el TSV y, por lectura, lo que había leído Tesseract encima."""
+    conserva. Devuelve el TSV y, por lectura, lo que había leído Tesseract encima. Una lectura que no entra porque
+    la palabra de encima no se puede separar de su etiqueta (`_parte_de_fuera` da None) va a `sin_entrar` (índices
+    de `lecturas`)."""
     renglones = tsv.splitlines()
     if not renglones or not lecturas:
         return tsv, ["" for _ in lecturas]
@@ -1327,6 +1655,7 @@ def tsv_con_recuadros(tsv: str, lecturas: Sequence[tuple[Caja, str, float]], pag
     quitar: set[int] = set()
     recortes: dict[int, tuple[str, Caja]] = {}
     ya_en_pagina: set[int] = set()
+    en_conflicto: set[int] = set()
     for i, p in palabras.items():
         # Toca si se solapa con la tira y su centro vertical cae en ella (no el roce de una palabra de arriba o de
         # abajo, «Día» impreso bajo los recuadros).
@@ -1346,7 +1675,9 @@ def tsv_con_recuadros(tsv: str, lecturas: Sequence[tuple[Caja, str, float]], pag
             ya_en_pagina.update(toca)
             continue
         resto = _parte_de_fuera(texto, [lecturas[k][1] for k in toca], izq, der)
-        if not resto:
+        if resto is None:                          # no se separa: la palabra se queda y la tira no entra
+            en_conflicto.update(toca)
+        elif not resto:
             quitar.add(i)
         elif resto != texto:
             recortes[i] = (resto, Caja(p.x, p.y, p.w * izq, p.h) if izq >= RECUADROS_PARTE_FUERA_MIN
@@ -1360,7 +1691,9 @@ def tsv_con_recuadros(tsv: str, lecturas: Sequence[tuple[Caja, str, float]], pag
         f[col["width"]] = str(max(1, round(c.w * ancho)))
         filas[i] = f
         palabras[i] = c
-    lecturas = [x for k, x in enumerate(lecturas) if k not in ya_en_pagina]
+    if sin_entrar is not None:
+        sin_entrar.extend(sorted(en_conflicto - ya_en_pagina))
+    lecturas = [x for k, x in enumerate(lecturas) if k not in ya_en_pagina | en_conflicto]
     nuevas = list(lecturas)
     orden = sorted(range(len(lecturas)), key=lambda k: lecturas[k][0].x)
     for a, b in zip(orden, orden[1:]):             # separador leído encima, entre dos tiras de la misma fila
@@ -2115,7 +2448,7 @@ class MotorOcr:
             for n in paginas_tsv:                    # una sola página (las multipágina no buscan casillas)
                 fuente = tsv2 if psm_usado[n] != self.config.psm else tsv
                 suelo_n = suelo if psm_usado[n] == self.config.psm else max(suelo, self.config.confianza_minima_region)
-                halladas = casillas
+                halladas = falta_recuadro_junto_a_etiqueta(gris, fuente, casillas, pagina_tsv=n)
                 casillas, leidas[n] = casillas_en_lineas(fuente, halladas, pagina_tsv=n, confianza_minima=suelo_n)
                 halladas, otra, s = self._comprobar_marcas_leidas(gris, dpi_gris, casillas, halladas, presupuesto)
                 s_letras += s
@@ -2271,7 +2604,9 @@ class MotorOcr:
         motivo) y los segundos. Con el tiempo común de la página (`presupuesto`): agotado, la tira se queda sin leer
         (`tiempo_agotado`) y no se lee ninguna más."""
         t0 = time.monotonic()
-        cand = [*(getattr(casillas, "quitadas", None) or []), *(c for c in casillas if c.marcada is None)]
+        # Las dudosas solo por su grupo (`grupo_dudoso`: una [X] o un [ ]) no son recuadros con contenido.
+        cand = [*(getattr(casillas, "quitadas", None) or []),
+                *(c for c in casillas if c.marcada is None and c.regla != "grupo_dudoso")]
         if img is None or not cand:
             return tsv, 0, [], time.monotonic() - t0
         presupuesto = presupuesto or PresupuestoRecuadros(None if plazo_s is None else t0 + plazo_s)
@@ -2356,9 +2691,14 @@ class MotorOcr:
             leidos += d["con_tinta"]
         for d in tiras:
             d.pop("_conf", None)
-        nuevo, encima = tsv_con_recuadros(tsv, lecturas, pagina_tsv)
-        for d, en in zip((d for d in tiras if d.get("entra") is not None), encima):
+        sin_entrar: list[int] = []
+        nuevo, encima = tsv_con_recuadros(tsv, lecturas, pagina_tsv, sin_entrar)
+        entran = [d for d in tiras if d.get("entra") is not None]
+        for d, en in zip(entran, encima):
             d["en_pagina"] = en
+        for k in sin_entrar:                         # la palabra de encima no se separa de su etiqueta
+            entran[k].update(entra=None, motivo="etiqueta_pegada")
+            leidos -= entran[k]["con_tinta"]
         return nuevo, leidos, tiras, time.monotonic() - t0
 
     def dpi_para(self, ancho_pt: float, alto_pt: float) -> int:
@@ -2436,6 +2776,8 @@ class MotorOcr:
                 if self.config.formularios:              # una letra leída dentro de una «marcada»: dudosa
                     casillas, s = self._letras_en_marcadas(img, dpi, casillas, presupuesto=presupuesto)
                     s_lec += s
+                    # Un recuadro de la fila que no se vio, junto a su etiqueta: la fila no se da por contestada.
+                    casillas = falta_recuadro_junto_a_etiqueta(img, tsv, casillas)
                 halladas = casillas
                 casillas, (lineas, desc, _, _) = casillas_en_lineas(tsv, halladas, region=reg, dpi=dpi,
                                                                     confianza_minima=confianza_minima)
