@@ -164,7 +164,7 @@ def test_dos_fuentes_que_no_coinciden_se_ensenan_cada_una_con_su_cita_y_se_da_po
     a = next(a for a in w.abrir("general").avisos() if a.clase == "contradiccion")
     ruta, suyo = f"/avisos/{a.aviso_id}", f"/clasificar/evento/{a.lugares[0].piezas[0].elemento.id}"
     p, evento = g.ver(B + ruta).texto, g.ver(f"{B}/eventos/{tregua}").texto
-    assert "Una fuente lo sitúa en" in g.ver(f"{B}/avisos").texto and "Los dos datos siguen como están" in p
+    assert "Una fuente lo sitúa en <bdi>el Valle</bdi>; otra, en <bdi>Puerto</bdi>." in g.ver(f"{B}/avisos").texto and "Los dos datos siguen como están" in p
     for x in (p, evento):
         assert x.count(VALLE) == x.count(CRONICA) == 1 and "las fuentes no coinciden" in x and suyo in x
         assert x.index("el Valle</a>") < x.index(VALLE) < x.index("Puerto</a>") < x.index(CRONICA)           # cada uno, con la suya
