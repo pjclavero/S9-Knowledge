@@ -14,11 +14,20 @@ from test_escritor import _activar, jugador, leer, nodos
 from test_escritor_ambito import _escritor_en_memoria
 from test_escritor_ocultacion import MOTOR
 from test_escritor_orden import DORA, EVA, LECTORES, sostiene, tres
+from test_escritor_palabras import LLEGA, NIVEL, abierto_hasta, alcanza, junta, menos_cerrado
 from test_escritor_quien import orden, quien_dirige_sin_secretos
 
-RANGO = {"partida": 0, "grupo": 1, "director": 2, "secreto": 3}           # de menos a más cerrado
-LLEGA = {"juega": 0, "dirige": 2, "secretos": 3}                          # hasta dónde ve cada uno por sí mismo
+RANGO = {"partida": 0, "director": 1, "secreto": 2}                       # de menos a más cerrado
 CLASES = {"hecho": M.AFIRMACION, "equivalencia": M.EQUIVALENCIA, "descripción": M.DESCRIPCION}
+
+
+def etiqueta_de(pieza):
+    """Con otro nivel, la misma frase es otra descripción, y lo que se decide sobre una no vale para las demás: «descripción» y su nivel."""
+    return CLASES.get(pieza, M.DESCRIPCION)
+
+
+def piezas_de(w):
+    return {p if e != M.DESCRIPCION else f"{p} {r['elemento_clave'].split('|')[2]}": r for p, e in CLASES.items() for r in nodos(w, e)}
 
 
 class Cuenta:
@@ -28,24 +37,25 @@ class Cuenta:
         self.fuentes: dict[str, dict] = {}                   # cita -> pieza, documento, nivel de la cita y de lo que dice
         self.cerrados: set[str] = set()
         self.retirados: set[str] = set()
-        self.decidido: dict[str, tuple[int, int] | None] = {}      # pieza -> (nivel que le puso alguien, lo más cerrado que abrió)
+        self.decidido: dict[str, tuple[int, set]] = {}       # pieza -> (nivel que le puso alguien, lo más cerrado que abrió)
         self.conocidas: set[str] = set()                     # las concesiones ya apuntadas
-        self.revelado: dict[str, int] = {}                   # pieza -> lo más cerrado que se le reveló a quien juega
+        self.revelado: dict[str, list[set]] = {}           # pieza -> cada vez, lo más cerrado que se le reveló a quien juega
 
-    def niveles(self, f: dict) -> tuple[int, int]:
-        minimo = RANGO["secreto"] if f["doc"] in self.cerrados else 0
-        return max(f["cita"], minimo), max(f["dicho"], minimo)
+    def niveles(self, f: dict) -> tuple[tuple, tuple]:
+        minimo = NIVEL["secreto" if f["doc"] in self.cerrados else "partida"]
+        return junta(f["cita"], minimo), junta(f["dicho"], minimo)
 
-    def menos_cerrado(self, pieza: str) -> int:
-        return min((self.niveles(f)[1] for f in self.fuentes.values() if f["pieza"] == pieza and f["doc"] not in self.retirados), default=-1)
+    def menos_cerrado(self, pieza: str) -> set[tuple]:
+        suyos = [self.niveles(f)[1] for f in self.fuentes.values() if f["pieza"] == pieza and f["doc"] not in self.retirados]
+        return menos_cerrado(suyos, [])
 
     def puede(self, quien: str, por: str, cita: str) -> bool:
         """En el alcance sale lo que hay publicado, también de una fuente retirada."""
         f = self.fuentes[cita]
         (nivel, dicho), decidido = self.niveles(f), self.decidido.get(f["pieza"])
-        abierto = (decidido is not None and decidido[0] <= LLEGA[quien] and dicho <= decidido[1]) or (
-            quien == "juega" and dicho <= self.revelado.get(f["pieza"], -1))
-        return (por == "alcance" or f["doc"] not in self.retirados) and nivel <= LLEGA[quien] and (dicho <= LLEGA[quien] or abierto)
+        abierto = (decidido is not None and decidido[0] <= LLEGA.get(quien, 0) and abierto_hasta(dicho, decidido[1])) or (
+            quien == "juega" and any(abierto_hasta(dicho, x) for x in self.revelado.get(f["pieza"], ())))
+        return (por == "alcance" or f["doc"] not in self.retirados) and alcanza(quien, nivel) and (alcanza(quien, dicho) or abierto)
 
     def lo_revelado(self, w, piezas: dict, por_la_regla: bool, donde: tuple) -> int:
         """Apunta lo que se ha revelado desde la última vez, tal como están ahora las fuentes. Devuelve cuánto reveló la regla."""
@@ -56,18 +66,19 @@ class Cuenta:
                 continue
             self.conocidas.add(c["id"])
             hoy = self.menos_cerrado(de)
-            self.revelado[de] = max(self.revelado.get(de, -1), hoy)
+            self.revelado.setdefault(de, []).append(hoy)
             if por_la_regla:                                 # se apoya en una cita que ya ve quien juega, y que no es más cerrada
                 cuantas += 1
                 suyas = [self.niveles(f) for f in self.fuentes.values() if f["pieza"] == de and f["doc"] not in self.retirados]
-                assert any(cita == 0 and dicho <= hoy for cita, dicho in suyas), donde
+                assert any(cita == NIVEL["partida"] and abierto_hasta(dicho, hoy) for cita, dicho in suyas), donde
         return cuantas
 
 
 def llega(w, cuenta, pieza, n, azar, *fijo):
     """Una fuente que dice una de las tres cosas; si es un hecho que oyó el grupo, propone revelárselo."""
     nivel, restriccion = fijo or azar.choice([("partida", None), ("partida", "director"), ("partida", "secreto"), ("director", None),
-                                      ("director", "secreto"), ("secreto", None), ("grupo", None)])
+                                      ("director", "secreto"), ("secreto", None), ("grupo", None), ("partida", "grupo"),
+                                      ("partida", "personaje"), ("personaje", None)])
     motor = {**MOTOR, "nivel": restriccion} if restriccion else None
     if pieza == "hecho":
         l = Lote(f"doc{n}", ambito=P1, nivel=nivel, doc=f"doc{n}", sesion=3 if nivel == "grupo" else None)
@@ -81,19 +92,20 @@ def llega(w, cuenta, pieza, n, azar, *fijo):
     else:
         _, l = sostiene(w, pieza, f"doc{n}", nivel, motor)
         cita, = l.evs
-    cuenta.fuentes[cita] = dict(pieza=pieza, doc=l.doc, cita=RANGO[nivel], dicho=RANGO[restriccion or nivel])
+    dicho = restriccion or nivel
+    cuenta.fuentes[cita] = dict(pieza=pieza if pieza != "descripción" else f"{pieza} {dicho}", doc=l.doc, cita=NIVEL[nivel], dicho=NIVEL[dicho])
 
 
 def recibidas(w, bruno, piezas):
     """(quién, por dónde, cita) de todo lo que se da."""
     def leidas(b, ctx):
         for pieza, r in piezas.items():
-            r = b.nodo(CLASES[pieza], r["id"])
+            r = b.nodo(etiqueta_de(pieza), r["id"])
             if pieza == "hecho":
                 d = ver_afirmacion(b, r["id"], ctx)
                 if d.visible:
                     yield from (("lee", i) for i in {*d.evidencias_visibles, *evidencias_para(b, r, ctx)})
-            elif visible(b, CLASES[pieza], r["id"], ctx):
+            elif visible(b, etiqueta_de(pieza), r["id"], ctx):
                 yield from (("lee", i) for i in evidencias_para(b, r, ctx))
         suyas = {r["id"] for r in piezas.values()}
         yield from (("aviso", i) for a in avisos_para(b, ctx) if a.get("registro_id") in suyas for i in a["evidencias"])
@@ -101,7 +113,7 @@ def recibidas(w, bruno, piezas):
     for quien in ("dirige", "secretos"):
         lectores = quien_dirige_sin_secretos(w, *LECTORES[quien])
         res |= {(quien, *x) for x in leer(w, lambda b, c=lectores[0]: list(leidas(b, c)))}
-        for r in (r for pieza, r in piezas.items() if pieza != "descripción"):               # esa no se retira sola
+        for r in (r for pieza, r in piezas.items() if etiqueta_de(pieza) != M.DESCRIPCION):      # esa no se retira sola
             alcance = w.alcance_de(orden("retractar", [r["id"]], n="consulta"), lectores=lectores)
             res |= {(quien, "alcance", i) for e in alcance.elementos if e.id == r["id"]
                     for x in (e.antes, e.despues) for i in (x or {}).get("evidencias") or []}
@@ -118,11 +130,13 @@ def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
         if semilla % 2:                                      # lo oye el grupo, y ya lo decía otra: a la vista, o restringida por el motor
             llega(w, cuenta, "hecho", "a", azar, "partida", azar.choice([None, "director"]))
             llega(w, cuenta, "hecho", "b", azar, "grupo", None)
-        por_la_regla += cuenta.lo_revelado(w, {p: r for p, e in CLASES.items() for r in nodos(w, e)}, True, (semilla, "antes de empezar"))
+        por_la_regla += cuenta.lo_revelado(w, piezas_de(w), True, (semilla, "antes de empezar"))
         for n in range(12):
-            piezas = {p: r for p, e in CLASES.items() for r in nodos(w, e)}
+            piezas = piezas_de(w)
             paso = azar.choice(["llega"] * 5 + ["clasifica"] * 3 + ["revela", "cierra", "retira", "deshace", "deshace"])
             pieza = azar.choice(list(CLASES))
+            if pieza == "descripción" and paso != "llega":   # una de las que hay
+                pieza = next(reversed([p for p in piezas if etiqueta_de(p) == M.DESCRIPCION]), pieza)
             docs = sorted({f["doc"] for f in cuenta.fuentes.values()} - cuenta.retirados - cuenta.cerrados)
             antes, hace = (dict(cuenta.decidido), set(cuenta.cerrados)), None
             if paso == "llega":
@@ -143,7 +157,7 @@ def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
                     hace = orden("revelar", [ref.id], {"revelacion": rev.model_dump(mode="json")}, n=str(n))
                 else:
                     nivel = azar.choice(["partida", "partida", "director", "secreto"])
-                    hace = orden("cambiar_visibilidad", [ref.id], {"nivel": nivel, **({} if pieza != "descripción" else {
+                    hace = orden("cambiar_visibilidad", [ref.id], {"nivel": nivel, **({} if pieza in CLASES else {
                         "ambito_id": P1.ambito_id, "elementos": [ref.model_dump(mode="json")]})}, n=str(n))
             hasta = cuenta.menos_cerrado(pieza)              # de lo que hay antes de la orden
             if hace is not None and w.apply_correction(hace).state == "publicado":
@@ -157,11 +171,11 @@ def test_ningun_lector_recibe_una_cita_que_no_alcanza_ni_se_le_abrio():
                     if paso != "revela":
                         ordenes.append((hace, antes))
             historia.append((paso, pieza, hace and hace.payload.get("nivel")))
-            piezas = {p: r for p, e in CLASES.items() for r in nodos(w, e)}
+            piezas = piezas_de(w)
             por_la_regla += cuenta.lo_revelado(w, piezas, paso != "revela", (semilla, historia))
             for quien, por, cita in sorted(recibidas(w, bruno, piezas)):
                 assert cita in cuenta.fuentes and cuenta.puede(quien, por, cita), (semilla, historia, quien, por, cuenta.fuentes.get(cita))
                 dadas.add((quien, por))
-                abiertas += cuenta.niveles(cuenta.fuentes[cita])[1] > LLEGA[quien]
+                abiertas += not alcanza(quien, cuenta.niveles(cuenta.fuentes[cita])[1])
     # Que lo comprobado ocurre: por cada camino se da alguna, alguna solo porque se abrió, y la regla revela.
     assert dadas >= {("juega", "lee"), ("dirige", "lee"), ("dirige", "alcance"), ("dirige", "aviso")} and abiertas and por_la_regla

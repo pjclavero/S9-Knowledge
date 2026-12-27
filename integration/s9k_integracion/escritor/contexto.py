@@ -47,11 +47,19 @@ class NoAplicable(Exception):
 
 
 # ----------------------------------------------------------------- serialización
-def _sin_los_de_dentro(niveles: Iterable[str]) -> list[str]:
+def sin_los_de_dentro(niveles: Iterable[str]) -> list[str]:
     """Los que no quedan dentro de otro más cerrado: quien ve ese ya ve estos. Los que había antes de que dos no se pudieran comparar
     constan o no según en qué orden llegaron, y releer lo mismo los cambiaría."""
     todos = {NivelVisibilidad(n) for n in niveles}
     return sorted(n.value for n in todos if not any(comparar_restriccion(otro, n) == "mayor" for otro in todos))
+
+
+def los_que_cierran(r: Registro) -> list[NivelVisibilidad]:
+    """El nivel de esa pieza o, si es que son varios que no se comparan y constan, esos: lo que se combine con ellos queda igual, y se sabe
+    cuáles son."""
+    sin, nivel = NivelVisibilidad.pendiente_clasificacion, NivelVisibilidad(r["nivel"])
+    origenes = [NivelVisibilidad(n) for n in sin_los_de_dentro(r.get("niveles_origen") or [])] if nivel == sin else []
+    return origenes if origenes and combinar_restrictivo(*origenes) == sin else [nivel]
 
 
 def volcar(obj: Any) -> str:
@@ -124,6 +132,10 @@ class Contexto:
         self.repasados: set[str] = set()
         #: Lo que dice lo mismo que deja escrito esta orden y se ha quedado aparte porque quien la da no lo ve.
         self.sin_unir: set[tuple[str, str]] = set()
+        #: De los hechos que siguen leyéndose aparte de uno que la orden cierra o retira: con cuál se unieron y qué nivel tenía («id nivel»).
+        self.junto_a: dict[str, str] = {}
+        #: Los hechos unidos aparte que ve quien la da, y que por ella se dejan de leer o, si la deshace, quizá se vuelvan a leer.
+        self.apartes: set[str] = set()
         #: Los registros que nombra la orden sin que se sepa cuáles por sus objetivos (un nombre, una descripción): solo los que ve quien la da.
         self.nombradas: set[tuple[str, str]] = set()
         #: Lo que la orden decide sobre entidades, y para cuáles vale por ser hoy una (`fundidas`).
@@ -176,7 +188,7 @@ class Contexto:
                      niveles_origen=sorted({n.value for n in [*origenes, *cierran]}), nivel_humano=False,
                      **{"estado": "vigente", "registrado_en": self.instante, **props})
         if nivel == N.pendiente_clasificacion:
-            todas["niveles_origen"] = _sin_los_de_dentro(todas["niveles_origen"])
+            todas["niveles_origen"] = sin_los_de_dentro(todas["niveles_origen"])
         if propio is not None:
             todas["nivel_propio"] = propio.value
         previo = self.b.nodo(etiqueta, ident)
@@ -200,7 +212,7 @@ class Contexto:
         nuevo = combinar_restrictivo(N(r["nivel"]), *niveles)
         origenes = sorted({*(r.get("niveles_origen") or [r["nivel"]]), *(n.value for n in niveles)})
         if nuevo == N.pendiente_clasificacion:
-            origenes = _sin_los_de_dentro(origenes)
+            origenes = sin_los_de_dentro(origenes)
         if nuevo.value == r["nivel"]:
             # sin cambio de nivel no hay nada que recordar, salvo en cuarentena (quién puede clasificar)
             if nuevo == N.pendiente_clasificacion and origenes != r.get("niveles_origen"):
@@ -270,7 +282,7 @@ class Contexto:
                 ambito = ambito_ref(self.b, e["ambito_id"])
                 return ambito.nivel not in AMBITOS_PARTICULARES and any(restringe(suyo, n) for n in origenes)      # type: ignore[union-attr]
             return True
-        return [N(e["nivel"]) for e in absorbidas if cierra(e)]
+        return [n for e in absorbidas if cierra(e) for n in los_que_cierran(e)]
 
     def por_sus_fusiones(self, etiqueta: str, r: Registro, desde: int = -1) -> list[Registro]:
         """Las entidades absorbidas de las que hablaba su fuente, o de las que hablaba cuando se absorbieron porque una

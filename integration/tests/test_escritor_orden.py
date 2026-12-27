@@ -701,7 +701,8 @@ def test_el_nivel_que_decidio_alguien_no_consta_como_calculado_aunque_la_orden_c
 
 
 @pytest.mark.parametrize("ambito, suyo, pone, oculto, permisos, queda", [
-    (P1, "partida", "referencia", "secreto", (Permiso.clasificar, Permiso.ver_referencia), None),
+    # Los dos niveles del suyo no se comparan: quien clasifica y ve los dos, la sigue viendo.
+    (P1, "partida", "referencia", "secreto", (Permiso.clasificar, Permiso.ver_referencia), "pendiente_clasificacion"),
     (RAIZ, "general", "referencia", "campana", (Permiso.ver_referencia,), "referencia"),
     (RAIZ, "general", "referencia", "partida", (Permiso.dirigir, Permiso.ver_referencia), "referencia"),
     (RAIZ, "referencia", "denegado", "campana", (Permiso.dirigir, Permiso.ver_referencia), None)])     # la pieza sigue en «campana»

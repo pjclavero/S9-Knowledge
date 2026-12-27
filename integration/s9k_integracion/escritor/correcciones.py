@@ -115,8 +115,12 @@ class ReciboCorreccion(PublicationReceipt):
     #: Lo que alguien abre nombrándolo y no se verá, porque su cita sigue cerrada: pieza -> las citas que habría que abrir también, o revelar
     #: la pieza. Vacío: quien ordena no ve ninguna cita suya.
     abiertas_sin_cita: dict[str, list[str]] = Field(default_factory=dict)
-    #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: pieza -> a quiénes.
-    #: Un hecho, como se le contó. Para que deje de leerlo hay que revocárselo. También al retirar una fuente.
+    #: De lo que alguien abre nombrándolo y no se verá porque lo que lo sostiene está denegado: pieza -> las órdenes que lo denegaron, y habría
+    #: que deshacer. Solo las de algo que quien ordena veía antes.
+    denegado_por: dict[str, list[str]] = Field(default_factory=dict)
+    #: De lo que se cierra, se corrige o pierde una fuente que lo decía, lo que alguien sigue leyendo porque se le reveló: pieza -> a quiénes
+    #: (ids o, si no toca decirlo, `alcance.DE_FORMA_DIRECTA` o `A_ALGUIEN`). Un hecho, como se le contó. Para que deje de leerlo hay que
+    #: revocárselo. También al retirar una fuente.
     siguen_revelados: dict[str, list[str]] = Field(default_factory=dict)
     #: Al deshacer un cierre o una retirada: las equivalencias que recibieron lo mismo al deshacer una fusión, y siguen así hasta que
     #: alguien las clasifique o las recupere (deshacer la misma orden con `copias`); y las que la orden nombró, pero ya no dicen nada
@@ -450,7 +454,8 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
                 _clasificar(cx, etiqueta, r["id"], nivel, c.author)
                 cx.nombradas.add((etiqueta, r["id"]))
         return
-    for i in c.target_ids:
+    # Lo que se dice con una cita, después que ella: lo que abre depende de cómo la deje esta misma orden, y no del orden en que se nombren.
+    for i in sorted(c.target_ids, key=lambda i: POR_PREFIJO.get(prefijo_de(i) or "") in M.SE_ABREN):
         etiqueta, previo = _vigente(cx, i)
         _clasificar(cx, etiqueta, i, nivel, c.author)
         if etiqueta == M.FRAGMENTO:                          # una cita es parte de él: no puede quedar más a la vista
