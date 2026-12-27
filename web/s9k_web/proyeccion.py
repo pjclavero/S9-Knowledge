@@ -501,6 +501,14 @@ class Proyeccion:
                 if r["evidencias"] or not self._b.nodo(M.NOMBRE, r["id"]).get("evidencias") or self._por_concesion(M.NOMBRE, r)]
         return self._de_entidad[entidad_id]
 
+    def _los_suyos(self, r: Registro) -> list[Registro]:
+        """Los nombres que ve de esa entidad. Los de una absorbida cuelgan de la que queda, y siguen diciendo de quién eran."""
+        queda = r
+        while queda["estado"] == "fusionada":
+            queda = self._b.nodo(M.ENTIDAD, queda["fusionada_en"])
+        rs = self._nombres(queda["id"])
+        return rs if queda is r else [n for n in rs if n["elemento_clave"].split("|")[1] == r["id"]]
+
     def _descripcion(self, entidad_id: str) -> str | None:
         """La primera de las que ve. Es un texto sintetizado: exige ver TODO lo que resume alguna de las fuentes que lo dan (§5.8.7)."""
         return next((r["texto"] for r in descripciones_para(self._b, entidad_id, self._ctx)), None)
@@ -907,6 +915,16 @@ class Proyeccion:
         vistos = [ElementoVisible(elemento=e, texto_es=t) for e in refs if (t := self._texto_elemento(e)) is not None]
         return sorted(vistos, key=lambda v: (v.elemento.tipo.value, v.texto_es, clave_elemento(v.elemento)))
 
+    def _una_vez(self, vistos: list[ElementoVisible]) -> list[ElementoVisible]:
+        """Como en `_citas`: de las citas de las que no ve el documento, la misma frase no sale dos veces."""
+        de = {v.elemento.id: self.documento_de(v.elemento.id) for v in vistos if v.elemento.tipo == T.evidencia}
+        dichas, fuera = {v.texto_es for v in vistos if de.get(v.elemento.id) is not None}, set()
+        for v in vistos:
+            if v.elemento.tipo == T.evidencia and de[v.elemento.id] is None:
+                fuera |= {v.elemento.id} if v.texto_es in dichas else set()
+                dichas.add(v.texto_es)
+        return [v for v in vistos if v.elemento.tipo != T.evidencia or v.elemento.id not in fuera]
+
     def _vale(self, c: Concesion) -> bool:
         """¿Vale esta concesión para el lector (perspectiva, ámbito y tope)? Se pregunta a la regla única con
         un elemento que solo se abre por concesión, en el ámbito de la concesión."""
@@ -974,7 +992,7 @@ class Proyeccion:
             if elementos:
                 numero, titulo = self._de_sesion(v.ambito_id, v.session_order)
                 res.append((v.session_order, RevelacionView(revelacion_id=r["id"], ambito_id=v.ambito_id, sesion_orden=numero, sesion_titulo=titulo,
-                                                            texto_es=textos.revelado(numero, titulo), elementos=elementos, **extra)))
+                                                            texto_es=textos.revelado(numero, titulo), elementos=self._una_vez(elementos), **extra)))
 
         def sitio(x: tuple[int | None, RevelacionView]) -> tuple[Any, ...]:
             orden, v = x
@@ -1054,9 +1072,9 @@ class Proyeccion:
         return sorted(res, key=lambda v: (v.texto_es, v.aviso_id))
 
     def _con_sus_nombres(self, x: Clave, r: Registro) -> str:
-        """Como `_texto_tocado`; una identidad, publicada o no, con los de las dos si los ve. Una entidad retirada, con el suyo; un hecho
+        """Como `_texto_tocado`; una identidad, publicada o no, con los de las dos si los ve. Una entidad retirada o absorbida, con el suyo; un hecho
         retirado, con las palabras que lee de él."""
-        if x[0] == M.ENTIDAD and x[1] not in self.entidades and (suyos := self._nombres(x[1])):
+        if x[0] == M.ENTIDAD and x[1] not in self.entidades and (suyos := self._los_suyos(r)):
             return suyos[0]["texto"]
         if x[0] == M.AFIRMACION:
             t = self._texto_tocado(x, r, {})
@@ -1218,12 +1236,14 @@ class Proyeccion:
         citas = {e["id"]: v for e in self._b.buscar(M.EVIDENCIA, "document_id", [f["document_id"]]) if e["chunk_id"] == ident
                  and (v := self._pieza(M.EVIDENCIA, e, ambito_id)) is not None}
         afirmaciones, dichas = [], {self._dicho(i) for i in citas}      # la misma frase en otra versión no es otra fuente
+        frases = {frase for _, frase in dichas}
         for i in sorted({a["afirmacion_id"] for a in self._b.buscar(M.APOYO, "document_id", [f["document_id"]]) if a["evidencia_id"] in citas}):
             r = self._b.nodo(M.AFIRMACION, i)
             suyas = [a["evidencia_id"] for a in self._sus_apoyos_vistos(r)]
             if not citas.keys() & {*suyas}:                  # que esa cita la sostiene también puede estar reservado
                 continue
-            otras = any(self._dicho(x) not in dichas for x in suyas)
+            # Ni otra cita que dice la misma frase, si no ve de dónde es: sabría que hay otro documento.
+            otras = any(self._dicho(x) not in dichas and (self.documento_de(x) is not None or self._dicho(x)[1] not in frases) for x in suyas)
             if (v := self._pieza(M.AFIRMACION, r, ambito_id, otras)) is not None:
                 afirmaciones.append(v)
         return FragmentoView(fragmento=suyo, document_id=f["document_id"], ambito_id=ambito_id,
@@ -1919,16 +1939,16 @@ class Proyeccion:
         return self._destinatario(TipoDestinatario.usuario.value if prefijo_de(beneficiario_id) == "usr" else TipoDestinatario.personaje.value,
                                   beneficiario_id) or textos.A_ALGUIEN
 
-    def vale_tambien(self, de: Mapping[str, str]) -> list[ValeTambienView]:
-        """Lo que dice el escritor que les pasa a otras por lo que se decide de la que se nombra (`Alcance.vale_tambien`), publicadas o no: las que
-        ve, con su propio nombre."""
-        res = []
-        for clave, que in de.items():
-            etiqueta, ident = clave.split()
-            r = self._b.nodo(etiqueta, ident)
-            if r is not None and self._alcanza((etiqueta, ident), None, (), {}):
-                res.append(ValeTambienView(elemento=ref_de(r), texto_es=self._con_sus_nombres((etiqueta, ident), r), que=que))
-        return sorted(res, key=lambda v: (v.que, v.texto_es, clave_elemento(v.elemento)))
+    def tambien_vale(self, clave: str, que: str) -> ValeTambienView | None:
+        """Otra a la que alcanza lo que se decide de la que se nombra («etiqueta id», como la da el escritor), publicada o no, si la ve y puede
+        decir cuál es: con su propio nombre o con las palabras que lee de ella."""
+        etiqueta, ident = clave.split()
+        r = self._b.nodo(etiqueta, ident)
+        if r is None or not self._alcanza((etiqueta, ident), None, (), {}):
+            return None
+        if (etiqueta == M.ENTIDAD and not self._los_suyos(r)) or (etiqueta == M.AFIRMACION and self._texto_hecho(r) is None):
+            return None
+        return ValeTambienView(elemento=ref_de(r), texto_es=self._con_sus_nombres((etiqueta, ident), r), que=que)
 
     def reveladas_aunque_cerrado(self, de: Mapping[str, Iterable[str]]) -> list[ReveladaAunqueCerradaView]:
         """Las citas que se revelan aunque alguien cerró su documento o su fragmento (`Alcance.revelada_aunque_cerrado`). Si no ve ninguno de los
