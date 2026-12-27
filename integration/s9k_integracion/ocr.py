@@ -104,7 +104,9 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 #: relleno y esa duda alcanzan a su renglón aunque lejos, si no hay otra casilla en medio.
 #: v13: también la que queda sin etiqueta, la cruzada sin tinta y la del glifo que contradice; el recuadro que falta
 #: junto a una etiqueta, en todo el renglón.
-DETECTOR_FORMULARIOS = "casillas-v13"
+#: v14: un relleno lejos en su renglón solo avisa (viñetas); freno de la cascada en matrices; el visto ya no pide el
+#: cuadrante de arriba a la izquierda vacío.
+DETECTOR_FORMULARIOS = "casillas-v14"
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
@@ -474,17 +476,22 @@ def _alineadas(ref: Caja, cajas: Sequence[Caja], ejes: tuple[bool, ...] = (True,
 
 def _grupo_con_rellena(cs: "ResultadoCasillas") -> "ResultadoCasillas":
     """Un recuadro descartado por relleno (`rellena`: la opción elegida rellena o con un aspa gruesa) alineado, en
-    fila (por renglón, aunque lejos) o en columna, con casillas de su tamaño: todo ese grupo queda dudoso
-    (`grupo_con_rellena`); si no, las demás saldrían «[ ]» con la elegida callada."""
+    fila o en columna, con casillas de su tamaño seguidas: todo ese grupo queda dudoso (`grupo_con_rellena`); si no,
+    las demás saldrían «[ ]» con la elegida callada. Más lejos en su renglón (sin otra casilla en medio), un relleno
+    no se distingue de una viñeta «■» al principio de una línea con casillas: no se dejan dudosas (se perderían
+    listas enteras); se avisa (`descartadas["relleno_en_su_renglon"]`, uno por relleno)."""
     rellenas = getattr(cs, "rellenas", None) or []
     if not rellenas or not cs:
         return cs
     cajas = [c.caja for c in cs]
-    malas = set().union(*(_alineadas(r, cajas, renglon=True) for r in rellenas))
-    if not malas:
+    malas = set().union(*(_alineadas(r, cajas) for r in rellenas))
+    lejos = sum(1 for r in rellenas if _alineadas(r, cajas, (True,), renglon=True) - malas)
+    if not malas and not lejos:
         return cs
-    return _con_estados(cs, [replace(c, marcada=None, regla="grupo_con_rellena") if i in malas else c
-                             for i, c in enumerate(cs)])
+    out = _con_estados(cs, [replace(c, marcada=None, regla="grupo_con_rellena") if i in malas else c
+                            for i, c in enumerate(cs)])
+    out.descartar("relleno_en_su_renglon", lejos)
+    return out
 
 
 #: Reglas que dejan dudosa una casilla que era, o pudo ser, una marca aunque tenga poca tinta: las de
@@ -500,10 +507,9 @@ def _propagar_dudas(cs: Sequence["CasillaDibujada"]) -> Sequence["CasillaDibujad
     (`_alineadas`, en fila, por renglón, y en columna): `grupo_dudoso`. Si alguna de ellas tenía tinta (otra [X]),
     también su grupo, hasta que no cambie nada. Si no, las demás saldrían «[ ]» con la elegida callada. También una
     `sin_etiqueta` con tinta (la elegida sin texto leído): un icono alineado con casillas de su tamaño cuesta
-    dudosas, nunca un estado falso. Sin cambios, devuelve la misma lista.
-
-    PENDIENTE para encender (no hecho): frenar la cascada; una [X] teñida solo por su columna no debería caer si su
-    fila está completa (una marca y las demás vacías leídas)."""
+    dudosas, nunca un estado falso. Freno: una [X] teñida solo por su columna (en una matriz) no cae si su fila,
+    con otra casilla al menos, está completa (todas decididas): esa fila está contestada. Sin cambios, devuelve la
+    misma lista."""
     if len(cs) < 2:
         return cs
     cajas = [c.caja for c in cs]
@@ -512,8 +518,17 @@ def _propagar_dudas(cs: Sequence["CasillaDibujada"]) -> Sequence["CasillaDibujad
         return c.tinta > CASILLA_VACIA_MAX or c.regla in _ERA_MARCADA
     pendientes = [i for i, c in enumerate(cs) if c.marcada is None and fuente(c)]
     vistas, malas = set(pendientes), set()
+
+    def frenada(i: int, j: int) -> bool:          # una [X] teñida solo por su columna, con su fila completa
+        if not cs[j].marcada:
+            return False
+        fila = _alineadas(cajas[j], cajas, (True,), renglon=True)
+        return bool(fila) and i not in fila and all(cs[k].marcada is not None and k not in malas for k in fila)
     while pendientes:
-        for j in _alineadas(cajas[pendientes.pop()], cajas, renglon=True):
+        i = pendientes.pop()
+        for j in _alineadas(cajas[i], cajas, renglon=True):
+            if frenada(i, j):
+                continue
             if cs[j].marcada is not None:
                 malas.add(j)
             if j not in vistas and fuente(cs[j]):
@@ -635,13 +650,13 @@ def _en_original(cs: ResultadoCasillas, img0, dpi0: float, k: int) -> ResultadoC
     return res
 
 
-#: Una marca: aspa (las dos diagonales cubiertas y casi toda la tinta sobre ellas), visto (nada arriba a la
-#: izquierda, tinta arriba a la derecha y abajo a la izquierda: un dígito o una letra ocupan arriba a la izquierda)
-#: o relleno. Fracciones del interior del recuadro.
+#: Una marca: aspa (las dos diagonales cubiertas y casi toda la tinta sobre ellas), visto (tinta arriba a la
+#: derecha y abajo a la izquierda, y un trazo de visto: `_trazo_de_visto`) o relleno. Fracciones del interior del
+#: recuadro. (La regla del cuadrante de arriba a la izquierda vacío se quitó: ningún trazo probado la necesitaba;
+#: el trazo de visto ya los paraba.)
 MARCA_DIAGONAL_MIN = 0.6
 MARCA_EN_DIAGONALES_MIN = 0.75
 MARCA_RELLENO_MIN = 0.45
-VISTO_VACIO_MAX = 0.05
 VISTO_TINTA_MIN = 0.03
 #: Un aspa deja vacíos los ejes entre sus brazos: de los cuatro puntos medios de los lados de la caja de su propia
 #: tinta (a esta fracción del alto o el ancho desde su centro: arriba, abajo, izquierda, derecha), como mucho
@@ -712,8 +727,8 @@ def _forma_de_marca(interior, medidas: dict | None = None) -> str | None:
             medidas["forma"] = "aspa"
         return "aspa"
     mh, mw = h // 2, w // 2
-    if (float(interior[:mh, :mw].mean()) <= VISTO_VACIO_MAX and float(interior[:mh, mw:].mean()) >= VISTO_TINTA_MIN
-            and float(interior[mh:, :mw].mean()) >= VISTO_TINTA_MIN and _trazo_de_visto(interior)):
+    if (float(interior[:mh, mw:].mean()) >= VISTO_TINTA_MIN and float(interior[mh:, :mw].mean()) >= VISTO_TINTA_MIN
+            and _trazo_de_visto(interior)):
         if medidas is not None:
             medidas["forma"] = "visto"
         return "visto"

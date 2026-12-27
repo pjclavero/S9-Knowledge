@@ -245,7 +245,9 @@ MOTIVO_DESCARTE = {"rellena": "estar relleno entero (viñeta o icono)",
                    "tope": "superar el tope de casillas por imagen (quedan más sin mirar)",
                    "no_confirmada": "no confirmarse a la resolución real (puede ser una casilla de trazo fino)",
                    "falta_recuadro": "faltar en su fila de opciones (cruzado o tachado por la marca: el grupo no se da "
-                                     "por contestado)"}
+                                     "por contestado)",
+                   "relleno_en_su_renglon": "un relleno (viñeta, o la opción elegida rellena) lejos en el renglón de "
+                                            "otras casillas: revisar si ese grupo está contestado"}
 #: Por qué una casilla dibujada quedó sin decidir (regla de `casillas_detalle`, aviso visible).
 MOTIVO_DUDOSA = {"glifo_contradice": "un glifo leído en el recuadro que contradice su tinta",
                  "contornos_contradicen": "contornos del mismo recuadro con estados distintos",
