@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Collection, Protocol
+from typing import Any, Collection, Protocol, Sequence
 
 from s9k_contrato.ejecucion import JobState
 
@@ -50,7 +50,7 @@ class RetiradaDeFuentes(Protocol):
     """Lo implementa el escritor (B06): retira del conocimiento publicado la fuente `document_id` (sus
     evidencias dejan de sostener afirmaciones) sin tocar el documento de origen. Idempotente."""
 
-    def retirar_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> Any: ...
+    def retirar_fuente(self, vault_id: str, document_id: str, *, autor: str, motivo: str, lectores: Sequence[Any] | None = None) -> Any: ...
 
     def hash_publicado(self, vault_id: str, document_id: str) -> str | None:
         """El del contenido que volvería a verse con `reponer_fuente`; `None` si no consta."""
@@ -133,7 +133,10 @@ class Decisiones:
         return c.execute("UPDATE documentos SET estado=?, actualizado=? WHERE vault_id=? AND document_id=?"
                          " AND estado='desaparecido'", (estado, self.reloj(), vault_id, document_id)).rowcount > 0
 
-    def confirmar_baja(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> dict[str, Any]:
+    def confirmar_baja(self, vault_id: str, document_id: str, *, autor: str, motivo: str,
+                       lectores: Sequence[Any] | None = None) -> dict[str, Any]:
+        """`lectores`: con qué ojos mira quien la confirma, para el escritor. `siguen_revelados`: lo que dice su recibo de lo que alguien sigue
+        leyendo porque se le reveló, de lo que ve quien la confirma; vacío si no se dan."""
         autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)
         d = self._desaparecido(vault_id, document_id)
         if self.escritor is None:
@@ -150,7 +153,8 @@ class Decisiones:
         #   pendientes se cancelan junto con ella.
         # Si algo falla, no queda nada a medias: ni marca de baja ni cancelaciones.
         def retirar():
-            return self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)
+            return self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo,
+                                                **({} if lectores is None else {"lectores": lectores}))
         try:
             with self.lector._con() as c:
                 c.execute("BEGIN IMMEDIATE")
@@ -170,7 +174,8 @@ class Decisiones:
             self._anotar(autor, "confirmar_baja", document_id, motivo, "error", vault_id=vault_id,
                          ruta=d["ruta"], error=type(exc).__name__)
             raise
-        return {"document_id": document_id, "estado": "baja"}
+        return {"document_id": document_id, "estado": "baja",
+                "siguen_revelados": {} if lectores is None else dict(getattr(recibo, "siguen_revelados", None) or {})}
 
     def conservar(self, vault_id: str, document_id: str, *, autor: str, motivo: str) -> dict[str, Any]:
         autor, motivo = _texto("autor", autor, 200), _texto("motivo", motivo, 1000)

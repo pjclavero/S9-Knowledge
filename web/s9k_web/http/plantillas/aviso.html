@@ -32,24 +32,26 @@
 <section>
 <h2>Decidirlo de una vez</h2>
 <p>El mismo nivel para todo lo de la lista.{% if a.uno_a_uno %} Lo que dice algo de lo ocultado solo se cierra así: para abrirlo, míralo y decídelo aparte.{% endif %}</p>
+{% if avisa %}{{ m.sin_cita(boveda, avisa.sin_cita) }}{{ m.siguen_revelados(boveda, avisa.siguen_revelados) }}{% endif %}
 <form method="post" action="{{ boveda.enlace(ruta) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="vista" value="{{ vista }}">
+  {% if avisa %}<input type="hidden" name="sin_cita" value="{{ avisa.huella }}">{% endif +%}
   <label for="nivel">Quién podrá verlo</label>
-  {{ m.niveles("nivel", "nivel") }}
+  {{ m.niveles("nivel", "nivel", elegido) }}
   {{ m.motivo("motivo", motivo) }}
   <button>Confirmar para todo lo de la lista</button>
 </form>
 </section>
 {% elif a.clase == "sin_verlo" %}
-<h1>Una orden cambió algo que quien la dio no ve</h1>
+<h1>{{ "Se cerró un hecho, y otro igual se sigue leyendo" if a.aparte else "Una orden cambió algo que quien la dio no ve" }}</h1>
 {% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
 <p>{{ a.ocultacion_es }}</p>
 <dl>
-  <dt>Nivel antes de la orden</dt><dd>{{ a.nivel_publicado|es }}</dd>
-  <dt>Nivel después</dt><dd>{{ a.nivel_fuente|es }}</dd>
+  {% if a.aparte %}<dt>Nivel del que se sigue leyendo</dt><dd>{{ a.nivel_fuente|es }}</dd>{% else %}<dt>Nivel antes de la orden</dt><dd>{{ a.nivel_publicado|es }}</dd>
+  <dt>Nivel después</dt><dd>{{ a.nivel_fuente|es }}</dd>{% endif +%}
 </dl>
-<h2>Lo que cambió <span class="cuenta">({{ a.afectados|length }})</span></h2>
+<h2>{{ "Lo que se sigue leyendo" if a.aparte else "Lo que cambió" }} <span class="cuenta">({{ a.afectados|length }})</span></h2>
 <ul class="afirmaciones">
   {% for x in a.afectados %}
   <li class="afirmacion">
@@ -62,40 +64,46 @@
 {{ m.errores_de(errores) }}
 {{ por_visto("Todo se queda como está ahora y el aviso se cierra.") }}
 {% elif a.clase == "cierre_copiado" %}
-{% set publicada = not a.retirada %}
-{% set o = "o" if a.copiado_es == "hecho" else "a" %}
-{% set como = ("retirad" if a.retirada else "cerrad") ~ o %}
-<h1>{{ "Un" if o == "o" else "Una" }} {{ a.copiado_es }} quedó {{ como }} por lo que se decidió de otr{{ o }}</h1>
+{% set publicada = not a.retirada and not a.denegada %}
+{% set ella = a.copiado_es not in ("acontecimiento", "lugar", "hecho") %}
+{% set como = ("retirad" if a.retirada else "cerrad") ~ ("a" if ella else "o") %}
+<h1>{{ "Una" if ella else "Un" }} {{ a.copiado_es }} quedó {{ como }} con una orden que no {{ "la" if ella else "lo" }} nombraba</h1>
 {% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
 <p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
-<p>{% if publicada %}Sigue en las fichas de quien pueda ver lo que está «{{ a.nivel_fuente|es }}».{% else %}Ahora no está publicad{{ o }}: en las fichas no se dice.{% endif %}</p>
+<p>{% if a.denegada %}Ahora no {{ "la" if ella else "lo" }} lee nadie.{% elif publicada %}Sigue en las fichas de quien pueda ver lo que está «{{ a.nivel_fuente|es }}».{% else %}Ahora no está {{ "publicada" if ella else "publicado" }}: en las fichas no se dice.{% endif %}</p>
 <h2>Por qué</h2>
 <p>{{ a.ocultacion_es }}</p>
-{% if a.correccion_id and not boveda.solo_lectura %}<p><a href="{{ boveda.enlace("/correcciones/" ~ a.correccion_id ~ "/deshacer") }}">Mirar aquella orden y qué cambiaría deshacerla</a></p>{% endif +%}
-{% if publicada %}
 <h2>Si no debería estar {{ como }}</h2>
-<p><a href="{{ boveda.enlace("/clasificar/" ~ a.elemento.tipo.value ~ "/" ~ a.elemento.id) }}">Cambiar quién puede verl{{ o }}</a></p>
-{% endif %}
+{% if por or publicada %}<ul>
+{% for x in por %}
+  <li>{% if a.copiado_es == "identidad" %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer", copia=a.elemento.id) }}">{{ "Recuperarla" if x.undone else "Deshacer la orden y recuperarla" }}</a>{% else %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer aquella orden</a>{% endif %}: {{ x.op_es }}, {{ x.author }}, {{ x.created_at|fecha }}{% if x.undone %}, ya deshecha{% endif %}.</li>
+{% endfor %}
+{% if publicada %}  <li><a href="{{ boveda.enlace("/clasificar/" ~ a.elemento.tipo.value ~ "/" ~ a.elemento.id) }}">Cambiar quién puede {{ "verla" if ella else "verlo" }}</a></li>{% endif +%}
+</ul>{% else %}<p>{% if a.denegada %}Lo que está «denegado» no se puede cambiar desde aquí.{% else %}{{ "La" if ella else "Lo" }} recupera quien pueda deshacer la orden por la que se quedó así.{% endif %}</p>{% endif +%}
 {{ m.errores_de(errores) }}
 {{ por_visto("Se queda como está ahora y el aviso se cierra.") }}
+{% elif a.clase == "contradiccion" %}
+<h1>Dos fuentes que no coinciden</h1>
+<p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>
+<p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
+<p>Están publicados los dos datos. Cada uno lo ve quien ve su fuente; quien ve solo una no sabe que hay otro.</p>
+<dl>
+{{ m.cuando_y_donde(boveda, a) }}
+</dl>
+{{ m.errores_de(errores) }}
+{{ por_visto("Los dos datos siguen como están y el aviso se cierra. Para que se vea uno solo, cambia antes quién puede ver el otro.") }}
 {% else %}
-<h1>{{ "Una fuente con otro nivel" if a.clase == "nivel" else "Una fuente que da otro dato" }}</h1>
+<h1>Una fuente con otro nivel</h1>
 <p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>
 <p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
 {% if a.ocultacion_es %}<p>{{ a.ocultacion_es }}</p>{% endif %}
 <dl>
-{% if a.clase == "nivel" %}
   <dt>Nivel publicado</dt><dd>{{ a.nivel_publicado|es }}</dd>
   <dt>Nivel de la fuente nueva</dt><dd>{{ a.nivel_fuente|es }}</dd>
-{% else %}
-  <dt>La fuente nueva dice{% if a.campo %} ({{ a.campo }}){% endif %}</dt><dd>{{ a.propuesto_es or "Otra cosa: míralo en su cita" }}</dd>
-{% endif %}
 </dl>
 {% if a.evidences %}<h2>Lo que dice la fuente nueva</h2>{{ m.citas(a.evidences) }}{% endif %}
 {{ m.errores_de(errores) }}
-{% if a.clase == "contradiccion" %}
-{{ por_visto("Lo publicado se queda como está y el aviso se cierra. Para cambiar el dato publicado, ábrelo y elige «Corregir o retirar».") }}
-{% elif decide_aqui %}
+{% if decide_aqui %}
 {{ m.que_cambiaria(boveda, ruta, {}, propuesta.nivel.value if propuesta else "") }}
 {% if propuesta %}{{ m.confirmar(boveda, boveda.enlace(ruta), csrf, propuesta, motivo) }}{% endif %}
 {% else %}

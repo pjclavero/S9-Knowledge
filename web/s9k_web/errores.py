@@ -112,13 +112,26 @@ class CierreSinVer(OrdenNoAplicable):
 
 
 class AbiertasSinCita(OrdenNoAplicable):
-    """Algo de lo que se abre no se verá, y no se le había dicho a quien ordena, o ya no es lo que se le dijo. Se repite con su `huella`."""
+    """Algo de lo que se abre no se verá, o algo de lo que se cierra lo seguirá leyendo alguien porque se le reveló; y no se le había dicho a
+    quien ordena, o ya no es lo que se le dijo. Se repite con su `huella`."""
 
     mensaje_es = "Parte de lo que abres no se verá, porque sus citas siguen cerradas. Revísalo: puedes abrirlas también o confirmarlo así."
 
-    def __init__(self, sin_cita: Sequence[Any], huella: str) -> None:
+    def __init__(self, sin_cita: Sequence[Any], huella: str, siguen_revelados: Sequence[Any] = ()) -> None:
         super().__init__()
-        self.sin_cita, self.huella = list(sin_cita), huella
+        self.sin_cita, self.huella, self.siguen_revelados = list(sin_cita), huella, list(siguen_revelados)
+        if siguen_revelados:
+            self.mensaje_es = " ".join([*([self.mensaje_es] if sin_cita else []), SiguenRevelados.mensaje_es])
+
+
+class SiguenRevelados(OrdenNoAplicable):
+    """Lo mismo, al dar de baja un documento."""
+
+    mensaje_es = "Alguien seguirá leyendo parte de esto, porque se le reveló. Revísalo: puedes anular la revelación o confirmarlo así."
+
+    def __init__(self, siguen_revelados: Sequence[Any] = (), huella: str = "") -> None:
+        super().__init__()
+        self.siguen_revelados, self.huella = list(siguen_revelados), huella
 
 
 class VistaCambiada(OrdenNoAplicable):
