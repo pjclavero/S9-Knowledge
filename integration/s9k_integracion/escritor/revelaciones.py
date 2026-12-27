@@ -37,17 +37,27 @@ from s9k_contrato.publicacion import (
     revocar,
     revocar_en_cascada,
 )
-from s9k_contrato.web import AccesoBoveda, ContextoLector, TopeSesion
+from s9k_contrato.web import ContextoLector
 
 from . import modelo as M
-from .citas import vuelta_a_cerrar
+from .citas import DE_LA_REGLA, vuelta_a_cerrar
 from .contexto import ETIQUETA_DE, Contexto, NoAplicable, ambito_ref, clave_elemento, volcar
 from .estado import Borrador, Registro
-from .lectura import cierre_visible, concedida_en, contexto_lector, efectivas, registros_del_elemento, registros_propuestos, revelacion_de
+from .lectura import (
+    cierre_visible,
+    concedida_en,
+    efectivas,
+    la_cerro_alguien,
+    perspectiva,
+    registros_del_elemento,
+    registros_propuestos,
+    revelacion_de,
+)
 from .niveles import cerrado_siendo_una, los_que_abre, palabras
 from .quien import QuienOrdena, quien_ordena
 
 INDEBIDA = C.REVELACION_INDEBIDA
+_NO_SE_REVELA = (NivelVisibilidad.pendiente_clasificacion.value, NivelVisibilidad.denegado.value)
 
 
 @dataclass
@@ -180,24 +190,30 @@ def _identidad(cx: Contexto, r: Revelacion, registros: Mapping[str, list[str]], 
     return ident, previa["base_id"] if previa is not None else ident
 
 
-def _vuelta_a_cerrar(b: Borrador, revelacion: str) -> bool:
-    """¿Concede alguna cita que alguien cerró después con su fragmento o su documento?"""
-    return any(vuelta_a_cerrar(b, e, concedida_en(b, c)) for c in efectivas(b, b.buscar(M.CONCESION, "revelacion_id", [revelacion]))
+def _repetirla_es_otra_orden(b: Borrador, revelacion: str, quien: QuienOrdena) -> bool:
+    """¿Concede alguna cita que alguien cerró después con su fragmento o su documento, o solo la dio la regla? Esto último, esté cerrado algo o
+    no: que lo ordene una persona tiene que constar, para que cuente como suya si después se cierra. Si algo está denegado o sin clasificar, y
+    quien ordena lo ve, no: no se revela."""
+    vivas = efectivas(b, b.buscar(M.CONCESION, "revelacion_id", [revelacion]))
+    if any(concedida_en(b, c) == DE_LA_REGLA for c in vivas):
+        return not any(x["nivel"] in _NO_SE_REVELA for c in vivas for x in registros_del_elemento(b, c.elemento)
+                       if quien.ve(ETIQUETA_DE[c.elemento.tipo], x["id"]))
+    return any(vuelta_a_cerrar(b, e, concedida_en(b, c)) for c in vivas
                if c.elemento.tipo == TipoElemento.evidencia and (e := b.nodo(M.EVIDENCIA, c.elemento.id)) is not None)
 
 
 def generacion_libre(b: Borrador, ambito_id: str, elementos: Sequence[ElementoRef], destinatario: Destinatario, session_id: str | None,
                      lectores: Sequence[ContextoLector] | None = None) -> tuple[int | None, str | None]:
     """La generación con la que esa persona puede revelar esto y la revocación que debe citar; (None, None) si ya hay una suya
-    vigente que concede algo. Si concede una cita que alguien ha vuelto a cerrar
-    desde entonces, la misma generación: repetirla se la abre. Lo que otra persona reveló y ella no ve, ni cuenta ni se le dice."""
+    vigente que concede algo. Si concede una cita que alguien ha vuelto a cerrar desde entonces, o solo la dio la regla, la misma generación:
+    repetirla es otra orden. Lo que otra persona reveló y ella no ve, ni cuenta ni se le dice."""
     quien, n, cita = QuienOrdena(b, lectores), 0, None
     while hay := las_suyas(b, elementos, revelacion_id(b.vault_id, ambito_id, elementos, destinatario, session_id, generacion=n), quien):
         for x in hay:
             concesiones = concesiones_de(b, x["id"])
             revocadas = _revocaciones_de(b, concesiones)
             if x["estado"] == "vigente" and len(revocadas) < len(concesiones):
-                return (n, revelacion_de(x).tras_revocacion) if _vuelta_a_cerrar(b, x["id"]) else (None, None)
+                return (n, revelacion_de(x).tras_revocacion) if _repetirla_es_otra_orden(b, x["id"], quien) else (None, None)
             registros = b.buscar(M.REVELACION, "revoca_a", [x["id"]])
             cita = registros[0]["id"] if registros else revocadas[0].revocacion_id if revocadas else cita
         n += 1
@@ -226,8 +242,7 @@ def _comprobar_elementos(cx: Contexto, r: Revelacion, cadena: list[str], quien: 
                 quien.descripcion(propios, cadena)]                                                   # type: ignore[list-item]
             if not propios:
                 raise NoAplicable(INDEBIDA, "el elemento no está publicado", e.id)
-        if any(x["nivel"] in (NivelVisibilidad.pendiente_clasificacion.value, NivelVisibilidad.denegado.value)
-               for x in propios):
+        if any(x["nivel"] in _NO_SE_REVELA for x in propios):
             raise NoAplicable(INDEBIDA, "un elemento sin clasificar o denegado no se revela: antes hay que clasificarlo", e.id)
         cx.sin_unir |= {(etiqueta, x["id"]) for x in todos if x not in registros and x["ambito_id"] in cadena}      # type: ignore[misc]
         if etiqueta in (M.NOMBRE, M.DESCRIPCION):
@@ -300,8 +315,9 @@ def _anterior(cx: Contexto, r: Revelacion, ident: str) -> Revelacion:
 # ----------------------------------------------------------------- aplicación
 def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
     """Registra una revelación y materializa (o revoca) sus concesiones. Repetirla no cambia nada, salvo que alguien haya cerrado después el
-    fragmento o el documento de una cita que concede: entonces se la vuelve a abrir (`citas`). `interna`: la aplica la regla, no
-    quien registra la sesión: cuenta todo lo publicado, lo vea esa persona o no."""
+    fragmento o el documento de una cita que concede: entonces se la vuelve a abrir (`citas`); o que hasta ahora solo la hubiera dado la regla:
+    desde entonces es de una persona. `interna`: la aplica la regla, no quien registra la sesión: cuenta todo lo publicado, lo vea esa persona
+    o no."""
     if r.vault_id != cx.vault:
         raise NoAplicable(C.AISLAMIENTO_BOVEDA, "la revelación es de otra bóveda", r.revelacion_id)
     quien = QuienOrdena(cx.b, None) if interna else quien_ordena(cx)
@@ -312,8 +328,9 @@ def aplicar(cx: Contexto, r: Revelacion, *, interna: bool = False) -> Efecto:
             raise NoAplicable(INDEBIDA, "esta revelación fue corregida o revocada: revelar de nuevo exige otra "
                               "generación que cite la revocación", r.revelacion_id)
         _ya_revelada(cx, r, vigentes, quien)
-        otra_vez = [] if interna else [n["id"] for n in vigentes if _vuelta_a_cerrar(cx.b, n["id"])]
-        for i in otra_vez:                                   # ordenarla ahora vale para lo que se cerró después de la primera vez
+        de_la_regla = r.procedencia == ProcedenciaRevelacion.regla_sesion_compartida      # aplicada por ella, o dicho en su nombre
+        otra_vez = [] if de_la_regla else [n["id"] for n in vigentes if _repetirla_es_otra_orden(cx.b, n["id"], quien)]
+        for i in otra_vez:                                   # ordenarla ahora cuenta desde ahora, y como de una persona
             cx.b.cambiar(M.REVELACION, i, repetida_en=cx.revision + 1)
         return Efecto(aplicadas=int(bool(otra_vez)), guardada=vigentes[0]["id"])
     if r.estado != EstadoRevelacion.vigente:
@@ -398,21 +415,14 @@ def _destinatarios(d: Destinatario, sesion: Sesion, membresias: list[Membresia])
 
 def quien_lo_recibe(cx: Contexto, c: Concesion) -> ContextoLector:
     """La perspectiva de a quien se le reveló, cuando ya puede leerlo."""
-    tope = TopeSesion(estado="no_aplica") if c.desde_sesion_orden is None else TopeSesion(estado="valor", valor=c.desde_sesion_orden)
     es_personaje = c.beneficiario.tipo == TipoBeneficiario.personaje
-    return _miembro(cx, c.ambito_id, None if es_personaje else c.beneficiario.id, c.beneficiario.id if es_personaje else None, tope)
-
-
-def _miembro(cx: Contexto, ambito_id: str, usuario: str | None, personaje: str | None, tope: TopeSesion) -> ContextoLector:
-    return contexto_lector(cx.b, ambito_id, usuario_id=usuario or derive_id("usr", cx.vault, "regla", personaje or ""),
-                           acceso_boveda=AccesoBoveda.miembro, personaje_activo_id=personaje, topes={ambito_id: tope},
-                           pertenencias=[i for i in cx.cadena(ambito_id) if ambito_ref(cx.b, i).nivel in AMBITOS_PARTICULARES])
+    return perspectiva(cx.b, c.ambito_id, None if es_personaje else c.beneficiario.id, c.beneficiario.id if es_personaje else None,
+                       c.desde_sesion_orden)
 
 
 def _ven_el_cierre(cx: Contexto, elementos: list[ElementoRef], personajes: list[str], sesion: Sesion) -> bool:
     """Decide con la función única de visibilidad, desde la perspectiva de cada destinatario en esa sesión."""
-    tope = TopeSesion(estado="valor", valor=sesion.orden)
-    return all(cierre_visible(cx.b, elementos, _miembro(cx, sesion.ambito_id, None, personaje, tope)) for personaje in personajes)
+    return all(cierre_visible(cx.b, elementos, perspectiva(cx.b, sesion.ambito_id, None, personaje, sesion.orden)) for personaje in personajes)
 
 
 def evaluar_propuesta(cx: Contexto, propuesta_id: str) -> Efecto:
@@ -431,7 +441,9 @@ def evaluar_propuesta(cx: Contexto, propuesta_id: str) -> Efecto:
                  for e in elementos]
     publicados = p["elementos_publicados"] and all(registros)
     destinatario = destinatario_de(p)
-    cierre = bool(publicados and sesion is not None and destinatario is not None and
+    # Ni lo que alguien cerró por su nombre, sea al nivel que sea: eso solo lo revela una persona.
+    libres = not any(la_cerro_alguien(cx.b, r) for rs in registros for r in rs)
+    cierre = bool(publicados and libres and sesion is not None and destinatario is not None and
                   _ven_el_cierre(cx, elementos, _destinatarios(destinatario, sesion, membresias), sesion))
     resultado = evaluar_regla_sesion_compartida(CondicionesRegla(
         interruptor_activado=bool(ambito and ambito.get("regla_activada")),

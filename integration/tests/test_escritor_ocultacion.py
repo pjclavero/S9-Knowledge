@@ -112,6 +112,27 @@ def test_lo_oculto_sigue_a_su_texto_en_la_version_siguiente(esc, pieza, caso, fr
     assert esc.almacen.volcado(V) == antes
 
 
+@pytest.mark.parametrize("dibujo", [True, False])
+@pytest.mark.parametrize("falta", [True, False])
+def test_el_mismo_parrafo_con_un_dibujo_que_no_estaba_espera_si_falta_algo_de_lo_oculto(esc, falta, dibujo):  # noqa: F811
+    """El dibujo puede ser lo que falta: espera con su párrafo, y sus citas con él, avisado. Al abrirlo se leen."""
+    publicar(esc, l := version(1, V1))
+    if falta:
+        ocultar(esc, l, "fragmento")
+    l = version(2, [[CANTA], [RETOCADO], [MAR]])
+    citas = {cita: MAR for cita in list(l.evs)[-1:]}
+    if dibujo:
+        citas[l.region("Plano de una bodega tapiada", None)] = "el dibujo"
+    publicar(esc, l)
+
+    def se_ven():
+        return leer(esc, lambda b: {que for i, que in citas.items() if visible(b, M.EVIDENCIA, i, jugador(b, P1, None, 99))})
+    parrafo, espera = l.frases[-1]["id"], falta and dibujo
+    assert se_ven() == (set() if espera else set(citas.values())) and (parrafo in avisados(esc)) == espera
+    corregir(esc, "cambiar_visibilidad", [parrafo], {"nivel": "partida"}, n="mirado")
+    assert se_ven() == set(citas.values()) and parrafo not in avisados(esc)
+
+
 def test_solo_una_persona_vuelve_a_abrir_y_lo_que_abre_sigue_abierto(esc):  # noqa: F811
     publicar(esc, l := version(1, V1))
     ocultar(esc, l, "fragmento")

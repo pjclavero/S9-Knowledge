@@ -28,7 +28,7 @@ from s9k_contrato.conocimiento import Claim
 from s9k_contrato.publicacion import OrigenClasificacion
 
 from . import modelo as M
-from .contexto import CIERRE_COPIADO, Contexto, ambito_ref, canonica, claves_de, mas_permisivo, volcar
+from .contexto import CIERRE_COPIADO, Contexto, ambito_ref, canonica, claves_de, lo_del_motor, mas_permisivo, volcar
 from .estado import Borrador, Registro
 from .ocultacion import expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO, referidos_de, seguir
@@ -42,7 +42,7 @@ REBAJA = "rebaja"
 TOPE = 1024
 #: Lo que cambia en una pieza al copiarle lo que se decidió sobre otra.
 _DE_COPIA = ("estado", "motivo_estado", "nivel", "niveles_origen", "nivel_humano", "en_bloque", "nivel_propio", "nivel_abierto", "hereda_de",
-             "cautela_de")
+             "cautela_de", "cerrada_en")
 
 
 @dataclass(frozen=True)
@@ -278,9 +278,10 @@ def anotar_copia(cx: Contexto, etiqueta: str, r: Registro, de: Iterable[str], ni
 
 def cerrar_igual(cx: Contexto, etiqueta: str, ident: str, nivel: N, propio: N | str | None) -> None:
     """Como si alguien la hubiera cerrado a ella; no abre nada."""
+    motor = lo_del_motor(etiqueta, cx.b.nodo(etiqueta, ident))                                         # type: ignore[arg-type]
     cx.restringir(etiqueta, ident, [nivel], aunque_humano=True)
     cx.recordar_propio(etiqueta, ident, propio)
-    cx.b.cambiar(etiqueta, ident, nivel_humano=True, en_bloque=None, nivel_abierto=None)
+    cx.b.cambiar(etiqueta, ident, **motor, nivel_humano=True, en_bloque=None, nivel_abierto=None, cerrada_en=None)
 
 
 def _sustituye(r: Registro, c: Cierre) -> bool:

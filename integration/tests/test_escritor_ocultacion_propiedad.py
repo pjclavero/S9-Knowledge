@@ -102,6 +102,7 @@ class Historia:
         self.ordenes: list[dict] = []
         self.borradas: list[tuple] = []
         self.fragmento_de: dict[str, str] = {}               # cita -> su fragmento
+        self.dibujos: dict[str, tuple[str, ...]] = {}        # fragmento -> los que lleva, aparte de su texto
         self.fragmentos = [[self.frase()], [self.frase(), self.frase(citada=False)],
                            [self.frase(citada=i % 3 == 0) for i in range(4)] + [self.frase(largo=25, citada=False)], [self.frase()]]
         self.publicar()
@@ -192,6 +193,7 @@ class Historia:
             for m in dict.fromkeys(p for p, _ in entero if p in self.unicas) if propio and citado else ():
                 if (suyo := self.suyo(m, .1)) is not None:
                     planos[l.region(f"plano-{m} puerta-{m} falsa-{m} muro-{m}", suyo)] = m
+                    self.dibujos[fragmento] = (*self.dibujos.get(fragmento, ()), m)
         suyas = {x: [e for e, t in citas.items() if dentro(tuple(x.split()), palabras(t))][:1] for x in self.apodos}
         if citas:
             d = l.entidad("Dora", *citas, alias=[(x, es) for x, es in suyas.items() if es])
@@ -645,43 +647,49 @@ class Historia:
 
     def siguen(self, antes, cuando):
         """Lo que se leía, si nadie lo ha ocultado nunca y sigue en el texto con las mismas palabras, se lee. Salvo si llega en un fragmento
-        que ya no es el que se leía y que dice algo de lo que cerró una orden que sigue en pie, o que está avisado."""
+        que ya no es el que se leía y que dice algo de lo que cerró una orden que sigue en pie, o que está avisado. Con las mismas palabras y un
+        dibujo que no estaba, tampoco es el que se leía: lo que se ve en él nadie lo había leído. Entonces, solo si está avisado."""
         jamas = {s for o in self.ordenes if o["cierra"] for _, s in o["dice"]}
         *_, cerrado = self.oculto()
         if cerrado is not None:                              # entero: no se ve ninguna cita suya (`no_debe_leerse`)
             return
         textos = {self.dicho[i] for i in antes if not {s for _, s in self.dicho[i]} & jamas}
         deben = {i for i in self.de_ahora() if self.dicho[i] in textos}
-        leidos = {self.dicho[self.fragmento_de[i]] for i in antes}
-        otros = {i for i in deben if self.dicho[self.fragmento_de[i]] not in leidos}
-        deben -= self.dicen_lo_cerrado(otros) | (otros & self.avisadas())
+        leidos = {(self.dicho[f], self.dibujos.get(f)) for f in map(self.fragmento_de.get, antes)}
+        otros = {i for i in deben if self.dicho[self.fragmento_de[i]] not in {ts for ts, _ in leidos}}
+        con_dibujo = {i for i in deben - otros if self.dibujos.get(f := self.fragmento_de[i]) and (self.dicho[f], self.dibujos[f]) not in leidos}
+        deben -= self.dicen_lo_cerrado(otros) | ((otros | con_dibujo) & self.avisadas())
         self.exige(not (mal := deben - self.a_la_vista()), f"{cuando} deja de verse lo que nadie ocultó: {mal}")
         self.cuenta["sigue a la vista"] += len(deben)
 
     def en_pie(self):
         """De cada cierre que sigue en pie, solo con el registro de órdenes: lo que dice y, si cerró solo una parte de un fragmento, lo que
-        dice ese: que siga igual no lo cierra. Cerrar el documento, o de una vez lo que esperaba, cierra sus fragmentos hasta que alguien
-        abra cada uno."""
-        cierres = []
+        dice ese: que siga igual no lo cierra. Decidir de una vez lo que esperaba cierra sus fragmentos hasta que alguien abra cada uno.
+        Cerrar el documento también, pero esos mismos, por su id: van aparte, y otro que comparta con ellos algún texto no está cerrado."""
+        cierres, suyos = [], set()
         for o in self.ordenes:
             if o.get("deshecha"):
                 continue
-            if o["clase"] in ("documento", "bloque"):
+            if o["clase"] == "documento":
+                suyos |= o["tapa"]
+                continue
+            if o["clase"] == "bloque":
                 cierres += [("fragmento", self.dicho[i], None) for i in sorted(o["tapa"])]
                 continue
             if not o["cierra"]:
+                suyos.discard(o["id"])
                 cierres = [x for x in cierres if (x[0], palabras(x[1])) != (o["clase"], palabras(o["dice"]))]
             else:
                 cierres.append((o["clase"], o["dice"], o["dentro_de"]))
-        return cierres
+        return cierres, suyos
 
     def dicen_lo_cerrado(self, citas):
-        """Las de un fragmento que dice algo de lo que cerró una orden que sigue en pie."""
-        cierres = self.en_pie()
+        """Las de un fragmento que dice algo de lo que cerró una orden que sigue en pie, o que se cerró con su documento."""
+        cierres, suyos = self.en_pie()
 
         def dice(ts):
             return any(suyo != ts and ({s for _, s in ts} & {s for _, s in de} or dentro(palabras(de), palabras(ts))) for _, de, suyo in cierres)
-        return {i for i in citas if dice(self.dicho[self.fragmento_de[i]])}
+        return {i for i in citas if self.fragmento_de[i] in suyos or dice(self.dicho[self.fragmento_de[i]])}
 
     def cerrados(self):
         """Los fragmentos que cerró una orden, por su nombre o de una vez, y que ninguna posterior ha abierto por el suyo."""

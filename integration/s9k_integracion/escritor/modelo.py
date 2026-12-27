@@ -58,7 +58,7 @@ DE_REPASO = ("confirmados", "repasado", "por_repasar", "con_oculto")
 SIN_MIRAR = frozenset({CLASIFICACION, PARTICIPACION})
 
 #: Lo que hay que ver para leer una cita. Llevan en `cerrada_en` la revisión de la última orden que las cerró; 0, si la última las devolvió al
-#: nivel de su fuente (`citas`).
+#: nivel de su fuente (`citas`). Las demás piezas llevan solo ese 0; y las que no tienen apoyos, en `propio_de_su_fuente`, lo que las restringía.
 DE_UNA_CITA = frozenset({DOCUMENTO, FRAGMENTO, EVIDENCIA})
 #: Registros que solo se añaden: el borrador rechaza cualquier cambio posterior.
 SOLO_SE_ANADEN = frozenset({CLASIFICACION, CONCESION, REVOCACION, MIGRACION, RECIBO, LOTE, TEXTO})
