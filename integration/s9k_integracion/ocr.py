@@ -104,8 +104,8 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 #: relleno y esa duda alcanzan a su renglón aunque lejos, si no hay otra casilla en medio.
 #: v13: también la que queda sin etiqueta, la cruzada sin tinta y la del glifo que contradice; el recuadro que falta
 #: junto a una etiqueta, en todo el renglón.
-#: v14: un relleno lejos en su renglón solo avisa (viñetas); freno de la cascada en matrices; el visto ya no pide el
-#: cuadrante de arriba a la izquierda vacío.
+#: v14: un relleno lejos en su renglón deja dudoso su grupo si tiene palabras a su izquierda; si abre el renglón
+#: (una viñeta), solo avisa.
 DETECTOR_FORMULARIOS = "casillas-v14"
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
@@ -478,8 +478,8 @@ def _grupo_con_rellena(cs: "ResultadoCasillas") -> "ResultadoCasillas":
     """Un recuadro descartado por relleno (`rellena`: la opción elegida rellena o con un aspa gruesa) alineado, en
     fila o en columna, con casillas de su tamaño seguidas: todo ese grupo queda dudoso (`grupo_con_rellena`); si no,
     las demás saldrían «[ ]» con la elegida callada. Más lejos en su renglón (sin otra casilla en medio), un relleno
-    no se distingue de una viñeta «■» al principio de una línea con casillas: no se dejan dudosas (se perderían
-    listas enteras); se avisa (`descartadas["relleno_en_su_renglon"]`, uno por relleno)."""
+    no se distingue en la imagen de una viñeta «■» al principio de una línea con casillas: aquí se avisa
+    (`descartadas["relleno_en_su_renglon"]`, uno por relleno) y lo decide `_relleno_lejano` con las palabras."""
     rellenas = getattr(cs, "rellenas", None) or []
     if not rellenas or not cs:
         return cs
@@ -507,9 +507,9 @@ def _propagar_dudas(cs: Sequence["CasillaDibujada"]) -> Sequence["CasillaDibujad
     (`_alineadas`, en fila, por renglón, y en columna): `grupo_dudoso`. Si alguna de ellas tenía tinta (otra [X]),
     también su grupo, hasta que no cambie nada. Si no, las demás saldrían «[ ]» con la elegida callada. También una
     `sin_etiqueta` con tinta (la elegida sin texto leído): un icono alineado con casillas de su tamaño cuesta
-    dudosas, nunca un estado falso. Freno: una [X] teñida solo por su columna (en una matriz) no cae si su fila,
-    con otra casilla al menos, está completa (todas decididas): esa fila está contestada. Sin cambios, devuelve la
-    misma lista."""
+    dudosas, nunca un estado falso. Sin freno: una [X] teñida solo por su columna cae aunque su fila parezca
+    completa (dos listas verticales en paralelo hacen «filas» que no son una pregunta; sin saber si es una matriz de
+    verdad, se prefiere perder a equivocarse). Sin cambios, devuelve la misma lista."""
     if len(cs) < 2:
         return cs
     cajas = [c.caja for c in cs]
@@ -518,17 +518,8 @@ def _propagar_dudas(cs: Sequence["CasillaDibujada"]) -> Sequence["CasillaDibujad
         return c.tinta > CASILLA_VACIA_MAX or c.regla in _ERA_MARCADA
     pendientes = [i for i, c in enumerate(cs) if c.marcada is None and fuente(c)]
     vistas, malas = set(pendientes), set()
-
-    def frenada(i: int, j: int) -> bool:          # una [X] teñida solo por su columna, con su fila completa
-        if not cs[j].marcada:
-            return False
-        fila = _alineadas(cajas[j], cajas, (True,), renglon=True)
-        return bool(fila) and i not in fila and all(cs[k].marcada is not None and k not in malas for k in fila)
     while pendientes:
-        i = pendientes.pop()
-        for j in _alineadas(cajas[i], cajas, renglon=True):
-            if frenada(i, j):
-                continue
+        for j in _alineadas(cajas[pendientes.pop()], cajas, renglon=True):
             if cs[j].marcada is not None:
                 malas.add(j)
             if j not in vistas and fuente(cs[j]):
@@ -650,13 +641,13 @@ def _en_original(cs: ResultadoCasillas, img0, dpi0: float, k: int) -> ResultadoC
     return res
 
 
-#: Una marca: aspa (las dos diagonales cubiertas y casi toda la tinta sobre ellas), visto (tinta arriba a la
-#: derecha y abajo a la izquierda, y un trazo de visto: `_trazo_de_visto`) o relleno. Fracciones del interior del
-#: recuadro. (La regla del cuadrante de arriba a la izquierda vacío se quitó: ningún trazo probado la necesitaba;
-#: el trazo de visto ya los paraba.)
+#: Una marca: aspa (las dos diagonales cubiertas y casi toda la tinta sobre ellas), visto (nada arriba a la
+#: izquierda, tinta arriba a la derecha y abajo a la izquierda: un dígito o una letra ocupan arriba a la izquierda)
+#: o relleno. Fracciones del interior del recuadro.
 MARCA_DIAGONAL_MIN = 0.6
 MARCA_EN_DIAGONALES_MIN = 0.75
 MARCA_RELLENO_MIN = 0.45
+VISTO_VACIO_MAX = 0.05
 VISTO_TINTA_MIN = 0.03
 #: Un aspa deja vacíos los ejes entre sus brazos: de los cuatro puntos medios de los lados de la caja de su propia
 #: tinta (a esta fracción del alto o el ancho desde su centro: arriba, abajo, izquierda, derecha), como mucho
@@ -727,8 +718,8 @@ def _forma_de_marca(interior, medidas: dict | None = None) -> str | None:
             medidas["forma"] = "aspa"
         return "aspa"
     mh, mw = h // 2, w // 2
-    if (float(interior[:mh, mw:].mean()) >= VISTO_TINTA_MIN and float(interior[mh:, :mw].mean()) >= VISTO_TINTA_MIN
-            and _trazo_de_visto(interior)):
+    if (float(interior[:mh, :mw].mean()) <= VISTO_VACIO_MAX and float(interior[:mh, mw:].mean()) >= VISTO_TINTA_MIN
+            and float(interior[mh:, :mw].mean()) >= VISTO_TINTA_MIN and _trazo_de_visto(interior)):
         if medidas is not None:
             medidas["forma"] = "visto"
         return "visto"
@@ -1185,6 +1176,33 @@ ETIQUETA_RECUADRO_MAX = 1.5
 LINEA_SIGUE_MAX = 0.3
 
 
+def _relleno_lejano(casillas: "ResultadoCasillas | Sequence[CasillaDibujada]", tsv: str,
+                    pagina_tsv: int | None = None) -> "ResultadoCasillas | Sequence[CasillaDibujada]":
+    """Un relleno lejos de casillas de su tamaño en su renglón (`relleno_en_su_renglon`) con alguna palabra con
+    letras a su IZQUIERDA en ese renglón («Sí [ ] … No [■]») no es una viñeta (que abre el renglón): su grupo del
+    renglón queda dudoso (`grupo_con_rellena`) y deja de contarse como aviso. Si abre el renglón, solo el aviso."""
+    rellenas = getattr(casillas, "rellenas", None) or []
+    avisos = (getattr(casillas, "descartadas", None) or {}).get("relleno_en_su_renglon", 0)
+    if not rellenas or not avisos or not casillas or not tsv:
+        return casillas
+    cajas = [c.caja for c in casillas]
+    palabras = [w for w, t in _palabras_tsv(tsv, pagina_tsv) if any(ch.isalpha() for ch in t)]
+    malas: set[int] = set()
+    hechos = 0
+    for r in rellenas:
+        lejos = _alineadas(r, cajas, (True,), renglon=True) - _alineadas(r, cajas)
+        if lejos and any(r.y <= w.y + w.h / 2 <= r.y + r.h and w.x + w.w <= r.x + r.w / 2 for w in palabras):
+            malas |= lejos | _alineadas(r, cajas)
+            hechos += 1
+    if not malas:
+        return casillas
+    out = _con_estados(casillas, [replace(c, marcada=None, regla="grupo_con_rellena") if k in malas else c
+                                  for k, c in enumerate(casillas)])
+    quedan = {**(out.descartadas or {}), "relleno_en_su_renglon": avisos - hechos}
+    out.descartadas = {k: v for k, v in quedan.items() if v} or None
+    return out
+
+
 def falta_recuadro_junto_a_etiqueta(img, tsv: str, casillas: "ResultadoCasillas | Sequence[CasillaDibujada]",
                                     pagina_tsv: int | None = None) -> "ResultadoCasillas | Sequence[CasillaDibujada]":
     """Una fila de opciones a la que le falta un recuadro que el detector no vio (cruzado por la marca), sin depender
@@ -1196,7 +1214,9 @@ def falta_recuadro_junto_a_etiqueta(img, tsv: str, casillas: "ResultadoCasillas 
     renglón de tabla de altura parecida, con las líneas que siguen, no lo es). Entonces ninguna de su grupo en el
     renglón (`_alineadas(renglon=True)`: aunque lejos, si no hay otra casilla en medio) se da por buena
     (`fila_sin_recuadro`) y se avisa (`descartadas["falta_recuadro"]`). Las palabras se miran en todo el renglón
-    hasta la casilla de otro grupo más cercana («Sí [ ] … No» tachado y no visto, a más de `GRUPO_PASO_MAX` lados)."""
+    hasta la casilla de otro grupo más cercana («Sí [ ] … No» tachado y no visto, a más de `GRUPO_PASO_MAX` lados).
+    Antes, el relleno lejano con palabras a su izquierda (`_relleno_lejano`)."""
+    casillas = _relleno_lejano(casillas, tsv, pagina_tsv)
     if img is None or not casillas or not tsv:
         return casillas
     tinta = img < UMBRAL_TINTA

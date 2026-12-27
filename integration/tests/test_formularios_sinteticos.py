@@ -321,13 +321,13 @@ def test_la_duda_de_una_casilla_con_tinta_alcanza_a_su_grupo():
     estados, en_blanco = mira(cascada)
     assert [estados[k] for k in ((300, 100), (500, 100), (500, 200))] == \
         [(None, "letra_dudosa")] + [(None, "grupo_dudoso")] * 2 and en_blanco == 0
-    # Freno: una [X] teñida solo por su columna, con su fila completa (las demás decididas), no cae: esa fila está
-    # contestada. Su vecina de fila con la fuente, sí.
-    freno = [cas(300, 100, None, 0.0, "letra_dudosa"), cas(500, 100, *vacia),
-             cas(300, 200, True, 0.45, "tinta_marcada"), cas(500, 200, *vacia)]
-    estados, en_blanco = mira(freno)
-    assert [estados[k] for k in ((500, 100), (300, 200), (500, 200))] == [
-        (None, "grupo_dudoso"), (True, "tinta_marcada"), (False, "sin_tinta")] and en_blanco == 1
+    # Sin freno: dos listas verticales en paralelo; la elegida de la izquierda queda dudosa y una mancha de la misma
+    # lista se lee [X]: su «fila» con la otra lista parece completa, pero la [X] cae (y, con ella, su fila).
+    paralelas = [cas(300, 100, None, 0.0, "letra_dudosa"), cas(500, 100, *vacia),
+                 cas(300, 200, True, 0.45, "tinta_marcada"), cas(500, 200, *vacia)]
+    estados, en_blanco = mira(paralelas)
+    assert [estados[k] for k in ((500, 100), (300, 200), (500, 200))] == [(None, "grupo_dudoso")] * 3 \
+        and en_blanco == 0
     # Lista de cinco con la tercera [X] sin texto leído (queda `sin_etiqueta`): las otras cuatro no salen «[ ]».
     lista = [cas(300, 40 + 60 * k, *((True, 0.45, "tinta_marcada") if k == 2 else vacia)) for k in range(5)]
     estados, en_blanco = mira(lista, sin_texto=[lista[2]])
@@ -637,8 +637,9 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
         assert [(c.marcada, c.regla) for c in r] == [(None, "grupo_con_rellena")] * 2, en_fila
         assert r.descartadas == {"rellena": 1}
     # «Sí [ ] … No [relleno]» más separados que `GRUPO_PASO_MAX` lados, en su renglón y sin otra casilla en medio:
-    # no se distingue de una viñeta «■» al principio de la línea; no se deja dudosa (se perderían listas), se avisa.
-    # Con otra casilla (de otro tamaño) en medio, ni eso.
+    # en la imagen no se distingue de una viñeta «■»; se avisa. Con palabras a la izquierda del relleno no es una
+    # viñeta (que abre el renglón): el grupo de su renglón queda dudoso. Con otra casilla (de otro tamaño) en medio,
+    # ni el aviso.
     img = np.full((200, 700), 255, np.uint8)
     _recuadro(img, 50, 60)
     _recuadro(img, 550, 60)
@@ -646,6 +647,17 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     r = casillas_dibujadas(img, DPI)
     assert [(round(c.caja.x * 700), c.regla) for c in r] == [(50, "sin_tinta")]
     assert r.descartadas == {"rellena": 1, "relleno_en_su_renglon": 1}
+    sino = _tsv([(1, 5, 70, 40, 25, 95, "Sí"), (1, 500, 70, 40, 25, 95, "No")], ancho=700, alto=200)
+    r2 = falta_recuadro_junto_a_etiqueta(img, sino, r)
+    assert [(c.marcada, c.regla) for c in r2] == [(None, "grupo_con_rellena")] and r2.descartadas == {"rellena": 1}
+    vineta = np.full((200, 700), 255, np.uint8)            # «■ Uno … Dos [ ]»: la viñeta abre el renglón
+    vineta[60:60 + LADO, 50:50 + LADO] = 0
+    _recuadro(vineta, 550, 60)
+    rv = casillas_dibujadas(vineta, DPI)
+    uno_dos = _tsv([(1, 100, 70, 40, 25, 95, "Uno"), (1, 500, 70, 40, 25, 95, "Dos")], ancho=700, alto=200)
+    rv = falta_recuadro_junto_a_etiqueta(vineta, uno_dos, rv)
+    assert [(c.marcada, c.regla) for c in rv] == [(False, "sin_tinta")]
+    assert rv.descartadas == {"rellena": 1, "relleno_en_su_renglon": 1}
     _recuadro(img, 280, 50, lado=60)
     r = casillas_dibujadas(img, DPI)
     assert sorted((round(c.caja.x * 700), c.regla) for c in r) == [(50, "sin_tinta"), (280, "sin_tinta")]
@@ -968,9 +980,11 @@ _NO_VISTOS = {
     "1 con pie": (((0.22, 0.55, 0.78, 0.55), (0.34, 0.38, 0.22, 0.55), (0.78, 0.38, 0.78, 0.72)), 0.12),
     "dos manchas": (((0.26, 0.62, 0.38, 0.74), (0.62, 0.26, 0.74, 0.38)), 0.15),
     "mancha descentrada": (((0.55, 0.55, 0.7, 0.7),), 0.2),
-    # Una «V» con el brazo izquierdo alto (de 0,4 a 0,83 del lado), con tinta arriba a la izquierda. Se hizo para la
-    # regla del cuadrante de arriba a la izquierda vacío, pero la mutación que la quitaba no la ponía en rojo: la
-    # paran las comprobaciones del trazo. La regla se quitó; el caso se queda como negativo.
+    # Una «V» con el brazo izquierdo alto (de 0,4 a 0,83 del lado): un trazo continuo con el vértice abajo, el brazo
+    # largo hasta arriba a la derecha y nada en la franja de arriba a la izquierda, así que pasa todas las
+    # comprobaciones del trazo; solo la para el cuadrante de arriba a la izquierda, con tinta de sobra (en torno al
+    # 18 % del cuadrante frente al 5 % de `VISTO_VACIO_MAX`). Lo recorre `test_una_letra_en_un_recuadro_no_es_una_x…`
+    # (OC107 apunta ahí; antes apuntaba a otra prueba y por eso no caía).
     "V con el brazo izquierdo alto": (((0.4, 0.22, 0.83, 0.42), (0.83, 0.42, 0.17, 0.83)), 0.117),
     # Cuatro manchas donde iría un visto (no es un trazo continuo).
     "manchas en visto": (tuple((y, x - 0.06, y, x + 0.06) for y, x in ((0.55, 0.25), (0.72, 0.42), (0.47, 0.6),
