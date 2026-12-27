@@ -32,7 +32,6 @@ from .niveles import (
     apoyos_de,
     apoyos_vistos,
     cerrado_siendo_una,
-    cierra_lo_de_su_fuente,
     como_la_ve,
     con_el_nivel_de,
     con_lo_cerrado,
@@ -42,7 +41,6 @@ from .niveles import (
     hasta_donde_abre,
     la_que_se_ensena,
     lo_dicho,
-    lo_que_la_dice,
     los_que_lee,
     palabras,
     se_apoya,
@@ -186,16 +184,6 @@ class QuienOrdena:
         if r is None or not self.consta or etiqueta not in M.CON_APOYOS or not libre(r):
             return (con_lo_cerrado(self._b, r) or {}).get("nivel")
         return (como_la_ve(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)) or {}).get("nivel")
-
-    def la_cierra(self, b: Borrador, etiqueta: str, r: Registro, nivel: N) -> bool:
-        """¿Es cerrarla ponerle ese nivel (`niveles.cierra_lo_de_su_fuente`), por lo que ve quien ordena? Lo que diga una fuente que no ve puede
-        hacer que no sea así; decírselo la delataría."""
-        if not self.consta:
-            return cierra_lo_de_su_fuente(b, r, nivel)
-        suyo = self.nivel_visto(etiqueta, r) or nivel.value
-        vistas = [(ids, propio) for ids, propio in lo_que_la_dice(b, r)
-                  if self._todas(ids) and self.alcanzaria(r, [propio.value] if propio else [])]
-        return cierra_lo_de_su_fuente(b, {**r, "nivel": suyo, "niveles_origen": [suyo]}, nivel, vistas)
 
     def le_cambia_el_nivel(self, etiqueta: str, r: Registro, ajenas: set[int]) -> bool:
         """De una pieza que tiene el nivel de sus apoyos: ¿es otro, para quien ordena, por algo de esas revisiones? Se compara el que ve

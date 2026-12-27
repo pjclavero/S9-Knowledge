@@ -131,8 +131,6 @@ class Alcance:
     siguen_sin_verse: dict[str, list[str]] = field(default_factory=dict)
     #: Como en `ReciboCorreccion`: las otras entidades que hoy son una con la que se nombra, o que se quedaron cerradas por ella, y qué les pasa.
     vale_tambien: dict[str, str] = field(default_factory=dict)
-    #: Como en `ReciboCorreccion`: si la orden vale para las que hoy son una con la que se nombra cuando se separen.
-    al_separarse: dict[str, str] = field(default_factory=dict)
     #: Como en `ReciboCorreccion`, al deshacer.
     copias_cerradas: list[str] = field(default_factory=list)
     ya_no_estan: list[str] = field(default_factory=list)
@@ -420,18 +418,6 @@ def vale_tambien(cx: Contexto) -> dict[str, str]:
     return {f"{e} {i}": que for (e, i), (que, _) in sorted(_las_demas(cx).items())}
 
 
-def al_separarse(cx: Contexto) -> dict[str, str]:
-    """De las que hoy son una con la que se nombra, si quien ordena ve las dos, «etiqueta id» -> si la orden vale para ella cuando se separen:
-    «vale» (cierra o retira) o «no_vale» (abre, o devuelve al nivel de la fuente). Por lo que ve quien ordena (`QuienOrdena.la_cierra`)."""
-    quien, res = quien_ordena(cx), {}
-    for suya, nombrada, *_ in (x.split() for x in cx.decidido):
-        clase, i = suya.split("|")
-        etiqueta = {"entidad": M.ENTIDAD, "afirmacion": M.AFIRMACION, "evento": M.EVENTO}.get(clase)      # de un hecho puede ser su clave
-        if etiqueta and i != nombrada and cx.b.nodo(etiqueta, i) is not None and quien.ve(etiqueta, i) and quien.ve(etiqueta, nombrada):
-            res[f"{etiqueta} {i}"] = "vale" if cx.la_cierra.get((etiqueta, nombrada), True) else "no_vale"      # sin nivel: la retira
-    return res
-
-
 def _las_demas(cx: Contexto) -> dict[Clave, tuple[str, str | None]]:
     """Con el nivel con que la cierra. Que un hecho o un acontecimiento es parte de otro ya lo dice el alcance de ese: de ellos, solo los que ya se
     separaron."""
@@ -549,7 +535,6 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
                    siguen_revelados=siguen_revelados(cx, las_que_edita(c)),
                    revelada_aunque_cerrado=revelada_aunque_cerrado(cx), dejan_de_leer=(dejan := dejan_de_leer(cx)),
                    con_todo_lo_suyo=con_todo_lo_suyo(dejan), siguen_sin_verse=siguen_sin_verse(cx), vale_tambien=vale_tambien(cx),
-                   al_separarse=al_separarse(cx),
                    copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan,
                    registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x)
                               and (r := quienes[-1].como_se_le_ensena(x[0], cx.b.nodo(*x))) is not None})

@@ -159,8 +159,6 @@ class Contexto:
         #: que les cambia algo sin nombrarlos.
         self.decidido: list[str] = []
         self.vale_para: set[str] = set()
-        #: De las que nombra, si lo que decide es cerrarla, hasta donde ve quien la da (`quien.QuienOrdena.la_cierra`).
-        self.la_cierra: dict[tuple[str, str], bool] = {}
         self.hermanas: dict[tuple[str, str], list[NivelVisibilidad]] = {}
 
     @property
