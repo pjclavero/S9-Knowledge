@@ -240,6 +240,10 @@ class Consultas:
     def esperas(self) -> list[EsperaDocumentoView]:
         return self._al_dia().esperas
 
+    def sin_clasificar(self) -> list[DocumentoView]:
+        """Los documentos por clasificar de esa misma lista de trabajo. Nada los anuncia de otro modo."""
+        return sorted((d for d in self._al_dia().fuentes.values() if d.sin_clasificar), key=lambda d: (_orden(d.titulo), d.ruta, d.document_id))
+
     # ------------------------------------------------------------- grafo
     def _aristas(self) -> _PorNodo:
         """Relaciones vigentes por extremo, en orden estable. Lo reemplazado se consulta en la ficha."""

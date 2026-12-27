@@ -49,8 +49,8 @@ from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import EscritorCanonico, catalogo, fuentes, modelo as M
-from s9k_integracion.escritor.alcance import (A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, abiertas_sin_cita, dejan_de_leer, denegado_por,
-                                              planificar_correccion, siguen_revelados, vale_tambien)
+from s9k_integracion.escritor.alcance import (A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, abiertas_sin_cita, con_todo_lo_suyo, dejan_de_leer, denegado_por,
+                                              planificar_correccion, siguen_revelados, siguen_sin_verse, vale_tambien)
 from s9k_integracion.escritor.catalogo import YA_EXISTE
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de, volcar
 from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EDITABLES, EN_OTRO_AMBITO
@@ -85,7 +85,7 @@ from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIG
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DejaDeLeerView, DesaparecidoView, DeshacerView, ElementoVisible,
                      FragmentoView, GrupoView, IgualView,
-                     CierreDescripcionView, IncidenciaView, LlegaView, RegistrarView, ReveladoAView, RevelarView, SesionView, SigueReveladoView,
+                     CierreDescripcionView, IncidenciaView, LlegaView, RegistrarView, ReveladoAView, RevelarView, SesionView, SigueReveladoView, SigueSinVerseView,
                      NombreLegibleView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaSinCitaView, PiezaView, ProcesarView,
                      ProgresoBovedaView,
                      ProgresoDocumentoView, RegresoView, TrabajoView, ValeTambienView)
@@ -133,17 +133,22 @@ Vista = dict[str, tuple[str, frozenset[str]]]
 
 
 class _Deja(NamedTuple):
-    """Lo que una orden abre y no se verá, lo que cierra y alguien seguirá leyendo, las citas reveladas que alguien dejará de leer, y las otras a
-    las que alcanza."""
+    """Lo que una orden abre y no se verá, lo que cierra y alguien seguirá leyendo, lo revelado que alguien dejará de leer, las otras a las que
+    alcanza, y las citas que abre y no se leerán por lo que tienen encima."""
 
     sin_cita: Sequence[PiezaSinCitaView] = ()
     siguen: Sequence[SigueReveladoView] = ()
     dejan: Sequence[DejaDeLeerView] = ()
     vale: Sequence[ValeTambienView] = ()
+    tapan: Sequence[SigueSinVerseView] = ()
+
+    @classmethod
+    def de(cls, v: AlcanceView) -> _Deja:
+        return cls(v.sin_cita, v.siguen_revelados, v.dejan_de_leer, v.vale_tambien, v.siguen_sin_verse)
 
     def en_la_vista(self) -> dict[str, Any]:
         return {"sin_cita": list(self.sin_cita), "siguen_revelados": list(self.siguen), "dejan_de_leer": list(self.dejan),
-                "vale_tambien": list(self.vale)}
+                "vale_tambien": list(self.vale), "siguen_sin_verse": list(self.tapan)}
 
 
 def _rechazo(codigos: list[str]) -> OrdenNoAplicable:
@@ -154,10 +159,11 @@ def _rechazo(codigos: list[str]) -> OrdenNoAplicable:
 
 
 def _huella_sin_cita(xs: Sequence[PiezaSinCitaView] = (), siguen: Sequence[SigueReveladoView] = (), dejan: Sequence[DejaDeLeerView] = (),
-                     vale: Sequence[ValeTambienView] = ()) -> str:
+                     vale: Sequence[ValeTambienView] = (), tapan: Sequence[SigueSinVerseView] = ()) -> str:
     """De un `_Deja`. Vacía, si no hay nada que enseñar."""
     return M.huella("sin cita", *(x.model_dump_json() for x in xs), "siguen", *(x.model_dump_json() for x in siguen), "dejan",
-                    *(x.model_dump_json() for x in dejan), "vale", *(x.model_dump_json() for x in vale)) if xs or siguen or dejan or vale else ""
+                    *(x.model_dump_json() for x in dejan), "vale", *(x.model_dump_json() for x in vale), "tapan",
+                    *(x.model_dump_json() for x in tapan)) if xs or siguen or dejan or vale or tapan else ""
 
 
 def _ids_en(v: Any) -> Iterator[str]:
@@ -543,12 +549,12 @@ class ServicioOrdenes(DesdeUnaVista):
             d = self._al_cambiar_descripcion(cx, e, n)
             if vista != d.huella:
                 raise VistaCambiada
-            deja = _Deja(d.sin_cita, d.siguen_revelados)
+            deja = _Deja(d.sin_cita, d.siguen_revelados, d.dejan_de_leer)
         elif e.tipo in _SOLAS and vista is not None:
             suya = self._al_abrir(cx, e, n)
             if vista != (suya.huella or ""):
                 raise VistaCambiada
-            deja = _Deja(suya.sin_cita, suya.siguen_revelados, suya.dejan_de_leer, suya.vale_tambien)
+            deja = _Deja.de(suya)
 
         def mirar(c: _Contexto) -> Vista:
             v = self._mirar(c, e)
@@ -593,9 +599,10 @@ class ServicioOrdenes(DesdeUnaVista):
             hoy = Contexto(b, self._reloj())
             hoy.lectores = lectores
             planificar(hoy)
-            return abiertas_sin_cita(hoy), denegado_por(hoy), siguen_revelados(hoy), dejan_de_leer(hoy), vale_tambien(hoy)
-        sin_cita, denegado, siguen, dejan, vale = self._lectura.ensayar(cx.vault_id, ensayo)
-        return _Deja(cx.p.sin_cita(sin_cita, (), denegado), self._siguen(cx, siguen), self._dejan(cx, dejan), self._vale(cx, vale))
+            return abiertas_sin_cita(hoy), denegado_por(hoy), siguen_revelados(hoy), dejan_de_leer(hoy), vale_tambien(hoy), siguen_sin_verse(hoy)
+        sin_cita, denegado, siguen, dejan, vale, tapan = self._lectura.ensayar(cx.vault_id, ensayo)
+        return _Deja(cx.p.sin_cita(sin_cita, (), denegado), self._siguen(cx, siguen), self._dejan(cx, dejan), self._vale(cx, vale),
+                     self._tapan(cx, tapan))
 
     def _siguen(self, cx: _Contexto, de: Mapping[str, Sequence[str]]) -> list[SigueReveladoView]:
         """Lo que dice el escritor que alguien sigue leyendo solo porque se le reveló (`Alcance.siguen_revelados`: «etiqueta id» -> a quiénes), con las
@@ -617,26 +624,33 @@ class ServicioOrdenes(DesdeUnaVista):
         return sorted(res, key=lambda v: (v.elemento.tipo.value, v.texto_es, clave_elemento(v.elemento)))
 
     def _dejan(self, cx: _Contexto, de: Mapping[str, Iterable[str]]) -> list[DejaDeLeerView]:
-        """Las citas que alguien deja de leer (`Alcance.dejan_de_leer`), mirando donde `_siguen`. La misma frase de documentos que no ve quien
-        ordena, una vez."""
-        ps, res = [cx.p, *(p for _, p in self._alcances(cx))] if de else [], {}
-        for i, quienes in de.items():
-            pieza = next((v for p in ps if (v := p.pieza(f"{M.EVIDENCIA} {i}")) is not None), None)
+        """Lo que alguien deja de leer (`Alcance.dejan_de_leer`: «etiqueta id» -> a quiénes), mirando donde `_siguen`. De las citas, la misma
+        frase de documentos que no ve quien ordena, una vez."""
+        ps, res, enteras = [cx.p, *(p for _, p in self._alcances(cx))] if de else [], {}, set(con_todo_lo_suyo(de))
+        for clave, quienes in de.items():
+            pieza = next((v for p in ps if (v := p.pieza(clave)) is not None), None)
             if pieza is None:
                 continue
-            suyo = any(p.documento_de(i) is not None for p in ps)
+            suyo = pieza.elemento.tipo != T.evidencia or any(p.documento_de(pieza.elemento.id) is not None for p in ps)
             de_quien = {next((n for p in ps if (n := p.quien_es(x)) != textos.A_ALGUIEN), textos.A_ALGUIEN) for x in quienes}
-            res.setdefault((pieza.texto_es, i if suyo else ""), (pieza, set()))[1].update(de_quien)
+            res.setdefault((pieza.texto_es, clave if suyo else ""), (pieza, set()))[1].update(de_quien)
         for texto, i in [k for k in res if not k[1]]:        # como en `Proyeccion._citas`
-            if (con := min((k for k in res if k[0] == texto and k[1]), default=None)) is not None:
+            if (con := min((k for k in res if k[0] == texto and k[1].startswith(M.EVIDENCIA)), default=None)) is not None:
                 res[con][1].update(res.pop((texto, i))[1])
-        return [DejaDeLeerView(elemento=v.elemento, texto_es=v.texto_es, quienes=sorted(ns)) for _, (v, ns) in sorted(res.items(), key=lambda x: x[0])]
+        return [DejaDeLeerView(elemento=v.elemento, texto_es=v.texto_es, quienes=sorted(ns), con_todo_lo_suyo=k[1] in enteras)
+                for k, (v, ns) in sorted(res.items(), key=lambda x: x[0])]
 
     def _vale(self, cx: _Contexto, de: Mapping[str, str]) -> list[ValeTambienView]:
         """A qué otras alcanza (`Alcance.vale_tambien`), mirando donde `_siguen`: una puede ser de una partida que cuelga del ámbito."""
         ps = [cx.p, *(p for _, p in self._alcances(cx))] if de else []
         res = [next((v for p in ps if (v := p.tambien_vale(clave, que)) is not None), None) for clave, que in de.items()]
         return sorted((v for v in res if v is not None), key=lambda v: (v.que, v.texto_es, clave_elemento(v.elemento)))
+
+    def _tapan(self, cx: _Contexto, de: Mapping[str, Sequence[str]]) -> list[SigueSinVerseView]:
+        """Las que se abren y no se leerán (`Alcance.siguen_sin_verse`), mirando donde `_siguen`."""
+        ps = [cx.p, *(p for _, p in self._alcances(cx))] if de else []
+        res = [next((v for p in ps if (v := p.sigue_sin_verse(clave, tapan)) is not None), None) for clave, tapan in de.items()]
+        return sorted((v for v in res if v is not None), key=lambda v: (v.texto_es, v.elemento.id))
 
     def _ya_visto(self, cx: _Contexto, pasos: Sequence[Paso], vista: str | None) -> _Deja:
         """En una orden de varias piezas, los niveles se eligen al darla: lo que no se verá, y lo que alguien seguirá leyendo, se enseña entonces y se
@@ -649,8 +663,8 @@ class ServicioOrdenes(DesdeUnaVista):
     @de_una_boveda
     def que_abre(self, persona_id: str, vault_id: str, ambito_id: str, elemento: ElementoRef, nivel: str) -> AlcanceView:
         """De lo que se clasifica solo: si con ese nivel quedaría abierto y sin verse (`sin_cita`), o cerrado y alguien lo seguiría leyendo porque
-        se le reveló (`siguen_revelados`; de una cita, lo que se dice con ella), o lo dejaría de leer (`dejan_de_leer`), o si vale para otras
-        (`vale_tambien`); de una identidad, los otros enlaces que dicen lo mismo
+        se le reveló (`siguen_revelados`; de una cita, lo que se dice con ella), o lo dejaría de leer (`dejan_de_leer`), si es una cita que no se leerá por lo que
+        tiene encima (`siguen_sin_verse`), o si vale para otras (`vale_tambien`); de una identidad, los otros enlaces que dicen lo mismo
         (`iguales`): cuáles cambiarían con ella y cuáles seguirían como están; y de un evento, su lugar o su fecha, lo que se cerraría de otros que
         hoy son uno con él (`tambien`). Solo lo que ve; que haya más no se nota. Su `huella`, si la hay, es de todo ello y se devuelve en
         `clasificar`."""
@@ -667,7 +681,6 @@ class ServicioOrdenes(DesdeUnaVista):
 
     def _al_abrir(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> AlcanceView:
         deja = self._deja(cx, [([e.id], [e.id], self._con_nivel(cx, e, n))])
-        abre, siguen = deja.sin_cita, deja.siguen            # de una identidad, no hay nada más
         if e.tipo != T.equivalencia_identidad:
             tambien, huella = self._tambien(cx, e, n) if e.tipo == T.evento else [], _huella_sin_cita(*deja)
             if tambien:
@@ -679,8 +692,8 @@ class ServicioOrdenes(DesdeUnaVista):
             raise _rechazo([a.codigo])
         iguales, hoy = self._iguales(cx, e.id, a), cx.p.nivel_visto(M.EQUIVALENCIA, cx.b.nodo(M.EQUIVALENCIA, e.id))
         return AlcanceView(huella=M.huella("identidad", e.id, n.value, hoy or "", *(x.model_dump_json() for x in iguales), "sin cita",
-                                           _huella_sin_cita(abre, siguen)),
-                           sin_cita=abre, siguen_revelados=siguen, iguales=iguales)
+                                           _huella_sin_cita(*deja)),
+                           iguales=iguales, **deja.en_la_vista())
 
     def _tambien(self, cx: _Contexto, e: ElementoRef, n: NivelVisibilidad) -> list[ElementoVisible]:
         """Si no se puede dar, nada: lo dirá la orden."""
@@ -735,6 +748,7 @@ class ServicioOrdenes(DesdeUnaVista):
         leen, dejan = self._siguen(cx, a.siguen_revelados), self._dejan(cx, a.dejan_de_leer)
         if como == "menor" and not (cerradas or leen or dejan):
             return None
+        refs -= {clave_elemento(x.elemento) for x in dejan}   # esas no siguen
         siguen = {r.revelacion_id: r for _, p in self._alcances(cx) for r in p.revelaciones      # también en las partidas que cuelgan de él
                   if r.estado in (None, EstadoRevelacion.vigente) and any(clave_elemento(x.elemento) in refs for x in r.elementos)}
         huella = M.huella("cierre", document_id, n.value, como, *(x.model_dump_json() for x in cerradas), "sustituidas", *(x.model_dump_json() for x in suyas),
@@ -775,10 +789,11 @@ class ServicioOrdenes(DesdeUnaVista):
         otras = sorted(x.antes["texto"] for x in a.elementos if x.etiqueta == M.DESCRIPCION and x.antes is not None and x.id != suya["id"]
                        and cx.p.ve_registro(x.etiqueta, x.id))
         sin_cita, siguen = cx.p.sin_cita(a.abiertas_sin_cita, (), a.denegado_por), self._siguen(cx, a.siguen_revelados)
+        dejan = self._dejan(cx, a.dejan_de_leer)
         return CierreDescripcionView(
             huella=M.huella("descripcion", clave_elemento(e), cx.ambito_id, n.value, cx.p.nivel_visto(M.DESCRIPCION, suya), suya["texto"], *otras,
-                            _huella_sin_cita(sin_cita, siguen)),
-            texto_es=suya["texto"], sin_cita=sin_cita, siguen_revelados=siguen, otras=[ElementoVisible(elemento=e, texto_es=x) for x in otras])
+                            _huella_sin_cita(sin_cita, siguen, dejan)),
+            texto_es=suya["texto"], sin_cita=sin_cita, siguen_revelados=siguen, dejan_de_leer=dejan, otras=[ElementoVisible(elemento=e, texto_es=x) for x in otras])
 
     # ............................................................. una identidad y los otros enlaces que dicen lo mismo
     def _iguales(self, cx: _Contexto, ident: str, a: Alcance) -> list[IgualView]:
@@ -1034,7 +1049,7 @@ class ServicioOrdenes(DesdeUnaVista):
             if a.codigo is not None:
                 raise self._impedimento(cx, a)
             return r, cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas), copias, ya, self._siguen(cx, a.siguen_revelados),
-                                      self._dejan(cx, a.dejan_de_leer), self._vale(cx, a.vale_tambien)), a.revision
+                                      self._dejan(cx, a.dejan_de_leer), self._vale(cx, a.vale_tambien), self._tapan(cx, a.siguen_sin_verse)), a.revision
         raise NoDisponible
 
     def _impedimento(self, cx: _Contexto, a: Alcance) -> OrdenNoAplicable:
@@ -1160,7 +1175,8 @@ class ServicioOrdenes(DesdeUnaVista):
             # La que nacería sale ahí y no en las listas: aún no existe, y no se puede pedir por su id.
             a = replace(a, elementos=[x for x in a.elementos if x.antes is not None or x.id not in a.equivalencias])
             v = cx.p.al_deshacer(a, self._sustituidas(cx, a.decisiones_sustituidas), siguen=self._siguen(cx, a.siguen_revelados),
-                                      dejan=self._dejan(cx, a.dejan_de_leer), vale=self._vale(cx, a.vale_tambien))
+                                      dejan=self._dejan(cx, a.dejan_de_leer), vale=self._vale(cx, a.vale_tambien),
+                                      tapan=self._tapan(cx, a.siguen_sin_verse))
             iguales = self._iguales(cx, objetivos[0], a) if op == CorrectionOp.retractar and prefijo_de(objetivos[0]) == "idn" else None
             fusion = {"no_se_funden": parejas, "identidad_revelada": a.identidad_revelada, "sin_clasificar": cx.p.quedan_sin_clasificar(a)}
             datos = {k: getattr(v, k) for k in type(v).model_fields} | {
@@ -1325,12 +1341,13 @@ class ServicioOrdenes(DesdeUnaVista):
             raise _rechazo([a.codigo])
         return a
 
-    @staticmethod
-    def _con_lo_cerrado(cx: _Contexto, v: RevelarView, a: Alcance) -> RevelarView:
-        """Y, de las citas que se revelan, aquellas cuyo documento o fragmento había cerrado alguien: que se le abren a quien llega se sabe antes."""
-        suyas = cx.p.reveladas_aunque_cerrado(a.revelada_aunque_cerrado)
-        return v.model_copy(update={"reveladas_aunque_cerrado": suyas, "huella": M.huella(
-            "aunque cerrado", v.huella, *(x.model_dump_json() for x in suyas))}) if suyas else v
+    def _con_lo_cerrado(self, cx: _Contexto, v: RevelarView, a: Alcance) -> RevelarView:
+        """Y, de las citas que se revelan, aquellas cuyo documento o fragmento había cerrado alguien: que se le abren a quien llega se sabe antes. Y
+        las que ni así leerá, porque está sin clasificar o denegado."""
+        suyas, tapan = cx.p.reveladas_aunque_cerrado(a.revelada_aunque_cerrado), self._tapan(cx, a.siguen_sin_verse)
+        return v.model_copy(update={"reveladas_aunque_cerrado": suyas, "siguen_sin_verse": tapan, "huella": M.huella(
+            "aunque cerrado", v.huella, *(x.model_dump_json() for x in suyas), "sin verse", *(x.model_dump_json() for x in tapan))
+            }) if suyas or tapan else v
 
     def _por_revelar(self, elementos: Sequence[ElementoRef], destinatario: Destinatario, session_id: str | None, motivo: str) \
             -> Callable[[_Contexto], _PorMandar]:
@@ -1373,7 +1390,8 @@ class ServicioOrdenes(DesdeUnaVista):
     @de_una_boveda
     def revelar(self, persona_id: str, vault_id: str, ambito_id: str, elementos: Sequence[ElementoRef],
                 destinatario: Destinatario, session_id: str | None, motivo: str, *, huella: str | None = None) -> RevelarView:
-        """Con la huella de `que_revela`: si ha cambiado a quién llega, no se revela nada. Repetir una revelación vigente no hace nada, o
+        """Con la huella de `que_revela`: si ha cambiado a quién llega, no se revela nada. Repetir una revelación vigente no hace nada, salvo que la
+        diera la regla automática o se haya cerrado algo después: entonces es otra orden, la de quien la repite. O
         `RevelacionNoAdmitida` si no abrió todo lo que ve quien la repite; si se había revocado, es otra generación y lo cita."""
         motivo = motivo_valido(motivo)
         mirar = self._por_revelar(elementos, destinatario, session_id, motivo)

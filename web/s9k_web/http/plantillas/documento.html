@@ -6,6 +6,7 @@
 <h1><bdi>{{ d.titulo }}</bdi></h1>
 <p class="tipo"><span class="ruta">{{ d.ruta }}</span>{% if boveda.nombre_ambito(d.ambito_id) %} · {{ boveda.nombre_ambito(d.ambito_id) }}{% endif %}</p>
 <p>{{ d.fragmentos }} {{ "fragmento" if d.fragmentos == 1 else "fragmentos" }} a tu vista.</p>
+{% if d.sin_clasificar %}<p class="advertencia">{{ SIN_CLASIFICAR }}</p>{% endif +%}
 {% if boveda.puede_clasificar(d.ambito_id) %}
 <ul>
   <li><a href="{{ boveda.enlace("/clasificar/documento/" ~ d.document_id, ambito=d.ambito_id) }}">Cambiar quién puede ver el documento</a></li>

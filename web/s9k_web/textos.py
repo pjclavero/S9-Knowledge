@@ -120,7 +120,10 @@ CIERRE_DOCUMENTO = ("Lo que un documento tenga más abierto que su nuevo nivel s
                     f"ellas. Lo que tiene además otra fuente se queda con el nivel de esa. {_LISTA_DEL_CIERRE}")
 CONFIRMA_DOCUMENTO = ("Confirmar el nivel que ya tiene un documento también es cerrarlo: desde entonces, quien no pueda verlo no lee sus citas, tampoco "
                       f"las que hoy lee sin que se le diga de dónde son, ni lo que solo se apoya en ellas. {_LISTA_DEL_CIERRE}")
-REVELADO_SIGUE = "Lo ya revelado sigue concedido a quien se le reveló hasta que se revoque."
+REVELADO_SIGUE = ("Lo que una persona reveló sigue concedido hasta que se revoque. Se cierran, y hay que revelarlas otra vez, las citas de este "
+                  "documento y lo que concedió la regla automática de las sesiones y solo se apoya en ellas.")
+SIN_CLASIFICAR = ("Está sin clasificar: hasta que se clasifique, nadie que juegue leerá nada de él, tampoco una cita que se le revele. Dejarlo en "
+                  "«Secreto» lo cierra entero: después, sus citas se leen solo si se revelan.")
 NOTAS_AJENAS = "Las notas personales de otras personas no se ven aquí: puede haberlas. No se pierden; cada una sigue viendo las suyas."
 FUSION_APARTE = "No se fundirían las entidades que se indican: quien ve solo una sabría que es la otra. Quedaría dicho que son la misma, y lo " \
     "vería solo quien dirige o ya lo sabe por alguna fuente. Para fundirlas de todos modos hay que confirmar aparte que se revela."

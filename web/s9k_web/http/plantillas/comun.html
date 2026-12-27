@@ -194,12 +194,21 @@
 {% endif %}
 {% endmacro %}
 
-{# Las citas que alguien leía porque se le revelaron. Que se le vuelven a cerrar no se nota en ningún otro sitio. #}
+{# Lo que alguien leía porque se le reveló. Que se le vuelve a cerrar no se nota en ningún otro sitio. #}
 {% macro dejan_de_leer(xs, hecho=False) %}
 {% if xs %}
 <h3>{{ "Deja de leerse lo que se había revelado" if hecho else "Dejaría de leerse lo que se había revelado" }} <span class="cuenta">({{ xs|length }})</span></h3>
-<p>Esta orden lo vuelve a cerrar. Para que se vuelva a leer, hay que revelarlo otra vez.</p>
-<ul>{% for x in xs %}<li><bdi>{{ x.texto_es }}</bdi>: la {{ "leía" if hecho else "lee" }}{{ "n" if x.quienes|length > 1 }} <bdi>{{ x.quienes|join(", ") }}</bdi>.</li>{% endfor %}</ul>
+<p>Esta orden lo vuelve a cerrar. Para que se vuelva a leer, hay que revelarlo otra vez; lo «denegado», ni así.</p>
+<ul>{% for x in xs %}<li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi>. {{ "Lo leía" if hecho else "Ahora lo lee" }}{{ "n" if x.quienes|length > 1 }} <bdi>{{ x.quienes|join(", ") }}</bdi>.{% if x.con_todo_lo_suyo %} Con ella {{ "dejan" if hecho else "dejarían" }} de leerse también sus nombres y los hechos que hablan de ella.{% endif %}</li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{# Las citas que se abren o se revelan y no se leerán. Solo llega lo que falta de lo que ve quien ordena. #}
+{% macro siguen_sin_verse(xs, hecho=False) %}
+{% if xs %}
+<h3>{{ "Sigue sin leerse" if hecho else "Seguiría sin leerse" }} <span class="cuenta">({{ xs|length }})</span></h3>
+<p>Está dentro de algo sin clasificar o «denegado», y así no lo lee nadie que juegue, tampoco si se le revela. Lo que esté sin clasificar hay que clasificarlo.</p>
+<ul>{% for x in xs %}<li><bdi>{{ x.texto_es }}</bdi>. Falta abrir: {% for y in x.falta %}{{ y.elemento.tipo|es|lower }} <bdi>{{ y.texto_es }}</bdi>{% if not loop.last %}, {% endif %}{% endfor %}.</li>{% endfor %}</ul>
 {% endif %}
 {% endmacro %}
 
@@ -218,7 +227,8 @@
 {# Lo que una orden deja dicho de otros: a quién le sigue o le deja de llegar, y a qué más alcanza. #}
 {% macro para_otros(boveda, v, hecho=False) %}
 {{ siguen_revelados(boveda, v.siguen_revelados, hecho) }}
-{% if v.dejan_de_leer is defined %}{{ dejan_de_leer(v.dejan_de_leer, hecho) }}{{ vale_tambien(v.vale_tambien, hecho) }}{% endif %}
+{% if v.dejan_de_leer is defined %}{{ dejan_de_leer(v.dejan_de_leer, hecho) }}{% endif +%}
+{% if v.siguen_sin_verse is defined %}{{ siguen_sin_verse(v.siguen_sin_verse, hecho) }}{{ vale_tambien(v.vale_tambien, hecho) }}{% endif %}
 {% endmacro %}
 
 {% macro cierre(boveda, a) %}
@@ -412,6 +422,7 @@
 <p>Solo a quien llega: para los demás, lo cerrado sigue igual.</p>
 <ul>{% for x in v.reveladas_aunque_cerrado %}<li><bdi>{{ x.texto_es }}</bdi>. Cerrado: {% for y in x.cerrados %}{{ y.elemento.tipo|es|lower }} <bdi>{{ y.texto_es }}</bdi>{% if not loop.last %}, {% endif %}{% endfor %}.</li>{% endfor %}</ul>
 {% endif %}
+{{ siguen_sin_verse(v.siguen_sin_verse) }}
 <p class="ayuda">{{ v.aviso_es }} Se puede anular después.</p>
 {% endif %}
 {% endmacro %}

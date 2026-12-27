@@ -67,6 +67,7 @@ from s9k_integracion.escritor.lectura import (
     avisos_para,
     cadena_del_catalogo,
     concedida,
+    concesiones_que_valen,
     con_fuente,
     contradicciones_para,
     de_version,
@@ -130,6 +131,7 @@ from .vistas import (
     RevelacionView,
     SesionView,
     SigueReveladoView,
+    SigueSinVerseView,
 )
 
 _PUBLICADO = ("vigente", "reemplazada")
@@ -177,6 +179,13 @@ class Lectura:
     contexto_es: str
     registro: Registro
     entera: bool                                      # puede ordenar sobre ella
+
+
+def registros_de(b: Instantanea, e: ElementoRef) -> list[Registro]:
+    """Los de un elemento al que se refiere una concesión; de un hecho o una entidad que ya es parte de otro, el suyo de entonces."""
+    etiqueta = ETIQUETA_DE.get(e.tipo)
+    suyo = b.nodo(etiqueta, e.id) if etiqueta is not None else None
+    return registros_del_elemento(b, e) or ([suyo] if suyo is not None else [])
 
 
 def _en_espera(b: Instantanea, a: Registro) -> tuple[list[str], list[str]]:
@@ -934,6 +943,11 @@ class Proyeccion:
             elemento=c.elemento, vault_id=c.vault_id, ambito_id=c.ambito_id, nivel_ambito=ambito.nivel if ambito else None,
             nivel=NivelVisibilidad.usuario, concesiones=[c], eje_sesiones=eje), self._ctx).visible
 
+    def _la_abre_aun(self, c: Concesion) -> bool:
+        """¿Sigue abriéndole algo, o lo cerró después una persona?"""
+        return any(x.concesion_id == c.concesion_id for r in registros_de(self._b, c.elemento)
+                   for x in concesiones_que_valen(self._b, r, de={c.beneficiario.id}))
+
     def _destinatario(self, tipo: str, ident: str | None) -> str | None:
         if tipo == TipoDestinatario.participantes_sesion.value:
             return "Participantes de la sesión"
@@ -949,7 +963,8 @@ class Proyeccion:
         return [v for _, v in self.reveladas]
 
     def _sin_palabras(self, r: Registro, suyas: Iterable[Registro], elementos: list[ElementoVisible]) -> list[ElementoVisible]:
-        """Los hechos de esa revelación de los que no consta con qué palabras se contaron: a quien no vea su fuente no se le enseñan."""
+        """Los hechos de esa revelación de los que no consta con qué palabras se contaron: a quien no vea su fuente no se le enseñan.
+        Es del historial: si además se cerró algo, tampoco se dice."""
         mudas = [c for c in suyas if not (c.get("palabras") or c.get(CALLADAS))] if r["estado"] == EstadoRevelacion.vigente.value else []
         claves = {clave_elemento(c.elemento) for c in efectivas(self._b, mudas)}
         return [x for x in elementos if x.elemento.tipo == T.afirmacion and clave_elemento(x.elemento) in claves]
@@ -965,11 +980,12 @@ class Proyeccion:
         """En orden, cada una con el número de su sesión, que solo sirve para ordenar. Las de una sesión que no ve van al final y por su
         texto: en su sitio dirían entre cuáles cae.
 
-        Quien dirige ve el historial de su ámbito; los demás, lo que se les ha revelado a ellos, sin saber a
-        quién más. De una revelación con elementos que el lector no ve, solo se muestran los que ve."""
+        Quien dirige ve el historial de su ámbito, también lo que ya no lee nadie por algo que se cerró: aquí no se dice, porque lo que se cerró
+        puede no verlo. Los demás, lo que se les ha revelado a ellos y aún se les abre, sin saber a quién más. De una
+        revelación con elementos que el lector no ve, solo se muestran los que ve."""
         concedidos: dict[str, list[ElementoRef]] = {}
         for c in efectivas(self._b, self._b.todos(M.CONCESION)):
-            if self._vale(c):
+            if self._vale(c) and (self._dirige(c.ambito_id) or self._la_abre_aun(c)):
                 concedidos.setdefault(c.revelacion_id, []).append(c.elemento)
         res = []
         for r in self._b.todos(M.REVELACION):
@@ -1183,7 +1199,9 @@ class Proyeccion:
                 fs = [f for f in self._b.buscar(M.FRAGMENTO, "document_id", [d["id"]])
                       if de_version(f, d["source_hash"], d["revision"]) and self._ve(M.FRAGMENTO, f["id"])]
                 res[d["id"]] = DocumentoView(document_id=d["id"], ambito_id=d["ambito_id"], titulo=self._titulo(d),
-                                             ruta=d.get("ruta") or "", fragmentos=len(fs))
+                                             ruta=d.get("ruta") or "", fragmentos=len(fs),
+                                             sin_clasificar=d["nivel"] == NivelVisibilidad.pendiente_clasificacion.value
+                                             and self._tiene(Permiso.clasificar, d["ambito_id"]))
         return res
 
     def veria_documento(self, ident: str) -> bool:
@@ -1875,7 +1893,7 @@ class Proyeccion:
 
     def al_deshacer(self, a: Alcance, sustituidas: list[ElementoVisible], pedidas: Collection[str] = (), ya_deshecha: bool = False,
                     siguen: Sequence[SigueReveladoView] = (), dejan: Sequence[DejaDeLeerView] = (),
-                    vale: Sequence[ValeTambienView] = ()) -> DeshacerView:
+                    vale: Sequence[ValeTambienView] = (), tapan: Sequence[SigueSinVerseView] = ()) -> DeshacerView:
         """Cómo se enseña. Solo después de `ve_afectados`."""
         listas: dict[str, list[CambioView]] = {k: [] for k in (*_LISTA_DE.values(), "esperan")}
         for x in a.elementos:
@@ -1896,8 +1914,9 @@ class Proyeccion:
                                             *(s.model_dump_json() for s in sustituidas), "copias", *(c.model_dump_json() for c in copias),
                                             "ya no están", *(v.model_dump_json() for v in vacias), str(ya_deshecha), *(s.model_dump_json() for s in sin_cita),
                                             "siguen revelados", *(s.model_dump_json() for s in siguen), "dejan de leer",
-                                            *(s.model_dump_json() for s in dejan), "vale también", *(s.model_dump_json() for s in vale)),
-                            dejan_de_leer=list(dejan), vale_tambien=list(vale),
+                                            *(s.model_dump_json() for s in dejan), "vale también", *(s.model_dump_json() for s in vale),
+                                            "siguen sin verse", *(s.model_dump_json() for s in tapan)),
+                            siguen_sin_verse=list(tapan), dejan_de_leer=list(dejan), vale_tambien=list(vale),
                             sustituidas=sustituidas, sin_cita=sin_cita, siguen_revelados=list(siguen), copias=copias, ya_no_estan=vacias, ya_deshecha=ya_deshecha,
                             aviso_es=" ".join(avisos) or None, **listas)
 
@@ -1931,6 +1950,12 @@ class Proyeccion:
         if r is None or not self.muestra(etiqueta, r):
             return None
         return ElementoVisible(elemento=ref_de(r), texto_es=self._texto_tocado((etiqueta, ident), r, {}))
+
+    def sigue_sin_verse(self, clave: str, tapan: Iterable[str]) -> SigueSinVerseView | None:
+        """Una cita que se abre y no se leerá, con lo que falta por abrir o clasificar (`Alcance.siguen_sin_verse`): de ello, lo que ve. None: no ve
+        la cita, o nada de lo que le falta."""
+        cita, suyos = self.pieza(clave), [v for x in tapan if (v := self.pieza(x)) is not None]
+        return SigueSinVerseView(elemento=cita.elemento, texto_es=cita.texto_es, falta=suyos) if cita is not None and suyos else None
 
     def quien_es(self, beneficiario_id: str) -> str:
         """Un personaje o una cuenta a quien se le reveló algo. Si no sabe quién es, o no le toca, «alguien»."""

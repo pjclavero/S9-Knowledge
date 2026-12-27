@@ -4,6 +4,20 @@
 {% block contenido %}
 <h1>Avisos</h1>
 <p>Lo que espera que decidas tú u otra persona con tu mismo permiso. De lo que trae una fuente nueva, hasta entonces nada queda más a la vista.</p>
+{% if sin_clasificar %}
+<section>
+<h2>Documentos sin clasificar <span class="cuenta">({{ sin_clasificar|length }})</span></h2>
+<ul class="afirmaciones">
+  {% for d in sin_clasificar %}
+  <li class="afirmacion">
+    <p><strong><bdi>{{ d.titulo }}</bdi></strong>{% if boveda.nombre_ambito(d.ambito_id) %} <span class="cuenta">{{ boveda.nombre_ambito(d.ambito_id) }}</span>{% endif %}</p>
+    <p>{{ SIN_CLASIFICAR }}</p>
+    <p><a href="{{ boveda.enlace("/clasificar/documento/" ~ d.document_id, ambito=d.ambito_id) }}">Clasificarlo</a></p>
+  </li>
+  {% endfor %}
+</ul>
+</section>
+{% endif %}
 {% if esperas %}
 <section>
 <h2>Documentos con algo en espera <span class="cuenta">({{ esperas|length }})</span></h2>
@@ -38,5 +52,5 @@
 </section>
 {% endif %}
 {% endfor %}
-{% if not (avisos or esperas) %}<p>No hay nada que decidir en este ámbito.</p>{% endif %}
+{% if not (avisos or esperas or sin_clasificar) %}<p>No hay nada que decidir en este ámbito.</p>{% endif %}
 {% endblock %}

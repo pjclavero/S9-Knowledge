@@ -296,6 +296,35 @@ def test_el_grupo_no_lee_una_cita_que_a_uno_se_le_cerro_despues_de_revelarsela(p
     assert la_leen() == [True, True, True]
 
 
+def test_el_grupo_no_sabe_lo_que_a_uno_le_concedio_la_regla_y_alguien_cerro_despues():
+    """A Ana se lo concedió la regla y a Bruno se lo reveló una persona. Alguien cierra la única cita: a Ana se le cierra. Cuando se lo revela una
+    persona, lo saben los dos, desde entonces; y a Ana no se le sigue contando la primera vez."""
+    w = Mundo(sin={"correccion", "sesion9"})
+    lo_dice(w, "carta", "secreto", "escamotea")
+    cita, = (r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Ana escamotea el cofre")
+
+    def se_lo_dicen(a, n):
+        r = revelacion(P1, [elemento("afirmacion", clm("cofre"))], Destinatario(tipo="personaje", id=a), n)
+        w.ok(w.esc.apply_revelation(r))
+        return w.almacen.nodos[(M.REVELACION, V, r.revelacion_id)]
+
+    def lo_saben(n):
+        s = servicio(w.almacen)
+        return [clm("cofre") in sabe(s.abrir(V, usr("general"), Seleccion(ver_como=x, sesiones={P1_: n}))) for x in (ANA, BRUNO, GRUPO)]
+
+    def constan(quien, **sel):
+        return sum(x.elemento.id == clm("cofre") for r in servicio(w.almacen).abrir(V, usr(quien), Seleccion(**sel)).revelaciones() for x in r.elementos)
+    se_lo_dicen(ANA, 2)["procedencia"] = "regla_sesion_compartida"
+    se_lo_dicen(BRUNO, 2)
+    assert lo_saben(2) == [True] * 3 and constan("jugador", personaje_id=ANA) == 1
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "secreto"}, "la frase no la lee nadie")
+    assert lo_saben(2) == [False, True, False]
+    assert constan("jugador", personaje_id=ANA) == 0 and constan("general", ambito_id=P1_) == 2             # quien dirige ve el historial
+    se_lo_dicen(ANA, 4)
+    assert [lo_saben(n) for n in (3, 4)] == [[False, True, False], [True] * 3]
+    assert constan("jugador", personaje_id=ANA) == 1 and constan("general", ambito_id=P1_) == 3
+
+
 def lo_dice(w, doc, nivel, palabras, solo=None):
     """`solo`: el nivel que el motor propone para lo que dice esa fuente, con la cita a la vista de quien vea la fuente."""
     l = Lote(doc, nivel=nivel, doc=doc)
@@ -335,7 +364,7 @@ def test_a_un_grupo_se_le_abre_un_nivel_que_tengan_todos_aunque_a_cada_uno_se_le
     """Dos que no se comparan los guarda el escritor juntos, y al grupo le queda uno: lee de menos, y nunca lo que no lee uno de ellos."""
     def comun(*de_cada):
         suyas = {str(q): [SimpleNamespace(concesion_id=f"{q}", desde_sesion_orden=None)] for q, _ in enumerate(de_cada)}
-        return _lo_comun(suyas, {f"{q}": {"niveles": [f"x {h}"]} for q, h in enumerate(de_cada)}, 0)
+        return _lo_comun({"x": suyas}, {f"{q}": {"niveles": [f"x {h}"]} for q, h in enumerate(de_cada)}, 0)
     assert comun("director,grupo", "director,grupo") in (["x director"], ["x grupo"])
     assert comun("secreto", "director,grupo") == ["x director"] and comun("secreto", "secreto") == ["x secreto"]
     assert comun("pendiente_clasificacion", "general") is None

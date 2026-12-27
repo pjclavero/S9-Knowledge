@@ -12,13 +12,15 @@ from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Beneficiario, Concesion, TipoBeneficiario, concesion_id
 from s9k_contrato.web import ContextoLector, decidir_visibilidad
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.contexto import ETIQUETA_DE, clave_elemento, ref_de
+from s9k_integracion.escritor.citas import NIVEL_DE_VERDAD
+from s9k_integracion.escritor.contexto import ETIQUETA_DE, ref_de
 from s9k_integracion.escritor.lectura import (
-    abierta_por, concedida_en, efectivas, estado_de, la_abre, palabras_reveladas, registros_del_elemento, texto_para, ver_afirmacion, visible)
+    abierta_por, concedida_en, concesiones_que_valen, estado_de, la_abre, palabras_reveladas, registros_del_elemento, texto_para, ver_afirmacion,
+    visible)
 from s9k_integracion.escritor.niveles import abre, con_su_id, su_acontecimiento
 
 from .instantanea import Instantanea
-from .proyeccion import CALLADAS, Proyeccion
+from .proyeccion import CALLADAS, Proyeccion, registros_de
 
 
 def sin_notas(b: Instantanea, usuario_id: str) -> Instantanea:
@@ -37,16 +39,12 @@ def clave_lector(ctx: ContextoLector) -> str:
     return f"{ctx.model_dump_json(exclude={'permisos_por_ambito'})}{permisos}"
 
 
-#: Un documento que se quita aquí no cierra las citas que lee quien mira: `otro` lo ve, y cada cita ya se ha mirado por sí misma. (Un fragmento sí las
-#: cierra: si quien mira lee la cita solo porque se la revelaron, al ver como otro no le sale.)
-_NO_CIERRA = {M.DOCUMENTO: {"nivel_humano": False}}
-
-
 def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro: ContextoLector, dirigidos: Collection[str]) -> Instantanea:
     """`leida`, con «denegado» en lo que vería `otro` y a quien mira no se le muestra (en `b`, lo publicado): para la proyección es como si
     no estuviera. De un hecho que ven los dos, tampoco los apoyos con cuyas palabras no se le dice a quien mira: `otro` puede leer las de una
     fuente que solo se le abrió a él; ni aquellas con que se le reveló, si quien mira no las puede leer. A lo concedido no le hace falta una
-    cita a la vista: por eso se pregunta si se le muestra, no si lo alcanza.
+    cita a la vista: por eso se pregunta si se le muestra, no si lo alcanza. Cada copia lleva además el nivel publicado: qué cerró una persona, y
+    si un documento está sin abrir, se decide con ese. Límite: si quien mira lee una cita solo porque se la revelaron, al ver como otro no le sale.
     `dirigidos`: ámbitos que dirige quien mira; en los demás no se le dice en qué sesiones no compartidas estuvo. La misma si no hay nada."""
     concedidas: dict[str, list[dict]] = {}
     for c in leida.todos(M.CONCESION):
@@ -76,7 +74,7 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
         todos = leida.todos(etiqueta)
         fuera = {r["id"] for r in todos if ajeno(etiqueta, r)}
         if fuera:
-            cambios[etiqueta] = [{**r, "nivel": NivelVisibilidad.denegado.value, **_NO_CIERRA.get(etiqueta, {})} if r["id"] in fuera else r for r in todos]
+            cambios[etiqueta] = [{**r, "nivel": NivelVisibilidad.denegado.value, NIVEL_DE_VERDAD: r["nivel"]} if r["id"] in fuera else r for r in todos]
     leidos = {i for r in b.todos(M.AFIRMACION) for i in suya.con_que_lee(r["id"])}
     apoyos = leida.todos(M.APOYO)
     retirados: dict[str, bool] = {}
@@ -146,16 +144,15 @@ def _de_todos(suyas: dict[str, list[Concesion]], quienes: set[str]) -> list[tupl
     return [(i, a_la_vez[i]) for i in de_todos or sorted(a_la_vez)[:1]]
 
 
-def _lo_comun(suyas: dict[str, list[Concesion]], suyos: dict[str, dict], hasta: int) -> list[str] | None:
-    """Hasta qué nivel abren TODOS cada registro (`CONCESION.niveles`), con lo que se les concedió hasta esa sesión: a uno se le pudo abrir
+def _lo_comun(de: dict[str, dict[str, list[Concesion]]], suyos: dict[str, dict], hasta: int) -> list[str] | None:
+    """Hasta qué nivel abren TODOS cada registro de `de` (`CONCESION.niveles`), con lo que se les concedió hasta esa sesión: a uno se le pudo abrir
     una fuente más cerrada que a otro. Si lo común son varios niveles que no se comparan, el que
     más abre de ellos. Límite: si a todos se les abrieron los dos («director,grupo»), por el otro el grupo lee de menos, nunca de más; y si lo que
     se les abrió estaba sin clasificar, que se guarda por sus citas y no por un nivel, el grupo tampoco lo lee."""
-    abren = {q: [(c, dict(x.split() for x in suyos[c.concesion_id].get("niveles") or ())) for c in cs if _orden(c) <= hasta]
-             for q, cs in suyas.items()}
+    niveles = {i: dict(x.split() for x in r.get("niveles") or ()) for i, r in suyos.items()}
     res = []
-    for i in sorted({i for cs in abren.values() for _, niveles in cs for i in niveles}):
-        de_cada = [[ns[i] for c, ns in cs if i in ns and la_abre(suyos[c.concesion_id], {"id": i})] for cs in abren.values()]
+    for i, suyas in sorted(de.items()):
+        de_cada = [[niveles[c.concesion_id][i] for c in cs if _orden(c) <= hasta and i in niveles[c.concesion_id]] for cs in suyas.values()]
         comunes = [n.value for n in NivelVisibilidad if all(any(abre(h, n.value) for h in hs) for hs in de_cada)]
         if comunes:
             res.append(f"{i} {max(comunes, key=lambda n: sum(abre(n, x) for x in comunes))}")
@@ -174,31 +171,40 @@ def _desde_que_la_tienen(b: Instantanea, suyas: dict[str, list[Concesion]], hast
     return min(max(concedida_en(b, c) for c in cs if _orden(c) <= hasta) for cs in suyas.values())
 
 
+def _las_que_valen(b: Instantanea, quienes: set[str]) -> dict[tuple[str, str], dict[str, dict[str, list[Concesion]]]]:
+    """(elemento, ámbito) -> registro -> quién -> las suyas que hoy lo abren. Registro a registro: el mismo nombre puede constar en varios y saber
+    cada uno el suyo. La que a uno ya no le abre nada no cuenta, aunque a otro se lo abra la suya."""
+    res: dict[tuple[str, str], dict[str, dict[str, list[Concesion]]]] = {}
+    for clave, una in sorted({r["elemento_clave"]: r for r in b.todos(M.CONCESION) if r["beneficiario_id"] in quienes}.items()):
+        for r in registros_de(b, ref_de(una)):
+            for c in concesiones_que_valen(b, r, de=quienes):
+                if b.nodo(M.CONCESION, c.concesion_id)["elemento_clave"] == clave:       # de un lugar vienen también las de su acontecimiento
+                    res.setdefault((clave, c.ambito_id), {}).setdefault(r["id"], {}).setdefault(c.beneficiario.id, []).append(c)
+    return res
+
+
 def de_grupo(b: Instantanea, grupo_id: str, miembros: Iterable[str]) -> tuple[Instantanea, str]:
     """Un grupo no sabe nada por sí mismo: lo que sabe es lo que saben TODOS esos miembros, desde que lo supo el último. Devuelve
     también el id del lector con el que se mira, que no es ninguno de ellos: lo propio de uno solo no sale."""
     quienes, sujeto = set(miembros), derive_id("ent", b.vault_id, "ver-como-grupo", grupo_id)
     beneficiario = Beneficiario(tipo=TipoBeneficiario.personaje, id=sujeto)
-    concedido: dict[tuple[str, str], dict[str, list[Concesion]]] = {}
-    for c in efectivas(b, [r for r in b.todos(M.CONCESION) if r["beneficiario_id"] in quienes]):
-        concedido.setdefault((clave_elemento(c.elemento), c.ambito_id), {}).setdefault(c.beneficiario.id, []).append(c)
     comunes = []
-    for suyas in concedido.values():
-        suyos = {c.concesion_id: b.nodo(M.CONCESION, c.concesion_id) for cs in suyas.values() for c in cs}
-        # El mismo nombre puede constar en varios registros y saber cada uno el suyo: se mira registro a registro. None: los demás.
-        abre: dict[str, tuple[Concesion, set[str] | None]] = {}
-        for uno in [None, *sorted({i for r in suyos.values() for i in r.get("registros") or ()})]:
-            valen = {q: ds for q, cs in suyas.items() if (ds := [c for c in cs if la_abre(suyos[c.concesion_id], {"id": uno})])}
-            for i, c in _de_todos(valen, quienes):
-                ya = abre.get(i, (c, set()))[1]
-                abre[i] = c, None if uno is None or ya is None else ya | {uno}
+    for por_registro in _las_que_valen(b, quienes).values():
+        suyos = {c.concesion_id: b.nodo(M.CONCESION, c.concesion_id) for suyas in por_registro.values() for cs in suyas.values() for c in cs}
+        abre: dict[str, tuple[Concesion, set[str]]] = {}
+        for uno, suyas in sorted(por_registro.items()):
+            for i, c in _de_todos(suyas, quienes):
+                ya, registros = abre.get(i, (c, set()))
+                abre[i] = max(ya, c, key=_orden), registros | {uno}
         for i, (c, registros) in abre.items():
+            de, hasta = {u: por_registro[u] for u in registros}, _orden(c)
+            juntas = {q: [x for suyas in de.values() for x in suyas[q]] for q in quienes}
+            entera = len(registros) == len(registros_de(b, c.elemento)) and all(r.get("registros") is None for r in suyos.values())
             nueva = c.model_copy(update={"beneficiario": beneficiario, "concesion_id": concesion_id(i, c.elemento, beneficiario)})
-            comunes.append({**suyos[c.concesion_id], "niveles": _lo_comun(suyas, suyos, _orden(c)),
-                            "palabras": _las_comunes(suyas, suyos, _orden(c)),
-                            "revision": _desde_que_la_tienen(b, suyas, _orden(c)),
+            comunes.append({**suyos[c.concesion_id], "niveles": _lo_comun(de, suyos, hasta), "palabras": _las_comunes(juntas, suyos, hasta),
+                            "revision": min(_desde_que_la_tienen(b, suyas, hasta) for suyas in de.values()),
                             "id": nueva.concesion_id, "beneficiario_id": sujeto, "contenido": nueva.model_dump_json(),
-                            "registros": None if registros is None else sorted(registros)})
+                            "registros": None if entera else sorted(registros)})
     # Repetir la de uno, u ordenarla lo que a otro se la concedió la regla, no se la abre a los demás: lo que cuenta de cada uno está en `revision`.
     return b.con({M.CONCESION: comunes, M.REVELACION: [{**r, "repetida_en": None, "procedencia": None} for r in b.todos(M.REVELACION)],
                   M.SESION: [_con_participante(r, quienes, sujeto) for r in b.todos(M.SESION)]}), sujeto

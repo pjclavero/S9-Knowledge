@@ -635,8 +635,71 @@ def test_dejar_de_leer_la_misma_frase_de_dos_documentos_que_no_ve_se_dice_una_ve
     def dice(quien):
         p = w.abrir(quien, ambito_id=P1_)._p
         cx = SimpleNamespace(p=p, b=p._b, ambito_id=P1_, persona_id=w[quien])
-        return [x.quienes for x in w.ordenes._dejan(cx, {dos[0]: [ANA], dos[1]: [BRUNO]})]
+        return [x.quienes for x in w.ordenes._dejan(cx, {f"{M.EVIDENCIA} {dos[0]}": [ANA], f"{M.EVIDENCIA} {dos[1]}": [BRUNO]})]
     assert dice("directora") == [["Ana", "Bruno"]] and sorted(dice("general")) == [["Ana"], ["Bruno"]]
+
+
+def test_cerrar_la_unica_cita_de_un_hecho_que_concedio_la_regla_dice_quien_dejara_de_leerlo(w):
+    o, d, (_, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
+    w.lectura.publicado(V)
+    revela(w, d, P1_, [af("faro")], A_ANA, sesion_id(V, P1_, 2), "se lo cuentan")
+    suya, = (r["revelacion_id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.CONCESION and af("faro").id in r["elemento_clave"])
+    lo_lee = lambda: ve(w, "jugador", "faro", personaje_id=ANA)  # noqa: E731
+    dejan = lambda v: [(x.elemento.id, x.quienes) for x in v.dejan_de_leer]  # noqa: E731
+    que = lambda: o.que_abre(d, V, P1_, elemento("evidencia", cita), "secreto")  # noqa: E731
+    assert lo_lee() and dejan(que()) == []                                         # lo que reveló una persona no se le quita
+    w.mundo.almacen.nodos[(M.REVELACION, V, suya)]["procedencia"] = "regla_sesion_compartida"
+    w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"] += 1
+    w.lectura.publicado(V)
+    v = que()
+    assert lo_lee() and dejan(v) == [(hecho, ["Ana"])]
+    assert error(lambda: o.clasificar(d, V, P1_, elemento("evidencia", cita), "secreto", "m", vista=""))[0] is VistaCambiada
+    assert dejan(o.clasificar(d, V, P1_, elemento("evidencia", cita), "secreto", "m", vista=v.huella)) == dejan(v) and not lo_lee()
+
+
+def test_antes_de_denegar_una_entidad_o_una_descripcion_se_dice_quien_dejara_de_leerla(w):
+    """Con la entidad van sus nombres y los hechos que hablan de ella."""
+    o, d = w.ordenes, w["directora"]
+    l = Lote("ermita", ambito=P1, nivel="partida", doc="ermita")
+    olga = l.entidad("Olga", x := l.frase("Olga cuida la ermita"), description_es="Ermitaña", description_evidence_ids=[x])
+    w.mundo.lote(l)
+    w.lectura.publicado(V)
+    ella, suya = elemento("entidad", olga), elemento("descripcion", olga)
+    for e in (ella, suya):
+        revela(w, d, P1_, [e], A_ANA, sesion_id(V, P1_, 2), f"se lo cuentan: {e.tipo}")
+    assert [(x.elemento, x.quienes) for x in o.que_cambia_descripcion(d, V, P1_, suya, "denegado").dejan_de_leer] == [(suya, ["Ana"])]
+    v = o.que_abre(d, V, P1_, ella, "denegado")
+    x = next(x for x in v.dejan_de_leer if x.elemento == ella)
+    assert (x.texto_es, x.quienes, x.con_todo_lo_suyo) == ("Olga", ["Ana"], True)
+    assert o.clasificar(d, V, P1_, ella, "denegado", "m", vista=v.huella).dejan_de_leer == v.dejan_de_leer
+
+
+def test_una_cita_de_un_documento_sin_clasificar_no_se_lee_hasta_clasificarlo_y_se_dice(w):
+    """Ni abriéndola ni revelándola. Qué falta se dice si lo ve quien ordena; y el documento le sale en su lista de trabajo."""
+    o, d, doc = w.ordenes, w["directora"], derive_id("doc", V, "cartas")
+    cita, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Bruno conoce la verdad")
+    suya, espera = elemento("evidencia", cita), lambda q: doc in {x.document_id for x in w.abrir(q, ambito_id=P1_).sin_clasificar()}
+    la_lee = lambda: w.abrir("jugador", personaje_id=ANA)._p.ve_registro(M.EVIDENCIA, cita)  # noqa: E731
+    falta = lambda v: [(x.elemento.id, [y.elemento.id for y in x.falta]) for x in v.siguen_sin_verse]  # noqa: E731
+    assert w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["nivel"] == "pendiente_clasificacion" and espera("directora") and not espera("jugador")
+    v = o.que_abre(d, V, P1_, suya, "partida")
+    assert falta(v) == [(cita, [doc])] and v.huella
+    assert error(lambda: o.clasificar(d, V, P1_, suya, "partida", "m", vista=""))[0] is VistaCambiada
+    assert falta(o.clasificar(d, V, P1_, suya, "partida", "m", vista=v.huella)) == [(cita, [doc])]
+    mira = lambda: o.que_revela(d, V, P1_, [suya], A_ANA, sesion_id(V, P1_, 2))  # noqa: E731
+    assert falta(mira()) == [(cita, [doc])] and mira().reveladas_aunque_cerrado == [] and not la_lee()
+    pone(w, doc, "secreto", "se clasifica, cerrado entero")
+    pone(w, w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], "partida", "su pasaje, sí")
+    pone(w, cita, "partida", "la frase, también")
+    w.lectura.publicado(V)
+    assert not espera("directora") and not la_lee() and falta(mira()) == []
+    o.revelar(d, V, P1_, [suya], A_ANA, sesion_id(V, P1_, 2), "m", huella=mira().huella)
+    assert la_lee()
+    # De un documento que no ve, nada.
+    otro, de_otro = reservado_por_una_frase(w.mundo, "abrojo", "Ana vio el pozo", "pozo")
+    w.lectura.publicado(V)
+    dice = lambda q: w.abrir(q, ambito_id=P1_)._p.sigue_sin_verse(f"{M.EVIDENCIA} {de_otro}", [f"{M.DOCUMENTO} {otro}"])  # noqa: E731
+    assert dice("directora") is None and [x.elemento.id for x in dice("general").falta] == [otro]
 
 
 def test_al_revelar_una_cita_se_dice_que_alguien_cerro_su_documento_si_se_ve(w):

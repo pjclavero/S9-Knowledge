@@ -10,7 +10,7 @@ import pytest
 from escritor_fabrica import decision
 
 from http_cliente import a_la_vista, campos, montar
-from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
+from mundo import ANA, EVA, P1, P1_, R, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento, ent, revelacion
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, hecho_copiado, identidad_copiada
 from ocultaciones import cerrado_siendo_uno, contado, contado_que_espera, ocultar_pasaje, siendo_uno
 from puesto import CASI, Puesto
@@ -133,7 +133,24 @@ def test_lo_que_espera_se_decide_por_documento_o_por_fragmento(w):
     datos |= {k: "partida" for k in datos if k.startswith("pieza-")} | {"motivo": "tampoco"}
     assert d.enviar(f"{B}{uno}{DE_P1}", {**datos, "pieza-0": "pendiente_clasificacion"}).estado == 400 and RETOCADO not in visto()
     assert d.enviar(f"{B}{uno}{DE_P1}", datos).estado == 200 and RETOCADO in visto() and SECRETO not in visto()
-    assert "No hay nada que decidir" in d.ver(f"{B}/avisos{DE_P1}").texto
+    assert "Documentos con algo en espera" not in d.ver(f"{B}/avisos{DE_P1}").texto
+
+
+def test_las_pantallas_dicen_que_falta_clasificar_un_documento_y_quien_deja_de_leer_algo(w):
+    app, doc = montar(w), derive_id("doc", V, "cartas")
+    d = dentro(app, "directora")
+    suyo = f"/clasificar/documento/{doc}"
+    p = d.ver(f"{B}/avisos{DE_P1}").texto
+    assert suyo in p and textos.SIN_CLASIFICAR in p
+    for ruta in (suyo, f"/documentos/{doc}"):
+        assert textos.SIN_CLASIFICAR in d.ver(f"{B}{ruta}{DE_P1}").texto
+    cita, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Bruno conoce la verdad")
+    p = d.ver(f"{B}/clasificar/evidencia/{cita}{DE_P1}&documento={doc}&nivel=partida").texto
+    assert "Seguiría sin leerse" in p and "Falta abrir: documento" in p
+    w.mundo.ok(w.mundo.esc.apply_revelation(revelacion(P1, [elemento("entidad", EVA)], Destinatario(tipo="personaje", id=ANA), 2)))
+    w.lectura.publicado(V)
+    p = d.ver(f"{B}/clasificar/entidad/{EVA}{DE_P1}&nivel=denegado").texto
+    assert "Dejaría de leerse lo que se había revelado" in p and "Con ella dejarían de leerse también sus nombres" in p
 
 
 def test_lo_que_se_abre_y_no_se_vera_se_ensena_antes_de_confirmar(w):

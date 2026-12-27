@@ -112,20 +112,23 @@ class CierreSinVer(OrdenNoAplicable):
 
 
 class AbiertasSinCita(OrdenNoAplicable):
-    """Algo de lo que se abre no se verá, alguien seguirá o dejará de leer algo que se le reveló, o la orden vale también para otra cosa; y no
-    se le había dicho a quien ordena, o ya no es lo que se le dijo. Se repite con su `huella`."""
+    """Algo de lo que se abre no se verá (`sin_cita`, `siguen_sin_verse`), alguien seguirá o dejará de leer algo que se le
+    reveló, o la orden vale también para otra cosa; y no se le había dicho a quien ordena, o ya no es lo que se le dijo. Se repite con su `huella`."""
 
     mensaje_es = "Parte de lo que abres no se verá, porque sus citas siguen cerradas. Revísalo: puedes abrirlas también o confirmarlo así."
-    DEJAN = "Alguien dejará de leer una cita que se le había revelado. Revísalo: puedes confirmarlo así, y revelársela otra vez después."
+    DEJAN = "Alguien dejará de leer algo que se le había revelado. Revísalo: puedes confirmarlo así, y revelárselo otra vez después."
+    TAPAN = "Alguna cita de las que abres no se leerá: hay que abrir o clasificar antes su fragmento o su documento."
     TAMBIEN = "Lo que decides vale también para otra cosa. Revísalo antes de confirmarlo."
 
     def __init__(self, sin_cita: Sequence[Any], huella: str, siguen_revelados: Sequence[Any] = (), dejan_de_leer: Sequence[Any] = (),
-                 vale_tambien: Sequence[Any] = ()) -> None:
+                 vale_tambien: Sequence[Any] = (), siguen_sin_verse: Sequence[Any] = ()) -> None:
         super().__init__()
         self.sin_cita, self.huella, self.siguen_revelados = list(sin_cita), huella, list(siguen_revelados)
         self.dejan_de_leer, self.vale_tambien = list(dejan_de_leer), list(vale_tambien)
+        self.siguen_sin_verse = list(siguen_sin_verse)
         self.mensaje_es = " ".join(t for t, hay in ((self.mensaje_es, sin_cita), (SiguenRevelados.mensaje_es, siguen_revelados),
-                                                    (self.DEJAN, dejan_de_leer), (self.TAMBIEN, vale_tambien)) if hay) or self.mensaje_es
+                                                    (self.DEJAN, dejan_de_leer), (self.TAMBIEN, vale_tambien),
+                                                    (self.TAPAN, siguen_sin_verse)) if hay) or self.mensaje_es
 
 
 class SiguenRevelados(OrdenNoAplicable):
