@@ -181,7 +181,8 @@ class Recalculo:
         nivel = combinar_restrictivo(N(r["nivel"]), *niveles)                                          # type: ignore[index]
         self._poner(etiqueta, ident, nivel, nivel_humano=True, en_bloque=None, ya_visible=None,
                     hereda_de=sorted({*(r.get("hereda_de") or []), *hereda}) or None,                  # type: ignore[union-attr]
-                    cautela_de=sorted({*(r.get("cautela_de") or []), *cautela}) or None)               # type: ignore[union-attr]
+                    cautela_de=sorted({*(r.get("cautela_de") or []), *cautela}) or None,               # type: ignore[union-attr]
+                    **({} if heredado(r) and r.get("cerrada_en") else self.cx.cierre(etiqueta)))       # type: ignore[arg-type,union-attr]
         if etiqueta in _FUENTE:
             self._espera(etiqueta, ident)
 

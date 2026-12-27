@@ -78,8 +78,10 @@ from .niveles import (
     a_su_manera,
     apoyos_en_texto,
     asentar,
+    citas_de_lo_dicho,
     de_lectura,
     nivel_de_sus_fuentes,
+    dicho,
     nivel_por,
     partes,
     poner_palabras,
@@ -107,6 +109,7 @@ class ReciboCorreccion(PublicationReceipt):
     rechaza con `DESHACER_ANTES_LA_POSTERIOR`, los ids de las correcciones que hay que deshacer antes, la última primero. Con
     `lectores`, solo lo que ve quien ordena."""
 
+    #: «etiqueta id»: una entidad y su acontecimiento tienen el mismo id.
     decisiones_sustituidas: list[str] = Field(default_factory=list)
     deshacer_antes: list[str] = Field(default_factory=list)
     #: Al fusionar: las equivalencias que han quedado en lugar de fundir entidades, o que se ha revelado la identidad con permiso.
@@ -124,6 +127,16 @@ class ReciboCorreccion(PublicationReceipt):
     #: (ids o, si no toca decirlo, `alcance.DE_FORMA_DIRECTA` o `A_ALGUIEN`). Un hecho, como se le contó. Para que deje de leerlo hay que
     #: revocárselo. También al retirar una fuente.
     siguen_revelados: dict[str, list[str]] = Field(default_factory=dict)
+    #: Las citas que se revelan aunque una persona cerró su documento o su fragmento: cita -> cuáles. Se le abren a quien se le revelan, y solo a
+    #: esa persona.
+    revelada_aunque_cerrado: dict[str, list[str]] = Field(default_factory=dict)
+    #: Las citas que se le habían revelado a alguien y que se le vuelven a cerrar, por cerrar su documento o su fragmento: cita -> a quiénes, como
+    #: en `siguen_revelados`. Para que las lea, hay que volver a revelárselas.
+    dejan_de_leer: dict[str, list[str]] = Field(default_factory=dict)
+    #: De las que ve quien ordena, «etiqueta id» -> qué les pasa por lo que se decide de la que nombra: «cierra» o «retira», si hoy es una con
+    #: ella, y seguirá así si se separan; «deja_de_cerrar», si se había cerrado así y al abrir esta se quita de las dos; «sigue_cerrada», si ya
+    #: se separaron: abrir una no abre la otra, y hay que nombrarla.
+    vale_tambien: dict[str, str] = Field(default_factory=dict)
     #: Al deshacer un cierre o una retirada: las equivalencias que recibieron lo mismo al deshacer una fusión, y siguen así hasta que
     #: alguien las clasifique o las recupere (deshacer la misma orden con `copias`); y las que la orden nombró, pero ya no dicen nada
     #: porque lo que las sostenía pasó a otras.
@@ -171,7 +184,7 @@ def aplicar_correccion(cx: Contexto, c: Correction) -> Efecto:
                aplicada_en=cx.instante, nombradas=_nombradas(cx, c) or None, apoyos_sin_ver=_apoyos_sin_ver(cx, c, plan),
                **_calculados(cx.b, plan),
                identidad_revelada=getattr(efecto, "identidad_revelada", False) or None,
-               decisiones_sustituidas=sorted({i for _, i in cx.sustituidas}) or None,
+               decisiones_sustituidas=sorted(f"{e} {i}" for e, i in cx.sustituidas) or None,
                decidido_de=sorted(cx.decidido) or None, vale_para=sorted(cx.vale_para) or None,
                sin_lectores=True if cx.lectores is None else None, cambios=json.dumps(_huella_de(plan), sort_keys=True, ensure_ascii=False))
     return efecto
@@ -473,8 +486,8 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
                     cx.por_decidir(j, otra)                  # puede que no lo diga: que alguien lo mire
         if etiqueta == M.DOCUMENTO:
             _adoptar_version(cx, i, nivel)
-            origenes = previo.get("niveles_origen") or []    # más que antes, o tanto o menos pero aún más que su fuente
-            if comparar_restriccion(nivel, N(previo["nivel"])) not in ("menor", "igual") or any(restringe(nivel, N(n)) for n in origenes):
+            origenes = previo.get("niveles_origen") or []    # tanto o más que antes (puede tener partes más abiertas), o aún más que su fuente
+            if comparar_restriccion(nivel, N(previo["nivel"])) != "menor" or any(restringe(nivel, N(n)) for n in origenes):
                 _cerrar_con_su_documento(cx, i, nivel, c.author)
 
 
@@ -621,7 +634,7 @@ _DERIVADAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores",
 _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo", "predicado_es", "polaridad", "modalidad", "referidos",
                       "corregida", "entidad_id", "lugar_id", "tiempo", "entidades"}) | _DERIVADAS,
            frozenset({"nivel", "niveles_origen", "nivel_declarado", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque",
-                      "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela"}))
+                      "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "cerrada_en"}))
 #: Ha pasado a ser parte de otra: no se le devuelve nada.
 _EN_OTRA = ("unida", "fusionada", ANULADA)
 
@@ -675,7 +688,8 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     for etiqueta, ident, props in huella["cambios"]:
         r = cx.b.nodo(etiqueta, ident)
         # Las claves se derivan del contenido: una migración de claves posterior no impide deshacer.
-        if any(r.get(k) != despues for k, (_, despues) in props.items() if etiqueta != M.AFIRMACION or k not in _DERIVADAS):
+        # Que otra orden lo cerrara también después, sin cambiar nada más, tampoco: si estorba, lo dice `impedimento`.
+        if any(r.get(k) != despues for k, (_, despues) in props.items() if k != "cerrada_en" and (etiqueta != M.AFIRMACION or k not in _DERIVADAS)):
             raise _no("un cambio posterior afecta al mismo objeto: deshazlo antes", ident)
     recalculo = None
     if op == CorrectionOp.cambiar_visibilidad:
@@ -713,7 +727,8 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     cerradas = equivalencias.cerradas_mientras(cx, huella["cambios"], desde)
     situar = [i for e, i, p in huella["cambios"] if "precisa_a" in p and cx.b.nodo(e, i).get("precisa_a") != p["precisa_a"][1]]
     for etiqueta, ident, props in huella["cambios"]:
-        r = cx.b.cambiar(etiqueta, ident, **{k: antes for k, (antes, _) in props.items()})
+        hoy = cx.b.nodo(etiqueta, ident)                     # si se cerró otra vez después, se cerró entonces
+        r = cx.b.cambiar(etiqueta, ident, **{k: antes for k, (antes, despues) in props.items() if k != "cerrada_en" or hoy.get(k) == despues})
         if etiqueta == M.AFIRMACION and r.get("clave_logica"):
             contenido = Claim.model_validate_json(r["contenido"])
             r = cx.b.cambiar(M.AFIRMACION, ident, **{
@@ -923,7 +938,7 @@ def _devolver(cx: Contexto, absorbida: str, superviviente: str, conocidos: set[t
 
 def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], desde: int, quien: QuienOrdena) -> set[str]:
     """Cada apoyo registrado después de la corrección va a la afirmación que dice su fuente, ya sin ella. Devuelve a cuáles."""
-    b, destinos = cx.b, set()
+    b, destinos, movidos = cx.b, set(), []
     for i in sorted(afirmaciones):
         r = b.nodo(M.AFIRMACION, i)
         nuevos = [a for a in sorted(b.buscar(M.APOYO, "afirmacion_id", [i]), key=orden_apoyo) if a["revision"] > desde]
@@ -958,19 +973,70 @@ def _recolocar_apoyos(cx: Contexto, afirmaciones: set[str], previas: set[str], d
             b.cambiar(M.APOYO, a["id"], afirmacion_id=destino, contenido=a["contenido"] if a.get("editado") and destino == i else
                       con_sus_palabras(cx, b.nodo(M.AFIRMACION, destino), cruda),
                       afirmacion_origen_id=destino if a["afirmacion_origen_id"] == i else a["afirmacion_origen_id"])
-            for p in b.buscar(M.PARTICIPACION, "afirmacion_id", [i]):
-                if (p["lote_id"], p["afirmacion_lote_id"]) == (a["lote_id"], a["afirmacion_lote_id"]):
-                    b.cambiar(M.PARTICIPACION, p["id"], afirmacion_id=destino)
-            for ct in b.buscar(M.CONTRADICCION, "afirmaciones", [i]):
-                if ct["lote_id"] == a["lote_id"] and a["afirmacion_lote_id"] in ct["afirmaciones_lote"]:
-                    b.cambiar(M.CONTRADICCION, ct["id"], afirmaciones=[
-                        destino if l == a["afirmacion_lote_id"] else x for x, l in zip(ct["afirmaciones"], ct["afirmaciones_lote"])])
+            movidos.append((i, a, destino))
             if resolucion.afirmacion(b, ingesta) is None:
                 resolucion.recordar(b, ingesta, destino, volcar(cruda), r["ambito_id"], cx.revision + 1,
                                     nota=r.get("nota_de"))
         if not b.buscar(M.APOYO, "afirmacion_id", [i]):
             b.cambiar(M.AFIRMACION, i, estado=ANULADA, clave_logica=None, motivo_estado="correccion_deshecha")
+    _repartir_lo_dicho(cx, movidos)
     return destinos
+
+
+def _repartir_lo_dicho(cx: Contexto, movidos: list[tuple[str, dict[str, Any], str]]) -> None:
+    """Cada papel y cada contradicción los dice una fuente al afirmar algo: van a donde ha ido lo que afirma ESA, aunque otra diga lo mismo de
+    lo que se queda. `movidos`: de qué afirmación, qué apoyo y a cuál."""
+    b, antes = cx.b, cx.b.publicado()
+
+    def era(i: str) -> str:                                  # con cuál era una antes de deshacer
+        r = antes.nodo(M.AFIRMACION, i)
+        return resolucion.seguir(antes, r)["id"] if r is not None else i
+
+    def clave(i: str, aporte: str) -> tuple[Any, ...]:
+        citas, _, entidades = partes(aporte)
+        return i, tuple(citas), tuple(entidades)
+    va_a = {clave(era(i), x): (destino, a) for i, a, destino in movidos for x in a.get("aportes") or []}
+    donde = resolucion.con_unidas(antes, {era(i) for i, _, _ in movidos})
+    for etiqueta, campo in ((M.PARTICIPACION, "afirmacion_id"), (M.CONTRADICCION, "afirmaciones")):
+        for r in sorted(b.buscar(etiqueta, campo, donde), key=lambda r: r["id"]):
+            suyas = tuple([r[campo]] if etiqueta == M.PARTICIPACION else r[campo])
+            grupos: dict[tuple[str, ...], list[str]] = {}
+            apoyos: dict[tuple[str, ...], dict[str, Any]] = {}
+            for x in r.get("dicho_por") or []:
+                van = [va_a.get(clave(era(i), y)) for i, y in zip(suyas, x.split("\n", 1)[0].split(";"))]
+                a_cuales = tuple(v[0] if v else i for v, i in zip(van, suyas))
+                grupos.setdefault(a_cuales, []).append(x)
+                apoyos[a_cuales] = next((v[1] for v in van if v), {})
+            queda = suyas if suyas in grupos else min(grupos, default=suyas)
+            for a_cuales, dichos in sorted(grupos.items()):
+                if a_cuales != queda:
+                    _decir_tambien(cx, etiqueta, r, a_cuales, dichos, apoyos[a_cuales])
+            if len(grupos) > 1 or queda != suyas:
+                b.cambiar(etiqueta, r["id"], **{campo: queda[0] if etiqueta == M.PARTICIPACION else list(queda)}, **_de_lo_dicho(grupos[queda]))
+
+
+def _de_lo_dicho(dichos: Iterable[str]) -> dict[str, list[str]]:
+    dichos = sorted(set(dichos))
+    return {"dicho_por": dichos, "evidencias": sorted({i for x in dichos for i in citas_de_lo_dicho(x)})}
+
+
+def _decir_tambien(cx: Contexto, etiqueta: str, r: dict[str, Any], de: tuple[str, ...], dichos: list[str], a: dict[str, Any]) -> None:
+    """Lo que dicen esas fuentes, en el papel o la contradicción de esas afirmaciones; si no lo hay, en uno nuevo. `a`: el apoyo de una."""
+    b, rev, papel = cx.b, str(cx.revision + 1), etiqueta == M.PARTICIPACION
+    ya = resolucion.participacion(b, r["evento_id"], r["entidad_ingesta"], r["rol_codigo"], de[0]) if papel else (
+        resolucion.contradiccion(b, r["clase"], sorted(set(de))))
+    if ya is not None and ya["id"] != r["id"]:
+        if not papel:                                        # en el orden de las suyas
+            hoy = [resolucion.seguir(b, b.nodo(M.AFIRMACION, i))["id"] for i in ya["afirmaciones"]]
+            dichos = [dicho([x.split("\n", 1)[0].split(";")[de.index(i)] for i in hoy], x.split("\n", 1)[1]) for x in dichos]
+        b.cambiar(etiqueta, ya["id"], **_de_lo_dicho([*(ya.get("dicho_por") or []), *dichos]))
+        return
+    suyo = {**{k: v for k, v in r.items() if k not in ("id", "vault_id")}, **_de_lo_dicho(dichos), "lote_id": a.get("lote_id") or r["lote_id"]}
+    if papel:
+        suyo |= {"afirmacion_id": de[0], "afirmacion_lote_id": a.get("afirmacion_lote_id") or r["afirmacion_lote_id"], "revision": cx.revision + 1}
+        b.crear(etiqueta, M.huella("participacion", r["evento_id"], r["entidad_ingesta"], r["rol_codigo"], de[0], rev), **suyo)
+    else:
+        b.crear(etiqueta, derive_id("ctr", cx.vault, r["clase"], *sorted(de), rev), **{**suyo, "afirmaciones": list(de)})
 
 
 def _sin_correccion(cx: Contexto, a: dict[str, Any]) -> tuple[Claim, dict[str, Any]]:

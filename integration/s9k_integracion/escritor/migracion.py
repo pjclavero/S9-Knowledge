@@ -128,7 +128,7 @@ def _regrupar(cx: Contexto, r: Registro, inf: InformeMigracion) -> list[tuple[st
             guardar_concesion(cx, Concesion.model_validate({
                 **c.model_dump(), "elemento": ref, "registrada_en": cx.ahora,
                 "concesion_id": concesion_id(c.revelacion_id, ref, c.beneficiario)}),
-                niveles=[f"{nueva} {n}" for n in abria],
+                niveles=[f"{nueva} {n}" for n in abria], revision=(cx.b.nodo(M.CONCESION, c.concesion_id) or {}).get("revision"),
                 dichas=next((dice for n in abria if (dice := palabras(cx.b, suya, los_que_abre(cx.b, suya, n)))), None))   # type: ignore[arg-type]
             inf.concesiones_replicadas += 1
         partes.append((nueva, props))

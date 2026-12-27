@@ -506,7 +506,11 @@ def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool],
     def llega(a: Apoyo) -> bool:
         return lo_abre(a) or (expreso(r) and not a.aparte and abre(r.get("nivel_abierto"), a.que_abrir)) or alcanza({
             **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), DE_UN_APOYO: "" if a.aparte else ",".join(a.que_abrir)})
-    vistos = [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r), citas, caidos=caidos) if all(map(ve_cita, a.citas)) and llega(a)]
+    todos = apoyos_de(de_lectura(b), _sin_lo_decidido(r), citas, caidos=caidos)
+    es = [e for i in sorted({i for a in todos for i in a.citas}) if (e := b.nodo(M.EVIDENCIA, i)) is not None]
+    b.precargar(M.FRAGMENTO, {e["chunk_id"] for e in es})    # de una vez: hacen falta para ver cada cita (`citas`)
+    b.precargar(M.DOCUMENTO, {e["document_id"] for e in es})
+    vistos = [a for a in todos if all(map(ve_cita, a.citas)) and llega(a)]
     return vistos if base is None or not libre(r) else [_con_lo_decidido(base, a, lo_abre(a)) for a in vistos]
 
 
