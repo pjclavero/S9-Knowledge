@@ -796,9 +796,23 @@ def test_quien_no_dirige_sabe_que_sigue_revelado_pero_no_con_que_ni_a_quien(w):
     assert dicen() == {hecho: [("Ana", [rev]), ("Una persona", [otra.revelacion_id])]}
     w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {"dirigir"}), "m")
     assert dicen() == {hecho: [(textos.A_ALGUIEN, [])]}
-    w.accesos.fijar_permisos(w.raiz, V, d, P1_, CASI, "m")
-    w.accesos.fijar_tope(w.raiz, V, d, P1_, 2, "m")              # dirige la partida, y no llega a la sesión en que se reveló
-    assert dicen() == {hecho: [(textos.A_ALGUIEN, [])]}
+
+
+def test_quien_dirige_sabe_a_quien_sigue_revelado_aunque_su_tope_sea_anterior_y_de_otra_partida_solo_que_a_alguien(w):
+    """Dirigir una partida lleva todas sus sesiones: el tope no le quita nada. De la que no dirige, ni a quién ni con qué se anula."""
+    d, l = w["directora"], Lote("farol", doc="farol")
+    hecho = l.afirma(l.referir(ANA), "enciende", "el farol", l.frase("Ana enciende el farol"), clave="farol")
+    w.mundo.lote(l)
+    aqui = revelacion(P1, [af("farol")], Destinatario(tipo="personaje", id=ANA), 3)
+    alli = revelacion(P2, [af("farol")], Destinatario(tipo="usuario", id=usuario_de(V, w["directora2"])), 1)
+    for x in (aqui, alli):
+        w.mundo.ok(w.mundo.esc.apply_revelation(x))
+    w.lectura.publicado(V)
+    w.accesos.fijar_permisos(w.raiz, V, d, R, ["clasificar"], "m")
+    w.accesos.fijar_tope(w.raiz, V, d, P1_, 2, "m")
+    dicen = lambda quien: siguen(w.ordenes.que_abre(w[quien], V, R, af("farol"), "secreto"))  # noqa: E731
+    assert dicen("directora") == {hecho: [("Ana", [aqui.revelacion_id]), (textos.A_ALGUIEN, [])]}
+    assert dicen("general") == {hecho: [("Ana", [aqui.revelacion_id]), ("Una persona", [alli.revelacion_id])]}
 
 
 def test_desde_el_ambito_general_se_dice_a_que_personaje_de_una_partida_sigue_revelado(w):
