@@ -44,8 +44,7 @@ from s9k_contrato.conocimiento import Claim
 from s9k_contrato.publicacion import OrigenClasificacion
 
 from . import modelo as M
-from .citas import cerrado_por_alguien
-from .contexto import ESCRITOR, Contexto, claves_de, los_que_cierran, mas_permisivo, sin_los_de_dentro, volcar
+from .contexto import ESCRITOR, Contexto, claves_de, dicho_por_su_fuente, los_que_cierran, mas_permisivo, sin_los_de_dentro, volcar
 from .estado import Borrador, Registro
 from .fundidas import cierres
 from .ocultacion import expreso, libre
@@ -191,12 +190,10 @@ def lo_que_la_dice(b: Borrador, r: Registro) -> list[tuple[tuple[str, ...], N | 
 
 
 def _como_llego(e: Registro | None) -> N | None:
-    """El nivel que dio su fuente a esa cita: de los que constan, el que no cierra más que ninguno, y el de su región; lo que una persona cerró
-    encima solo añade niveles. None: no se sabe cuál es."""
+    """El nivel que dio su fuente a esa cita, y el de su región. None: no se sabe cuál es."""
     if e is None:
         return None
-    dichos = [N(n) for n in ([e["nivel_declarado"]] if e.get("nivel_declarado") else e.get("niveles_origen") or [])]
-    suyo = next((n for n in dichos if all(comparar_restriccion(n, otro) in ("menor", "igual") for otro in dichos)), None)
+    suyo = dicho_por_su_fuente(e)
     return combinar_restrictivo(suyo, N(e["nivel_propio"])) if suyo and e.get("nivel_propio") and not e["nivel_humano"] else suyo
 
 
@@ -214,6 +211,23 @@ def nivel_de_origen(b: Borrador, r: Registro) -> N | None:
         if de:                                               # sin citas: lo puso una persona
             niveles.append(combinar_restrictivo(*de, *([propio] if propio else []), *([N(motor)] if motor else [])))      # type: ignore[arg-type]
     return min(niveles, key=_ORDEN.index, default=None)
+
+
+def cierra_lo_de_su_fuente(b: Borrador, r: Registro, nivel: N) -> bool:
+    """¿Es cerrarla ponerle ese nivel, nombrándola? No, si es menos de lo que dijo la fuente que menos la cierra, ni si se le devuelve justo
+    ese. Si no consta cuál era, solo se sabe que no lo es si es menos que todos los que constan."""
+    if (fuente := nivel_de_origen(b, r)) is not None:
+        como = comparar_restriccion(nivel, fuente)
+        return como != "menor" and not (como == "igual" and nivel.value != r["nivel"])
+    citas = [e for ids, _ in lo_que_la_dice(b, r) for i in ids if (e := b.nodo(M.EVIDENCIA, i)) is not None]
+    constan = {n for x in citas or [r] for n in x.get("niveles_origen") or [x["nivel"]]}
+    return not all(comparar_restriccion(nivel, N(n)) == "menor" for n in constan)
+
+
+def sin_lo_que_cerraron(fuente: N | None, hoy: N) -> N:
+    """El nivel de su fuente, si consta y el de hoy es más cerrado (o no se comparan): lo que se guarda como suyo no puede ser lo que cerró
+    una persona, que puede dejar de valer."""
+    return fuente if fuente is not None and comparar_restriccion(fuente, hoy) != "mayor" else hoy
 
 
 def _niveles_de(cx: Contexto, dicha: str, encima: list[N], otras: list[Registro], citas: Mapping[str, N] | None,
@@ -316,7 +330,7 @@ def se_dice_con(cx: Contexto, r: Registro) -> list[tuple[tuple[str, ...], N | No
 def como_lo_dijeron(cx: Contexto, r: Registro) -> dict[str, N]:
     """Cita -> lo menos cerrado que se dice con ella, sin lo que una persona cerró después, de la pieza o de la cita: eso puede dejar de valer."""
     citas = {i: e for ids, _ in se_dice_con(cx, r) for i in ids if (e := cx.b.nodo(M.EVIDENCIA, i)) is not None}
-    llego = {i: (_como_llego(e) if cerrado_por_alguien(e) else None) or N(e["nivel"]) for i, e in citas.items()}
+    llego = {i: sin_lo_que_cerraron(_como_llego(e), N(e["nivel"])) for i, e in citas.items()}
     if not se_apoya(cx.b, r):
         return llego
     dichas = [(a.citas, a.nivel) for a in apoyos_de(cx, _sin_lo_decidido(r), llego) if not a.aparte]

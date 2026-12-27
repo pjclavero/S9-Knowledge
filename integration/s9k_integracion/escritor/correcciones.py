@@ -74,14 +74,13 @@ from .identidad import (
     reemplazar,
 )
 from .niveles import (
+    cierra_lo_de_su_fuente,
     EDITABLES,
     a_su_manera,
     apoyos_en_texto,
     asentar,
     citas_de_lo_dicho,
     de_lectura,
-    nivel_de_origen,
-    nivel_de_sus_fuentes,
     dicho,
     nivel_por,
     partes,
@@ -434,22 +433,9 @@ def _clasificar(cx: Contexto, etiqueta: str, ident: str, nivel: N, por: str) -> 
     """Nombrándola. Si con eso la abre, abre lo que ve quien lo decide: no lo que dice de ella una fuente más cerrada."""
     r = cx.b.nodo(etiqueta, ident)
     if etiqueta in (M.ENTIDAD, M.AFIRMACION, M.EVENTO):
-        fundidas.anotar(cx, r, nivel.value if _cierra(cx, etiqueta, r, nivel) else fundidas.NO_CIERRA, quien_ordena(cx).ve)      # type: ignore[arg-type]
+        fundidas.anotar(cx, r, nivel.value if cierra_lo_de_su_fuente(cx.b, r, nivel) else fundidas.NO_CIERRA, quien_ordena(cx).ve)      # type: ignore[arg-type]
     abierto = quien_ordena(cx).nivel_al_abrir(cx.b, etiqueta, r)                                       # type: ignore[arg-type]
     cx.clasificar_humano(etiqueta, ident, nivel, por, abierto=abierto)
-
-
-def _cierra(cx: Contexto, etiqueta: str, r: Registro, nivel: N) -> bool:
-    """¿Es cerrarla ponerle ese nivel? No, si es menos de lo que ya dicen sus fuentes, ni si se le devuelve justo ese tras haberla cerrado. Se
-    mira lo que dijeron al llegar y lo que dicen hoy, porque alguien puede haber cerrado o abierto sus citas: basta con que cierre algo respecto
-    a uno de los dos. Si no consta, la cierra."""
-    hoy = nivel_de_sus_fuentes(cx.b, r) if etiqueta == M.EVENTO else mas_permisivo(N(n) for n in r.get("niveles_origen") or [r["nivel"]])
-    baja = comparar_restriccion(nivel, N(r["nivel"])) == "menor"
-
-    def no_cierra(fuentes: N | None) -> bool:
-        como = comparar_restriccion(nivel, fuentes) if fuentes is not None else "mayor"
-        return como == "menor" or (como == "igual" and baja)
-    return not all(map(no_cierra, (nivel_de_origen(cx.b, r), hoy)))
 
 
 def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
@@ -648,7 +634,8 @@ _DERIVADAS = frozenset({"clave_logica", "clave_sin_tiempo", "claves_anteriores",
 #: Lo que solo tiene sentido junto: si otra orden cambió después una parte, todo se queda como está.
 _JUNTAS = (frozenset({"contenido", "sujeto_id", "objeto_id", "predicado_codigo", "predicado_es", "polaridad", "modalidad", "referidos",
                       "corregida", "entidad_id", "lugar_id", "tiempo", "entidades"}) | _DERIVADAS,
-           frozenset({"nivel", "niveles_origen", "nivel_declarado", "nivel_humano", "nivel_propio", "nivel_abierto", "en_bloque",
+           frozenset({"nivel", "niveles_origen", "nivel_declarado", "nivel_al_llegar", "nivel_humano", "nivel_propio", "nivel_abierto",
+                      "en_bloque",
                       "fundida_con", "ya_visible", "hereda_de", "cautela_de", "decidido_de", "decidido_cautela", "cerrada_en",
                       "propio_de_su_fuente"}))
 #: Ha pasado a ser parte de otra: no se le devuelve nada.
