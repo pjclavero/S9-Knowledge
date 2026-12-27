@@ -581,7 +581,7 @@ MUTACIONES = [
      'self.cola.encolar(vault_id, directorio, ruta, h, document_id=doc, revision=revision)',
      'self.cola.encolar(vault_id, directorio, ruta, h, revision=revision)', 'tests/test_lector_bovedas.py'),
     ('DO26', 'la baja no pasa por el escritor (DE1)', 'decisiones.py',
-     '            return self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo)',
+     '            return self.escritor.retirar_fuente(vault_id, document_id, autor=autor, motivo=motivo,\n                                                **({} if lectores is None else {"lectores": lectores}))',
      '            return None', 'tests/test_decisiones.py'),
     ('DO27', 'un fallo del escritor marca la baja igual (DE2)', 'decisiones.py',
      '            self._anotar(autor, "confirmar_baja", document_id, motivo, "error", vault_id=vault_id,\n                         ruta=d["ruta"], error=type(exc).__name__)\n            raise',
