@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Iterable
 
@@ -19,9 +19,9 @@ from s9k_contrato.publicacion import CorrectionOp
 
 from .. import textos
 from ..consultas import paginar
-from ..errores import (AplicadaEnParte, DeshacerAntesOtra, DeshacerSinVer, HayMasPorDecidir, NoEncontrado, OrdenNoAplicable,
+from ..errores import (AbiertasSinCita, AplicadaEnParte, DeshacerAntesOtra, DeshacerSinVer, HayMasPorDecidir, NoEncontrado, OrdenNoAplicable,
                        PeticionInvalida, VistaCambiada)
-from ..vistas import AlcanceView, AvisoView, FragmentoView, NombreLegibleView
+from ..vistas import AlcanceView, AvisoView, CierreDescripcionView, FragmentoView, NombreLegibleView
 from . import etiquetas
 from .nucleo import LIMITE, Boveda, Web, entero, falta_motivo, formulario, ir
 from .rutas_boveda import BASE
@@ -31,8 +31,10 @@ from .sesion import Formulario
 UNA_A_UNA = 120
 FRAGMENTOS = 20
 #: Avisos que no piden un nivel: se cierran sin cambiar nada.
-SE_DA_POR_VISTO = ("contradiccion", "sin_verlo")
+SE_DA_POR_VISTO = ("contradiccion", "sin_verlo", "cierre_copiado")
 NOMBRES = (T.nombre, T.alias)
+#: Lo que se lee por sus citas: `que_abre` dice si, abierto, no se vería.
+POR_SUS_CITAS = (T.afirmacion, T.equivalencia_identidad)
 #: Lo que se clasifica desde su propia página. Un fragmento, con sus citas.
 AQUI_SE_CLASIFICA = (*NOMBRES, T.descripcion, T.entidad, T.afirmacion, T.evento, T.equivalencia_identidad, T.documento, T.evidencia)
 
@@ -59,7 +61,11 @@ class Propuesta:
     nivel: NivelVisibilidad
     cierre: AlcanceView | None = None
     lectura: NombreLegibleView | None = None
+    descripcion: CierreDescripcionView | None = None          # la que cambia y las que se cierran con ella
+    abre: AlcanceView | None = None                           # si se abre y no se verá
     vista: str = ""
+    elegido: dict[str, str] = field(default_factory=dict)     # al volver a enseñarla: lo que se había elegido
+    avisa: AbiertasSinCita | None = None                      # lo que no se verá con lo elegido
 
     @property
     def decidibles(self) -> list:
@@ -160,16 +166,35 @@ def registrar(app: FastAPI, web: Web) -> None:
             except NoEncontrado:                              # el nombre lo está viendo en la ficha: no se le descubre nada
                 raise NombreEnOtroAmbito from None
             return Propuesta(nivel, lectura=v, vista=huella(x.model_dump_json() for x in v.piezas))
+        if e.tipo == T.descripcion:
+            d = b.ordenar("que_cambia_descripcion", e, nivel.value)
+            return Propuesta(nivel, descripcion=d, vista=d.huella)
+        if e.tipo in POR_SUS_CITAS:
+            try:
+                a = b.ordenar("que_abre", e, nivel.value)
+            except NoEncontrado:                              # consta en otro ámbito: lo dirá la orden
+                return Propuesta(nivel)
+            return Propuesta(nivel, abre=a, vista=a.huella or "")
         return Propuesta(nivel)
 
     def argumentos(p: Propuesta, f: Formulario) -> dict[str, Any]:
         """Lo que se ha elegido para lo que se enseñó. Si ya no es lo que hay, no se manda nada."""
+        if p.abre is not None:
+            return {"vista": f.texto("vista")}                # vacía también dice algo: que no se enseñó nada
         if p.lectura is None:
-            return {"vista": f.texto("vista") or None} if p.cierre is not None else {}
+            return {"vista": f.texto("vista") or None} if p.cierre is not None or p.descripcion is not None else {}      # la comprueba el servicio
         if f.texto("vista") != p.vista:
             raise VistaCambiada
         todas = f.texto("todas") or p.nivel.value
-        return {"piezas": {x.clave: (f.texto(f"pieza-{i}") if p.una_a_una else "") or todas for i, x in enumerate(p.decidibles)}}
+        return {"piezas": {x.clave: (f.texto(f"pieza-{i}") if p.una_a_una else "") or todas for i, x in enumerate(p.decidibles)},
+                "vista": f.texto("sin_cita")}
+
+    def con_lo_elegido(p: Propuesta, f: Formulario | None, avisa: AbiertasSinCita | None) -> Propuesta:
+        """La misma pantalla con lo que se había escrito, si se vuelve a ella para confirmar lo que no se verá."""
+        if f is None or avisa is None:
+            return p
+        campos = ["todas", *(f"pieza-{i}" for i in range(len(p.decidibles)))]
+        return replace(p, avisa=avisa, elegido={k: f.texto(k) for k in campos if f.texto(k)})
 
     def hecho(request: Request, b: Boveda, que: str, r: Any, volver: str) -> Response:
         """Lo que ha cambiado y lo que ha quedado abierto: hace falta leerlo, así que no se resume en un aviso."""
@@ -180,6 +205,8 @@ def registrar(app: FastAPI, web: Web) -> None:
         """Un rechazo vuelve a la misma pantalla, con lo que hay ahora."""
         try:
             return orden()
+        except AbiertasSinCita as e:
+            return otra_vez(e.estado, [e.mensaje_es], e)
         except AplicadaEnParte as e:
             return otra_vez(e.estado, [e.mensaje_es, f"Hecho: {len(e.aplicadas)}. Pendiente: {len(e.pendientes)}. Sin poder confirmarlo: "
                                                      f"{len(e.sin_confirmar)}."])
@@ -188,11 +215,11 @@ def registrar(app: FastAPI, web: Web) -> None:
 
     # ------------------------------------------------------------- clasificar
     def pantalla(request: Request, b: Boveda, e: ElementoRef, nivel: NivelVisibilidad | None, estado: int = 200, errores: list[str] | None = None,
-                 motivo: str = "") -> Response:
+                 motivo: str = "", f: Formulario | None = None, avisa: AbiertasSinCita | None = None) -> Response:
         texto, actual, volver = como_se_lee(request, b, e)
         propios = {k: request.query_params.get(k) for k in ("sub", "documento") if request.query_params.get(k)}
         return web.pagina(request, "clasificar.html", estado, boveda=b, e=e, texto=texto, actual=actual, volver=volver, propios=propios,
-                          ruta=f"/clasificar/{e.tipo.value}/{e.id}", propuesta=proponer(b, e, nivel) if nivel else None,
+                          ruta=f"/clasificar/{e.tipo.value}/{e.id}", propuesta=con_lo_elegido(proponer(b, e, nivel), f, avisa) if nivel else None,
                           historial=b.q.historial(e), errores=errores or [], motivo=motivo)
 
     @app.get(BASE + "/clasificar/{tipo}/{elemento_id}", response_model=None)
@@ -214,7 +241,8 @@ def registrar(app: FastAPI, web: Web) -> None:
             texto, _, volver = como_se_lee(request, b, e)
             r = b.ordenar("clasificar", e, nivel.value, motivo, **argumentos(proponer(b, e, nivel), f))
             return hecho(request, b, f"{texto}: ahora es {etiquetas.es(nivel)}.", r, volver)
-        return intentar(orden, lambda estado, errores: pantalla(request, Boveda(web, request, vault_id), e, nivel, estado, errores, motivo))
+        return intentar(orden, lambda estado, errores, avisa=None: pantalla(request, Boveda(web, request, vault_id), e, nivel, estado, errores,
+                                                                            motivo, f, avisa))
 
     # ------------------------------------------------------------- documentos y sus fragmentos
     @app.get(BASE + "/documentos/{document_id}", response_model=None)
@@ -244,12 +272,12 @@ def registrar(app: FastAPI, web: Web) -> None:
         return [v.fragmento, *v.citas, *v.afirmaciones]
 
     def un_fragmento(request: Request, b: Boveda, document_id: str, fragmento_id: str, estado: int = 200, errores: list[str] | None = None,
-                     f: Formulario | None = None) -> Response:
+                     f: Formulario | None = None, avisa: AbiertasSinCita | None = None) -> Response:
         v = fragmento(b, document_id, fragmento_id)
         piezas = piezas_de(v)
         return web.pagina(request, "fragmento.html", estado, boveda=b, v=v, piezas=piezas, una_a_una=len(piezas) <= UNA_A_UNA,
                           vista=huella(x.model_dump_json() for x in piezas), errores=errores or [], motivo=f.texto("motivo") if f else "",
-                          elegido=[f.texto(f"pieza-{i}") if f else "" for i in range(len(piezas))])
+                          avisa=avisa, todas=f.texto("todas") if f else "", elegido=[f.texto(f"pieza-{i}") if f else "" for i in range(len(piezas))])
 
     @app.get(BASE + "/documentos/{document_id}/fragmentos/{fragmento_id}", response_model=None)
     def ver_fragmento(request: Request, vault_id: str, document_id: str, fragmento_id: str) -> Response:
@@ -261,8 +289,8 @@ def registrar(app: FastAPI, web: Web) -> None:
         v, motivo = fragmento(b, document_id, fragmento_id), f.texto("motivo")
         piezas = piezas_de(v)
 
-        def otra_vez(estado: int, errores: list[str]) -> Response:
-            return un_fragmento(request, Boveda(web, request, vault_id), document_id, fragmento_id, estado, errores, f)
+        def otra_vez(estado: int, errores: list[str], avisa: AbiertasSinCita | None = None) -> Response:
+            return un_fragmento(request, Boveda(web, request, vault_id), document_id, fragmento_id, estado, errores, f, avisa)
         if errores := falta_motivo(motivo):
             return otra_vez(PeticionInvalida.estado, errores)
 
@@ -271,7 +299,7 @@ def registrar(app: FastAPI, web: Web) -> None:
                 raise VistaCambiada
             niveles = {x.elemento.id: nivel_valido(f.texto(f"pieza-{i}" if len(piezas) <= UNA_A_UNA else "todas")).value
                        for i, x in enumerate(piezas)}
-            r = b.ordenar("decidir_fragmento", fragmento_id, niveles, motivo)
+            r = b.ordenar("decidir_fragmento", fragmento_id, niveles, motivo, vista=f.texto("sin_cita"))
             return hecho(request, b, "Fragmento decidido, con sus citas y sus afirmaciones.", r, f"/documentos/{document_id}/fragmentos")
         return intentar(orden, otra_vez)
 
@@ -295,12 +323,12 @@ def registrar(app: FastAPI, web: Web) -> None:
     def su_pagina(request: Request, b: Boveda, e: ElementoRef) -> str | None:
         """Lo que cambió una orden puede no estar ya publicado: entonces no hay página a la que ir."""
         try:
-            return como_se_lee(request, b, e)[2] if e.tipo in (T.afirmacion, T.entidad, T.evento, T.documento) else None
+            return como_se_lee(request, b, e)[2] if e.tipo in (T.afirmacion, T.entidad, T.evento, T.documento, T.equivalencia_identidad) else None
         except NoEncontrado:
             return None
 
     def un_aviso(request: Request, b: Boveda, aviso_id: str, nivel: NivelVisibilidad | None, estado: int = 200, errores: list[str] | None = None,
-                 motivo: str = "") -> Response:
+                 motivo: str = "", f: Formulario | None = None, avisa: AbiertasSinCita | None = None) -> Response:
         a = el_aviso(b, aviso_id)
         documento_id, piezas = a.document_id, []
         if a.clase == "por_decidir":
@@ -313,7 +341,7 @@ def registrar(app: FastAPI, web: Web) -> None:
         decide_aqui = a.clase == "nivel" and a.elemento.tipo != T.fragmento
         paginas = {x.elemento.id: p for x in a.afectados if (p := su_pagina(request, b, x.elemento))}
         return web.pagina(request, "aviso.html", estado, boveda=b, a=a, documento_id=documento_id, piezas=piezas, decide_aqui=decide_aqui, paginas=paginas,
-                          propuesta=proponer(b, a.elemento, nivel) if nivel and decide_aqui else None, vista=huella(esperados(a)),
+                          propuesta=con_lo_elegido(proponer(b, a.elemento, nivel), f, avisa) if nivel and decide_aqui else None, vista=huella(esperados(a)),
                           errores=errores or [], motivo=motivo)
 
     @app.get(BASE + "/avisos/{aviso_id}", response_model=None)
@@ -327,8 +355,8 @@ def registrar(app: FastAPI, web: Web) -> None:
         a, motivo = el_aviso(b, aviso_id), f.texto("motivo")
         nivel = None if a.clase in SE_DA_POR_VISTO else nivel_valido(f.texto("nivel"))
 
-        def otra_vez(estado: int, errores: list[str]) -> Response:
-            return un_aviso(request, Boveda(web, request, vault_id), aviso_id, nivel, estado, errores, motivo)
+        def otra_vez(estado: int, errores: list[str], avisa: AbiertasSinCita | None = None) -> Response:
+            return un_aviso(request, Boveda(web, request, vault_id), aviso_id, nivel, estado, errores, motivo, f, avisa)
         if errores := falta_motivo(motivo):
             return otra_vez(PeticionInvalida.estado, errores)
 

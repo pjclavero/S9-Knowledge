@@ -129,6 +129,7 @@ class RevelacionView(Modelo):
     destinatario_es: str | None = None
     estado: EstadoRevelacion | None = None
     nota_es: str | None = None
+    sin_palabras: list[ElementoVisible] = Field(default_factory=list, description="No consta con qué palabras se contaron: hay que volver a revelarlos.")
 
 
 class LlegaView(Modelo):
@@ -311,6 +312,25 @@ class PiezaCerradaView(Modelo):
     nivel_nuevo: NivelVisibilidad
 
 
+class CitaCerradaView(Modelo):
+    """Una cita que no se vería, porque está más cerrada ella, su fragmento o su documento, y sin la que no se ve lo que se abre. Solo si la ve
+    quien ordena; si no ve el fragmento o el documento que la cierra, no sale."""
+
+    evidence_id: ObjId
+    document_id: ObjId
+    ambito_id: ObjId
+    texto_es: str
+    decidible: bool = Field(description="Puede cambiar su nivel desde aquí.")
+
+
+class PiezaSinCitaView(Modelo):
+    """Algo que se abre y aun así no se verá: ninguna de sus citas se ve con ese nivel, y sin citas solo se le enseña a quien se le reveló."""
+
+    elemento: ElementoRef
+    texto_es: str
+    citas: list[CitaCerradaView] = Field(description="Vacía: no ve cuáles. No se le dice que las hay.")
+
+
 class AlcanceView(Modelo):
     """Lo que una clasificación cambia además del elemento. Solo lo que ve quien ordena."""
 
@@ -319,7 +339,17 @@ class AlcanceView(Modelo):
     sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Con una decisión anterior de una persona que esta cambia.")
     revelaciones: list[RevelacionView] = Field(default_factory=list, description="Vigentes sobre lo que se cierra: siguen valiendo.")
     siguen: list[ElementoRef] = Field(default_factory=list, description="Al decidir de una vez: lo que hay que abrir uno a uno.")
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Se abre, y no se verá.")
     aviso_es: str | None = None
+
+
+class CierreDescripcionView(Modelo):
+    """La descripción que cambiaría la orden y las otras que se cerrarían con ella: se llaman igual en el contrato. Solo las que ve quien ordena."""
+
+    huella: str = Field(description="Se devuelve con la orden: si ya no fuera esa, o no fueran esas, no se hace.")
+    texto_es: str
+    otras: list[ElementoVisible]
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
 
 
 class PiezaConNombreView(Modelo):
@@ -339,6 +369,7 @@ class NombreLegibleView(Modelo):
     titulos: list[str] = Field(description="Documentos más abiertos que el nombre cuyo título o ruta lo contiene. Solo es un aviso.")
     aviso_es: str
     sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Como en `AlcanceView`.")
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
 
 
 class ParadaView(Modelo):
@@ -381,6 +412,15 @@ class EquivalenciaView(Modelo):
     equivalencia_id: ObjId
     entidades: list[ObjId] = Field(min_length=2, max_length=2)
     nombres: list[str] = Field(min_length=2, max_length=2)
+    evidences: list[EvidenceView] = Field(default_factory=list, description="De las fuentes por las que la ve. Si la puso una persona, puede no "
+                                          "haber ninguna.")
+
+
+class ParejaView(Modelo):
+    """Dos entidades de las que se diría que son la misma, sin fundirlas."""
+
+    entidades: list[ObjId] = Field(min_length=2, max_length=2)
+    nombres: list[str] = Field(min_length=2, max_length=2)
 
 
 class ContradiccionView(Modelo):
@@ -402,9 +442,14 @@ class AvisoView(Modelo):
     document_id: ObjId | None = Field(default=None, description="Si el aviso es de un documento, un fragmento o una cita, el suyo.")
     clase: str = Field(description="nivel: se resuelve clasificando. contradiccion: la fuente nueva da otro dato, sin publicar. "
                                    "por_decidir: fragmentos que podrían decir lo que alguien ocultó. Los enseña `fragmentos`. "
-                                   "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel.")
-    afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo», todo lo que cambió, publicado o no. "
+                                   "sin_verlo: una orden cambió algo que quien la dio no ve; se da por visto, sin nivel. "
+                                   "cierre_copiado: algo sigue cerrado o retirado por lo que se decidió de otra cosa cuando eran una; igual.")
+    afectados: list[ElementoVisible] = Field(default_factory=list, description="En «sin_verlo» y «cierre_copiado», de qué habla, publicado o no. "
                                              "`nivel_publicado` y `nivel_fuente` son los de antes y después.")
+    copiado_es: str | None = Field(default=None, description="En «cierre_copiado», qué es: identidad, entidad o hecho.")
+    retirada: bool = Field(default=False, description="En «cierre_copiado»: no quedó cerrado, sino retirado.")
+    correccion_id: ObjId | None = Field(default=None, description="En «cierre_copiado», la orden que lo cerró o lo retiró, si consta y podría "
+                                                                  "deshacerla quien mira. Hay un aviso por orden.")
     elementos: list[ElementoRef] = Field(default_factory=list, description="Por decidir, texto nuevo: se deciden de una vez, o uno a uno.")
     uno_a_uno: list[ElementoRef] = Field(default_factory=list, description="Por decidir, dicen algo de lo ocultado: de una vez solo se cierran.")
     campo: str | None = None
@@ -477,6 +522,7 @@ class DeshacerView(Modelo):
     cambian: list[CambioView] = Field(default_factory=list, description="Con el mismo nivel, otro contenido u otras citas.")
     esperan: list[CambioView] = Field(default_factory=list, description="Quedaría por decidir.")
     sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Lo que alguien había decidido antes y esto cambia.")
+    sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
     aviso_es: str | None = None
 
 
@@ -484,6 +530,10 @@ class CambiosView(DeshacerView):
     """Lo que cambia al editar, retirar o fusionar. La `huella` vale para esa misma orden."""
 
     arrastra: list[ElementoVisible] = Field(default_factory=list, description="Al retirar una entidad: lo que deja de mostrarse con ella.")
+    no_se_funden: list[ParejaView] = Field(default_factory=list, description="Al fusionar: las que NO se fundirían, porque revelaría que son la "
+                                           "misma. Quedaría dicho que lo son; para fundirlas se confirma aparte (`revela_identidad`).")
+    identidad_revelada: bool = Field(default=False, description="Al fusionar: se ha confirmado que se revela, y se revelaría.")
+    sin_clasificar: list[ElementoVisible] = Field(default_factory=list, description="Dejaría de verse hasta que alguien lo clasifique.")
 
 
 class AristaView(GraphEdge):

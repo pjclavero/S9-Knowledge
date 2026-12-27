@@ -192,6 +192,9 @@ class DocumentoLeido:
 #: Versión del texto cuando el análisis de formularios lo cambió (casillas dibujadas escritas o etiqueta y valor
 #: unidos). Solo esos documentos cambian de versión; el resto conserva sus ids.
 VERSION_TEXTO_FORMULARIOS = "formularios-v1"
+#: Versión del texto cuando la lectura aparte de recuadros lo pudo cambiar (algún recuadro leído y escrito, o una
+#: tira que no se pudo leer por error o por tiempo): otros ids, con la huella del texto.
+VERSION_TEXTO_RECUADROS = "recuadros-v1"
 
 
 def _depende_del_reloj(f: dict) -> bool:
@@ -200,7 +203,12 @@ def _depende_del_reloj(f: dict) -> bool:
     r = f.get("relectura") or {}
     return (f.get("casillas_no_buscadas") == "plazo_agotado" or r.get("omitida") == "tope_de_tiempo_total"
             or f.get("diagnostico") in ("OCR_TIEMPO_AGOTADO", "OCR_FUERA_DE_PLAZO")
-            or r.get("diagnostico_relectura") == "OCR_TIEMPO_AGOTADO")
+            or r.get("diagnostico_relectura") == "OCR_TIEMPO_AGOTADO" or bool(f.get("recuadros_sin_tiempo")))
+
+
+def _tiras_fallidas(r: Any) -> int:
+    """Tiras de recuadros que no se pudieron leer (error de Tesseract o sin tiempo): el texto pudo ser otro."""
+    return sum(1 for t in getattr(r, "recuadros_tiras", None) or [] if t.get("motivo") in ("error", "tiempo_agotado"))
 
 
 def _versiones_texto(informe: dict[int, dict], texto: str) -> list[str]:
@@ -210,9 +218,10 @@ def _versiones_texto(informe: dict[int, dict], texto: str) -> list[str]:
     import hashlib
 
     cambio = any(f.get("casillas") or f.get("uniones_etiqueta_valor") for f in informe.values())
+    recuadros = any(f.get("recuadros_leidos") or f.get("recuadros_tiras_fallidas") for f in informe.values())
     reloj = any(_depende_del_reloj(f) for f in informe.values())
-    out = [VERSION_TEXTO_FORMULARIOS] if cambio else []
-    if cambio or reloj:
+    out = ([VERSION_TEXTO_FORMULARIOS] if cambio else []) + ([VERSION_TEXTO_RECUADROS] if recuadros else [])
+    if cambio or recuadros or reloj:
         out.append("huella-" + hashlib.sha256(texto.encode("utf-8")).hexdigest()[:16])
     return out
 
@@ -229,31 +238,103 @@ MOTIVO_DESCARTE = {"rellena": "estar relleno entero (viñeta o icono)",
                    "peine": "ser recuadros de dígitos o letras pegados",
                    "tope": "superar el tope de casillas por imagen (quedan más sin mirar)",
                    "no_confirmada": "no confirmarse a la resolución real (puede ser una casilla de trazo fino)"}
+#: Por qué una casilla dibujada quedó sin decidir (regla de `casillas_detalle`, aviso visible).
+MOTIVO_DUDOSA = {"glifo_contradice": "un glifo leído en el recuadro que contradice su tinta",
+                 "contornos_contradicen": "contornos del mismo recuadro con estados distintos",
+                 "palabra_toca": "una palabra que toca el recuadro",
+                 "lectura_ambigua": "una lectura que puede ser un dígito",
+                 "tinta_intermedia": "tinta a medias",
+                 "sin_etiqueta": "no tener etiqueta propia (recuadro suelto, icono o contorno fantasma)",
+                 "tinta_sin_forma": "tinta sin forma de marca (un dígito, una letra o un dibujo)",
+                 "pagina_dudosa": "estar en una lectura dudosa (no se afirma un estado sobre ella)",
+                 "letra_leida": "una letra o una cifra leída dentro (no un aspa)",
+                 "letra_dudosa": "una letra leída dentro sin confianza, en un aspa que no es clara",
+                 "letra_sin_comprobar": "no poder leer lo que hay dentro (error o sin tiempo)"}
 
 
 def _marcar_dudosas(tramos: list[TramoPagina], informe: dict[int, dict]) -> tuple[list[TramoPagina], list[int], list[dict]]:
     """Páginas con texto OCR cuya calidad pide revisión humana: sus tramos OCR quedan `dudoso` y cada página da un
     aviso visible. El texto no se descarta ni se da por bueno en silencio. También avisa de las casillas que no se
     pudieron buscar en una imagen suelta."""
-    dudosas = sorted(n for n, f in informe.items()
-                     if (f.get("calidad_ocr") or {}).get("decision") == "revision_humana" and f.get("lineas_ocr", 1))
+    def decision(f: dict) -> str | None:
+        return (f.get("calidad_ocr") or {}).get("decision")
+
+    def revision_inicial(f: dict) -> bool:
+        # Una página que pedía revisión humana la sigue pidiendo aunque su relectura gane: releer no la da por buena.
+        return ((f.get("relectura") or {}).get("calidad_inicial") or {}).get("decision") == "revision_humana"
+    from .estructura import RELEER_SI_MEDIA_MENOR
+
+    def baja(f: dict) -> bool:
+        # La lectura ELEGIDA sigue por debajo del umbral de releer, a cualquier resolución (a 400 ppp ya no se pide
+        # «releer», pero tampoco se da por buena).
+        media = (f.get("calidad_ocr") or {}).get("confianza_media")
+        return media is not None and media < RELEER_SI_MEDIA_MENOR
     con_texto = {t.pagina for t in tramos if t.ocr}
-    dudosas = [n for n in dudosas if n in con_texto]
+    revision = sorted(n for n, f in informe.items() if (decision(f) == "revision_humana" or revision_inicial(f))
+                      and f.get("lineas_ocr", 1) and n in con_texto)
+    # «Releer» que se queda en «releer» (la relectura no mejora, se omite o no se hace) o una lectura elegida que sigue
+    # por debajo del umbral: tampoco se da por buena.
+    releer = sorted(n for n, f in informe.items() if (decision(f) == "releer_mayor_resolucion" or baja(f))
+                    and f.get("lineas_ocr", 1) and n in con_texto and n not in revision)
+    dudosas = sorted(revision + releer)
     avisos = []
-    for n in dudosas:
-        c = informe[n]["calidad_ocr"]
-        informe[n]["texto_dudoso"] = True
+    for n in revision:
+        f = informe[n]
+        c = f["calidad_ocr"]
+        ini = (f.get("relectura") or {}).get("calidad_inicial") or {}
+        # Si la pedía la primera lectura y la relectura ganó, el motivo es el de la primera (la final no tiene).
+        motivo = c.get("motivo") if c.get("decision") == "revision_humana" else \
+            f"{ini.get('motivo')} en la primera lectura (media {ini.get('confianza_media')}); releída"
+        f["texto_dudoso"] = True
         avisos.append({"code": "pagina_confianza_baja", "pagina": n,
                        "message_es": f"página {n}: texto OCR dudoso (confianza media {c.get('confianza_media')}, "
-                                     f"{c.get('motivo')}); se conserva para revisión humana"})
+                                     f"{motivo}); se conserva para revisión humana"})
+    for n in releer:
+        f = informe[n]
+        rel = f.get("relectura") or {}
+        gano = any(z.get("elegida") == "relectura" for z in rel.get("zonas") or [])
+        por_que = (f"relectura omitida ({rel['omitida']})" if rel.get("omitida")
+                   else f"relectura fallida ({rel['diagnostico_relectura']})" if rel.get("diagnostico_relectura")
+                   else f"la relectura a {rel['dpi_relectura']} ppp mejoró pero no llega a {RELEER_SI_MEDIA_MENOR}"
+                   if gano and rel.get("dpi_relectura")
+                   else "la relectura no mejoró" if rel.get("dpi_relectura")
+                   else f"leída a {f.get('dpi')} ppp sin relectura" if f.get("dpi") else "sin relectura")
+        f["texto_dudoso"] = True
+        avisos.append({"code": "pagina_releer_sin_mejora", "pagina": n,
+                       "message_es": f"página {n}: confianza baja (media {f['calidad_ocr'].get('confianza_media')}) "
+                                     f"y {por_que}; se conserva para revisión humana"})
     for n, f in sorted(informe.items()):
+        if f.get("recuadros_sin_leer"):
+            avisos.append({"code": "recuadros_sin_leer", "pagina": n,
+                           "message_es": f"página {n}: {f['recuadros_sin_leer']} recuadros con contenido (dígitos, "
+                                         "letras o marcas) que el OCR no leyó; ese contenido falta del texto: "
+                                         "revisar a mano"})
+        if f.get("recuadros_sin_tiempo"):
+            avisos.append({"code": "recuadros_sin_tiempo", "pagina": n,
+                           "message_es": f"página {n}: se acabó el tiempo para leer aparte los recuadros y comprobar "
+                                         "las marcas; lo que quedó sin leer falta del texto y la lectura es "
+                                         "provisional: revisar a mano"})
+        if f.get("recuadros_no_buscados"):
+            avisos.append({"code": "recuadros_no_buscados", "pagina": n,
+                           "message_es": f"página {n}: no se buscaron recuadros con contenido "
+                                         f"({f['recuadros_no_buscados']}); puede faltar contenido: revisar a mano"})
+        if f.get("recuadros_sin_su_linea"):
+            avisos.append({"code": "recuadros_sin_su_linea", "pagina": n,
+                           "message_es": f"página {n}: {f['recuadros_sin_su_linea']} lecturas de recuadros quedan "
+                                         "sueltas en el texto: la línea de su etiqueta no se leyó con confianza; "
+                                         "revisar a mano a qué etiqueta pertenecen"})
         motivo = f.get("casillas_no_buscadas")
         if motivo and motivo != "resolucion_supuesta":
             avisos.append({"code": "casillas_no_buscadas", "pagina": n,
                            "message_es": f"página {n}: no se pudieron buscar casillas dibujadas ({motivo})"})
         if f.get("casillas_dudosas"):
-            motivos = "".join(f", {v} por {MOTIVO_DESCARTE.get(k, k)}"
-                              for k, v in sorted((f.get("casillas_descartadas") or {}).items()))
+            reglas: dict[str, int] = {}
+            for d in f.get("casillas_detalle") or []:
+                if d.get("marcada") is None:
+                    reglas[d.get("regla") or "?"] = reglas.get(d.get("regla") or "?", 0) + 1
+            motivos = "".join(f", {v} por {MOTIVO_DUDOSA.get(k, k)}" for k, v in sorted(reglas.items()))
+            motivos += "".join(f", {v} por {MOTIVO_DESCARTE.get(k, k)}"
+                               for k, v in sorted((f.get("casillas_descartadas") or {}).items()))
             avisos.append({"code": "casillas_dudosas", "pagina": n,
                            "message_es": f"página {n}: {f['casillas_dudosas']} casillas dibujadas sin decidir si están "
                                          f"marcadas (no se escriben{motivos}); revisar a mano"})
@@ -551,6 +632,24 @@ def leer_pdf(data: bytes | Path, *, nombre: str = "fuente.pdf", min_caracteres: 
                 fila["casillas_no_buscadas"] = r.casillas_no_buscadas
             if getattr(r, "casillas_descartadas", None):
                 fila["casillas_descartadas"] = dict(r.casillas_descartadas)
+            if getattr(r, "casillas_detalle", None):
+                fila["casillas_detalle"] = list(r.casillas_detalle)
+            if getattr(r, "recuadros_sin_leer", None) is not None:
+                fila["recuadros_sin_leer"] = r.recuadros_sin_leer
+                fila["segundos_recuadros"] = getattr(r, "segundos_recuadros", 0.0)
+            if getattr(r, "recuadros_leidos", None) is not None:
+                fila["recuadros_leidos"] = r.recuadros_leidos
+                fila["segundos_lectura_recuadros"] = getattr(r, "segundos_lectura_recuadros", 0.0)
+            if getattr(r, "recuadros_tiras", None):
+                fila["recuadros_tiras"] = list(r.recuadros_tiras)
+            if getattr(r, "recuadros_sin_su_linea", 0):
+                fila["recuadros_sin_su_linea"] = r.recuadros_sin_su_linea
+            if _tiras_fallidas(r):
+                fila["recuadros_tiras_fallidas"] = _tiras_fallidas(r)
+            if getattr(r, "recuadros_sin_tiempo", False):
+                fila["recuadros_sin_tiempo"] = True
+            if getattr(r, "recuadros_no_buscados", None):
+                fila["recuadros_no_buscados"] = r.recuadros_no_buscados
             if r.diagnostico is None:
                 fila["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
             if n in relecturas:
@@ -755,6 +854,20 @@ def leer_imagen(data: bytes | Path, *, nombre: str, ocr: Any = AUTO) -> Document
             informe[r.pagina]["casillas_no_buscadas"] = r.casillas_no_buscadas
         if getattr(r, "casillas_descartadas", None):
             informe[r.pagina]["casillas_descartadas"] = dict(r.casillas_descartadas)
+        if getattr(r, "casillas_detalle", None):
+            informe[r.pagina]["casillas_detalle"] = list(r.casillas_detalle)
+        if getattr(r, "recuadros_sin_leer", None) is not None:
+            informe[r.pagina]["recuadros_sin_leer"] = r.recuadros_sin_leer
+        if getattr(r, "recuadros_leidos", None) is not None:
+            informe[r.pagina]["recuadros_leidos"] = r.recuadros_leidos
+        if getattr(r, "recuadros_sin_su_linea", 0):
+            informe[r.pagina]["recuadros_sin_su_linea"] = r.recuadros_sin_su_linea
+        if _tiras_fallidas(r):
+            informe[r.pagina]["recuadros_tiras_fallidas"] = _tiras_fallidas(r)
+        if getattr(r, "recuadros_sin_tiempo", False):
+            informe[r.pagina]["recuadros_sin_tiempo"] = True
+        if getattr(r, "recuadros_no_buscados", None):
+            informe[r.pagina]["recuadros_no_buscados"] = r.recuadros_no_buscados
         if r.diagnostico is None:
             informe[r.pagina]["calidad_ocr"] = calidad_ocr(r.lineas, r.dpi, r.lineas_descartadas)
         if campos_ocr:

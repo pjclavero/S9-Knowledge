@@ -198,6 +198,22 @@ def test_fila_partida_al_70_por_ciento_del_paso_o_sin_primera_celda_es_dudosa():
     assert o.tablas == 1 and o.tablas_por_celdas == 0
 
 
+def test_el_umbral_de_fila_pegada_decide_entre_el_70_y_el_90_por_ciento():
+    """`rejilla` directa, con columnas dadas (sin la detección de tablas delante): la única regla que decide es la
+    de la fila pegada. Continuación (con primera celda) al 70 % del paso: dudosa; al 90 %: fila de verdad."""
+    bordes = [(0.05, 0.4), (0.4, 0.75), (0.75, 0.95)]
+
+    def filas(prop: float) -> list[ol.Elemento]:
+        cont = 0.26 + 0.03 * prop
+        ys = [0.2, 0.23, 0.26, cont, cont + 0.03]
+        datos = [("Pieza", "Peso", "Precio"), ("Tuerca", "3", "10"), ("Perno", "5", "8"), ("larga", None, "templado"),
+                 ("Clavo", "1", "2")]
+        return [L(c, x, x + 0.1, y) for (f, y) in zip(datos, ys) for c, x in zip(f, (0.1, 0.45, 0.8)) if c]
+    assert ol.rejilla(filas(0.70), bordes) is None
+    r = ol.rejilla(filas(0.90), bordes)
+    assert r is not None and [len(f) for f in r] == [3, 3, 3, 2, 3]
+
+
 def test_indice_a_tres_columnas_no_es_una_tabla():
     """Un índice: entradas cortas, renglones alineados entre columnas, pero listas largas."""
     cols = [[L(f"{p}entrada {i}, {i + 3}", x, x + 0.12 + 0.01 * (i % 5), 0.1 + i * 0.011, 0.01) for i in range(60)]

@@ -71,3 +71,23 @@ def _l(conf, palabras=5):
 def test_calidad_de_una_pagina_ocr(lineas, dpi, descartadas, decision):
     r = calidad_ocr(lineas, dpi, descartadas)
     assert r["decision"] == decision
+
+
+def test_cada_etiqueta_tras_una_raya_abre_su_campo_sin_horas_rutas_ni_prosa():
+    """Dos pares en un renglón separados por «|» (una raya vertical leída por el OCR): el primero no se traga al
+    segundo. Horas, rutas, direcciones web y prosa con dos puntos no abren campo."""
+    from s9k_integracion.estructura import campos_de_linea
+
+    assert campos_de_linea("Apellidos: Ferrer Navarro | Nombre: Víctor") == [("Apellidos", "Ferrer Navarro"),
+                                                                           ("Nombre", "Víctor")]
+    assert campos_de_linea("Apellidos: | Ferrer Navarro | Nombre: | Víctor") == [("Apellidos", "Ferrer Navarro"),
+                                                                               ("Nombre", "Víctor")]
+    assert campos_de_linea("| Ferrer Navarro | Nombre: | Víctor") == [("Nombre", "Víctor")]
+    assert campos_de_linea("Nota: a | b | Nombre: Ana") == [("Nota", "a | b"), ("Nombre", "Ana")]    # «b» no se pierde
+    assert campos_de_linea("Hora: 10:30 | Carpeta: C:/socios/12") == [("Hora", "10:30"), ("Carpeta", "C:/socios/12")]
+    assert campos_de_linea("Web: http://ejemplo.es | Fax:") == [("Web", "http://ejemplo.es"), ("Fax", None)]
+    # Sin otra etiqueta tras la raya, la regla de siempre: una línea, un campo (o ninguno).
+    assert campos_de_linea("Entrada 10:30 | Salida 12:00") == []
+    assert campos_de_linea("Nota: dijo lo siguiente: que no | y él respondió: vale") == [
+        ("Nota", "dijo lo siguiente: que no | y él respondió: vale")]
+    assert campos_de_linea("Nombre: Lucía") == [("Nombre", "Lucía")] and campos_de_linea("a las 10:30") == []
