@@ -247,20 +247,54 @@ def test_ver_como_no_ensena_sin_cita_lo_que_a_quien_mira_no_se_le_muestra():
     assert x in como("director")                               # se ha revelado también a quien mira
 
 
-def test_ver_como_no_ensena_lo_que_quien_mira_solo_alcanza_por_un_documento_que_no_ve():
-    """La carta tiene algo secreto y nace secreta entera, con una cita suya a la vista. A quien dirige la partida no se le muestra lo que dice;
-    a Ana se le reveló. Mirar como ella no se lo da."""
+def test_ver_como_da_una_cita_sin_su_documento_mientras_no_lo_cierre_nadie():
+    """La carta tiene algo secreto y nace secreta entera, con una cita suya a la vista: quien dirige la partida la lee, sin saber de dónde es, y
+    también al mirar como Ana, aunque a Ana se le revele la carta. Si alguien cierra la carta, solo la lee Ana: mirar como ella no se la da."""
     w, x = Mundo(), clm("sello")
     l = Lote("carta", doc="carta")
     l.frase("Nadie más lo sabe", nivel="secreto", citada=False)
-    l.afirma(l.referir(ANA), "custodia", "el sello", l.frase("Ana custodia el sello"), clave="sello")
+    l.afirma(l.referir(ANA), "custodia", "el sello", cita := l.frase("Ana custodia el sello"), clave="sello")
     w.lote(l)
-    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("afirmacion", x)], Destinatario(tipo="personaje", id=ANA), 3)))
-    s = servicio(w.almacen)
-    mia = s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
-    assert mia._p.ve_registro(M.AFIRMACION, x) and x not in sabe(mia)                                      # si no, no se prueba nada
-    como = lambda quien: sabe(s.abrir(V, usr(quien), Seleccion(ver_como=ANA, ambito_id=P1_)))  # noqa: E731
-    assert x in sabe(s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA))) and x not in como("director") and x in como("general")
+
+    def de(q):
+        return [(c.quote, bool(c.document_title)) for c in q.afirmacion(x).evidences] if x in sabe(q) else None
+
+    def leen():
+        s = servicio(w.almacen)
+        mia = s.abrir(V, usr("director"), Seleccion(ambito_id=P1_))
+        assert not mia._p.ve_registro(M.DOCUMENTO, l.doc)                                                  # si no, no se prueba nada
+        return [de(q) for q in (mia, s.abrir(V, usr("jugador"), Seleccion(personaje_id=ANA)), *(
+            s.abrir(V, usr(quien), Seleccion(ver_como=ANA, ambito_id=P1_)) for quien in ("director", "general")))]
+    sin, con = [("Ana custodia el sello", False)], [("Ana custodia el sello", True)]
+    assert leen() == [sin] * 4
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "referencia"}, "menos cerrada que su fuente")
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("documento", l.doc)], Destinatario(tipo="personaje", id=ANA), 3)))
+    assert leen() == [sin, con, sin, con]
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, "la carta no la lee nadie")
+    for i in (w.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], cita):
+        corregir(w, "cambiar_visibilidad", [i], {"nivel": "general"}, f"esto sí: {i}")
+    assert leen() == [None, con, None, con]
+
+
+@pytest.mark.parametrize("primero, despues", [(ANA, BRUNO), (BRUNO, ANA)])
+def test_el_grupo_no_lee_una_cita_que_a_uno_se_le_cerro_despues_de_revelarsela(primero, despues):
+    """Se le revela a uno, alguien cierra su fragmento y se le revela al otro. Al primero se le ha cerrado, hasta que se la vuelvan a revelar."""
+    w = Mundo(sin={"correccion", "sesion9"})
+    cita, = (r["id"] for (e, _, _), r in w.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Dicen que Bruno robó el grano")
+
+    def se_la_revelan(a):
+        w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("evidencia", cita)], Destinatario(tipo="personaje", id=a), 2)))
+
+    def la_leen():
+        s = servicio(w.almacen)
+        return [s.abrir(V, usr("director"), Seleccion(ver_como=x, ambito_id=P1_))._p.ve_registro(M.EVIDENCIA, cita) for x in (primero, despues, GRUPO)]
+    se_la_revelan(primero)
+    corregir(w, "cambiar_visibilidad", [w.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"]], {"nivel": "secreto"}, "el pasaje no lo lee nadie")
+    corregir(w, "cambiar_visibilidad", [cita], {"nivel": "partida"}, "la frase, sí")
+    se_la_revelan(despues)
+    assert la_leen() == [False, True, False]
+    se_la_revelan(primero)
+    assert la_leen() == [True, True, True]
 
 
 def lo_dice(w, doc, nivel, palabras, solo=None):

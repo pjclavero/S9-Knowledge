@@ -14,9 +14,10 @@ import pytest
 from consultar import diferencias, en_bytes, ids_de
 from mundo import (ANA, BRUNO, CAMPANA, CUERVO, EVA, LECTORES, OBRA, P1, P1_, P2_, PASAJE, PUERTO, R, SOMBRA, T, TODOS, TREGUA, V, Accesos, Lote,
                    Mundo, Seleccion, corregir, grupo, derive_id, elemento, revelacion, servicio, usr, Destinatario)
-from ocultaciones import BAILE, BUSCA, COMPRA, DAMA, FUE, cuaderno, ocultar_pasaje, sin_nombre, vaiven
+from ocultaciones import BAILE, BUSCA, COMPRA, DAMA, FUE, cuaderno, ocultar_pasaje, reservado_por_una_frase, sin_nombre, vaiven
 from s9k_contrato.web import DimensionTemporal
 from s9k_integracion.escritor import modelo as M
+from s9k_integracion.escritor.lectura import documento_de_la_cita, visible
 from s9k_web import Cuenta, NoEncontrado, PeticionInvalida, SinPermiso, textos
 from s9k_web.acceso import resolver
 from s9k_web.errores import NoDisponible
@@ -200,18 +201,59 @@ def test_estado_y_avisos_dependen_de_lo_que_ve_cada_uno(m):
     assert b"revision" not in general.exportar()                             # la revisión del grafo no se muestra
 
 
-def test_lo_que_dice_un_documento_que_no_ve_entero_no_mantiene_vigente_lo_que_lee():
-    """El cuaderno tiene algo secreto, así que nace secreto entero, con una cita suya a la vista. Si por ella el hecho saliera vigente, quien no
-    ve el cuaderno notaría que está."""
+def test_lo_que_dice_a_la_vista_un_documento_que_no_ve_mantiene_vigente_lo_que_lee_hasta_que_alguien_lo_cierra():
+    """El cuaderno tiene algo secreto, así que nace secreto entero, con una cita suya a la vista. Quien no ve el cuaderno lee la cita, sin que se le
+    diga de dónde es, y el hecho sigue vigente por ella. Si alguien cierra el cuaderno, no notaría que está."""
     w = Mundo()
     l = Lote("cuaderno", doc="cuaderno")
     l.frase("Bruno lo sabe todo", nivel="secreto", citada=False)
     l.afirma(l.referir(ANA), "guarda", "la llave", cita := l.frase("Ana guarda aún la llave"))
     w.lote(l)
-    q = abrir(w, "ana")
-    assert q._p.ve_registro(M.EVIDENCIA, cita) and not q._p.ve_registro(M.DOCUMENTO, l.doc)                # si no, no se prueba nada
-    x = q.afirmacion(clm("guarda-1"))
-    assert (x.state, [c.quote for c in x.evidences]) == ("reemplazada", ["Ana guarda la llave"])
+
+    def lee():
+        q = abrir(w, "ana")
+        x = q.afirmacion(clm("guarda-1"))
+        assert not q._p.ve_registro(M.DOCUMENTO, l.doc) and b"cuaderno" not in q.exportar()
+        return x.state, [(c.quote, bool(c.document_title)) for c in x.evidences]
+    assert lee() == ("vigente", [("Ana guarda la llave", True), ("Ana guarda aún la llave", False)])
+    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, "el cuaderno no lo lee nadie")
+    for i in (w.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], cita):
+        corregir(w, "cambiar_visibilidad", [i], {"nivel": "general"}, f"esto sí: {i}")                      # lo cierra solo el documento
+    assert lee() == ("reemplazada", [("Ana guarda la llave", True)])
+
+
+def test_una_cita_cuyo_documento_no_ve_va_sin_nada_de_el_ni_que_diga_que_falta():
+    """Ni por el orden: por la ruta iría antes el abrojo. Ni por salir dos veces una frase que está en dos documentos. Ni en un recuento."""
+    w, hecho = Mundo(), clm("pozo")
+    antes = abrir(w, "anónimo").resumen().documents
+    suyos = dict(reservado_por_una_frase(w, doc, texto, "pozo") for doc, texto in (
+        ("abrojo", "Vio Ana el pozo"), ("brezo", "Ana vio el pozo"), ("cardo", "Ana vio el pozo")))
+    q, todo = abrir(w, "anónimo"), abrir(w, "dirección general")
+    citas = q.afirmacion(hecho).evidences
+    assert [(c.quote, c.document_title, c.vault_path, c.page, c.char_start, c.char_end) for c in citas] == [
+        (x, "", "", None, 0, len(x)) for x in ("Ana vio el pozo", "Vio Ana el pozo")]
+    assert [(c.quote, bool(c.document_title)) for c in todo.afirmacion(hecho).evidences] == [
+        ("Vio Ana el pozo", True), ("Ana vio el pozo", True), ("Ana vio el pozo", True)]
+    assert q.resumen().documents == antes and todo.resumen().documents > antes
+    assert q.documentos_de(suyos.values()) == {} and {*todo.documentos_de(suyos.values()).values()} == {*suyos}
+    for cita in suyos.values():
+        with pytest.raises(NoEncontrado):
+            q.cita(cita)
+    dicho = q.exportar().decode() + str(q._p.donde_se_lee("pozo")[0].contexto_es)
+    assert not [x for x in ("abrojo", "brezo", "cardo", *suyos) if x in dicho]
+
+
+def test_el_documento_de_una_cita_es_el_que_dice_el_escritor(m):
+    """`documento_de` no repite decisiones: tiene que dar lo mismo que `documento_de_la_cita` a cada lector."""
+    w, casos = Mundo(), set()
+    reservado_por_una_frase(w, "abrojo", "Vio Ana el pozo", "pozo")
+    for lector in LECTORES:
+        p = abrir(w, lector)._p
+        for r in p._b.todos(M.EVIDENCIA):
+            suyo = documento_de_la_cita(p._b, r["id"], p._ctx)
+            assert p.documento_de(r["id"]) == (suyo and suyo["id"]) and p.ve_registro(M.EVIDENCIA, r["id"]) == visible(p._b, M.EVIDENCIA, r["id"], p._ctx)
+            casos.add((p.ve_registro(M.EVIDENCIA, r["id"]), suyo is not None))
+    assert casos == {(True, True), (True, False), (False, False)}                                          # si no, no se prueba nada
 
 
 def test_un_nombre_que_ya_solo_dice_en_secreto_una_fuente_no_se_ve_aunque_se_vea_su_cita():

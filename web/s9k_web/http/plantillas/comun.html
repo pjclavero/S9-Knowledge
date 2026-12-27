@@ -50,7 +50,7 @@
 {% for e in evidencias %}
 <figure class="cita">
   <blockquote>{{ e.quote }}</blockquote>
-  <figcaption><cite>{{ e.document_title }}</cite>{% if e.page is not none %}, página {{ e.page }}{% endif %} <span class="ruta">{{ e.vault_path }}</span>{% if boveda %} <a href="{{ boveda.enlace("/cita/" ~ e.evidence_id) }}">Abrir en su documento</a>{% endif %}</figcaption>
+  {% if e.document_title %}<figcaption><cite>{{ e.document_title }}</cite>{% if e.page is not none %}, página {{ e.page }}{% endif %} <span class="ruta">{{ e.vault_path }}</span>{% if boveda %} <a href="{{ boveda.enlace("/cita/" ~ e.evidence_id) }}">Abrir en su documento</a>{% endif %}</figcaption>{% endif %}
 </figure>
 {% endfor %}
 {% endmacro %}

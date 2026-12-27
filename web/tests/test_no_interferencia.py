@@ -7,9 +7,9 @@ import pytest
 
 from consultar import diferencias, en_bytes, ids_de
 from escritor_fabrica import decision
-from mundo import (ANA, LECTORES, OBRA, P1_, PARTES, PASAJE, PASAJE_CORTO, R, T, V, Accesos, Lote, Mundo, Seleccion, corregir, derive_id,
-                   elemento, servicio)
-from ocultaciones import COMPRA, cuaderno, espera_a_medias, ocultar_pasaje, sin_nombre, vaiven
+from mundo import (ANA, LECTORES, OBRA, P1, P1_, PARTES, PASAJE, PASAJE_CORTO, R, T, V, Accesos, Destinatario, Lote, Mundo, Seleccion, corregir,
+                   derive_id, elemento, revelacion, servicio)
+from ocultaciones import COMPRA, cuaderno, espera_a_medias, ocultar_pasaje, reservado_por_una_frase, sin_nombre, vaiven
 from podar import podar
 from puesto import Puesto
 from s9k_integracion.escritor import modelo as M
@@ -61,8 +61,23 @@ def a_medias():
     return w
 
 
+@pytest.fixture(scope="module")
+def sin_documento():
+    """Citas a la vista de documentos que nadie más ve: la misma frase en dos, otra en otro, y una revelada a Ana cuyo fragmento se cerró antes."""
+    w = Mundo()
+    for doc, texto in (("abrojo", "Vio Ana el pozo"), ("brezo", "Ana vio el pozo"), ("cardo", "Ana vio el pozo")):
+        reservado_por_una_frase(w, doc, texto, "pozo")
+    l = Lote("diente", ambito=P1, nivel="partida", sesion=1, doc="diente")
+    l.afirma(l.referir(ANA), "teme", "al pozo", cita := l.frase("Ana teme al pozo"), clave="teme-pozo")
+    w.lote(l)
+    corregir(w, "cambiar_visibilidad", [w.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"]], {"nivel": "secreto"}, "nadie lee ese pasaje")
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("evidencia", cita)], Destinatario(tipo="personaje", id=ANA), 1)))
+    assert servicio(w.almacen).abrir(V, *LECTORES["ana"][:2])._p.ve_registro(M.EVIDENCIA, cita)                # si no, no se prueba nada
+    return w
+
+
 @pytest.mark.parametrize("nombre", LECTORES)
-@pytest.mark.parametrize("mundo", ["completo", "ocultado", "a_medias"])
+@pytest.mark.parametrize("mundo", ["completo", "ocultado", "a_medias", "sin_documento"])
 def test_quitar_del_almacen_lo_que_no_ve_no_cambia_nada(request, mundo, nombre):
     completo = request.getfixturevalue(mundo)
     usuario, sel, _ = LECTORES[nombre]

@@ -14,6 +14,7 @@ import pytest
 import s9k_contrato.web as contrato_web
 from http_cliente import Navegador, a_la_vista, montar
 from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, TREGUA, V, Lote, Mundo, derive_id, ent
+from ocultaciones import reservado_por_una_frase
 from puesto import CLAVE, Puesto
 from s9k_contrato import comun, conocimiento, ejecucion, publicacion
 from s9k_web.http import etiquetas
@@ -220,6 +221,17 @@ def test_cronologia_cita_y_documento_solo_con_lo_que_se_ve(app, w):
     d = f"{b}/documentos/{derive_id('doc', V, 'cronica')}"
     ve, no_ve = (a_la_vista(dentro(app, q).ver(d).texto) for q in ("general", "jugador"))
     assert "Ana teme al mar" in ve and "Ana teme al mar" not in no_ve and "Ana vive en Puerto" in no_ve
+
+
+def test_una_cita_sin_documento_se_ensena_sola(tmp_path):
+    """Quien no ve el documento lee la frase: sin pie, sin enlace y sin que se distinga «en la fuente» de otra que dice lo mismo."""
+    mundo = Mundo()
+    doc, cita = reservado_por_una_frase(mundo, "abrojo", "Vio Ana el pozo", "pozo")
+    app, b = montar(Puesto(tmp_path, mundo)), f"/bovedas/{V}"
+    ve, no_ve = (dentro(app, q).ver(f"{b}/afirmaciones/{derive_id('clm', V, 'pozo')}").texto for q in ("general", "jugador"))
+    assert "Vio Ana el pozo" in ve and "Vio Ana el pozo" in no_ve and "<figcaption>" in ve and f"/cita/{cita}" in ve
+    assert "<figcaption>" not in no_ve and f"/cita/{cita}" not in no_ve and doc not in no_ve and "abrojo" not in no_ve
+    assert dentro(app, "jugador").ver(f"{b}/cita/{cita}").estado == 404
 
 
 # ------------------------------------------------------------- textos
