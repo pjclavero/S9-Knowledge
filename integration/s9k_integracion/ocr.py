@@ -102,7 +102,9 @@ def _ejecutar(argv: Sequence[str], *, plazo_s: float) -> subprocess.CompletedPro
 #: antes del primero o tras el último; junto a una etiqueta, solo con lados que acaben o un lado vertical.
 #: v12: pasada final: una casilla con tinta (o que era [X]) que acaba dudosa deja dudoso su grupo, en cascada; el
 #: relleno y esa duda alcanzan a su renglón aunque lejos, si no hay otra casilla en medio.
-DETECTOR_FORMULARIOS = "casillas-v12"
+#: v13: también la que queda sin etiqueta, la cruzada sin tinta y la del glifo que contradice; el recuadro que falta
+#: junto a una etiqueta, en todo el renglón.
+DETECTOR_FORMULARIOS = "casillas-v13"
 #: Lado de una casilla de formulario, en mm. Más pequeña se confunde con letras; más grande es un recuadro.
 CASILLA_LADO_MM = (2.8, 8.0)
 #: Tinta del interior de la casilla (sin el borde): marcada por encima, vacía por debajo; en medio, dudosa.
@@ -485,23 +487,26 @@ def _grupo_con_rellena(cs: "ResultadoCasillas") -> "ResultadoCasillas":
                              for i, c in enumerate(cs)])
 
 
-#: Reglas de `MotorOcr._letras_en_marcadas`: la casilla era [X] y quedó dudosa.
-_ERA_MARCADA = frozenset({"letra_leida", "letra_dudosa", "letra_sin_comprobar"})
+#: Reglas que dejan dudosa una casilla que era, o pudo ser, una marca aunque tenga poca tinta: las de
+#: `MotorOcr._letras_en_marcadas` (era [X]); `cruzado_sin_tinta` (un trazo la cruza); `glifo_contradice` (con poca
+#: tinta, lo leído que la contradice era una marca; con tinta, ya es fuente por la tinta).
+_ERA_MARCADA = frozenset({"letra_leida", "letra_dudosa", "letra_sin_comprobar", "cruzado_sin_tinta",
+                          "glifo_contradice"})
 
 
 def _propagar_dudas(cs: Sequence["CasillaDibujada"]) -> Sequence["CasillaDibujada"]:
     """Pasada FINAL, tras todas las reglas (`casillas_en_lineas`, con lo que dejaron `_letras_en_marcadas` y la
     conciliación): una casilla con tinta, o que era [X], que acaba dudosa deja dudoso su grupo alineado
     (`_alineadas`, en fila, por renglón, y en columna): `grupo_dudoso`. Si alguna de ellas tenía tinta (otra [X]),
-    también su grupo, hasta que no cambie nada. Si no, las demás saldrían «[ ]» con la elegida callada. Un recuadro
-    `sin_etiqueta` (suelto, icono, contorno fantasma: no es una casilla del formulario) no deja dudoso a nadie. Sin
-    cambios, devuelve la misma lista."""
+    también su grupo, hasta que no cambie nada. Si no, las demás saldrían «[ ]» con la elegida callada. También una
+    `sin_etiqueta` con tinta (la elegida sin texto leído): un icono alineado con casillas de su tamaño cuesta
+    dudosas, nunca un estado falso. Sin cambios, devuelve la misma lista."""
     if len(cs) < 2:
         return cs
     cajas = [c.caja for c in cs]
 
-    def fuente(c: "CasillaDibujada") -> bool:   # con tinta o era [X], y del formulario
-        return (c.tinta > CASILLA_VACIA_MAX or c.regla in _ERA_MARCADA) and c.regla != "sin_etiqueta"
+    def fuente(c: "CasillaDibujada") -> bool:   # con tinta, o era (o pudo ser) una marca
+        return c.tinta > CASILLA_VACIA_MAX or c.regla in _ERA_MARCADA
     pendientes = [i for i, c in enumerate(cs) if c.marcada is None and fuente(c)]
     vistas, malas = set(pendientes), set()
     while pendientes:
@@ -1170,9 +1175,10 @@ def falta_recuadro_junto_a_etiqueta(img, tsv: str, casillas: "ResultadoCasillas 
     `ETIQUETA_RECUADRO_MAX` lados), se mira la imagen a su izquierda y a su derecha: un recuadro del tamaño de los de
     la fila con sus lados de arriba y abajo (`FILA_LADO_MIN`) y tinta dentro (no relleno) es uno que falta, si
     además sus líneas acaban en él (por los dos lados), o tiene un lado vertical y la línea acaba en ese lado (un
-    renglón de tabla de altura parecida, con las líneas que siguen, no lo es). Entonces ninguna del grupo contiguo
-    de la fila (`_alineadas`, no toda la fila de la página) se da por buena (`fila_sin_recuadro`) y se avisa
-    (`descartadas["falta_recuadro"]`)."""
+    renglón de tabla de altura parecida, con las líneas que siguen, no lo es). Entonces ninguna de su grupo en el
+    renglón (`_alineadas(renglon=True)`: aunque lejos, si no hay otra casilla en medio) se da por buena
+    (`fila_sin_recuadro`) y se avisa (`descartadas["falta_recuadro"]`). Las palabras se miran en todo el renglón
+    hasta la casilla de otro grupo más cercana («Sí [ ] … No» tachado y no visto, a más de `GRUPO_PASO_MAX` lados)."""
     if img is None or not casillas or not tsv:
         return casillas
     tinta = img < UMBRAL_TINTA
@@ -1216,12 +1222,15 @@ def falta_recuadro_junto_a_etiqueta(img, tsv: str, casillas: "ResultadoCasillas 
     for i, c in enumerate(lista):
         if i in hechas:
             continue
-        fila = sorted({i} | _alineadas(c.caja, cajas, (True,)))       # el grupo contiguo de la fila
+        fila = sorted({i} | _alineadas(c.caja, cajas, (True,), renglon=True))   # su grupo en el renglón
         hechas.update(fila)
         caja, lado = c.caja, c.caja.w
         cerca = ETIQUETA_RECUADRO_MAX * lado
-        desde = min(cajas[k].x for k in fila) - GRUPO_PASO_MAX * lado
-        hasta = max(cajas[k].x + cajas[k].w for k in fila) + GRUPO_PASO_MAX * lado
+        # Las palabras de su renglón hasta la casilla más cercana de otro grupo (no hay otra en medio).
+        x0_f, x1_f = min(cajas[k].x for k in fila), max(cajas[k].x + cajas[k].w for k in fila)
+        otras = [cajas[k] for k in range(len(cajas)) if k not in fila and misma_fila(caja, cajas[k])]
+        desde = max((o.x + o.w for o in otras if o.x + o.w <= x0_f), default=-1.0)
+        hasta = min((o.x for o in otras if o.x >= x1_f), default=2.0)
         for w, _ in palabras:
             if not (caja.y <= w.y + w.h / 2 <= caja.y + caja.h) or w.h > 2 * caja.h or \
                     w.x + w.w < desde or w.x > hasta:

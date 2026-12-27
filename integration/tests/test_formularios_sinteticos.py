@@ -263,7 +263,7 @@ def test_sin_etiqueta_o_en_lectura_dudosa_no_se_afirma_y_solo_cuenta_la_palabra_
     def cas(x, y, marcada):
         return CasillaDibujada(caja(x, y), marcada, 0.45 if marcada else 0.0, 0,
                                "tinta_marcada" if marcada else "sin_tinta")
-    suelta, con_etiqueta = cas(300, 100, True), cas(300, 300, False)
+    suelta, con_etiqueta = cas(900, 100, True), cas(300, 300, False)    # no alineadas
     for conf, esperado, texto in ((95, [(None, "sin_etiqueta"), (False, "sin_tinta")], ["[ ] Correo"]),
                                   (50, [(None, "sin_etiqueta"), (None, "pagina_dudosa")], ["Correo"])):
         cc, (lineas, *_) = casillas_en_lineas(_tsv([(2, 360, 305, 100, 32, conf, "Correo")]), [suelta, con_etiqueta])
@@ -297,11 +297,11 @@ def test_la_duda_de_una_casilla_con_tinta_alcanza_a_su_grupo():
     def cas(x, y, marcada, tinta, regla):
         return CasillaDibujada(Caja(x / 1400, y / 500, LADO / 1400, LADO / 500), marcada, tinta, 0, regla)
 
-    def mira(cs):
+    def mira(cs, sin_texto=()):
         filas = sorted({round(c.caja.y * 500) for c in cs})
         tsv = _tsv([(k + 1, round(c.caja.x * 1400) + 60, y + 5, 80, 32, 95, f"Op{k}{j}")
                     for k, y in enumerate(filas)
-                    for j, c in enumerate(c for c in cs if round(c.caja.y * 500) == y)])
+                    for j, c in enumerate(c for c in cs if round(c.caja.y * 500) == y) if c not in sin_texto])
         cc, (lineas, *_) = casillas_en_lineas(tsv, cs)
         return ({(round(c.caja.x * 1400), round(c.caja.y * 500)): (c.marcada, c.regla) for c in cc},
                 sum(x.texto.count("[ ]") for x in lineas))
@@ -321,6 +321,16 @@ def test_la_duda_de_una_casilla_con_tinta_alcanza_a_su_grupo():
     estados, en_blanco = mira(cascada)
     assert [estados[k] for k in ((300, 100), (500, 100), (300, 200), (500, 200))] == \
         [(None, "letra_dudosa")] + [(None, "grupo_dudoso")] * 3 and en_blanco == 0
+    # Lista de cinco con la tercera [X] sin texto leído (queda `sin_etiqueta`): las otras cuatro no salen «[ ]».
+    lista = [cas(300, 40 + 60 * k, *((True, 0.45, "tinta_marcada") if k == 2 else vacia)) for k in range(5)]
+    estados, en_blanco = mira(lista, sin_texto=[lista[2]])
+    assert estados[(300, 160)] == (None, "sin_etiqueta") and en_blanco == 0
+    assert [estados[(300, 40 + 60 * k)] for k in (0, 1, 3, 4)] == [(None, "grupo_dudoso")] * 4
+    # Cruzada sin tinta, o con un glifo de marca leído que contradice su tinta: lo que pudo ser la marca.
+    pudo = [cas(300, 100, None, 0.0, "cruzado_sin_tinta"), cas(500, 100, *vacia),
+            cas(900, 300, None, 0.0, "glifo_contradice"), cas(1100, 300, *vacia)]
+    estados, en_blanco = mira(pudo)
+    assert [estados[(500, 100)], estados[(1100, 300)]] == [(None, "grupo_dudoso")] * 2 and en_blanco == 0
     # En la lectura aparte, una [X] o un [ ] dudosos solo por su grupo no son recuadros con contenido.
     m = object.__new__(ocr.MotorOcr)
     m.config = ocr.ConfigOcr(formularios=True)
@@ -568,7 +578,7 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     celda = _tsv([(1, 150, 70, 40, 25, 95, "Sí"), (1, 240, 70, 60, 25, 95, "Lunes"), (1, 318, 70, 20, 25, 95, "12")],
                  ancho=600, alto=200)
     assert [c.regla for c in falta_recuadro_junto_a_etiqueta(tabla, celda, cs_t)] == ["sin_tinta"]
-    # Solo el grupo contiguo de la fila: una casilla lejos, en la misma fila, sigue siendo lo que es.
+    # Todo su renglón: una casilla lejos, en la misma fila y sin otra en medio, es del grupo.
     ancha = np.full((200, 900), 255, np.uint8)
     ancha[:, :600] = img
     _recuadro(ancha, 800, 60)
@@ -576,7 +586,20 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     tsv_a = _tsv([(1, 150, 70, 40, 25, 95, "Sí"), (1, 310, 70, 40, 25, 95, "No"), (1, 850, 70, 30, 25, 95, "Tal")],
                  ancho=900, alto=200)
     assert [(round(c.caja.x * 900), c.regla) for c in falta_recuadro_junto_a_etiqueta(ancha, tsv_a, cs_a)] == [
-        (100, "fila_sin_recuadro"), (800, "sin_tinta")]
+        (100, "fila_sin_recuadro"), (800, "fila_sin_recuadro")]
+    # «Sí [ ] … No» con el del «No» tachado y no visto, a más de `GRUPO_PASO_MAX` lados: también falta. Con otra
+    # casilla (de otro tamaño) en medio, el «No» ya no es de su renglón.
+    lejos = np.full((200, 900), 255, np.uint8)
+    _recuadro(lejos, 50, 60)
+    lejos[60:63, 600:600 + LADO] = 0
+    lejos[60 + LADO - 3:60 + LADO, 600:600 + LADO] = 0
+    _aspa(lejos, 600, 60)
+    tsv_l = _tsv([(1, 100, 70, 40, 25, 95, "Sí"), (1, 650, 70, 40, 25, 95, "No")], ancho=900, alto=200)
+    r = falta_recuadro_junto_a_etiqueta(lejos, tsv_l, casillas_dibujadas(lejos, DPI))
+    assert [(round(c.caja.x * 900), c.regla) for c in r] == [(50, "fila_sin_recuadro")]
+    _recuadro(lejos, 300, 50, lado=60)
+    r = falta_recuadro_junto_a_etiqueta(lejos, tsv_l, casillas_dibujadas(lejos, DPI))
+    assert {round(c.caja.x * 900): c.regla for c in r}[50] == "sin_tinta"
     # El relleno (la opción elegida rellena o con un aspa gruesa) se descarta, y su grupo alineado, en fila o en
     # columna, queda dudoso: las demás no salen «[ ]».
     for en_fila in (True, False):
@@ -599,8 +622,8 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     assert [(round(c.caja.x * 700), c.regla) for c in r] == [(50, "grupo_con_rellena")]
     assert r.descartadas == {"rellena": 1}
     _recuadro(img, 280, 50, lado=60)
-    assert [(round(c.caja.x * 700), c.regla) for c in casillas_dibujadas(img, DPI)] == [(50, "sin_tinta"),
-                                                                                        (280, "sin_tinta")]
+    assert sorted((round(c.caja.x * 700), c.regla) for c in casillas_dibujadas(img, DPI)) == [(50, "sin_tinta"),
+                                                                                              (280, "sin_tinta")]
     # El que falta, el último de una fila o de una columna (a un paso): toda la fila o la columna, dudosa.
     for en_fila in (True, False):
         img = np.full((200, 500), 255, np.uint8)
