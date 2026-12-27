@@ -204,12 +204,14 @@ def gemelas(cs: Sequence[ClaimView]) -> dict[str, str]:
     for c in cs:
         grupos.setdefault((c.subject_id, c.predicate.code, c.object_entity_id, c.object_label, c.polarity), []).append(c)
     distinguen = {
-        "la fuente": lambda c: sorted({e.vault_path for e in c.evidences}), "cuándo": lambda c: c.valid_time, "la vigencia": lambda c: c.vigencia,
+        # De una cita sin documento no se sabe de qué fuente es: que se distingan en eso lo diría.
+        "la fuente": lambda c: sorted({e.vault_path for e in c.evidences}) if sabida else None, "cuándo": lambda c: c.valid_time, "la vigencia": lambda c: c.vigencia,
         "los detalles": lambda c: c.qualifiers, "si es un hecho o no": lambda c: (c.modality, c.attribution), "el estado": lambda c: c.state,
         "el ámbito": lambda c: c.ambito_id, "quién puede verla": lambda c: c.nivel_visibilidad}
     res = {}
     for iguales in grupos.values():
         if len(iguales) > 1:
+            sabida = all(e.document_title for c in iguales for e in c.evidences)
             en = [t for t, dato in distinguen.items() if any(dato(c) != dato(iguales[0]) for c in iguales[1:])] or ["las citas"]
             cuantas = "otra que dice" if len(iguales) == 2 else f"otras {len(iguales) - 1} que dicen"
             res |= {c.claim_id: f"Hay {cuantas} lo mismo. Se distinguen en: {', '.join(en)}." for c in iguales}

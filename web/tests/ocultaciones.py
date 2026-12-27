@@ -194,6 +194,15 @@ def contado_que_espera(m) -> tuple[str, str]:
     return hecho, r.revelacion_id
 
 
+def reservado_por_una_frase(m, doc: str, texto: str, clave: str) -> tuple[str, str]:
+    """Un documento secreto entero por una frase suya, con otra a la vista: que Ana vio el pozo. Nadie lo cerró. Da el documento y la cita."""
+    l = Lote(doc, doc=doc)
+    l.frase(f"Nadie más sabe lo del {doc}", nivel="secreto", citada=False)
+    l.afirma(l.referir(ANA), "vio", "el pozo", cita := l.frase(texto), clave=clave)
+    m.lote(l)
+    return l.doc, cita
+
+
 def confesion(m) -> tuple[str, str, str]:
     """Un hecho de la partida que solo dice una carta secreta. Da su documento, su cita y él."""
     l = Lote("confesión", ambito=P1, nivel="secreto", doc="confesión")

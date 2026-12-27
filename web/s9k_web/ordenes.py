@@ -744,7 +744,7 @@ class ServicioOrdenes(DesdeUnaVista):
                 suyo = r["ambito_id"]
                 cadena = (cx.b.nodo(M.AMBITO, suyo) or {}).get("cadena") or []
                 puede = x.entera and any(Permiso.clasificar in lector.ctx.permisos_por_ambito.get(i, ()) for i in [*cadena, suyo])
-                que = (r["document_id"], r["cita"]) if e.tipo == T.evidencia else clave_elemento(e)
+                que = (p.documento_de(r["id"]), r["cita"]) if e.tipo == T.evidencia else clave_elemento(e)
                 visto = replace(x, registro={**r, "nivel": p.nivel_visto(ETIQUETA_DE[e.tipo], r)})       # el suyo puede ser de algo que no ve
                 grupos.setdefault((e.tipo, suyo, que, puede), []).append((visto, p.por_decidir(ETIQUETA_DE[e.tipo], r)))
         res = {}

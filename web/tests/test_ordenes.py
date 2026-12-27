@@ -457,8 +457,8 @@ def test_un_fragmento_se_decide_con_sus_citas_y_afirmaciones(w):
 
 
 def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrada(w):
-    """Y qué cita es, si la ve: abierta también, con el fragmento y el documento en que se lee, se ve. Al deshacer un cierre que lo devuelve a
-    ese estado, lo mismo."""
+    """Y qué cita es, si la ve: abierta también, con el fragmento en que se lee, se ve. La carta no hace falta abrirla: es secreta por su fuente, no
+    porque alguien la cerrara, y quien juega lee la cita sin saber de dónde es. Al deshacer un cierre que lo devuelve a ese estado, lo mismo."""
     o, d, (doc, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
     w.lectura.publicado(V)
     que = lambda e=af("faro"), n="partida": o.que_abre(d, V, P1_, e, n)  # noqa: E731
@@ -478,14 +478,15 @@ def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrad
     cierre = corregir(w.mundo, "cambiar_visibilidad", [hecho], {"nivel": "secreto"}, "mejor no")
     w.lectura.publicado(V)
     assert [y.elemento.id for y in o.que_deshace(d, V, P1_, cierre).sin_cita] == [hecho]
-    for i in (cita, w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], doc):     # abierta ella, aún la cierran los otros dos
+    for i in (cita, w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"]):          # abierta ella, aún la cierra su fragmento
         for dice in (que().sin_cita, o.que_deshace(d, V, P1_, cierre).sin_cita):
             assert [(y.elemento.id, [c.evidence_id for c in y.citas]) for y in dice] == [(hecho, [cita])]
         pone(w, i, "partida", f"que se sepa: {i}")
         w.lectura.publicado(V)
     assert que().sin_cita == o.que_deshace(d, V, P1_, cierre).sin_cita == []
     o.clasificar(d, V, P1_, af("faro"), "partida", "m", vista="")
-    assert ve(w, "jugador", "faro", ambito_id=P1_)
+    q = w.abrir("jugador", ambito_id=P1_)
+    assert [(c.quote, c.document_title) for c in q.afirmacion(hecho).evidences] == [("Eva confiesa que apagó el faro", "")] and doc not in q.exportar().decode()
 
 
 def test_de_lo_que_sigue_denegado_solo_se_dicen_las_ordenes_que_le_constan_a_quien_ordena(w):
@@ -502,7 +503,7 @@ def test_de_lo_que_sigue_denegado_solo_se_dicen_las_ordenes_que_le_constan_a_qui
 
 def test_al_decidir_un_fragmento_cuenta_lo_que_se_elige_para_sus_citas(w):
     """Cada nivel es una orden aparte: lo que no se verá sale de todas juntas, no de cada una por su lado."""
-    o, d, (doc, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
+    o, d, (_, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
     w.lectura.publicado(V)
     trozo = trozo_de(w, "directora", "confesión", "apagó el faro").fragmento.elemento.id
     decide = lambda del_texto, vista="": o.decidir_fragmento(  # noqa: E731
@@ -514,7 +515,6 @@ def test_al_decidir_un_fragmento_cuenta_lo_que_se_elige_para_sus_citas(w):
     assert w.lectura.publicado(V).revision == antes
     assert decide("secreto", x.value.huella).sin_cita == x.value.sin_cita and not ve(w, "jugador", "faro", ambito_id=P1_)
     pone(w, hecho, "secreto", "otra vez")
-    pone(w, doc, "general", "la carta se puede leer")         # si no, tampoco se leería su cita
     w.lectura.publicado(V)
     assert decide("general").sin_cita == [] and ve(w, "jugador", "faro", ambito_id=P1_)
 
@@ -526,6 +526,32 @@ def test_de_lo_que_no_se_vera_no_se_nombra_ninguna_cita_que_no_vea_quien_ordena(
     x, = dice("jugador", clm("rumor"))
     assert x.elemento.id == clm("rumor") and x.citas == [] and "faro" not in x.model_dump_json()
     assert dice("jugador", hecho) == [] and [c.evidence_id for c in dice("directora", hecho)[0].citas] == [cita]
+
+
+def test_una_frase_que_esta_en_dos_documentos_que_no_ve_sale_una_vez_al_cerrar_un_nombre(w):
+    """Quien cierra «Fidel» lee la frase, y no de dónde es ni que la digan dos. Se cierran las dos con lo que elige."""
+    l = Lote("oficios", doc="oficios")
+    fidel = l.entidad("Fidel", l.frase("Fidel toca la gaita"))
+    w.mundo.lote(l)
+    suyos = {}
+    for doc in ("abrojo", "brezo"):
+        l = Lote(doc, doc=doc)
+        l.frase(f"Nadie más sabe lo del {doc}", nivel="secreto", citada=False)
+        l.afirma(l.referir(fidel), "teme", "al agua", cita := l.frase("Fidel teme al agua"), clave="agua")
+        suyos[l.doc] = cita
+        w.mundo.lote(l)
+    d = w["directora"]
+    w.accesos.fijar_permisos(w.raiz, V, d, R, ["clasificar", "ver_referencia"], "m")
+    w.lectura.publicado(V)
+    nombre = elemento("nombre", fidel, "Fidel")
+    mira = lambda quien: w.ordenes.donde_se_lee(w[quien], V, R, nombre, "referencia")  # noqa: E731
+    citas = lambda v: [(x.contexto_es, x.pieza.texto_es) for x in v.piezas if x.pieza.elemento.tipo.value == "evidencia"]  # noqa: E731
+    assert len(citas(mira("general"))) == 3 and ("Cita", "«Fidel teme al agua»") not in citas(mira("general"))
+    v = mira("directora")
+    assert citas(v)[-1] == ("Cita", "«Fidel teme al agua»") and len(citas(v)) == 2
+    assert not [x for x in ("abrojo", "brezo", *suyos) if x in v.model_dump_json()]
+    w.ordenes.clasificar(d, V, R, nombre, "referencia", "m", piezas={x.clave: "referencia" for x in v.piezas}, vista=v.huella)
+    assert {w.mundo.almacen.nodos[(M.EVIDENCIA, V, i)]["nivel"] for i in suyos.values()} == {"referencia"}
 
 
 def test_de_una_cita_cerrada_no_se_dice_su_documento_a_quien_no_lo_ve(w):
@@ -1179,10 +1205,11 @@ def test_de_las_descripciones_que_van_con_otra_se_dicen_las_que_vera_cambiar(w, 
     assert {x for x in antes if hoy.get(x) != antes[x]} - {v.texto_es} == {"Vecina de Puerto"}
 
 
-@pytest.mark.parametrize("despues", ["se abre la cita", "lo dice otra fuente"])
+@pytest.mark.parametrize("despues", ["se abre la cita", "se abre su fragmento", "lo dice otra fuente"])
 def test_que_algo_era_secreto_por_su_fuente_solo_consta_a_quien_llegaba_a_verlo(w, monkeypatch, despues):
     """Alguien abre una identidad que solo daba una fuente secreta, y después abre la cita o lo cuenta también una fuente pública. Quien no
-    ve secretos ve hoy la identidad, y no que hubo que abrirla: con una afirmación tampoco lo sabría. Ni que después se confirmó: esa
+    ve secretos ve hoy la identidad, y no que hubo que abrirla: con una afirmación tampoco lo sabría. La cita solo se lee con su fragmento
+    abierto: que ella ya lo estuviera al dar la orden no basta. Ni que después se confirmó: esa
     segunda orden no cambia ningún nivel, y que entonces no llegara a verla solo lo dice cuándo llegó cada cita."""
     d = w["directora"]
     w.accesos.fijar_permisos(w.raiz, V, d, R, ["clasificar"], "m")
@@ -1194,10 +1221,14 @@ def test_que_algo_era_secreto_por_su_fuente_solo_consta_a_quien_llegaba_a_verlo(
     w.mundo.lote(l)
     idn, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EQUIVALENCIA and set(r["entidades"]) == {una, otra})
     assert w.mundo.almacen.nodos[(M.EQUIVALENCIA, V, idn)]["nivel"] == "secreto"
+    if despues == "se abre su fragmento":
+        pone(w, cita, "general", "la frase, por ahora, suelta")
     pone(w, idn, "general", "ya se sabe")
     pone(w, idn, "general", "se queda como está")
-    if despues == "se abre la cita":
-        pone(w, cita, "general", "y lo que lo dice")
+    if despues != "lo dice otra fuente":
+        if despues == "se abre la cita":
+            pone(w, cita, "general", "y lo que lo dice")
+        pone(w, w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], "general", "y el pasaje")
     else:
         monkeypatch.setattr(w.mundo.esc, "_reloj", lambda: T + timedelta(minutes=1))
         l = Lote("bando", doc="bando")
@@ -2087,12 +2118,14 @@ def ordenes_que_ve(q) -> set[str]:
 @pytest.mark.parametrize("antes", [0, 1])
 @pytest.mark.parametrize("que", ["descripcion", "identidad", "hecho"])
 def test_por_que_se_abrio_una_nota_no_le_llega_a_quien_dirige_aunque_despues_se_abra_tambien_su_cita(w, que, antes):
-    """Lo confirma como suyo, lo abre, lo confirma abierto y al final abre la cita. Quien dirige ve ya esa misma pieza, y no lo de antes."""
+    """Lo confirma como suyo, lo abre, lo confirma abierto y al final abre la cita, con el fragmento en que se lee: sin él no se vería.
+    Quien dirige ve ya esa misma pieza, y no lo de antes."""
     suyas = abierta_de_una_nota(w.mundo, que, 2, antes)
     etiqueta = {"descripcion": M.DESCRIPCION, "identidad": M.EQUIVALENCIA, "hecho": M.AFIRMACION}[que]
     pieza, = (i for x in w.mundo.almacen.nodos[(M.CORRECCION, V, suyas[0])]["nombradas"] for e, i in [x.split()] if e == etiqueta)
     cita, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EVIDENCIA and "Pelusa" in r["cita"])
-    pone(w, cita, "partida", "ya lo sabe toda la mesa")
+    for i in (w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], cita):
+        pone(w, i, "partida", f"ya lo sabe toda la mesa: {i}")
     w.lectura.publicado(V)
     q = w.abrir("directora", ambito_id=P1_)
     assert q._p.ve_registro(etiqueta, pieza) and q._p.ve_registro(M.EVIDENCIA, cita)                       # si no, no se prueba nada

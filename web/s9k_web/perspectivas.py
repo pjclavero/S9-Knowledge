@@ -13,7 +13,17 @@ from s9k_contrato.publicacion import Beneficiario, Concesion, TipoBeneficiario, 
 from s9k_contrato.web import ContextoLector, decidir_visibilidad
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, clave_elemento, ref_de
-from s9k_integracion.escritor.lectura import efectivas, estado_de, la_abre, palabras_reveladas, registros_del_elemento, texto_para, ver_afirmacion, visible
+from s9k_integracion.escritor.lectura import (
+    concedida_en,
+    efectivas,
+    estado_de,
+    la_abre,
+    palabras_reveladas,
+    registros_del_elemento,
+    texto_para,
+    ver_afirmacion,
+    visible,
+)
 from s9k_integracion.escritor.niveles import abre, con_su_id
 
 from .instantanea import Instantanea
@@ -34,6 +44,11 @@ def clave_lector(ctx: ContextoLector) -> str:
     """Todo lo que decide lo que ve un lector, siempre en el mismo orden."""
     permisos = sorted((a, sorted(p.value for p in ps)) for a, ps in ctx.permisos_por_ambito.items())
     return f"{ctx.model_dump_json(exclude={'permisos_por_ambito'})}{permisos}"
+
+
+#: Un documento que se quita aquí no cierra las citas que lee quien mira: `otro` lo ve, y cada cita ya se ha mirado por sí misma. (Un fragmento sí las
+#: cierra: si quien mira lee la cita solo porque se la revelaron, al ver como otro no le sale.)
+_NO_CIERRA = {M.DOCUMENTO: {"nivel_humano": False}}
 
 
 def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro: ContextoLector, dirigidos: Collection[str]) -> Instantanea:
@@ -57,6 +72,8 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
         return por_nivel[k]
 
     def ajeno(etiqueta: str, r: dict) -> bool:
+        if etiqueta == M.EVIDENCIA:                          # de una cita no basta su nivel: cuentan su fragmento y quien cerró su documento
+            return not suya.muestra(M.EVIDENCIA, b.nodo(M.EVIDENCIA, r["id"])) and visible(leida, M.EVIDENCIA, r["id"], otro)
         if any(la_abre(c, r) for c in concedidas.get(r["elemento_clave"], ())):
             # Un hecho que es parte de otro se lee por `ver_afirmacion`; una nota propia sobre algo retirado, solo por su nivel.
             lo_ve = visible(leida, etiqueta, r["id"], otro) or (etiqueta == M.AFIRMACION and ver_afirmacion(leida, r["id"], otro).visible)
@@ -67,7 +84,7 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
         todos = leida.todos(etiqueta)
         fuera = {r["id"] for r in todos if ajeno(etiqueta, r)}
         if fuera:
-            cambios[etiqueta] = [{**r, "nivel": NivelVisibilidad.denegado.value} if r["id"] in fuera else r for r in todos]
+            cambios[etiqueta] = [{**r, "nivel": NivelVisibilidad.denegado.value, **_NO_CIERRA.get(etiqueta, {})} if r["id"] in fuera else r for r in todos]
     leidos = {i for r in b.todos(M.AFIRMACION) for i in suya.con_que_lee(r["id"])}
     apoyos = leida.todos(M.APOYO)
     retirados: dict[str, bool] = {}
@@ -159,6 +176,12 @@ def _las_comunes(suyas: dict[str, list[Concesion]], suyos: dict[str, dict], hast
     return min(set.intersection(*de_cada), default=None)
 
 
+def _desde_que_la_tienen(b: Instantanea, suyas: dict[str, list[Concesion]], hasta: int) -> int:
+    """La revisión en que se le reveló al último, contando de cada uno la más reciente: lo que alguien cerró después está cerrado para ese, y
+    entonces no lo saben todos. Si a alguno solo se lo concedió la regla, como si a todos."""
+    return min(max(concedida_en(b, c) for c in cs if _orden(c) <= hasta) for cs in suyas.values())
+
+
 def de_grupo(b: Instantanea, grupo_id: str, miembros: Iterable[str]) -> tuple[Instantanea, str]:
     """Un grupo no sabe nada por sí mismo: lo que sabe es lo que saben TODOS esos miembros, desde que lo supo el último. Devuelve
     también el id del lector con el que se mira, que no es ninguno de ellos: lo propio de uno solo no sale."""
@@ -181,9 +204,12 @@ def de_grupo(b: Instantanea, grupo_id: str, miembros: Iterable[str]) -> tuple[In
             nueva = c.model_copy(update={"beneficiario": beneficiario, "concesion_id": concesion_id(i, c.elemento, beneficiario)})
             comunes.append({**suyos[c.concesion_id], "niveles": _lo_comun(suyas, suyos, _orden(c)),
                             "palabras": _las_comunes(suyas, suyos, _orden(c)),
+                            "revision": _desde_que_la_tienen(b, suyas, _orden(c)),
                             "id": nueva.concesion_id, "beneficiario_id": sujeto, "contenido": nueva.model_dump_json(),
                             "registros": None if registros is None else sorted(registros)})
-    return b.con({M.CONCESION: comunes, M.SESION: [_con_participante(r, quienes, sujeto) for r in b.todos(M.SESION)]}), sujeto
+    # Repetir la de uno, u ordenarla lo que a otro se la concedió la regla, no se la abre a los demás: lo que cuenta de cada uno está en `revision`.
+    return b.con({M.CONCESION: comunes, M.REVELACION: [{**r, "repetida_en": None, "procedencia": None} for r in b.todos(M.REVELACION)],
+                  M.SESION: [_con_participante(r, quienes, sujeto) for r in b.todos(M.SESION)]}), sujeto
 
 
 def _con_participante(r: dict, quienes: set[str], sujeto: str) -> dict:

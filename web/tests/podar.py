@@ -25,8 +25,11 @@ def podar(almacen, ctx) -> AlmacenMemoria:
     def de(etiqueta):
         return [r for (e, _, _), r in a.nodos.items() if e == etiqueta]
 
+    #: De las citas que ve, su fragmento y su documento, si no los ve. No se quitan, porque el escritor cuenta con ellos: se vacían al final.
+    tapados = set()
+
     def esta(etiqueta, i):
-        return (etiqueta, V, i) in a.nodos
+        return (etiqueta, V, i) in a.nodos and (etiqueta, i) not in tapados
 
     def con_borrador(f):
         return a.leer_con(V, lambda tx: f(Borrador(tx)))
@@ -42,8 +45,6 @@ def podar(almacen, ctx) -> AlmacenMemoria:
         fuera = con_borrador(lambda b: {(e, r["id"]) for e in ELEMENTOS if e != M.AFIRMACION for r in de(e) if not _alcanza(b, e, r["id"], ctx)} | {
             (M.AFIRMACION, r["id"]) for r in de(M.AFIRMACION) if not ver_afirmacion(b, r["id"], ctx).visible})
         fuera |= {(e, r["id"]) for e in (M.NOMBRE, M.DESCRIPCION) for r in de(e) if not esta(M.ENTIDAD, r["titular_id"])}
-        fuera |= {(M.EVIDENCIA, r["id"]) for r in de(M.EVIDENCIA)
-                  if not (esta(M.FRAGMENTO, r["chunk_id"]) and esta(M.DOCUMENTO, r["document_id"]))}
         fuera |= {(M.APOYO, r["id"]) for r in de(M.APOYO) if not esta(M.AFIRMACION, r["afirmacion_id"])}
         fuera |= {(e, r["id"]) for e in (M.AFIRMACION, M.EVENTO) for r in de(e)
                   if not all(esta(M.ENTIDAD, i) or esta(M.AFIRMACION, i) for i in r["referidos"])}
@@ -69,6 +70,8 @@ def podar(almacen, ctx) -> AlmacenMemoria:
         fuera |= {(M.SESION, r["id"]) for r in de(M.SESION) if ctx.tope_efectivo(r["ambito_id"]).valor is not None
                   and r["orden"] > ctx.tope_efectivo(r["ambito_id"]).valor}
         fuera |= {(e, r["id"]) for e in (M.CLASIFICACION, M.LOTE, M.CLAVE_HISTORICA, M.TEXTO) for r in de(e)}
+        tapados |= fuera & {x for r in de(M.EVIDENCIA) if (M.EVIDENCIA, r["id"]) not in fuera
+                            for x in ((M.FRAGMENTO, r["chunk_id"]), (M.DOCUMENTO, r["document_id"]))}
         fuera = {(e, i) for e, i in fuera if esta(e, i)}
         if not fuera:
             break
@@ -88,4 +91,9 @@ def podar(almacen, ctx) -> AlmacenMemoria:
         suyos = [f for f in de(M.FRAGMENTO) if f["document_id"] == d["id"] and de_version(f, d["source_hash"], d["revision"])]
         if d["id"] in completos:
             d["fragmentos_total"] = max(1, len(suyos))
+    for r in de(M.EVIDENCIA):                    # de quien no ve el documento, solo la frase
+        if (M.DOCUMENTO, r["document_id"]) in tapados:
+            r.update(inicio=0, fin=len(r["cita"]), pagina=None)
+    for etiqueta, i in tapados:
+        a.nodos[(etiqueta, V, i)].update({"titulo": "Vacío", "ruta": "vacio.txt"} if etiqueta == M.DOCUMENTO else {"session_id": None, "session_order": None})
     return a
