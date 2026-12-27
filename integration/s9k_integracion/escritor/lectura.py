@@ -10,13 +10,21 @@ automática del escritor y para la lectura de B07).
 from __future__ import annotations
 
 import json
-from typing import Callable, Iterable, Mapping
+from typing import Callable, Container, Iterable, Mapping
 
 from pydantic import ValidationError
 
-from s9k_contrato.comun import ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento
+from s9k_contrato.comun import AMBITOS_PARTICULARES, ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento
 from s9k_contrato.errores import CodigoError as C
-from s9k_contrato.publicacion import Concesion, ProcedenciaRevelacion, Revelacion, RevocacionConcesion, concesiones_efectivas
+from s9k_contrato.ids import derive_id
+from s9k_contrato.publicacion import (
+    Concesion,
+    ProcedenciaRevelacion,
+    Revelacion,
+    RevocacionConcesion,
+    TipoBeneficiario,
+    concesiones_efectivas,
+)
 from s9k_contrato.web import (
     AccesoBoveda,
     ApoyoEvidencia,
@@ -30,7 +38,7 @@ from s9k_contrato.web import (
 )
 
 from . import modelo as M
-from .citas import DE_LA_REGLA, cerrado_por_alguien, cita_a_la_vista
+from .citas import DE_LA_REGLA, cerrado_por_alguien, cita_a_la_vista, encima_de
 from .contexto import CIERRE_COPIADO, ETIQUETA_DE, SIN_VERLO, NoAplicable, ambito_ref, clave_elemento, ref_de
 from .estado import Borrador, Registro
 from .fundidas import cierres
@@ -48,6 +56,7 @@ from .niveles import (
     hasta_donde_abre,
     la_que_se_ensena,
     lo_dicho,
+    lo_que_la_dice,
     los_que_abre,
     los_que_lee,
     palabras,
@@ -129,15 +138,64 @@ def la_abre(concesion: Registro, r: Registro) -> bool:
     return DE_UN_APOYO not in r or abre(dict(x.split() for x in concesion.get("niveles") or ()).get(r["id"]), r[DE_UN_APOYO])
 
 
+def concesiones_que_valen(b: Borrador, r: Registro, *, de: Container[str] | None = None) -> list[Concesion]:
+    """ÚNICO sitio que dice qué concesiones abren hoy ese registro: las que siguen en pie (`efectivas`), son de él (`la_abre`) y, si solo las
+    dio la regla automática, no van contra lo que cerró una persona: ni la pieza por su nombre (`la_cerro_alguien`) ni las citas que la sostienen
+    (`_le_queda_una_cita`). Lo que reveló una persona no se mira. `de`: solo las de esos beneficiarios (sus ids). Vale con lo que carga la web.
+    `r`: el registro publicado, entero; con solo el id no basta. Si lo que hay en `b` son copias con otro nivel, tienen que llevar el suyo en
+    `citas.NIVEL_DE_VERDAD`: si no, «denegado» parecería lo que cerró una persona."""
+    concesiones = efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]])
+                                if la_abre(c, r) and (de is None or c["beneficiario_id"] in de)])
+    de_la_regla = {c.concesion_id for c in concesiones if concedida_en(b, c) == DE_LA_REGLA}
+    if not de_la_regla:
+        return concesiones
+    if la_cerro_alguien(b, r):
+        return [c for c in concesiones if c.concesion_id not in de_la_regla]
+    return [c for c in concesiones if c.concesion_id not in de_la_regla or _la_sostiene_aun(b, r, c)]
+
+
+#: Lo que, si lo concedió la regla, deja de leerse cuando una persona cierra todas las citas que lo sostienen. Una entidad, no: se cierra a ella.
+DE_SUS_CITAS = (*M.SE_ABREN, M.EVENTO)
+
+
+def _la_sostiene_aun(b: Borrador, r: Registro, c: Concesion) -> bool:
+    if ETIQUETA_DE.get(c.elemento.tipo) not in DE_SUS_CITAS:
+        return True
+    abre_hasta = dict(x.split() for x in (b.nodo(M.CONCESION, c.concesion_id) or {}).get("niveles") or ())
+    orden, es_personaje = c.desde_sesion_orden, c.beneficiario.tipo == TipoBeneficiario.personaje
+    if orden is not None:                                    # con todo lo que ha llegado a saber desde entonces
+        orden = max([orden, *(s["orden"] for s in b.buscar(M.SESION, "ambito_id", [c.ambito_id]))])
+    ctx = perspectiva(b, c.ambito_id, None if es_personaje else c.beneficiario.id, c.beneficiario.id if es_personaje else None, orden)
+    return _le_queda_una_cita(b, r, abre_hasta.get(r["id"]), lambda i: visible(b, M.EVIDENCIA, i, ctx))
+
+
+def _le_queda_una_cita(b: Borrador, r: Registro, hasta: str | None, ve_cita: Callable[[str], bool]) -> bool:
+    """Si una persona cerró alguna cita de las que lo sostienen (ella, su fragmento o su documento), ¿queda alguna fuente cuyas citas vea? Si no
+    cerró ninguna, no hace falta. `hasta`: hasta dónde abre la concesión; lo que una fuente dice más cerrado no lo sostiene."""
+    dichas = [(ids, propio) for ids, propio in lo_que_la_dice(b, r) if ids]
+    suyas = [ids for ids, propio in dichas if hasta is None or propio is None or abre(hasta, [propio.value])] or [ids for ids, _ in dichas]
+
+    def cerrada(i: str) -> bool:
+        e = b.nodo(M.EVIDENCIA, i)
+        return e is not None and any(map(cerrado_por_alguien, (e, *(x for _, x in encima_de(b, e)))))
+    return not any(cerrada(i) for ids in suyas for i in ids) or any(all(map(ve_cita, ids)) for ids in suyas)
+
+
+def perspectiva(b: Borrador, ambito_id: str, usuario: str | None, personaje: str | None, orden: int | None) -> ContextoLector:
+    """La de alguien que juega en ese ámbito: lo que puede leer hasta esa sesión. `orden`: None, si no depende de ninguna."""
+    cadena, niveles = cadena_del_catalogo(b, ambito_id)
+    tope = TopeSesion(estado="no_aplica") if orden is None else TopeSesion(estado="valor", valor=orden)
+    return contexto_lector(b, ambito_id, usuario_id=usuario or derive_id("usr", b.vault_id, "regla", personaje or ""),
+                           acceso_boveda=AccesoBoveda.miembro, personaje_activo_id=personaje, topes={ambito_id: tope},
+                           pertenencias=[i for i in (*cadena, ambito_id) if niveles[i] in AMBITOS_PARTICULARES])
+
+
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
     ambito, ref = ambito_ref(b, r["ambito_id"]), ref_de(r)
-    concesiones = efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)])
-    if any(concedida_en(b, c) == DE_LA_REGLA for c in concesiones) and la_cerro_alguien(b, r):      # la regla no abre lo que cerró una persona
-        concesiones = [c for c in concesiones if concedida_en(b, c) != DE_LA_REGLA]
     return EstadoElemento(
         elemento=ref, vault_id=b.vault_id, ambito_id=r["ambito_id"],
         nivel_ambito=ambito.nivel if ambito else None, nivel=NivelVisibilidad(r["nivel"]),
-        concesiones=concesiones,
+        concesiones=concesiones_que_valen(b, r),
         eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
         niveles_origen=r.get("niveles_origen"))
 
@@ -145,8 +203,8 @@ def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
 def la_cerro_alguien(b: Borrador, r: Registro) -> bool:
     """¿Cerró una persona esta pieza por su nombre? También si cerró otra que hoy es la misma (un hecho o una equivalencia de los que una es
     parte, si no se quedó aparte) o la entidad de la que habla, antes de que se fundiera con otra. Lo que está cerrado así no lo concede la
-    regla automática, y lo que ya concedió deja de leerse; lo que reveló una persona, no (`citas`). Que se cierre solo una cita de un hecho que
-    concedió la regla quita la cita, no el hecho."""
+    regla automática, y lo que ya concedió deja de leerse; lo que reveló una persona, no (`citas`). De que se cierren solo las citas
+    que la sostienen se ocupa `_le_queda_una_cita`."""
     etiqueta = ETIQUETA_DE.get(ref_de(r).tipo)
     suya = (b.nodo(etiqueta, r["id"]) if etiqueta else None) or r      # `r` puede ser una copia con el nivel de uno de sus apoyos
     mismas: dict[str, Registro] = {}
@@ -592,6 +650,9 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
         return ve(af) if af is not None else ve_entidad(i)
 
     for e in elementos:
+        if ETIQUETA_DE.get(e.tipo) in DE_SUS_CITAS and not any(
+                _le_queda_una_cita(b, r, hasta_donde_abre(b, r), ve_cita) for r in registros_del_elemento(b, e)):
+            return False                                     # la concesión no valdría (`concesiones_que_valen`)
         if e.tipo == T.afirmacion:
             r = b.nodo(M.AFIRMACION, e.id)
             if r is None or not all(ve_referido(i) for i in r["referidos"]):

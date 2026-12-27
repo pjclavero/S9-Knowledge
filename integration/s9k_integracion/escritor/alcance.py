@@ -19,11 +19,11 @@ from s9k_contrato.web import ContextoLector, decidir_visibilidad
 
 from . import fundidas, modelo as M, visto
 from .apoyos import apoyado_en
-from .citas import cerrado_por_alguien, encima_de
+from .citas import cerrado_por_alguien, encima_de, sin_abrir
 from .contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable, ref_de
 from .correcciones import NO_APLICABLE, POR_PREFIJO, aplicar_correccion
 from .estado import Borrador, Registro
-from .lectura import efectivas, esta_retirada, estado_de, la_abre, registros_del_elemento, solo_por_revelado, ver_afirmacion, visible
+from .lectura import DE_SUS_CITAS, efectivas, esta_retirada, estado_de, la_abre, registros_del_elemento, solo_por_revelado, ver_afirmacion, visible
 from .niveles import Apoyo, abre, apoyos_de, con_el_nivel_de, con_las_suyas, de_lectura, partes, sus_apoyos
 from .ocultacion import expreso, libre
 from .reclasificacion import reproyectar
@@ -114,6 +114,9 @@ class Alcance:
     #: quien se le había revelado.
     revelada_aunque_cerrado: dict[str, list[str]] = field(default_factory=dict)
     dejan_de_leer: dict[str, list[str]] = field(default_factory=dict)
+    con_todo_lo_suyo: list[str] = field(default_factory=list)
+    #: Como en `ReciboCorreccion`: las citas que se abren o se revelan y no se leerán, porque lo que tienen encima está sin clasificar o denegado.
+    siguen_sin_verse: dict[str, list[str]] = field(default_factory=dict)
     #: Como en `ReciboCorreccion`: las otras entidades que hoy son una con la que se nombra, o que se quedaron cerradas por ella, y qué les pasa.
     vale_tambien: dict[str, str] = field(default_factory=dict)
     #: Como en `ReciboCorreccion`, al deshacer.
@@ -254,9 +257,9 @@ def denegado_por(cx: Contexto) -> dict[str, list[str]]:
 
 def siguen_revelados(cx: Contexto, editadas: Iterable[str] = ()) -> dict[str, list[str]]:
     """De lo que la orden cierra, corrige (`editadas`) o deja sin alguna de las fuentes que lo decían, lo que alguien sigue leyendo solo porque
-    se le reveló, ella o un hecho que ya es parte de ese: pieza -> a quiénes; de un acontecimiento, que tiene el id de su entidad, «etiqueta id». Si es
-    un hecho, como se le contó. Para que deje de leerlo hay que revocárselo. Solo de lo que ve quien ordena: la pieza, la fuente, esa revelación. A quién se hizo, solo se le dice a quien ya
-    lo tiene en su lista de revelaciones; a los demás, que no basta con cerrarlo (`DE_FORMA_DIRECTA`, `A_ALGUIEN`)."""
+    se le reveló, ella o un hecho que ya es parte de ese: «etiqueta id» -> a quiénes. Si es un hecho, como se le contó. Para que deje de leerlo
+    hay que revocárselo. Solo de lo que ve quien ordena: la pieza, la fuente, esa revelación. A quién se hizo, solo se le dice a quien ya lo
+    tiene en su lista de revelaciones; a los demás, que no basta con cerrarlo (`DE_FORMA_DIRECTA`, `A_ALGUIEN`)."""
     b, plan, res = cx.b, cx.b.plan().cambiar, {}
     antes, quienes = b.publicado(), (quien_ordena(cx), QuienOrdena(b, cx.lectores))
 
@@ -294,7 +297,7 @@ def siguen_revelados(cx: Contexto, editadas: Iterable[str] = ()) -> dict[str, li
         suyas = [(x, c) for x in con[etiqueta, ident] if x is not None and x["elemento_clave"] in reveladas
                  for c in efectivas(b, [c for c in que_constan(b, [x["elemento_clave"]], quienes[0]) if la_abre(c, x)])]
         if quien := {_a_quien(q, c) for x, c in suyas if sigue(etiqueta, r, x, c)}:
-            res[ident if etiqueta != M.EVENTO else f"{etiqueta} {ident}"] = sorted(quien)
+            res[f"{etiqueta} {ident}"] = sorted(quien)
     return res
 
 
@@ -305,14 +308,20 @@ def _a_quien(quien: QuienOrdena, c: Concesion) -> str:
     return DE_FORMA_DIRECTA if c.beneficiario.tipo == TipoBeneficiario.usuario else A_ALGUIEN
 
 
+def _citas_que_revela(cx: Contexto) -> list[tuple[Concesion, Registro]]:
+    b = cx.b
+    otra_vez = [i for i, props in b.plan().cambiar.get(M.REVELACION, ()) if props.get("repetida_en")]
+    suyas = [Concesion.model_validate_json(r["contenido"]) for r in [*b.plan().crear.get(M.CONCESION, ()),
+                                                                     *b.buscar(M.CONCESION, "revelacion_id", otra_vez)]]
+    return [(c, e) for c in suyas if c.elemento.tipo == TipoElemento.evidencia and (e := b.nodo(M.EVIDENCIA, c.elemento.id)) is not None]
+
+
 def revelada_aunque_cerrado(cx: Contexto) -> dict[str, list[str]]:
     """Las citas que revela la orden y cuyo documento o fragmento cerró una persona (de los que ve quien ordena): cita -> cuáles. A quien se le
     revela las lee igual, y solo esa persona (`citas`)."""
     b, quien, res = cx.b, quien_ordena(cx), {}
-    otra_vez = [i for i, props in b.plan().cambiar.get(M.REVELACION, ()) if props.get("repetida_en")]
-    for r in [*b.plan().crear.get(M.CONCESION, ()), *b.buscar(M.CONCESION, "revelacion_id", otra_vez)]:
-        c = Concesion.model_validate_json(r["contenido"])
-        if c.elemento.tipo != TipoElemento.evidencia or (e := b.nodo(M.EVIDENCIA, c.elemento.id)) is None or not quien.ve(M.EVIDENCIA, e["id"]):
+    for c, e in _citas_que_revela(cx):
+        if not quien.ve(M.EVIDENCIA, e["id"]) or any(sin_abrir(x) for _, x in encima_de(b, e)):      # esas no las lee (`siguen_sin_verse`)
             continue
         ctx = quien_lo_recibe(cx, c)
         if cierran := {x["id"] for de, x in encima_de(b, e) if cerrado_por_alguien(x) and quien.ve(de, x["id"])
@@ -323,8 +332,9 @@ def revelada_aunque_cerrado(cx: Contexto) -> dict[str, list[str]]:
 
 def dejan_de_leer(cx: Contexto) -> dict[str, list[str]]:
     """Lo que se le había revelado a alguien y la orden le vuelve a cerrar: una cita, al cerrar su documento o su fragmento; y cualquier pieza, al
-    cerrarla a ella, si se la había concedido la regla automática o se deniega. Pieza -> a quiénes (como en `siguen_revelados`), por su id; de un
-    acontecimiento, que tiene el de su entidad, «etiqueta id». Solo de lo que ve quien ordena."""
+    cerrarla a ella, si se la había concedido la regla automática o se deniega, o al cerrar las últimas citas legibles que la sostenían, si se la
+    había concedido la regla (`lectura.concesiones_que_valen`). «etiqueta id» -> a quiénes (como en `siguen_revelados`). Solo de lo que ve quien
+    ordena, también de las citas que cierra."""
     b, antes, quien, res = cx.b, cx.b.publicado(), quien_ordena(cx), {}
     decididas = {(e, c["registro_id"]) for c in b.plan().crear.get(M.CLASIFICACION, ()) if (e := ETIQUETA_DE.get(ref_de(c).tipo))}
     todas = {(e, i): r for e, i in sorted(decididas) if (r := b.nodo(e, i)) is not None and cerrado_por_alguien(r)}
@@ -337,11 +347,18 @@ def dejan_de_leer(cx: Contexto) -> dict[str, list[str]]:
     for i, e in sorted(citas.items()):
         suyas = [(c, quien_lo_recibe(cx, c)) for c in efectivas(b, por_clave.get(e["elemento_clave"], ()))]
         if dejan := {_a_quien(quien, c) for c, ctx in suyas if visible(antes, M.EVIDENCIA, i, ctx) and not visible(b, M.EVIDENCIA, i, ctx)}:
-            res[i] = sorted(dejan)
+            res[f"{M.EVIDENCIA} {i}"] = sorted(dejan)
 
     def lee(donde: Borrador, etiqueta: str, i: str, ctx: ContextoLector) -> bool:
         return ver_afirmacion(donde, i, ctx).visible if etiqueta == M.AFIRMACION else visible(donde, etiqueta, i, ctx)
-    for (etiqueta, i), r in todas.items():
+    por_documento: dict[str, set[str]] = {}
+    for i, e in citas.items():
+        por_documento.setdefault(e["document_id"], set()).add(i)
+    apoyadas = {(e, r["id"]): r for d, suyas in por_documento.items() for e, r, _ in apoyado_en(cx, d, suyas)
+                if e in DE_SUS_CITAS and r["estado"] in _PUBLICADO}
+    b.buscar(M.AFIRMACION, "unida_a", {i for e, i in apoyadas if e == M.AFIRMACION})                   # de una vez, como las concesiones
+    b.buscar(M.CONCESION, "elemento_clave", {r["elemento_clave"] for r in apoyadas.values()})
+    for (etiqueta, i), r in (apoyadas | todas).items():
         if etiqueta in M.DE_UNA_CITA or not quien.ve(etiqueta, i):
             continue
         # Un hecho, también para quien lo leía como otro que hoy es parte de él.
@@ -349,7 +366,26 @@ def dejan_de_leer(cx: Contexto) -> dict[str, list[str]]:
         dejan = {_a_quien(quien, c) for x in suyas_ for c in efectivas(b, [c for c in que_constan(b, [x["elemento_clave"]], quien) if la_abre(c, x)])
                  for ctx in [quien_lo_recibe(cx, c)] if lee(antes, etiqueta, x["id"], ctx) and not lee(b, etiqueta, x["id"], ctx)}
         if dejan:
-            res[i if etiqueta != M.EVENTO else f"{etiqueta} {i}"] = sorted(dejan)
+            res[f"{etiqueta} {i}"] = sorted(dejan)
+    return res
+
+
+def con_todo_lo_suyo(dejan: Iterable[str]) -> list[str]:
+    """De lo que deja de leerse, las entidades: con cada una dejan de leerse también sus nombres y los hechos que hablan de ella."""
+    return sorted(x for x in dejan if x.split()[0] == M.ENTIDAD)
+
+
+def siguen_sin_verse(cx: Contexto) -> dict[str, list[str]]:
+    """Las citas que la orden abre nombrándolas, o revela, y aun así no se leerán porque su fragmento o su documento está sin clasificar o
+    denegado (`citas`): «etiqueta id» -> cuáles. Solo por lo que ve quien ordena: si no ve el que la cierra, no se le dice."""
+    b, antes, quien, res = cx.b, cx.b.publicado(), quien_ordena(cx), {}
+    abre_ella = {i for i, props in b.plan().cambiar.get(M.EVIDENCIA, ()) if {"nivel", "nivel_humano", "cerrada_en"} & set(props)
+                 and expreso(r := b.nodo(M.EVIDENCIA, i)) and not sin_abrir(r)                         # type: ignore[arg-type]
+                 and comparar_restriccion(N(r["nivel"]), N((antes.nodo(M.EVIDENCIA, i) or r)["nivel"])) != "mayor"}      # type: ignore[index]
+    for i in sorted(abre_ella | {e["id"] for _, e in _citas_que_revela(cx)}):
+        if quien.ve(M.EVIDENCIA, i) and (cierran := {f"{de} {x['id']}" for de, x in encima_de(b, b.nodo(M.EVIDENCIA, i))      # type: ignore[arg-type]
+                                                     if sin_abrir(x) and quien.ve(de, x["id"])}):
+            res[f"{M.EVIDENCIA} {i}"] = sorted(cierran)
     return res
 
 
@@ -472,7 +508,8 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
                    identidad_revelada=efecto.identidad_revelada, sin_clasificar=quedan_sin_clasificar(cx),
                    abiertas_sin_cita=abiertas_sin_cita(cx), denegado_por=denegado_por(cx),
                    siguen_revelados=siguen_revelados(cx, las_que_edita(c)),
-                   revelada_aunque_cerrado=revelada_aunque_cerrado(cx), dejan_de_leer=dejan_de_leer(cx), vale_tambien=vale_tambien(cx),
+                   revelada_aunque_cerrado=revelada_aunque_cerrado(cx), dejan_de_leer=(dejan := dejan_de_leer(cx)),
+                   con_todo_lo_suyo=con_todo_lo_suyo(dejan), siguen_sin_verse=siguen_sin_verse(cx), vale_tambien=vale_tambien(cx),
                    copias_cerradas=efecto.copias_cerradas, ya_no_estan=efecto.ya_no_estan,
                    registros={x: r for x in escritos if x[0] not in _INTERNAS and ve(*x)
                               and (r := quienes[-1].como_se_le_ensena(x[0], cx.b.nodo(*x))) is not None})

@@ -23,8 +23,9 @@ from s9k_contrato.publicacion import Clasificacion, OrigenClasificacion, clave_l
 from s9k_contrato.web import ContextoLector, ids_referidos
 
 from . import modelo as M
+from .citas import cerrado_por_alguien
 from .estado import Borrador, Registro
-from .ocultacion import heredado, libre, restringe
+from .ocultacion import expreso, heredado, libre, restringe
 from .resolucion import ANULADA, referidos_de, sustituir_ids
 
 N = NivelVisibilidad
@@ -52,6 +53,14 @@ def sin_los_de_dentro(niveles: Iterable[str]) -> list[str]:
     constan o no según en qué orden llegaron, y releer lo mismo los cambiaría."""
     todos = {NivelVisibilidad(n) for n in niveles}
     return sorted(n.value for n in todos if not any(comparar_restriccion(otro, n) == "mayor" for otro in todos))
+
+
+def lo_del_motor(etiqueta: str, r: Registro) -> dict[str, str]:
+    """Antes de que lo que decide una persona ocupe `nivel_propio`: lo que restringía a la pieza cuando la dio su fuente («»: nada). De las que
+    llevan apoyos no hace falta: consta en cada uno. Si ya había decidido alguien y no consta, tampoco se supone."""
+    if etiqueta in M.SE_ABREN or etiqueta in M.DE_UNA_CITA or r.get("propio_de_su_fuente") is not None:
+        return {}
+    return {"propio_de_su_fuente": "" if expreso(r) else r.get("nivel_propio") or ""}
 
 
 def los_que_cierran(r: Registro) -> list[NivelVisibilidad]:
@@ -254,16 +263,21 @@ class Contexto:
         confirma el nivel que tenía. Quien lo abre, pero no del todo, no cambia cuándo se cerró. Pasarlo de un nivel a otro con el que no se
         compara lo cierra, salvo que sea devolverlo al de su fuente."""
         como = comparar_restriccion(nivel, N(r["nivel"]))
-        origenes = [N(n) for n in r.get("niveles_origen") or [r["nivel"]]]
-        if etiqueta not in M.DE_UNA_CITA:                    # entre ellos está el de su cita y lo que la restringe a ella: los suma todos
-            origenes = [combinar_restrictivo(*origenes)]
-        if como not in ("igual", "mayor") and not any(restringe(nivel, n) for n in origenes):
+        if etiqueta not in M.DE_UNA_CITA:                    # de estas no hace falta saber cuándo: solo si está devuelta
+            return {"cerrada_en": 0 if como not in ("igual", "mayor") and self._la_devuelve(r, nivel) else None}
+        if como not in ("igual", "mayor") and not any(restringe(nivel, N(n)) for n in r.get("niveles_origen") or [r["nivel"]]):
             return {"cerrada_en": 0}
-        if etiqueta not in M.DE_UNA_CITA:                    # de las demás no hace falta saber cuándo: solo que ya no está devuelta
-            return {"cerrada_en": None}
         if como in ("igual", "mayor"):
             return self.cierre(etiqueta)
         return {"cerrada_en": r["cerrada_en"]} if como == "menor" and r.get("cerrada_en") else self.cierre(etiqueta)
+
+    def _la_devuelve(self, r: Registro, nivel: NivelVisibilidad) -> bool:
+        """¿Deja la pieza como la dio su fuente? Se mide contra lo que dijo ella (`niveles.nivel_de_origen`), nunca contra `niveles_origen`, donde
+        también está lo que cerró una persona. Si alguien la tenía cerrada, solo si es justo ese nivel; si no, también uno menos cerrado. Si no
+        consta, no."""
+        from .niveles import nivel_de_origen                 # `niveles` usa este módulo
+        fuente = nivel_de_origen(self.b, r)
+        return fuente is not None and (nivel == fuente or (not cerrado_por_alguien(r) and not restringe(nivel, fuente)))
 
     # ------------------------------------------------------------- volver a abrir
     def recordar_propio(self, etiqueta: str, ident: str, nivel: NivelVisibilidad | str | None) -> None:
@@ -468,7 +482,7 @@ class Contexto:
         decidido = {d: sorted({*(r.get(d) or []), *r[h]}) for h, d in (("hereda_de", "decidido_de"), ("cautela_de", "decidido_cautela"))
                     if r.get(h)}
         r = self.b.cambiar(etiqueta, ident, nivel=nivel.value, nivel_humano=True, **decidido, hereda_de=None, cautela_de=None,
-                           en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}),
+                           en_bloque=en_bloque or None, **({} if en_bloque else {"nivel_propio": nivel.value}), **lo_del_motor(etiqueta, r),
                            **self._cierre_al_clasificar(etiqueta, r, nivel),
                            **({"nivel_abierto": None if en_bloque else abierto} if etiqueta in M.SE_ABREN else {}))
         self.registrar_nivel(r, OrigenClasificacion.humano, por)
