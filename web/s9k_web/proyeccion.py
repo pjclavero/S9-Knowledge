@@ -57,7 +57,7 @@ from s9k_contrato.web import (
     decidir_visibilidad,
 )
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, ElementoAfectado
+from s9k_integracion.escritor.alcance import A_ALGUIEN, Alcance, ElementoAfectado
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.fundidas import cierres, con_los_unidos, sigue_aparte
 from s9k_integracion.escritor.identidad import orden_apoyo
@@ -1865,8 +1865,8 @@ class Proyeccion:
     def revelado_a(self, ident: str, beneficiario_id: str) -> ReveladoAView | None:
         """A quién se le reveló esa pieza, o un hecho que es parte de ella, y con qué revelaciones de las que podría anular: las ve quien dirige
         donde se hicieron. Si no sabe quién es, «alguien»: que lo sigue leyendo lo ha dicho el escritor. None: esta pieza no está aquí."""
-        if (sin_decirlo := {A_ALGUIEN: textos.A_ALGUIEN, DE_FORMA_DIRECTA: textos.DE_FORMA_DIRECTA}.get(beneficiario_id)) is not None:
-            return ReveladoAView(quien_es=sin_decirlo, revelaciones=[])      # no dirige donde se hizo: solo que cerrarlo no basta
+        if beneficiario_id == A_ALGUIEN:
+            return ReveladoAView(quien_es=textos.A_ALGUIEN, revelaciones=[])      # no dirige donde se hizo: solo que cerrarlo no basta
         quien = self._destinatario(TipoDestinatario.usuario.value if prefijo_de(beneficiario_id) == "usr" else TipoDestinatario.personaje.value,
                                    beneficiario_id) or textos.A_ALGUIEN
         etiqueta, r = next(((e, r) for e in dict.fromkeys(ETIQUETA_DE.values()) if (r := self._b.nodo(e, ident)) is not None), (None, None))
