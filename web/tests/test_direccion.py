@@ -306,6 +306,8 @@ def test_a_un_grupo_se_le_abre_un_nivel_que_tengan_todos_aunque_a_cada_uno_se_le
     assert comun("director,grupo", "director,grupo") in (["x director"], ["x grupo"])
     assert comun("secreto", "director,grupo") == ["x director"] and comun("secreto", "secreto") == ["x secreto"]
     assert comun("pendiente_clasificacion", "general") is None
+    assert comun("director,evi:a", "director") == ["x director"]           # de lo que estaba sin clasificar guarda sus citas: no son un nivel
+    assert comun("evi:a", "evi:a") is None and comun("evi:a", "director") is None and comun("evi:a!,general", "evi:a!,general") == ["x general"]
 
 
 def recortado(s, w, otro, ident):
