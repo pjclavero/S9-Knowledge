@@ -81,13 +81,13 @@ SIGUE_RETIRADA_SIENDO_UNA = ("Se retiró con una orden que no la nombraba: valí
 SIGUE_RETIRADO_SIENDO_UNO = ("Se retiró con una orden que no lo nombraba: valía también para él cuando se dio, y sigue retirado. Deshacer aquella "
                              "orden lo recupera. Si está bien, da el aviso por visto.")
 COPIA_NO_RECUPERABLE = "Lo que habías marcado ya no se puede recuperar así. Mira otra vez lo que hay."
-SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
-             "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")
-SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo abre, así que nadie puede decidirlo ni deshacerlo desde la web."
-SIN_NADIE_DOCUMENTOS = ("Hay documentos sin clasificar que no ve nadie: hasta que se clasifiquen, quien juega no lee ninguna de sus citas. Para "
-                        "clasificarlos hace falta una persona del ámbito que clasifique, dirija y vea lo secreto y lo futuro; si alguno sale de algo "
-                        "que solo puede ver una persona, no basta ningún permiso.")
-SIN_NADIE_CONCESION = "Alguno no lo abre ningún permiso, así que nadie puede decidirlo desde la web."
+SIN_NADIE = "Hay avisos pendientes que no le salen a nadie."
+SIN_NADIE_DOCUMENTOS = "Hay documentos sin clasificar que no ve nadie: hasta que se clasifiquen, quien juega no lee ninguna de sus citas."
+SIN_NADIE_CONCEDER = ("Para decidirlo hace falta una persona del ámbito que clasifique, dirija y vea lo secreto y lo futuro: concede lo que falte a la "
+                      "persona adecuada (queda en el registro) y que decida ella.")
+#: Siempre, haya o no algo así: si saliera solo cuando lo hay, diría a quien administra que hay algo de una persona.
+SIN_NADIE_CERRADO = ("Puede haber cosas que no abra ningún permiso, por estar en el nivel «denegado» o ser de una sola persona: esas no se pueden "
+                     "decidir desde la web concediendo permisos. Esto se dice siempre, las haya o no.")
 #: Siempre la misma, haya o no algo que no salga: así no engaña y no delata nada.
 VER_COMO = "Estás viendo la bóveda como otro. Puede haber cosas que ve y tú no: aquí no salen, y no se dice si las hay."
 EXCEPCIONAL = ("Estás usando un acceso excepcional: es de solo lectura, caduca y cada consulta queda en el registro. Enseña lo de este ámbito y "

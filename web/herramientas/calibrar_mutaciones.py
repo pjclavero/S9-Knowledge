@@ -19,6 +19,8 @@ D, N, B, X, O, J, K = "directorio.py", "autenticacion.py", "base.py", "primer_ad
 Z, W, V = "contrasenas.py", "perspectivas.py", "vista.py"
 #: Las que empiezan por estas letras se comprueban con las pruebas de cuentas y órdenes; el resto, con las de lectura.
 DE_GESTION = ("D", "N", "O", "T", "A18", "C6")
+#: Y estas, con las de las pantallas de administración.
+DE_PANTALLA = ("H",)
 # (id, fuga, fichero, original, mutado)
 MUTACIONES = [
     ("B1", "entidad oculta", P, 'r["estado"] != "vigente" or not self._ve(M.ENTIDAD, r["id"])', 'r["estado"] != "vigente"'),
@@ -293,7 +295,9 @@ MUTACIONES = [
     ("O58", "deshacer sin decir qué se vio", O, "{\"vista\": {\"revision\": revision}, **suyas}, motivo, correction_id", "suyas, motivo, correction_id"),
     ("O59", "deshacer reenviado aunque cambie lo que ve", O, "if ahora.huella != v.huella:", "if False:"),
     ("O60", "decir que cambió algo que no ve, al deshacer", O, "if ahora.huella != v.huella:", "if True:"),
-    ("D22", "lo denegado, sin decirlo", D, "(SIN_NADIE_DENEGADO, denegados), ", ""),
+    ("D22", "que ningún permiso lo abre, solo cuando lo hay", D, "(SIN_NADIE_CERRADO, True)", "(SIN_NADIE_CERRADO, any(x[0] for x in xs))"),
+    ("D37", "un aviso que ningún permiso abre, contado como que sí", D, "sum(not any(x) for x in xs)", "len(xs)"),
+    ("D38", "un documento de una sola persona, contado como que un permiso lo abre", D, "for d in sin_leer if not documento_sin_permiso_que_lo_abra(d))", "for d in sin_leer)"),
     ("B46", "pieza que delata que espera otra que no ve", P, "if r[\"id\"] in piezas or", "if r[\"id\"] in self._esperan or"),
     ("I13", "una carga entera por lectura tras no conseguirlo", I, "if fallo is None or self._cronometro() - fallo >= self.PAUSA_S:", "if True:"),
     ("I14", "respaldo sin caducar tras un fallo", I, ">= self.PAUSA_S:", ">= 1e9:"),
@@ -519,6 +523,15 @@ MUTACIONES = [
     ("K1", "proyección de otro lector", K, "return b.vault_id, b.revision, f\"{ctx.model_dump_json()}{variante}\"", "return b.vault_id, b.revision, ctx.usuario_id or ''"),
     ("K2", "proyección de otra revisión", K, "            if par is None or par[0] is not b:\n                return None", "            if par is None:\n                return None"),
     ("I3", "registros de otra bóveda", I, 'if any(r.get("vault_id") != vault_id for r in rs):', "if False:"),
+    ("H1", "la portada de la administración no lleva a lo que no ve nadie", "http/plantillas/cuentas.html", "{% if bovedas %}", "{% if false %}"),
+    ("H2", "a quien solo dirige se le trata como a quien administra, en las personas", "http/rutas_accesos.py",
+     "gestiona = administra(yo, vault_id, b.activo) ", "gestiona = True "),
+    ("H3", "cuánto no ve nadie, a quien dirige sin administrar", D,
+     "{Permiso.administrar})\n            personas = [r[0]", "GESTION)\n            personas = [r[0]"),
+    ("H4", "el identificador de un ámbito, a la vista", "http/plantillas/sin_nadie.html", '<h2>{{ nombres.get(x.ambito_id, "Un ámbito de la bóveda") }}</h2>',
+     "<h2>{{ x.ambito_id }}</h2>"),
+    ("H5", "en las personas no se dice que hay algo que no ve nadie", "http/rutas_accesos.py", "sin_nadie=bool(gestiona and ", "sin_nadie=bool(False and "),
+    ("H6", "se propone conceder un permiso que no abriría nada", "http/plantillas/sin_nadie.html", "{% if x.con_permisos %}", "{% if true %}"),
 ]
 
 
@@ -541,7 +554,7 @@ def main() -> int:
         raiz = Path(tmp)
         for d in ("web", "integration", "contracts"):
             shutil.copytree(RAIZ / d, raiz / d, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.egg-info"))
-        rc, fallo = ejecutar(raiz, "cuentas", "ordenes", "no_interferencia", "lectura", "direccion")
+        rc, fallo = ejecutar(raiz, "cuentas", "ordenes", "no_interferencia", "lectura", "direccion", "http_administracion")
         print(f"BASE: rc={rc} {fallo}", flush=True)
         if rc:
             return 2
@@ -550,7 +563,8 @@ def main() -> int:
             f = raiz / "web/s9k_web" / fichero
             limpio = f.read_text(encoding="utf-8")
             f.write_text(limpio.replace(original, mutado), encoding="utf-8")
-            rc, fallo = ejecutar(raiz, *(("cuentas", "ordenes") if ident.startswith(DE_GESTION) else ("no_interferencia", "lectura", "direccion")))
+            rc, fallo = ejecutar(raiz, *(("http_administracion",) if ident.startswith(DE_PANTALLA) else
+                                         ("cuentas", "ordenes") if ident.startswith(DE_GESTION) else ("no_interferencia", "lectura", "direccion")))
             f.write_text(limpio, encoding="utf-8")
             if rc != 1:
                 vivas.append(ident)

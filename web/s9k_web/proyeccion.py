@@ -233,6 +233,13 @@ def sin_permiso_que_los_abra(b: Instantanea, a: Registro) -> tuple[bool, bool]:
     return NivelVisibilidad.denegado in niveles, NivelVisibilidad.usuario in niveles or NivelVisibilidad.usuario.value in origen
 
 
+def documento_sin_permiso_que_lo_abra(d: Registro) -> bool:
+    """De uno sin clasificar: ¿sale de algo que solo puede ver una persona? La regla es la del contrato (`decidir_visibilidad`): si no consta
+    del todo de qué niveles sale, basta con tener todos los permisos de contenido."""
+    origen = {*(d.get("niveles_origen") or ())}
+    return NivelVisibilidad.usuario.value in origen and not origen & {NivelVisibilidad.pendiente_clasificacion.value, NivelVisibilidad.denegado.value}
+
+
 _FECHA = re.compile(r"^(-?\d{1,6})(?:-(\d{2}))?(?:-(\d{2}))?")
 
 

@@ -30,7 +30,7 @@ from s9k_integracion.escritor.lectura import registros_del_elemento
 from s9k_integracion.escritor.quien import DE_CONTROL
 from s9k_web import AdministracionAccesos, Autenticacion, NoEncontrado, PeticionInvalida, Seleccion, ServicioOrdenes, SinPermiso, textos
 from s9k_web.directorio import usuario_de
-from s9k_web.proyeccion import Proyeccion
+from s9k_web.proyeccion import Proyeccion, avisos_vivos, sin_permiso_que_los_abra
 from s9k_web.vista import declaradas, todas_declaradas
 from s9k_web.errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                              ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir,
@@ -1048,7 +1048,9 @@ def test_todo_aviso_pendiente_le_sale_a_alguien_o_lo_sabe_quien_administra(w, ni
     for q, amb in (("general", R), ("directora", P1_)):       # sin quien vea lo secreto, el de P1 no le sale a nadie
         w.accesos.fijar_permisos(w.raiz, V, w[q], amb, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
     x, = [x for x in sin_nadie("administradora") if x.ambito_id == P1_]
-    assert x.avisos >= 1 and (x.denegados > 0) == (textos.SIN_NADIE_DENEGADO in x.aviso_es) == (not alguien)
+    assert x.avisos >= 1 and (x.denegados > 0) == (not alguien) and x.con_permisos <= x.avisos + x.documentos - x.denegados
+    assert all(textos.SIN_NADIE_CERRADO in x.aviso_es and (textos.SIN_NADIE_CONCEDER in x.aviso_es) == (x.con_permisos > 0)     # lo haya o no
+               for x in sin_nadie("administradora"))
     assert P1_ not in {x.ambito_id for x in w.accesos.avisos_sin_nadie(w.raiz, V, P2_)}
 
 
@@ -1064,6 +1066,17 @@ def test_un_documento_sin_clasificar_que_no_ve_nadie_lo_sabe_quien_administra(w)
     suyos = [r for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.DOCUMENTO and r["ambito_id"] == P1_ and r["nivel"] == "pendiente_clasificacion"]
     assert x.documentos == len(suyos) > 0 and textos.SIN_NADIE_DOCUMENTOS in x.aviso_es
     assert doc not in x.model_dump_json() and "cartas" not in x.model_dump_json()
+
+    def documentos_que_se_abren() -> int:
+        b = w.lectura.publicado(V)
+        return mudos()[P1_].con_permisos - sum(not any(sin_permiso_que_los_abra(b, a)) for a in avisos_vivos(b) if a["ambito_id"] == P1_)
+    antes = documentos_que_se_abren()
+    w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["niveles_origen"] = ["usuario"]         # sale de algo que solo puede ver una persona
+    l = Lote("otra cosa", doc="otra cosa")
+    f = l.frase("Tomás vive junto al pozo")
+    l.afirma(l.entidad("Tomás", f), "vive_en", "el pozo", f, clave="otra cosa")
+    w.mundo.lote(l)
+    assert antes - documentos_que_se_abren() == 1 and mudos()[P1_].documentos == x.documentos
 
 
 # ------------------------------------------------------------- historial y deshacer

@@ -9,9 +9,12 @@ from datetime import timedelta
 import pytest
 
 from http_cliente import a_la_vista, campos, montar
-from mundo import P1_, T, V, Mundo, derive_id
-from puesto import CLAVE, Puesto
+from mundo import P1_, R, T, V, Mundo, derive_id
+from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
+from s9k_integracion.escritor import modelo as M
+from s9k_web import AdministracionAccesos, textos
+from s9k_web.errores import NoDisponible
 from s9k_web.http import etiquetas
 from test_http_lectura import dentro
 
@@ -150,6 +153,45 @@ def test_el_registro_dice_quien_y_que_pero_no_sobre_que(w):
     p = a.ver(f"{B}/registro").texto
     assert "Fijar permisos" in p and w["general"] not in p
     assert j.ver(f"{B}/registro").estado == 403 and a.ver("/administracion/registro").estado == 403
+
+
+def test_lo_que_no_ve_nadie_lo_sabe_quien_administra_y_a_quien_dar_permiso(w, monkeypatch):
+    """Cuánto hay y qué conceder. De qué es, nada; y a quien no administra el ámbito, ni que lo hay."""
+    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"dirigir", "clasificar"}), "m")
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, ["dirigir"], "m")
+    xs = w.accesos.avisos_sin_nadie(w["administradora"], V, R)
+    assert any(x.ambito_id == P1_ and x.avisos and x.documentos for x in xs)
+    app, pagina = montar(w), f"/administracion/sin-nadie/{V}/{R}"
+    raiz, a, d, j = (dentro(app, n) for n in ("raíz", "administradora", "directora", "jugador"))
+    de_nodos = [r for (e, _, _), r in w.mundo.almacen.nodos.items() if e in (M.AFIRMACION, M.AVISO, M.DOCUMENTO, M.ENTIDAD, M.EVIDENCIA)]
+    for n in (a, raiz):                                        # la segunda no entra en la bóveda
+        r = n.ver(pagina)
+        leido = " ".join(a_la_vista(r.texto).split())
+        assert r.estado == 200 and all(x.aviso_es in leido for x in xs) and "Partida 1" in leido
+        assert all(p in leido for p in ("Clasificar", "Dirigir", "Ver lo secreto", "Ver lo futuro", "pertenecer a ella", textos.SIN_NADIE_CERRADO))
+        assert f'href="/administracion/accesos/{w["directora"]}/{V}/{P1_}"' in r.texto
+        assert not [x["id"] for x in de_nodos if x["id"] in r.texto] and V not in leido and P1_ not in leido
+        assert not [t for x in de_nodos for t in (x.get("titulo"), x.get("ruta")) if t and x.get("ambito_id") == P1_ and t in leido]
+    assert "Hay algo pendiente que no ve nadie" in a.ver(f"{B}/personas").texto and pagina in a.ver(f"{B}/personas").texto
+    suya = d.ver(f"{B}/personas?ambito={P1_}")                 # solo dirige
+    assert suya.estado == 200 and "no ve nadie" not in suya.texto
+    assert {n.ver(f"/administracion/sin-nadie/{V}/{P1_}").estado for n in (d, j)} == {403}
+
+    def parada(*_):
+        raise NoDisponible
+    with monkeypatch.context() as m:                           # otra bóveda no contesta: sin los nombres, la página vale igual
+        m.setattr(AdministracionAccesos, "accesos_de", parada)
+        r = a.ver(pagina)
+        assert r.estado == 200 and "Un ámbito de la bóveda" in r.texto and "Partida 1" not in r.texto
+    with monkeypatch.context() as m:                           # la portada lleva a cada bóveda sin mirar en ninguna
+        m.setattr(AdministracionAccesos, "avisos_sin_nadie", parada)
+        portada = raiz.ver("/administracion/cuentas")
+        assert portada.estado == 200 and f'href="{pagina}"' in portada.texto
+    cerrado = [x.model_copy(update={"con_permisos": 0}) for x in xs]
+    monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", lambda *_: cerrado)
+    assert "/administracion/accesos/" not in a.ver(pagina).texto and "Qué permiso conceder" not in a.ver(pagina).texto
+    monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", lambda *_: [])
+    assert "No hay nada pendiente" in a.ver(pagina).texto and "Hay algo pendiente" not in a.ver(f"{B}/personas").texto
 
 
 def test_un_proveedor_externo_exige_su_limite_y_cada_permiso_por_separado(w):

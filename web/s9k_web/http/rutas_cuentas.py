@@ -5,9 +5,11 @@ from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import Response
 
+from s9k_contrato.ids import ambito_raiz
+
 from ..errores import NoEncontrado, OrdenNoAplicable, PeticionInvalida
 from ..vistas import CodigoView
-from .nucleo import Web, falta_motivo, formulario, ir
+from .nucleo import ListaNoDisponible, Web, falta_motivo, formulario, ir
 
 BASE = "/administracion/cuentas"
 #: Lo que se puede pedir en la ficha de una cuenta: qué hace y con qué argumento.
@@ -17,8 +19,14 @@ CAMBIOS = {"activar": {"activa": True}, "desactivar": {"activa": False}, "dar_ad
 
 def registrar(app: FastAPI, web: Web) -> None:
     def lista(request: Request, estado: int = 200, errores: list[str] | None = None, escrito: str = "", motivo: str = "") -> Response:
-        cuentas = web.s.cuentas.cuentas(web.exigir_persona(request))
-        return web.pagina(request, "cuentas.html", estado, cuentas=cuentas, errores=errores or [], escrito=escrito, motivo=motivo)
+        yo = web.exigir_persona(request)
+        cuentas = web.s.cuentas.cuentas(yo)
+        try:                                                  # es la portada de la administración: solo los enlaces, sin mirar en ninguna
+            bovedas = sorted(web.todas())
+        except ListaNoDisponible:
+            bovedas = []
+        return web.pagina(request, "cuentas.html", estado, cuentas=cuentas, bovedas=bovedas, raiz=ambito_raiz,
+                          errores=errores or [], escrito=escrito, motivo=motivo)
 
     def ficha(request: Request, persona_id: str, estado: int = 200, errores: list[str] | None = None) -> Response:
         yo = web.exigir_persona(request)

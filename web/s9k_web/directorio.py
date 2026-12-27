@@ -20,8 +20,8 @@ from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion, Sujetos
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
 from .errores import ConcesionPropia, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
-from .proyeccion import avisos_vivos, documentos_por_clasificar, sin_permiso_que_los_abra, vista_ambito
-from .textos import SIN_NADIE, SIN_NADIE_CONCESION, SIN_NADIE_DENEGADO, SIN_NADIE_DOCUMENTOS
+from .proyeccion import avisos_vivos, documento_sin_permiso_que_lo_abra, documentos_por_clasificar, sin_permiso_que_los_abra, vista_ambito
+from .textos import SIN_NADIE, SIN_NADIE_CERRADO, SIN_NADIE_CONCEDER, SIN_NADIE_DOCUMENTOS
 from .vista import DesdeUnaVista, de_lo_excepcional, de_una_boveda, interna, todas_declaradas
 from .vistas import AccesoAmbitoView, AccesoBovedaView, AccesoExcepcionalView, SinNadieView
 
@@ -399,14 +399,16 @@ class AdministracionAccesos(DesdeUnaVista):
         for a in avisos_vivos(b):
             if nadie(a, a["ambito_id"], a["ambito_fuente"]):  # el de lo avisado y el de la fuente
                 cuantos.setdefault(a["ambito_id"], []).append(sin_permiso_que_los_abra(b, a))
-        mudos = Counter(d["ambito_id"] for d in documentos_por_clasificar(b) if nadie(d, d["ambito_id"]))
+        sin_leer = [d for d in documentos_por_clasificar(b) if nadie(d, d["ambito_id"])]
+        mudos = Counter(d["ambito_id"] for d in sin_leer)
+        abribles = Counter(d["ambito_id"] for d in sin_leer if not documento_sin_permiso_que_lo_abra(d))
         res = []
         for i in sorted({*cuantos, *mudos}):
             xs = cuantos.get(i, [])
-            denegados, concedidos = (sum(x[n] for x in xs) for n in (0, 1))
-            avisos = [t for t, hay in ((SIN_NADIE, xs), (SIN_NADIE_DENEGADO, denegados), (SIN_NADIE_CONCESION, concedidos),
-                                       (SIN_NADIE_DOCUMENTOS, mudos[i])) if hay]
-            res.append(SinNadieView(ambito_id=i, avisos=len(xs), documentos=mudos[i], denegados=denegados, aviso_es=" ".join(avisos)))
+            con_permisos = sum(not any(x) for x in xs) + abribles[i]
+            avisos = [t for t, hay in ((SIN_NADIE, xs), (SIN_NADIE_DOCUMENTOS, mudos[i]), (SIN_NADIE_CONCEDER, con_permisos), (SIN_NADIE_CERRADO, True)) if hay]
+            res.append(SinNadieView(ambito_id=i, avisos=len(xs), documentos=mudos[i], denegados=sum(x[0] for x in xs), con_permisos=con_permisos,
+                                    aviso_es=" ".join(avisos)))
         return res
 
     # ------------------------------------------------------------- acceso excepcional

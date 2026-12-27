@@ -13,6 +13,13 @@
   {% endfor %}
   </tbody>
 </table></div>
+{% if bovedas %}
+<section>
+<h2>Lo que no ve nadie</h2>
+<p>Puede haber algo pendiente que no le salga a ninguna persona. Se mira bóveda a bóveda, al entrar:</p>
+<ul>{% for v in bovedas %}<li><a class="ruta" href="/administracion/sin-nadie/{{ v }}/{{ raiz(v) }}">{{ v }}</a></li>{% endfor %}</ul>
+</section>
+{% endif %}
 <section class="estrecho">
 <h2>Crear una cuenta</h2>
 <p>Nace sin acceso a ninguna bóveda y sin contraseña. Al crearla verás un código de un solo uso para entregárselo a la persona.</p>
