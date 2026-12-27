@@ -21,11 +21,13 @@ class AlmacenContado(AlmacenMemoria):
     def __init__(self) -> None:
         super().__init__()
         self.consultas = self.leidos = self.escritos = 0
+        self.por_id: set[str] = set()                        # las etiquetas de las que se ha pedido algo por su id
 
     def en_transaccion(self, vault_id, trabajo):
         def contada(leer):
             def leida(*a):
                 filas = list(leer(*a))
+                self.por_id |= {a[0]} if leer.__name__ == "leer" else set()
                 self.consultas, self.leidos = self.consultas + 1, self.leidos + len(filas)
                 return filas
             return leida
@@ -94,9 +96,10 @@ def test_las_consultas_de_deshacer_no_dependen_de_cuanto_vuelve():
         antes = niveles()
         corregir(e, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"})
         assert set(niveles().values()) == {"secreto"}
-        almacen.consultas = 0
+        almacen.consultas, almacen.por_id = 0, set()
         corregir(e, "deshacer", [l.doc], undo_of=derive_id("cor", V, "cambiar_visibilidad", "1"))
         assert niveles() == antes
+        assert M.EVIDENCIA in almacen.por_id and M.CLASIFICACION not in almacen.por_id       # el historial de esa orden no se lee para nada
         return almacen.consultas
     poco, mucho = deshacer(40), deshacer(160)                # una por pieza que vuelve: cuatro veces más
     assert mucho <= 1.5 * poco, (poco, mucho)
