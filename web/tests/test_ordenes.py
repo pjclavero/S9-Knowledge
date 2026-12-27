@@ -179,8 +179,8 @@ def test_el_aviso_de_dos_datos_no_sale_si_no_se_puede_leer_la_cita_de_uno_de_los
     doc = derive_id("doc", V, cual)
     nodos = w.mundo.almacen.nodos
     if nivel == "lo cerró alguien":
-        antes = copy.deepcopy(nodos)
         pone(w, doc, "secreto", "no lo lee nadie")
+        antes, nodos = nodos, w.mundo.almacen.nodos          # cada orden deja otro diccionario: el de antes sigue como estaba
         # Cerrarlo cierra lo suyo. Se deja como estaba todo menos él: solo él impide leer la cita.
         nodos.update({k: r for k, r in antes.items() if k[0] not in (M.DOCUMENTO, M.BOVEDA)})
         assert nodos[(M.DOCUMENTO, V, doc)]["nivel_humano"]
