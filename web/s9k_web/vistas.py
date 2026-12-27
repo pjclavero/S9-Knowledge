@@ -321,10 +321,10 @@ class PiezaCerradaView(Modelo):
 
 class CitaCerradaView(Modelo):
     """Una cita que no se vería, porque está más cerrada ella, su fragmento o su documento, y sin la que no se ve lo que se abre. Solo si la ve
-    quien ordena; si no ve el fragmento o el documento que la cierra, no sale."""
+    quien ordena; si no ve su documento, va sin él."""
 
     evidence_id: ObjId
-    document_id: ObjId
+    document_id: ObjId | None = Field(description="Solo si lo ve quien ordena.")
     ambito_id: ObjId
     texto_es: str
     decidible: bool = Field(description="Puede cambiar su nivel desde aquí.")
