@@ -154,10 +154,32 @@ _ETIQUETA_SOLA = re.compile(r"^(?P<etiqueta>[^\W\d_][\w.'/()-]*(?: [\w.'/()-]+){
 _ETIQUETA_Y_VALOR = re.compile(r"^(?P<etiqueta>[^\W\d_a-zà-ÿ][\w.'/()-]*(?: [\w.'/()-]+){0,2})\s*:\s+(?P<valor>\S.*)$")
 
 
+#: Forma de etiqueta de un campo (`_forma_de_etiqueta`): como mucho estas palabras («Fecha de nacimiento», «Lugar y
+#: fecha de expedición»; una frase con dos puntos es más larga). Provisional, sin medir.
+ETIQUETA_PALABRAS_MAX = 6
+#: Un párrafo del OCR (mismo `parrafo`) de al menos estas líneas sin casillas, de las que menos de la mitad tienen
+#: forma de campo, es prosa: ninguna de sus líneas da campo (su texto se queda). Provisional, sin medir.
+PARRAFO_PROSA_LINEAS = 3
+#: Lo que puede ir delante de la primera letra de una etiqueta sin quitarle la forma («¿Tiene hijos?», «(*) Nombre»).
+_ANTES_DE_ETIQUETA = "¿¡(*) "
+
+
+def _forma_de_etiqueta(etiqueta: str) -> bool:
+    """Una etiqueta de campo es corta (`ETIQUETA_PALABRAS_MAX`) y empieza por mayúscula o cifra («Nombre», «2º
+    apellido», «DNI»; delante solo `_ANTES_DE_ETIQUETA`): lo que empieza en minúscula sigue una frase («dijo», «sin
+    decir nada») y lo que empieza por raya o comillas abre un diálogo o una cita. Sin vocabulario: solo forma."""
+    palabras = etiqueta.split()
+    if not palabras or len(palabras) > ETIQUETA_PALABRAS_MAX:
+        return False
+    inicio = etiqueta.lstrip(_ANTES_DE_ETIQUETA)[:1]
+    return inicio.isdigit() or inicio.isupper()
+
+
 def _campo_simple(texto: str) -> tuple[str, str | None] | None:
     m = _CAMPO.match(texto)
     hora = m and m.group("etiqueta")[-1:].isdigit() and m.group("valor")[:1].isdigit()   # «a las 10:30»
-    if m and not hora and any(c.isalpha() for c in m.group("etiqueta")):
+    forma = m and _forma_de_etiqueta(m.group("etiqueta"))
+    if m and not hora and forma and any(c.isalpha() for c in m.group("etiqueta")):
         valor = m.group("valor")
         return " ".join(m.group("etiqueta").split()), None if _RELLENO.match(valor) else valor
     return None
@@ -216,7 +238,7 @@ def campos_de_linea(texto: str) -> list[tuple[str, str | None]]:
             etq, val = out[-1]
             out[-1] = (etq, f"{val} | {t}" if val is not None else t)
         i += 1
-    return out
+    return [c for c in out if _forma_de_etiqueta(c[0])]
 
 
 def _etiquetas_de_casillas(texto: str, n: int) -> tuple[str | None, list[str | None]]:
@@ -233,6 +255,20 @@ def _etiquetas_de_casillas(texto: str, n: int) -> tuple[str | None, list[str | N
     return grupo, [t or None for t in propias]
 
 
+def _parrafos_de_prosa(lineas: Sequence[Any]) -> set:
+    """Párrafos del OCR (`parrafo`) que son prosa: `PARRAFO_PROSA_LINEAS` o más líneas sin casillas (ni vistas ni
+    escritas) y menos de la mitad con forma de campo. Una línea sin `parrafo` no forma párrafo."""
+    cuenta: dict = {}
+    for x in lineas:
+        clave = getattr(x, "parrafo", None)
+        texto, estados = normalizar_casillas(x.texto)
+        if clave is None or estados or getattr(x, "antes_de_casillas", None) is not None:
+            continue
+        n, con_forma = cuenta.get(clave, (0, 0))
+        cuenta[clave] = (n + 1, con_forma + bool(campos_de_linea(texto)))
+    return {k for k, (n, con_forma) in cuenta.items() if n >= PARRAFO_PROSA_LINEAS and 2 * con_forma < n}
+
+
 def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], list[dict[str, Any]]]:
     """Formulario escaneado: normaliza las casillas de las líneas OCR y lista casillas y campos `etiqueta: valor`.
 
@@ -246,7 +282,10 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
     no es un campo); solo un campo con valor que acaba claramente antes de ellas («Fecha: 3 de mayo    [ ] Urgente»).
     Sin casillas vistas (y siempre con formularios apagados), como siempre; si la línea es una etiqueta unida con su
     valor (`valor_unido`, solo con formularios), el valor del campo sale sin el ruido de sus extremos
-    (`sin_ruido_en_los_bordes`) y el texto de la línea queda intacto («Observaciones: —» da el campo sin valor)."""
+    (`sin_ruido_en_los_bordes`) y el texto de la línea queda intacto («Observaciones: —» da el campo sin valor).
+    Un campo exige forma de etiqueta (`_forma_de_etiqueta`) y no sale de un párrafo de prosa (`_parrafos_de_prosa`):
+    ante la duda, la línea queda solo como texto (se pierde el campo, nunca el texto)."""
+    prosa = _parrafos_de_prosa(lineas)
     out, campos = [], []
     for x in lineas:
         texto, estados = normalizar_casillas(x.texto)
@@ -270,7 +309,7 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
                 if por_posicion:
                     c["caja_casilla"] = dict(zip(("x", "y", "w", "h"), pos[k][1:5]))
                 campos.append(c)
-        elif antes is None:
+        elif antes is None and getattr(x, "parrafo", None) not in prosa:
             unida = getattr(x, "valor_unido", False)
             for etiqueta, valor in campos_de_linea(texto):
                 if unida and valor is not None:          # el valor unido, sin el ruido de sus extremos
