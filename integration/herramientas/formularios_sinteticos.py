@@ -59,7 +59,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.16.0"
+VERSION = "1.17.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -1798,7 +1798,15 @@ def markdown(informe: dict) -> str:
         L += [f"| {x['que']} | {x['valor']}{' (' + x['nota'] + ')' if x.get('nota') else ''} | {x['maximo']} | "
               f"{'sí' if x['cumple'] else 'no'} |" for x in cr["comprobaciones"]]
         L += ["", "La lectura apagada no relee: frente a la del producto (con relectura), lo nuevo al encender incluye "
-              "también lo que cambie la relectura.", "", f"> {cr['declaracion_previa_c']}", "",
+              "también lo que cambie la relectura. Lecturas que compara cada cifra:", "",
+              *(f"- {k.replace('_', ' ')}: {v}" for k, v in LECTURAS_COMPARADAS.items()), ""]
+        info = (informe.get("sin_formularios") or {}).get("informativo") or {}
+        frente = info.get("nuevos_al_encender_frente_al_producto_apagado")
+        if frente is not None:
+            que = LECTURAS_COMPARADAS["frente_al_producto_apagado"]
+            L += [f"Solo información, {info.get('casos', 0)} casos ({que}): errores nuevos {frente.get('errores', 0)}, pérdidas nuevas {frente.get('perdidas', 0)} "
+                  f"({json.dumps(frente, ensure_ascii=False)}).", ""]
+        L += [f"> {cr['declaracion_previa_c']}", "",
               "| Bloque de C | Omitidas | Casillas | Fracción |",
               "|---|---:|---:|---:|"]
         L += [f"| {b['bloque']} | {b['omitidas']} | {b['casillas']} | {b['fraccion']} |"
@@ -1972,7 +1980,9 @@ def medir_caso(caso: Caso, motor, semilla: int, motor_sin=None) -> dict:
     recupera de disco la primera lectura (carpeta propia del caso y de esta configuración) y solo hace las
     relecturas; el tiempo publicado de «con relectura» es el real: primera lectura completa más relecturas. Con
     `motor_sin` (formularios desactivados), la misma imagen ya dibujada se lee también sin relectura y sin
-    formularios: lo que activar formularios cambia del texto normal."""
+    formularios: lo que activar formularios cambia del texto normal; y, desde 1.17.0, apagada como el producto de hoy
+    (sin formularios y CON relectura, `sin_formularios_producto`), solo como información aparte: el criterio no la
+    usa. Las dos lecturas apagadas comparten su carpeta de reanudación (la segunda solo hace las relecturas)."""
     from s9k_integracion.documentos import leer_imagen, leer_pdf
     from s9k_integracion.ocr import TopesRelectura
 
@@ -1992,8 +2002,12 @@ def medir_caso(caso: Caso, motor, semilla: int, motor_sin=None) -> dict:
             rev = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m, relectura=TopesRelectura(releer_revision=True))
             t2b = time.monotonic()
             t_rev = t2b - t2
-            otro = (leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=con_carpeta(motor_sin, None), relectura=None)
-                    if motor_sin is not None else None)
+            m_sin = con_carpeta(motor_sin, Path(d) / "reanudacion-sin-formularios") if motor_sin is not None else None
+            otro = leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m_sin, relectura=None) if m_sin else None
+            t3 = time.monotonic()
+            # Apagada como el producto de hoy: con relectura (recupera la lectura de arriba y solo relee).
+            otro_producto = (leer_pdf(pdf, nombre=f"{caso.nombre}.pdf", ocr=m_sin, relectura=TopesRelectura())
+                             if m_sin else None)
             t2 = t2b
         else:           # imagen suelta: sin relectura (no la hay para imágenes)
             datos = imagen_suelta(pdf, caso.formato, caso.degradacion.dpi, Path(d))
@@ -2002,7 +2016,8 @@ def medir_caso(caso: Caso, motor, semilla: int, motor_sin=None) -> dict:
             t1 = t2 = time.monotonic()
             otro = (leer_imagen(datos, nombre=f"{caso.nombre}.{caso.formato}", ocr=motor_sin)
                     if motor_sin is not None else None)
-        t3 = time.monotonic()
+            otro_producto = otro            # una imagen suelta no se relee: es la misma lectura
+            t3 = time.monotonic()
     fila["sin_relectura"] = puntuar_documento(caso, sin)
     fila["con_relectura"] = puntuar_documento(caso, con)
     fila["ganancia_relectura"] = ganancia(fila["sin_relectura"], fila["con_relectura"])
@@ -2021,7 +2036,18 @@ def medir_caso(caso: Caso, motor, semilla: int, motor_sin=None) -> dict:
     if otro is not None:
         fila["sin_formularios"] = puntuar_documento(caso, otro)
         fila["segundos"]["sin_formularios"] = round(t3 - t2, 2)
+    if otro_producto is not None:
+        fila["sin_formularios_producto"] = (fila["sin_formularios"] if otro_producto is otro
+                                            else puntuar_documento(caso, otro_producto))
     return fila
+
+
+#: Qué dos lecturas compara cada cifra de lo nuevo al encender (encendida frente a apagada, misma imagen).
+LECTURAS_COMPARADAS = {
+    "producto": "encendida con relectura frente a apagada SIN relectura (la referencia del criterio)",
+    "misma_lectura": "encendida sin relectura frente a apagada sin relectura (la referencia del criterio)",
+    "frente_al_producto_apagado": "encendida con relectura frente a apagada CON relectura, como el producto de hoy "
+                                  "(solo información; el criterio no la usa)"}
 
 
 def comparacion_sin_formularios(resultados: list[dict]) -> dict | None:
@@ -2040,11 +2066,25 @@ def comparacion_sin_formularios(resultados: list[dict]) -> dict | None:
         for r in pares:
             for k, n in nuevos_al_encender(r["sin_formularios"], r[clave]).items():
                 nuevos.setdefault(contra, {})[k] = nuevos.get(contra, {}).get(k, 0) + n
+    # Solo información (el criterio no la usa): encendida con relectura frente a apagada como el producto de hoy
+    # (también con relectura), en los casos que la tienen.
+    con_prod = [r for r in pares if "sin_formularios_producto" in r]
+    frente_al_producto: dict = {}
+    for r in con_prod:
+        for k, n in nuevos_al_encender(r["sin_formularios_producto"], r["con_relectura"]).items():
+            frente_al_producto[k] = frente_al_producto.get(k, 0) + n
     return {"casos": len(pares), "sin_formularios": resumen(sin).get("todas"),
             "con_formularios": resumen(con).get("todas"),
             # Lo nuevo al encender, por caso y campo: frente a la lectura del producto (con relectura; la apagada no
             # relee, así que entra también lo que cambie la relectura) y frente a la misma lectura sin relectura.
             "nuevos_al_encender": nuevos,
+            # Qué lecturas compara cada cifra de `nuevos_al_encender` y de `informativo`.
+            "lecturas_comparadas": LECTURAS_COMPARADAS,
+            "informativo": {"casos": len(con_prod),
+                            "apagada_como_el_producto": resumen(
+                                [{**r, "con_relectura": r["sin_formularios_producto"]} for r in con_prod]
+                            ).get("todas") if con_prod else None,
+                            "nuevos_al_encender_frente_al_producto_apagado": frente_al_producto if con_prod else None},
             "recuadros_sin_leer": {
                 "paginas_con_aviso": sum(1 for r in pares
                                          if (r["sin_formularios"].get("pagina") or {}).get("recuadros_sin_leer")),

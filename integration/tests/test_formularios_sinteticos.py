@@ -1624,8 +1624,9 @@ def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde
 def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacion_por_caso(monkeypatch, tmp_path):
     """El reparto cubre todos los casos una vez, no depende del orden de entrada y equilibra el coste estimado (el
     caso más caro empieza la parte 1; ninguna parte supera a otra en más que el caso más caro). Al medir, la lectura
-    con relectura usa la carpeta de reanudación de su caso y su configuración; la de sin formularios, ninguna; y el
-    tiempo de «con relectura» incluye la primera lectura completa."""
+    con relectura usa la carpeta de reanudación de su caso y su configuración; las dos sin formularios (sin relectura
+    y, solo como información, con relectura como el producto de hoy) comparten otra suya; y el tiempo de «con
+    relectura» incluye la primera lectura completa."""
     todos = fs.casos(7)
     for n in (1, 3, 8):
         partes = [fs.reparto(todos, (i, n)) for i in range(1, n + 1)]
@@ -1662,19 +1663,24 @@ def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacio
             self.config = ConfigOcr(formularios=formularios)
     pdfs = [c for c in todos if c.formato == "pdf"][:2]
     filas = [fs.medir_caso(c, Motor(True), 7, Motor(False)) for c in pdfs]
-    (a1, a2, a_rev, a3), b1 = usadas[:4], usadas[4]
+    (a1, a2, a_rev, a3, a4), b1 = usadas[:5], usadas[5]
     assert a1[2] is not None and a1[2] == a2[2] == a_rev[2] and a1[1] and not a1[2] == b1[2]   # propia del caso
     assert (a1[3], a2[3], a_rev[3]) == (True, False, False)                     # sin, con y con revisión
-    assert (a3[1], a3[2], a3[3]) == (False, None, True)                          # sin formularios: sin carpeta
+    assert (a3[1], a3[3], a4[1], a4[3]) == (False, True, False, False)          # sin formularios: sin y con relectura
+    assert a3[2] is not None and a3[2] == a4[2] != a1[2]
     seg = filas[0]["segundos"]
     assert (seg["sin_relectura"], seg["con_relectura"], seg["con_relectura_revision"], seg["sin_formularios"]) == \
         (10, 20, 20, 10)
     assert "ganancia_revision" in filas[0] and "con_relectura_revision" in filas[0]
-    assert revisiones[:4] == [None, False, True, None]                           # solo la tercera relee revisión
-    assert "sin_formularios" in filas[0]
+    assert revisiones[:5] == [None, False, True, None, False]                    # solo la tercera relee revisión
+    assert "sin_formularios" in filas[0] and "sin_formularios_producto" in filas[0]
     comp = fs.comparacion_sin_formularios([{"caso": c.nombre, "degradacion": "limpio", **f}
                                           for c, f in zip(pdfs, filas)])
     assert comp["casos"] == 2 and comp["sin_formularios"]["paginas"] == 2
+    # La apagada como el producto, solo información: aparte, con lo que compara cada cifra.
+    assert comp["informativo"]["casos"] == 2 and set(comp["nuevos_al_encender"]) == {"producto", "misma_lectura"}
+    assert comp["informativo"]["nuevos_al_encender_frente_al_producto_apagado"]["errores"] == 0
+    assert set(comp["lecturas_comparadas"]) == {"producto", "misma_lectura", "frente_al_producto_apagado"}
 
 
 def test_la_medicion_no_gasta_su_tiempo_esperando_recursos(tmp_path, monkeypatch):
