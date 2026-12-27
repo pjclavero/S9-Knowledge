@@ -1010,19 +1010,23 @@ def test_generador_verdad_y_puntuacion():
     assert len(manos) == 2 and all(sum(x["marcada"] for x in c.verdad["casillas"]) == 4 for c in manos)
     vistos_aj = [c for c in ajuste if c.disposicion == "vistos"]
     assert len(vistos_aj) == 3 and all(sum(x["marcada"] for x in c.verdad["casillas"]) == 4 for c in vistos_aj)
-    assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + len(fs.DEGRADACIONES_C) + 2 * len(fs.NEGATIVOS) \
+    assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + 2 * (1 + len(fs.DEGRADACIONES_C)) + 2 * len(fs.NEGATIVOS) \
         == len(todos) - len(ajuste)
     # Comprobación independiente: otra plantilla (otra tabla) y negativos sin casillas ni campos que acertar.
     # Solo disposiciones declaradas: la rejilla y las sueltas de ajuste (cada una con su contraste en comprobación).
     assert {c.disposicion for c in ajuste} <= set(fs.DISPOSICIONES) | set(fs.DISPOSICIONES_SUELTAS)
     assert {c.disposicion for c in ajuste} - set(fs.DISPOSICIONES) == set(fs.DISPOSICIONES_SUELTAS)
     assert {c.disposicion for c in comprobacion} == {"plantilla_b", "plantilla_c", "negativo"}
-    # Plantilla C: la comprobación de casillas, con degradaciones que no usan A ni B, casillas que cuentan en
-    # comprobación, una marca por fila de la matriz y al menos una en la lista.
+    # Plantilla C: la comprobación de casillas, una página limpia y una por degradación propia (ninguna de A ni de B),
+    # con dos semillas; las tres marcas en cada página; casillas que cuentan en comprobación, una marca por fila de
+    # la matriz y al menos una en la lista; y la tabla con bordes junto a la lista.
     pc = [c for c in comprobacion if c.disposicion == "plantilla_c"]
-    assert {c.degradacion.nombre for c in pc} == {d.nombre for d in fs.DEGRADACIONES_C}
+    assert sorted(c.degradacion.nombre for c in pc) == sorted(2 * ["limpio", *(d.nombre for d in fs.DEGRADACIONES_C)])
     assert not {d.nombre for d in fs.DEGRADACIONES_C} & {d.nombre for d in fs.DEGRADACIONES}
     assert all(c.conjunto_casillas is None and len(c.verdad["casillas"]) == 5 + 4 * 4 + 1 for c in pc)
+    assert all({x["marca"] for x in c.verdad["casillas"] if x["marcada"]} == set(fs.MARCAS_C) for c in pc)
+    assert all(c.verdad["tabla"][0] == ["Día", "Sesión", "Plazas"] for c in pc)
+    assert len({tuple(x["marcada"] for x in c.verdad["casillas"]) for c in pc}) > 1      # semillas distintas
     for c in pc:
         matriz = [x for x in c.verdad["casillas"] if x["grupo"] in fs.FRASES_C]
         assert all(sum(x["marcada"] for x in matriz if x["grupo"] == f) == 1 for f in fs.FRASES_C)
@@ -1073,6 +1077,30 @@ def test_generador_verdad_y_puntuacion():
             "ganancia_relectura": fs.ganancia(p, p)}
     assert fs.resumen([fila, fila])["conjunto:comprobacion"]["rejillas"] == {"tablas": 6, "por_celdas": 4,
                                                                             "dudosas": 2}
+    # Lo que mira el criterio de encendido: la elegida omitida y las demás leídas «[ ]» es un grupo «sin contestar»;
+    # con otra leída mal ya no (eso es un estado erróneo). Y el criterio, sobre los totales.
+    grupo = [{"etiqueta": e, "marcada": e == "B", "grupo": "G", "x": x, "y": 0.5} for e, x in (("A", 0.2),
+                                                                                             ("B", 0.4), ("C", 0.6))]
+
+    def leida(x, m):
+        return {"tipo": "casilla", "marcada": m, "etiqueta": None, "caja": {"x": 0.1, "y": 0.48, "w": 0.7, "h": 0.04},
+                "caja_casilla": {"x": x - 0.01, "y": 0.49, "w": 0.02, "h": 0.02}}
+    k = fs.puntuar_casillas(grupo, [leida(0.2, False), leida(0.6, False)])["cuenta"]
+    assert (k["omision"], k["marcadas_omitidas"], k["grupos_elegida_omitida"]) == (1, 1, 1)
+    k = fs.puntuar_casillas(grupo, [leida(0.2, False), leida(0.6, True)])["cuenta"]
+    assert (k["marcadas_omitidas"], k["grupos_elegida_omitida"], k["estado_erroneo"]) == (1, 0, 1)
+
+    def totales(c_omision, grupos=0, errores=0):
+        return {"todas": {"errores": errores, "casillas": {"estado_erroneo": 0, "invencion": 0,
+                                                           "grupos_elegida_omitida": grupos}},
+                "plantilla:plantilla_c": {"casillas": {"n": 10, "omision": c_omision}}}
+    assert fs.criterio_encender(totales(4), True)["cumple"] is True
+    assert [fs.criterio_encender(t, True)["cumple"] for t in (totales(5), totales(0, grupos=1), totales(0, errores=1))] \
+        == [False, False, False]
+    assert fs.criterio_encender(totales(0), False)["cumple"] is False                      # incompleta
+    assert fs.criterio_encender({"todas": totales(0)["todas"]}, True)["cumple"] is False   # sin la plantilla C
+    t = fs.resumen([{**fila, "disposicion": "plantilla_c"}])
+    assert t["plantilla:plantilla_c"]["paginas"] == 1 and "plantilla:plantilla_b" not in fs.resumen([fila])
     # Las casillas de la plantilla B cuentan en ajuste (con sus vistos se ajustó); lo demás, en comprobación.
     assert all(c.conjunto_casillas == "ajuste" for c in comprobacion if c.disposicion == "plantilla_b")
     p["casillas"]["cuenta"] = {"acierto": 3}

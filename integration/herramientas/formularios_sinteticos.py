@@ -58,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -727,7 +727,7 @@ def dibujar_vistos(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
 
 
 #: Plantilla C (COMPROBACIÓN de casillas): marcas que no usan A (aspa fina impresa) ni B (visto), ni las de ajuste
-#: (a mano): relleno, aspa gruesa de rotulador y aspa pequeña centrada.
+#: (a mano): relleno, aspa gruesa de rotulador y aspa pequeña centrada; las tres en cada página.
 MARCAS_C = ("relleno", "aspa_gruesa", "aspa_pequena")
 OPCIONES_C = ["Por la radio", "Un cartel en la calle", "Una amistad", "La página de la entidad", "Otra"]
 FRASES_C = ["La atención fue amable", "Las instalaciones estaban limpias", "Los horarios me convienen",
@@ -747,30 +747,53 @@ def _marca_c(lz: Lienzo, tipo: str, bx: float, by: float, lado: float) -> None:
         lz.linea(bx + a, by + b, bx + b, by + a, 1.0)
 
 
+SESIONES_C = [("Lunes", "Taller", "12"), ("Miércoles", "Charla", "30"), ("Viernes", "Visita", "8")]
+
+
 def dibujar_formulario_c(rng: random.Random, y0: float = 70.0) -> tuple[Lienzo, dict]:
     """COMPROBACIÓN de casillas (no se mira para ajustar): disposición distinta de A y B. Una lista vertical (una
-    opción por renglón, recuadro pequeño a la IZQUIERDA de su texto, varias elegibles), una matriz de valoración
-    (frases por filas y grados por columnas, el texto de la columna arriba, una marca por fila) y una casilla
-    grande suelta. La marca de cada página (`MARCAS_C`) sale de la semilla."""
+    opción por renglón, recuadro pequeño a la IZQUIERDA de su texto, varias elegibles) con, a su derecha, una tabla
+    con bordes de renglones de altura parecida a la de los recuadros; una matriz de valoración (frases por filas y
+    grados por columnas, el texto de la columna arriba, una marca por fila) y una casilla grande suelta. Las tres
+    marcas (`MARCAS_C`) en cada página, por turno desde una que sale de la semilla (cada casilla marcada de la
+    verdad dice la suya en `marca`)."""
     lz = Lienzo()
     verdad: dict = {"campos": [], "casillas": [], "tabla": []}
-    tipo = rng.choice(MARCAS_C)
+    turno = [rng.randrange(len(MARCAS_C))]
     lz.texto(60, y0, "Cuestionario de valoración", 13)
 
     def casilla(etiqueta: str, grupo: str | None, bx: float, by: float, lado: float, m: bool) -> None:
         lz.recuadro(bx, by, lado, lado, 0.9)
+        c = {"etiqueta": etiqueta, "marcada": m, "grupo": grupo, "x": (bx + lado / 2) / ANCHO_PT,
+             "y": (by + lado / 2) / ALTO_PT}
         if m:
-            _marca_c(lz, tipo, bx, by, lado)
-        verdad["casillas"].append({"etiqueta": etiqueta, "marcada": m, "grupo": grupo,
-                                   "x": (bx + lado / 2) / ANCHO_PT, "y": (by + lado / 2) / ALTO_PT})
+            c["marca"] = MARCAS_C[turno[0] % len(MARCAS_C)]
+            turno[0] += 1
+            _marca_c(lz, c["marca"], bx, by, lado)
+        verdad["casillas"].append(c)
     y = y0 + 32
     lz.texto(60, y, "Cómo nos conoció (puede marcar varias):", 10)
     elegidas = set(rng.sample(range(len(OPCIONES_C)), rng.randint(1, 2)))
+    filas_lista = []
     for k, op in enumerate(OPCIONES_C):
         y += 18
         lado = 9.0
         casilla(op, "Cómo nos conoció", 72.0, y - lado + 1, lado, k in elegidas)
         lz.texto(72.0 + lado + 7, y, op, 10)
+        filas_lista.append(y)
+    # Tabla con bordes a la derecha de la lista, cada renglón a la altura de un recuadro (10 pt frente a 9).
+    cols = [330.0, 410.0, 480.0, 540.0]
+    filas = [["Día", "Sesión", "Plazas"], *[list(f) for f in SESIONES_C]]
+    for yy, fila in zip(filas_lista[:len(filas)], filas):
+        arriba, abajo = yy - 8.5, yy + 1.5
+        lz.linea(cols[0], arriba, cols[-1], arriba, 0.8)
+        lz.linea(cols[0], abajo, cols[-1], abajo, 0.8)
+        for xv in cols:
+            lz.linea(xv, arriba, xv, abajo, 0.8)
+        for x, celda in zip(cols, fila):
+            lz.texto(x + 4, yy, celda, 8)
+    verdad["tabla"] = filas
+    verdad["tabla_por_celdas"] = True
     y += 34
     columnas = [330.0, 385.0, 440.0, 495.0]
     for x, g in zip(columnas, GRADOS_C):
@@ -1022,10 +1045,11 @@ def casos(semilla: int = 7) -> list[Caso]:
                         formato=formato))
     # Plantilla C: la comprobación de casillas (marcas, disposición y degradaciones propias). No se ajusta con
     # ella: si se mira un fallo suyo para corregir, pasa a ajuste y se dice.
-    for g, deg in enumerate(DEGRADACIONES_C):
-        lz, verdad = dibujar_formulario_c(random.Random(base + 300 + g))
-        out.append(Caso(f"c-{deg.nombre}", "plantilla_c", deg, False, pdf_de_paginas([{"ops": lz.ops}]), verdad,
-                        conjunto="comprobacion"))
+    # Una página limpia y una por degradación propia, con las tres marcas cada una, con dos semillas.
+    for s, (g, deg) in ((s, gd) for s in range(2) for gd in enumerate((_degradacion("limpio"), *DEGRADACIONES_C))):
+        lz, verdad = dibujar_formulario_c(random.Random(base + 300 + 10 * s + g))
+        out.append(Caso(f"c-{deg.nombre}-{s + 1}", "plantilla_c", deg, False, pdf_de_paginas([{"ops": lz.ops}]),
+                        verdad, conjunto="comprobacion"))
     for j, (nombre, dibujo) in enumerate(NEGATIVOS):
         for d, deg in enumerate(("limpio", "combinada")):
             lz, verdad = dibujo(random.Random(base + 200 + 10 * j + d))
@@ -1160,7 +1184,11 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
     casilla de la verdad se empareja por POSICIÓN, no por orden en la línea: con la leída cuya caja propia
     (`caja_casilla`) contiene su centro (con un ancho de holgura) y, si la leída no trae caja, con la de etiqueta
     parecida (≥ `umbral_etiqueta`). Una casilla de más o de menos no desplaza a las demás. Estado igual = acierto;
-    distinto = estado_erroneo; leída sin pareja = invención; verdad sin pareja = omisión."""
+    distinto = estado_erroneo; leída sin pareja = invención; verdad sin pareja = omisión.
+
+    Aparte, lo que el criterio de encendido mira (`criterio_encender`): `marcadas_omitidas` (marcadas de la verdad
+    sin pareja) y `grupos_elegida_omitida`: grupos de opciones (mismo `grupo`, dos o más casillas) con todas sus
+    marcadas omitidas y todas las demás leídas «[ ]», como si nadie hubiera contestado."""
     ext = [e for e in extraidos if e.get("tipo") == "casilla"]
     lineas: dict[tuple, list[dict]] = {}
     for e in ext:
@@ -1174,7 +1202,9 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
             filas_v.append([c])
     cuenta = {"acierto": 0, "estado_erroneo": 0, "omision": 0, "invencion": 0, "n": len(verdad),
               # La grave es la [X] inventada; y el estado erróneo, separado por sentido.
-              "invencion_marcada": 0, "invencion_vacia": 0, "marcada_leida_vacia": 0, "vacia_leida_marcada": 0}
+              "invencion_marcada": 0, "invencion_vacia": 0, "marcada_leida_vacia": 0, "vacia_leida_marcada": 0,
+              "marcadas_omitidas": 0, "grupos_elegida_omitida": 0}
+    resultado: dict[int, str] = {}                 # id de la casilla de la verdad -> acierto / estado_erroneo / omision
     detalle: list[dict] = []
 
     def apunta(e: dict, resultado: str, verdad_c: dict | None = None) -> None:
@@ -1219,8 +1249,11 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
         for i, c in enumerate(fila):
             if i not in pareja:
                 cuenta["omision"] += 1
+                cuenta["marcadas_omitidas"] += bool(c["marcada"])
+                resultado[id(c)] = "omision"
                 continue
             e = leidas[pareja[i]]
+            resultado[id(c)] = "acierto" if bool(e["marcada"]) == c["marcada"] else "estado_erroneo"
             if bool(e["marcada"]) == c["marcada"]:
                 cuenta["acierto"] += 1
                 apunta(e, "acierto", c)
@@ -1234,6 +1267,15 @@ def puntuar_casillas(verdad: list[dict], extraidos: list[dict], tolerancia_fila:
         if k not in usadas:
             for e in v:
                 inventada(e)
+    grupos: dict[str, list[dict]] = {}
+    for c in verdad:
+        if c.get("grupo"):
+            grupos.setdefault(c["grupo"], []).append(c)
+    for cs in grupos.values():
+        marcadas, vacias = [c for c in cs if c["marcada"]], [c for c in cs if not c["marcada"]]
+        if len(cs) >= 2 and marcadas and vacias and all(resultado.get(id(c)) == "omision" for c in marcadas) \
+                and all(resultado.get(id(c)) == "acierto" for c in vacias):
+            cuenta["grupos_elegida_omitida"] += 1
     # Cada línea leída con casillas y su secuencia de estados (una casilla contada dos veces se ve aquí).
     por_linea = [{"etiqueta": " ".join(x for x in [v[0].get("grupo") and f"{v[0]['grupo']}:",
                                                    *(e.get("etiqueta") or "?" for e in v)] if x),
@@ -1414,7 +1456,8 @@ def resumen(resultados: list[dict]) -> dict:
             t = tot.setdefault(f"conjunto:{de_casillas}", _totales_vacios())
             for k, n in r["con_relectura"]["casillas"]["cuenta"].items():
                 t["casillas"][k] = t["casillas"].get(k, 0) + n
-        for clave in ("todas", f"conjunto:{conjunto}", r["degradacion"]):
+        for clave in ("todas", f"conjunto:{conjunto}", r["degradacion"],
+                      *((f"plantilla:{r['disposicion']}",) if r.get("disposicion") == "plantilla_c" else ())):
             t = tot.setdefault(clave, _totales_vacios())
             if "error" in r:              # un caso con error cuenta como error, no desaparece de los totales
                 t["errores"] += 1
@@ -1449,6 +1492,34 @@ def resumen(resultados: list[dict]) -> dict:
                 rv["segundos"] = round(rv["segundos"] + r["segundos"].get("con_relectura_revision", 0), 2)
                 rv["segundos_normal"] = round(rv["segundos_normal"] + r["segundos"].get("con_relectura", 0), 2)
     return tot
+
+
+#: Criterio para encender recuadros y formularios: PROVISIONAL, fijado por el propietario sin haber visto la
+#: plantilla C. Sobre la medición COMPLETA y sin casos con error: 0 estados erróneos, 0 casillas inventadas, 0 grupos
+#: con la elegida omitida y el resto en «[ ]» (en todos los casos), y como mucho esta fracción de omisiones en C.
+CRITERIO_OMISION_C_MAX = 0.4
+
+
+def criterio_encender(totales: dict, completo: bool) -> dict:
+    """El criterio de encendido (`CRITERIO_OMISION_C_MAX`) aplicado a los totales: cada comprobación con su valor,
+    su máximo y si cumple, y si se cumple todo (solo con la medición completa, sin errores y con la plantilla C)."""
+    t = (totales.get("todas") or {}).get("casillas") or {}
+    c = (totales.get("plantilla:plantilla_c") or {}).get("casillas") or {}
+    n_c = c.get("n", 0)
+    comprobaciones = [
+        {"que": "estados erróneos (todos los casos)", "valor": t.get("estado_erroneo", 0), "maximo": 0},
+        {"que": "casillas inventadas (todos los casos)", "valor": t.get("invencion", 0), "maximo": 0},
+        {"que": "grupos con la elegida omitida y el resto en [ ] (todos los casos)",
+         "valor": t.get("grupos_elegida_omitida", 0), "maximo": 0},
+        {"que": "omisiones en la plantilla C (fracción de sus casillas)",
+         "valor": round(c.get("omision", 0) / n_c, 4) if n_c else None, "maximo": CRITERIO_OMISION_C_MAX}]
+    for x in comprobaciones:
+        x["cumple"] = x["valor"] is not None and x["valor"] <= x["maximo"]
+    errores = (totales.get("todas") or {}).get("errores", 0)
+    return {"provisional": True, "completo": completo, "casos_con_error": errores,
+            "marcadas_omitidas": t.get("marcadas_omitidas", 0),
+            "marcadas_omitidas_c": c.get("marcadas_omitidas", 0), "comprobaciones": comprobaciones,
+            "cumple": bool(completo and not errores and all(x["cumple"] for x in comprobaciones))}
 
 
 def _estado_erroneo(k: dict) -> str:
@@ -1582,6 +1653,18 @@ def markdown(informe: dict) -> str:
                  f"{q.get('falsas', 0)} | {q.get('errores', 0)} | "
                  f"{q.get('correctas_de_una_cifra', 0)}/{q.get('de_una_cifra', 0)} | "
                  f"{q.get('sin_tira', 0)}/{q.get('tramos', 0)} | {q.get('fuera_del_texto', 0)} |")
+    cr = informe.get("criterio_encender")
+    if cr:
+        L += ["", "## Criterio para encender recuadros y formularios (PROVISIONAL, del propietario, fijado sin ver C)",
+              "", f"Medición {'completa' if cr['completo'] else 'INCOMPLETA'}, {cr['casos_con_error']} casos con "
+              f"error. Marcadas omitidas: {cr['marcadas_omitidas']} (en C: {cr['marcadas_omitidas_c']}). "
+              f"**{'CUMPLE' if cr['cumple'] else 'NO CUMPLE'}.**", "", "| Comprobación | Valor | Máximo | Cumple |",
+              "|---|---:|---:|---|"]
+        L += [f"| {x['que']} | {x['valor']} | {x['maximo']} | {'sí' if x['cumple'] else 'no'} |"
+              for x in cr["comprobaciones"]]
+        L += ["", "| Grupo | Marcadas omitidas | Grupos con la elegida omitida y el resto en [ ] |", "|---|---:|---:|"]
+        L += [f"| {nombre} | {t['casillas'].get('marcadas_omitidas', 0)} | "
+              f"{t['casillas'].get('grupos_elegida_omitida', 0)} |" for nombre, t in informe["totales"].items()]
     if informe.get("sin_formularios"):
         L += ["", "## Sin el análisis de formularios (casillas dibujadas y unión etiqueta-valor desactivados)", "",
               json.dumps(informe["sin_formularios"], ensure_ascii=False)]
@@ -1879,6 +1962,8 @@ def _parte(texto: str | None) -> tuple[int, int] | None:
 
 def escribir_informe(salida: Path, informe: dict, sufijo: str = "") -> None:
     salida.mkdir(parents=True, exist_ok=True)
+    informe = {**informe, "criterio_encender": criterio_encender(informe.get("totales") or {},
+                                                                 bool(informe.get("completo")))}
     tmp = salida / f".formularios_sinteticos{sufijo}.json.tmp"
     tmp.write_text(json.dumps(informe, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(salida / f"formularios_sinteticos{sufijo}.json")
