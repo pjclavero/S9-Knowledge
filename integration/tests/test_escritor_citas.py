@@ -40,6 +40,7 @@ class Cuenta:
         self.decidido: dict[str, tuple[int, set]] = {}       # pieza -> (nivel que le puso alguien, lo más cerrado que abrió)
         self.conocidas: set[str] = set()                     # las concesiones ya apuntadas
         self.revelado: dict[str, list[set]] = {}           # pieza -> cada vez, lo más cerrado que se le reveló a quien juega
+        self.de_la_regla: dict[str, list[set]] = {}          # lo mismo, si solo se lo reveló la regla
         self.cerrado_en: dict[str, int] = {}                 # documento -> en qué paso lo cerró alguien, la última vez
         self.cita_revelada_en: dict[str, int] = {}           # lo mismo, de cada cita que se le reveló a quien juega
 
@@ -57,12 +58,20 @@ class Cuenta:
         return quien == "juega" and cita in self.cita_revelada_en and (
             doc not in self.cerrados or self.cita_revelada_en[cita] >= self.cerrado_en[doc])    # en el mismo paso, se revela después
 
+    def cerrada_por_su_nombre(self, pieza: str) -> bool:
+        """¿La puso alguien, nombrándola, más cerrada que lo que decían entonces sus fuentes? Lo que concede la regla no la abre."""
+        nivel, abria = self.decidido.get(pieza, (0, ()))
+        return bool(abria) and all(nivel > rango for rango, _ in abria)
+
+    def lo_que_le_dieron(self, pieza: str) -> list[set]:
+        return [*self.revelado.get(pieza, ()), *(() if self.cerrada_por_su_nombre(pieza) else self.de_la_regla.get(pieza, ()))]
+
     def puede(self, quien: str, por: str, cita: str) -> bool:
         """En el alcance sale lo que hay publicado, también de una fuente retirada. `por` «sola»: la cita, sin lo que se dice con ella."""
         f = self.fuentes[cita]
         (nivel, dicho), decidido = self.niveles(f), self.decidido.get(f["pieza"])
         abierto = (decidido is not None and decidido[0] <= LLEGA.get(quien, 0) and abierto_hasta(dicho, decidido[1])) or (
-            quien == "juega" and any(abierto_hasta(dicho, x) for x in self.revelado.get(f["pieza"], ())))
+            quien == "juega" and any(abierto_hasta(dicho, x) for x in self.lo_que_le_dieron(f["pieza"])))
         return (por == "alcance" or f["doc"] not in self.retirados) and (alcanza(quien, nivel) or self.le_dieron(quien, cita)) and (
             por == "sola" or alcanza(quien, dicho) or abierto)
 
@@ -75,8 +84,9 @@ class Cuenta:
                 continue
             self.conocidas.add(c["id"])
             hoy = self.menos_cerrado(de)
-            self.revelado.setdefault(de, []).append(hoy)
+            (self.de_la_regla if por_la_regla else self.revelado).setdefault(de, []).append(hoy)
             if por_la_regla:                                 # se apoya en una cita que ya ve quien juega, y que no es más cerrada
+                assert not self.cerrada_por_su_nombre(de), donde
                 cuantas += 1
                 suyas = [(i, *self.niveles(f)) for i, f in self.fuentes.items() if f["pieza"] == de and f["doc"] not in self.retirados]
                 assert any((cita == NIVEL["partida"] or self.le_dieron("juega", i)) and abierto_hasta(dicho, hoy) for i, cita, dicho in suyas), donde

@@ -232,6 +232,8 @@ class Contexto:
         propio = antes["nivel_humano"] and not heredado(antes)
         if etiqueta in M.DE_UNA_CITA and (cambia or hereda_de is not None and any(restringe(nivel, n) for n in origenes)):
             self.b.cambiar(etiqueta, ident, **self.cierre(etiqueta))
+        elif cambia and etiqueta not in M.DE_UNA_CITA:
+            self.b.cambiar(etiqueta, ident, cerrada_en=None)      # si alguien la había devuelto al nivel de su fuente, ya no está así
         if cambia and propio:
             self.sustituidas[ident] = etiqueta
         if propio and any(restringe(N(antes["nivel"]), n) for n in origenes):
@@ -248,13 +250,19 @@ class Contexto:
         return {"cerrada_en": self.revision + 1} if etiqueta in M.DE_UNA_CITA else {}
 
     def _cierre_al_clasificar(self, etiqueta: str, r: Registro, nivel: NivelVisibilidad) -> dict[str, int]:
-        """Lo cierra también quien confirma el nivel que tenía. Quien lo abre, pero no del todo, no cambia cuándo se cerró. Pasarlo de un nivel
-        a otro con el que no se compara lo cierra, salvo que sea devolverlo al de su fuente."""
+        """De lo que hay que ver para leer una cita, cuándo se cerró; de todo, si se devolvió al nivel de su fuente (0). Lo cierra también quien
+        confirma el nivel que tenía. Quien lo abre, pero no del todo, no cambia cuándo se cerró. Pasarlo de un nivel a otro con el que no se
+        compara lo cierra, salvo que sea devolverlo al de su fuente."""
         como = comparar_restriccion(nivel, N(r["nivel"]))
-        if etiqueta not in M.DE_UNA_CITA or como in ("igual", "mayor"):
-            return self.cierre(etiqueta)
-        if not any(restringe(nivel, N(n)) for n in r.get("niveles_origen") or [r["nivel"]]):
+        origenes = [N(n) for n in r.get("niveles_origen") or [r["nivel"]]]
+        if etiqueta not in M.DE_UNA_CITA:                    # entre ellos está el de su cita y lo que la restringe a ella: los suma todos
+            origenes = [combinar_restrictivo(*origenes)]
+        if como not in ("igual", "mayor") and not any(restringe(nivel, n) for n in origenes):
             return {"cerrada_en": 0}
+        if etiqueta not in M.DE_UNA_CITA:                    # de las demás no hace falta saber cuándo: solo que ya no está devuelta
+            return {"cerrada_en": None}
+        if como in ("igual", "mayor"):
+            return self.cierre(etiqueta)
         return {"cerrada_en": r["cerrada_en"]} if como == "menor" and r.get("cerrada_en") else self.cierre(etiqueta)
 
     # ------------------------------------------------------------- volver a abrir

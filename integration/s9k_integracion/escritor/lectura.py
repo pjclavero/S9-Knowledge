@@ -43,6 +43,7 @@ from .niveles import (
     como_el_que_lo_absorbio,
     como_la_ve,
     con_el_nivel_de,
+    con_las_suyas,
     con_su_id,
     hasta_donde_abre,
     la_que_se_ensena,
@@ -131,7 +132,7 @@ def la_abre(concesion: Registro, r: Registro) -> bool:
 def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
     ambito, ref = ambito_ref(b, r["ambito_id"]), ref_de(r)
     concesiones = efectivas(b, [c for c in b.buscar(M.CONCESION, "elemento_clave", [r["elemento_clave"]]) if la_abre(c, r)])
-    if concesiones and ETIQUETA_DE.get(ref.tipo) in M.DE_UNA_CITA and cerrado_por_alguien(r):      # la regla no abre lo que cerró una persona
+    if any(concedida_en(b, c) == DE_LA_REGLA for c in concesiones) and la_cerro_alguien(b, r):      # la regla no abre lo que cerró una persona
         concesiones = [c for c in concesiones if concedida_en(b, c) != DE_LA_REGLA]
     return EstadoElemento(
         elemento=ref, vault_id=b.vault_id, ambito_id=r["ambito_id"],
@@ -139,6 +140,31 @@ def estado_de(b: Borrador, r: Registro) -> EstadoElemento:
         concesiones=concesiones,
         eje_sesiones=r["ambito_id"] if b.buscar(M.SESION, "ambito_id", [r["ambito_id"]]) else None,
         niveles_origen=r.get("niveles_origen"))
+
+
+def la_cerro_alguien(b: Borrador, r: Registro) -> bool:
+    """¿Cerró una persona esta pieza por su nombre? También si cerró otra que hoy es la misma (un hecho o una equivalencia de los que una es
+    parte, si no se quedó aparte) o la entidad de la que habla, antes de que se fundiera con otra. Lo que está cerrado así no lo concede la
+    regla automática, y lo que ya concedió deja de leerse; lo que reveló una persona, no (`citas`). Que se cierre solo una cita de un hecho que
+    concedió la regla quita la cita, no el hecho."""
+    etiqueta = ETIQUETA_DE.get(ref_de(r).tipo)
+    suya = (b.nodo(etiqueta, r["id"]) if etiqueta else None) or r      # `r` puede ser una copia con el nivel de uno de sus apoyos
+    mismas: dict[str, Registro] = {}
+    quedan = [suya]
+    while quedan:
+        x = quedan.pop()
+        if x["id"] in mismas:
+            continue
+        mismas[x["id"]] = x
+        if etiqueta == M.AFIRMACION:
+            quedan += [u for u in b.buscar(M.AFIRMACION, "unida_a", [x["id"]]) if u["estado"] == "unida" and not u.get("union_aparte")]
+            if x["estado"] == "unida" and not x.get("union_aparte"):
+                quedan.append(b.nodo(M.AFIRMACION, x["unida_a"]))                                      # type: ignore[arg-type]
+        elif etiqueta == M.EQUIVALENCIA:
+            quedan += [q for q, camino in con_las_suyas(b, x) if not any(p.get("union_aparte") for p in camino)]
+    absorbidas = [b.nodo(M.ENTIDAD, i.split()[0]) for x in mismas.values() for i in x.get("fundida_con") or []]
+    return any(map(cerrado_por_alguien, mismas.values())) or any(
+        e is not None and e["estado"] == "fusionada" and cerrado_por_alguien(e) for e in absorbidas)
 
 
 def registros_del_elemento(b: Borrador, e: ElementoRef) -> list[Registro]:
@@ -550,12 +576,11 @@ def cierre_visible(b: Borrador, elementos: Iterable[ElementoRef], ctx: ContextoL
             con_fuente(b, r, lambda e: visible(b, M.EVIDENCIA, e["id"], ctx))
 
     def ve_cita(i: str) -> bool:
-        """También la que se va a conceder: la regla no abre lo que una persona cerró, ni diciendo que lo abre (`citas`), ni una cita
-        que cerró por su nombre, aunque quien la recibe ya la vea."""
+        """También la que se va a conceder: la regla no abre lo que una persona cerró encima de ella (`citas`)."""
         e = b.nodo(M.EVIDENCIA, i)
         if e is None or e["elemento_clave"] not in incluidos:
             return visible(b, M.EVIDENCIA, i, ctx)
-        return not cerrado_por_alguien(e) and ve(e) and cita_a_la_vista(
+        return ve(e) and cita_a_la_vista(
             b, e, lambda x: x["elemento_clave"] in incluidos or decidir_visibilidad(estado_de(b, x), ctx).visible,
             lambda x: DE_LA_REGLA if (n := revelada_en(b, x, [ctx])) is None else n)
 

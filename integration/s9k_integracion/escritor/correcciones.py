@@ -127,8 +127,9 @@ class ReciboCorreccion(PublicationReceipt):
     #: Las citas que se revelan aunque una persona cerró su documento o su fragmento: cita -> cuáles. Se le abren a quien se le revelan, y solo a
     #: esa persona.
     revelada_aunque_cerrado: dict[str, list[str]] = Field(default_factory=dict)
-    #: Las citas que se le habían revelado a alguien y que se le vuelven a cerrar, por cerrar su documento o su fragmento: cita -> a quiénes, como
-    #: en `siguen_revelados`. Para que las lea, hay que volver a revelárselas.
+    #: Lo que se le había revelado a alguien y se le vuelve a cerrar: las citas, por cerrar su documento o su fragmento; y lo que solo le había
+    #: concedido la regla automática, sea lo que sea, por cerrarlo. Pieza -> a quiénes, como en `siguen_revelados`. Para que lo lea, hay que
+    #: volver a revelárselo.
     dejan_de_leer: dict[str, list[str]] = Field(default_factory=dict)
     #: De las que ve quien ordena, «etiqueta id» -> qué les pasa por lo que se decide de la que nombra: «cierra» o «retira», si hoy es una con
     #: ella, y seguirá así si se separan; «deja_de_cerrar», si se había cerrado así y al abrir esta se quita de las dos; «sigue_cerrada», si ya

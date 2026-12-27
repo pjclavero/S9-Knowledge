@@ -4,18 +4,20 @@ from __future__ import annotations
 import pytest
 
 from escritor_fabrica import P1, P2, V, Lote, elemento, ent, revelacion, sesion
+from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import derive_id
 from s9k_contrato.motor import AlcanceConsulta
 from s9k_contrato.publicacion import Destinatario, Revelacion
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.alcance import A_ALGUIEN
 from s9k_integracion.escritor.candidatas import CandidatasPublicadas
+from s9k_integracion.escritor.contexto import ref_de
 from s9k_integracion.escritor.lectura import documento_de_la_cita, ver_afirmacion, visible
 from s9k_integracion.escritor.revelaciones import generacion_libre
 from test_escritor import _activar, corregir, jugador, leer, nodo, nodos, publicar
 from test_escritor_ambito import _escritor_en_memoria, mover
 from test_escritor_candidatas import Vectores
-from test_escritor_orden import DORA, LECTORES, tres
+from test_escritor_orden import DORA, EVA, LECTORES, tres
 from test_escritor_quien import orden, quien_dirige_sin_secretos
 
 
@@ -239,6 +241,169 @@ def test_la_regla_no_concede_una_cita_que_alguien_cerro_por_su_nombre_aunque_ya_
     _activar(w)
     assert w.registrar_sesion(sesion(P1, 3, [ent("Ana"), bruno], compartida=True)).state == "publicado"
     assert not nodos(w, M.CONCESION) and nodos(w, M.PROPUESTA)[0]["motivo_no_aplicada"] == "cierre_incompleto"
+
+
+# ----------------------------------------------------------------- lo que cierra una persona y lo que concede la regla: cualquier pieza
+GRUPO = {"nivel": "grupo", "origen": "indicada_en_texto", "reason_code": "prueba", "reason_es": "lo dice el texto"}
+PIEZAS = {"hecho": M.AFIRMACION, "entidad": M.ENTIDAD, "nombre": M.NOMBRE, "equivalencia": M.EQUIVALENCIA, "descripción": M.DESCRIPCION,
+          "acontecimiento": M.EVENTO}
+
+
+def del_grupo(w, que, doc="oido"):
+    """Una cita a la vista de todos dice algo que es solo del grupo, y propone revelárselo a quienes estaban. Devuelve su etiqueta y su id."""
+    l = Lote(doc, ambito=P1, nivel="partida", sesion=3, doc=doc)
+    e = l.frase(f"Zoe, a quien llaman la Zurda, canta en la fiesta y es Dora, dice {doc}")
+    zoe, fiesta = ent("Zoe"), ent("la fiesta")
+    if que == "hecho":
+        ref = elemento("afirmacion", l.afirma(l.referir(DORA), "guarda", "la llave", e, restriccion_propuesta=GRUPO))
+    elif que == "entidad":
+        ref = elemento("entidad", l.entidad("Zoe", e, restriccion_propuesta=GRUPO))
+    elif que == "nombre":
+        l.entidad("Zoe", e)
+        l.ents[zoe]["aliases"] = [{"text": "la Zurda", "kind": "alias", "evidence_ids": [e], "restriccion_propuesta": GRUPO}]
+        ref = elemento("alias", zoe, "la Zurda")
+    elif que == "equivalencia":
+        ref = elemento("equivalencia_identidad", l.opera("equivalencia", [l.referir(DORA), l.referir(EVA)], e))
+        l.ops[-1]["restriccion_propuesta"] = GRUPO
+    elif que == "descripción":
+        l.entidad("Zoe", e, description_es="Canta", description_evidence_ids=[e], restriccion_propuesta=GRUPO)
+        ref = ElementoRef(tipo="descripcion", id=zoe, subclave="grupo")
+    else:
+        l.entidad("la fiesta", e, is_event=True)
+        va = l.afirma(l.referir(DORA), "va_a", fiesta, e)
+        l.eventos.append({"event_id": fiesta, "evidence_ids": [e], "claim_ids": [va], "decision": l.claims[0]["decision"],
+                          "restriccion_propuesta": GRUPO})
+        ref = elemento("evento", fiesta)
+    refs = [ref, *([elemento("entidad", zoe)] if que == "descripción" else [])]      # lo que la restringe restringe también a la entidad
+    l.propone([r.model_dump(mode="json") for r in refs], {"tipo": "participantes_sesion", "resolution": "resuelta"}, e)
+    publicar(w, l)
+    r, = [r for r in nodos(w, PIEZAS[que]) if r["nivel"] == "grupo"]
+    return PIEZAS[que], r["id"]
+
+
+def clasifica(w, etiqueta, ident, nivel, n):
+    ref = ref_de(nodo(w, etiqueta, ident))
+    return orden("cambiar_visibilidad", [ref.id], {"nivel": nivel, **({} if etiqueta in (M.AFIRMACION, M.ENTIDAD, M.EQUIVALENCIA) else {
+        "ambito_id": P1.ambito_id, "elementos": [ref.model_dump(mode="json")]})}, n=n)
+
+
+def la_lee(w, etiqueta, ident, personaje):
+    def mirar(b):
+        ctx = jugador(b, P1, personaje, 99)
+        return ver_afirmacion(b, ident, ctx).visible if etiqueta == M.AFIRMACION else visible(b, etiqueta, ident, ctx)
+    return leer(w, mirar)
+
+
+def dicha(etiqueta, ident):
+    return ident if etiqueta != M.EVENTO else f"{etiqueta} {ident}"
+
+
+def comparten(w, bruno):
+    """Se registra la sesión: la regla reevalúa lo que espera."""
+    assert w.registrar_sesion(sesion(P1, 3, [ent("Ana"), bruno], compartida=True)).state == "publicado"
+
+
+@pytest.mark.parametrize("nivel", ["grupo", "personaje", "secreto"])
+@pytest.mark.parametrize("que", PIEZAS)
+def test_la_regla_no_concede_lo_que_alguien_cerro_por_su_nombre(que, nivel):
+    """Tampoco si le puso un nivel de los que la regla admite. Si se deshace, sí."""
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    etiqueta, ident = del_grupo(w, que)
+    cierra = clasifica(w, etiqueta, ident, nivel, "cierra")
+    da(w, cierra)
+    _activar(w)
+    comparten(w, bruno)
+    assert not nodos(w, M.CONCESION) and nodos(w, M.PROPUESTA)[0]["motivo_no_aplicada"] == (
+        "cierre_incompleto" if nivel != "secreto" else "nivel_no_admisible")
+    da(w, orden("deshacer", cierra.target_ids, undo_of=cierra.correction_id))
+    comparten(w, bruno)
+    assert nodos(w, M.CONCESION) and la_lee(w, etiqueta, ident, bruno)
+
+
+@pytest.mark.parametrize("que", PIEZAS)
+def test_lo_que_concedio_la_regla_deja_de_leerse_si_alguien_lo_cierra_y_se_dice(que):
+    w = _escritor_en_memoria()
+    bruno, ana = tres(w), ent("Ana")
+    etiqueta, ident = del_grupo(w, que)
+    _activar(w)
+    comparten(w, bruno)
+    assert la_lee(w, etiqueta, ident, bruno)
+    cierra, suya = clasifica(w, etiqueta, ident, "personaje", "cierra"), dicha(etiqueta, ident)
+    previsto = w.alcance_de(cierra)
+    r = da(w, cierra)
+    assert not la_lee(w, etiqueta, ident, bruno)
+    assert previsto.dejan_de_leer.get(suya) == r.dejan_de_leer.get(suya) == sorted([ana, bruno])
+    assert suya not in previsto.siguen_revelados and suya not in r.siguen_revelados
+    # Devolverla al nivel de su fuente no es cerrarla: vale otra vez lo que concedió la regla.
+    da(w, clasifica(w, etiqueta, ident, "grupo", "la devuelve"))
+    assert la_lee(w, etiqueta, ident, bruno)
+
+
+@pytest.mark.parametrize("que", PIEZAS)
+def test_lo_que_revelo_una_persona_sigue_leyendose_aunque_se_cierre_y_se_dice(que):
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    etiqueta, ident = del_grupo(w, que)
+    refs = [ref_de(nodo(w, etiqueta, ident)), *([elemento("entidad", ent("Zoe"))] if que == "descripción" else [])]
+    rev = revelacion(P1, refs, Destinatario(tipo="personaje", id=bruno), 3, concedida_por="p")
+    da(w, orden("revelar", sorted({x.id for x in refs}), {"revelacion": rev.model_dump(mode="json")}))
+    cierra, suya = clasifica(w, etiqueta, ident, "secreto", "cierra"), dicha(etiqueta, ident)
+    previsto = w.alcance_de(cierra)
+    r = da(w, cierra)
+    assert la_lee(w, etiqueta, ident, bruno)
+    assert previsto.siguen_revelados.get(suya) == r.siguen_revelados.get(suya) == [bruno]
+    assert suya not in previsto.dejan_de_leer and suya not in r.dejan_de_leer
+
+
+def test_cerrar_la_cita_de_un_hecho_que_concedio_la_regla_quita_la_cita_y_no_el_hecho():
+    w = _escritor_en_memoria()
+    bruno, ana = tres(w), ent("Ana")
+    _, cita, hecho = lo_que_oyen_todos(w)
+    _activar(w)
+    comparten(w, bruno)
+    r = da(w, orden("cambiar_visibilidad", [cita], {"nivel": "secreto"}, n="cierra"))
+    assert not lee(w, cita, bruno)[0] and la_lee(w, M.AFIRMACION, hecho, bruno)
+    assert r.dejan_de_leer == {cita: sorted([ana, bruno])} and r.siguen_revelados == {hecho: sorted([ana, bruno])}
+
+
+def test_si_una_persona_repite_lo_que_dio_la_regla_antes_de_que_se_cierre_cuenta_como_suyo():
+    w = _escritor_en_memoria()
+    bruno = tres(w)
+    etiqueta, ident = del_grupo(w, "hecho")
+    _activar(w)
+    comparten(w, bruno)
+    dada = Revelacion.model_validate_json(nodos(w, M.REVELACION)[0]["contenido"])
+
+    def libre():
+        return leer(w, lambda b: generacion_libre(b, P1.ambito_id, dada.elementos, dada.destinatario, dada.session_id))
+    misma = revelacion(P1, dada.elementos, dada.destinatario, 3, concedida_por="p")
+    assert libre() == (0, None)
+    assert da(w, orden("revelar", [ident], {"revelacion": misma.model_dump(mode="json")}, n="persona")).revelaciones_aplicadas == 1
+    assert nodos(w, M.REVELACION)[0]["repetida_en"] and libre() == (None, None)
+    assert da(w, orden("revelar", [ident], {"revelacion": misma.model_dump(mode="json")}, n="de más")).revelaciones_aplicadas == 0
+    r = da(w, clasifica(w, etiqueta, ident, "secreto", "cierra"))
+    assert la_lee(w, etiqueta, ident, bruno) and r.dejan_de_leer == {} and ident in r.siguen_revelados
+
+
+@pytest.mark.parametrize("cerrado", ["el que queda", "el que se le une"])
+def test_lo_que_se_cerro_de_un_hecho_vale_para_el_que_es_el_mismo(cerrado):
+    """La regla concedió uno; otro, que alguien cerró, pasa a ser el mismo al fundir sus entidades."""
+    w = _escritor_en_memoria()
+    bruno, hechos = tres(w), {}
+    _, hechos[DORA] = del_grupo(w, "hecho")
+    l = Lote("otro", ambito=P1, nivel="grupo", doc="otro")
+    l.afirma(l.referir(EVA), "guarda", "la llave", l.frase("Eva guarda la llave"))
+    publicar(w, l)
+    hechos[EVA], = [r["id"] for r in nodos(w, M.AFIRMACION) if r["id"] != hechos[DORA]]
+    _activar(w)
+    comparten(w, bruno)
+    assert la_lee(w, M.AFIRMACION, hechos[DORA], bruno)
+    corregir(w, "cambiar_visibilidad", [hechos[EVA]], {"nivel": "personaje"}, n="cierra")
+    assert la_lee(w, M.AFIRMACION, hechos[DORA], bruno)
+    queda, se_une = (EVA, DORA) if cerrado == "el que queda" else (DORA, EVA)
+    corregir(w, "fusionar", [se_une], {"superviviente": queda, "revela_identidad": True})
+    assert not any(la_lee(w, M.AFIRMACION, i, bruno) for i in hechos.values())
 
 
 @pytest.mark.parametrize("caso", ["cerrado", "vuelve a cerrarse"])

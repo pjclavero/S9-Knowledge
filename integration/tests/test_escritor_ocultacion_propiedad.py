@@ -660,28 +660,32 @@ class Historia:
 
     def en_pie(self):
         """De cada cierre que sigue en pie, solo con el registro de órdenes: lo que dice y, si cerró solo una parte de un fragmento, lo que
-        dice ese: que siga igual no lo cierra. Cerrar el documento, o de una vez lo que esperaba, cierra sus fragmentos hasta que alguien
-        abra cada uno."""
-        cierres = []
+        dice ese: que siga igual no lo cierra. Decidir de una vez lo que esperaba cierra sus fragmentos hasta que alguien abra cada uno.
+        Cerrar el documento también, pero esos mismos, por su id: van aparte, y otro que comparta con ellos algún texto no está cerrado."""
+        cierres, suyos = [], set()
         for o in self.ordenes:
             if o.get("deshecha"):
                 continue
-            if o["clase"] in ("documento", "bloque"):
+            if o["clase"] == "documento":
+                suyos |= o["tapa"]
+                continue
+            if o["clase"] == "bloque":
                 cierres += [("fragmento", self.dicho[i], None) for i in sorted(o["tapa"])]
                 continue
             if not o["cierra"]:
+                suyos.discard(o["id"])
                 cierres = [x for x in cierres if (x[0], palabras(x[1])) != (o["clase"], palabras(o["dice"]))]
             else:
                 cierres.append((o["clase"], o["dice"], o["dentro_de"]))
-        return cierres
+        return cierres, suyos
 
     def dicen_lo_cerrado(self, citas):
-        """Las de un fragmento que dice algo de lo que cerró una orden que sigue en pie."""
-        cierres = self.en_pie()
+        """Las de un fragmento que dice algo de lo que cerró una orden que sigue en pie, o que se cerró con su documento."""
+        cierres, suyos = self.en_pie()
 
         def dice(ts):
             return any(suyo != ts and ({s for _, s in ts} & {s for _, s in de} or dentro(palabras(de), palabras(ts))) for _, de, suyo in cierres)
-        return {i for i in citas if dice(self.dicho[self.fragmento_de[i]])}
+        return {i for i in citas if self.fragmento_de[i] in suyos or dice(self.dicho[self.fragmento_de[i]])}
 
     def cerrados(self):
         """Los fragmentos que cerró una orden, por su nombre o de una vez, y que ninguna posterior ha abierto por el suyo."""
