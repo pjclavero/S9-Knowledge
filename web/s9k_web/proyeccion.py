@@ -1849,7 +1849,7 @@ class Proyeccion:
                 continue
             r, suyas = self._b.nodo(*x), [self._b.nodo(M.EVIDENCIA, c) for c in citas if self._ve(M.EVIDENCIA, c)]
             res.append(PiezaSinCitaView(elemento=ref_de(r), texto_es=self._texto_tocado(x, r, {}), citas=[CitaCerradaView(
-                evidence_id=c["id"], document_id=c["document_id"], ambito_id=c["ambito_id"], texto_es=textos.cita(c["cita"]),
+                evidence_id=c["id"], document_id=self.documento_de(c["id"]), ambito_id=c["ambito_id"], texto_es=textos.cita(c["cita"]),
                 decidible=self._tiene(Permiso.clasificar, c["ambito_id"]) and any(
                     y.elemento.id == c["id"] for v in self.fragmentos(c["document_id"], c["ambito_id"]) for y in v.citas)) for c in suyas],
                 denegada_por=[OrdenQueDeniegaView(correction_id=o, op_es=textos.texto(CorrectionOp(q["op"])), author=q["autor"], created_at=q["registrado_en"])

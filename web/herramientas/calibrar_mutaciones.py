@@ -386,6 +386,7 @@ MUTACIONES = [
     ("O229", "a quién sigue revelado lo que espera, al cerrarlo de una vez", O, "                deja = self._ya_visto(cx, pasos, vista)\n\n",
      "                deja: _Deja = ([], [])\n\n"),
     ("O197", "la cita cerrada de lo que se abre, a quien no la ve", P, "for c in citas if self._ve(M.EVIDENCIA, c)]", "for c in citas]"),
+    ("O233", "el documento de una cita cerrada, a quien no lo ve", P, 'document_id=self.documento_de(c["id"])', 'document_id=c["document_id"]'),
     ("O198", "algo que no ve, entre lo que se abre", P, "if x is None or not (i in afectados or self._ve(*x)):", "if x is None:"),
     ("O199", "lo que no se verá, orden a orden y sin contar las demás", O, "            for _, objetivos, cambio in pasos:\n                planificar",
      "            for _, objetivos, cambio in pasos[:1]:\n                planificar"),
