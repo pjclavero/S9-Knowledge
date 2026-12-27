@@ -1688,8 +1688,7 @@ class Proyeccion:
         elif self._b.nodo(etiqueta, ident) is not None and (t := self._texto_elemento(e)) is not None:
             return t
         elif etiqueta == M.AFIRMACION:
-            # Y como está hoy: en lo que devuelve el escritor falta hasta dónde lo abrió quien decidió su nivel, y sin ello alguno no se vería.
-            apoyos = [*(a for y in (r, self._b.nodo(*x)) if y is not None for a in self._sus_apoyos_vistos(y)),
+            apoyos = [*self._sus_apoyos_vistos(r),
                       *(a for (y, _), a in nuevos.items() if y == M.APOYO and a["afirmacion_id"] == ident)]
             citas = [self._b.nodo(M.EVIDENCIA, a["evidencia_id"]) or nuevos.get((M.EVIDENCIA, a["evidencia_id"])) for a in apoyos]
         suya = next((c["cita"] for c in citas if c is not None and self._alcanza((M.EVIDENCIA, c["id"]), None, (), nuevos)), None)
