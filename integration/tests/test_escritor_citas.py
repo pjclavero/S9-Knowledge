@@ -14,7 +14,7 @@ from test_escritor import _activar, jugador, leer, nodos
 from test_escritor_ambito import _escritor_en_memoria
 from test_escritor_ocultacion import MOTOR
 from test_escritor_orden import DORA, EVA, LECTORES, sostiene, tres
-from test_escritor_palabras import LLEGA, NADA, NIVEL, alcanza, cabe, junta, menos_cerrado
+from test_escritor_palabras import LLEGA, NIVEL, abierto_hasta, alcanza, junta, menos_cerrado
 from test_escritor_quien import orden, quien_dirige_sin_secretos
 
 RANGO = {"partida": 0, "director": 1, "secreto": 2}                       # de menos a más cerrado
@@ -37,24 +37,24 @@ class Cuenta:
         self.fuentes: dict[str, dict] = {}                   # cita -> pieza, documento, nivel de la cita y de lo que dice
         self.cerrados: set[str] = set()
         self.retirados: set[str] = set()
-        self.decidido: dict[str, tuple[int, tuple]] = {}     # pieza -> (nivel que le puso alguien, lo más cerrado que abrió)
+        self.decidido: dict[str, tuple[int, set]] = {}       # pieza -> (nivel que le puso alguien, lo más cerrado que abrió)
         self.conocidas: set[str] = set()                     # las concesiones ya apuntadas
-        self.revelado: dict[str, list[tuple]] = {}           # pieza -> cada vez, lo más cerrado que se le reveló a quien juega
+        self.revelado: dict[str, list[set]] = {}           # pieza -> cada vez, lo más cerrado que se le reveló a quien juega
 
     def niveles(self, f: dict) -> tuple[tuple, tuple]:
         minimo = NIVEL["secreto" if f["doc"] in self.cerrados else "partida"]
         return junta(f["cita"], minimo), junta(f["dicho"], minimo)
 
-    def menos_cerrado(self, pieza: str) -> tuple:
+    def menos_cerrado(self, pieza: str) -> set[tuple]:
         suyos = [self.niveles(f)[1] for f in self.fuentes.values() if f["pieza"] == pieza and f["doc"] not in self.retirados]
-        return menos_cerrado(suyos, []) if suyos else NADA
+        return menos_cerrado(suyos, [])
 
     def puede(self, quien: str, por: str, cita: str) -> bool:
         """En el alcance sale lo que hay publicado, también de una fuente retirada."""
         f = self.fuentes[cita]
         (nivel, dicho), decidido = self.niveles(f), self.decidido.get(f["pieza"])
-        abierto = (decidido is not None and decidido[0] <= LLEGA.get(quien, 0) and cabe(dicho, decidido[1])) or (
-            quien == "juega" and any(cabe(dicho, x) for x in self.revelado.get(f["pieza"], ())))
+        abierto = (decidido is not None and decidido[0] <= LLEGA.get(quien, 0) and abierto_hasta(dicho, decidido[1])) or (
+            quien == "juega" and any(abierto_hasta(dicho, x) for x in self.revelado.get(f["pieza"], ())))
         return (por == "alcance" or f["doc"] not in self.retirados) and alcanza(quien, nivel) and (alcanza(quien, dicho) or abierto)
 
     def lo_revelado(self, w, piezas: dict, por_la_regla: bool, donde: tuple) -> int:
@@ -70,7 +70,7 @@ class Cuenta:
             if por_la_regla:                                 # se apoya en una cita que ya ve quien juega, y que no es más cerrada
                 cuantas += 1
                 suyas = [self.niveles(f) for f in self.fuentes.values() if f["pieza"] == de and f["doc"] not in self.retirados]
-                assert any(cita == NIVEL["partida"] and cabe(dicho, hoy) for cita, dicho in suyas), donde
+                assert any(cita == NIVEL["partida"] and abierto_hasta(dicho, hoy) for cita, dicho in suyas), donde
         return cuantas
 
 

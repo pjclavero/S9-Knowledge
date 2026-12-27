@@ -454,7 +454,8 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
                 _clasificar(cx, etiqueta, r["id"], nivel, c.author)
                 cx.nombradas.add((etiqueta, r["id"]))
         return
-    for i in c.target_ids:
+    # Lo que se dice con una cita, después que ella: lo que abre depende de cómo la deje esta misma orden, y no del orden en que se nombren.
+    for i in sorted(c.target_ids, key=lambda i: POR_PREFIJO.get(prefijo_de(i) or "") in M.SE_ABREN):
         etiqueta, previo = _vigente(cx, i)
         _clasificar(cx, etiqueta, i, nivel, c.author)
         if etiqueta == M.FRAGMENTO:                          # una cita es parte de él: no puede quedar más a la vista

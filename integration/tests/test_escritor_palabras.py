@@ -30,7 +30,6 @@ from test_escritor_quien import orden, quien_dirige_sin_secretos
 RANGO = {"partida": 0, "director": 1, "secreto": 2, "denegado": 3}        # de menos a más cerrado
 #: El de una fuente: cuánto en esa escala y cuánto en la de los grupos y los personajes, que con la otra no se compara.
 NIVEL = {**{n: (r, 0) for n, r in RANGO.items()}, "grupo": (0, 1), "personaje": (0, 2)}
-NADA = (-1, -1)                                                           # como «hasta dónde se abrió»: nada
 LLEGA = {"dirige": 1, "secretos": 2}                                      # hasta dónde ve cada uno por sí mismo; quien juega, 0
 RETIRADO = 9
 #: Quién juega, y hasta qué sesión ha llegado.
@@ -67,6 +66,11 @@ def cabe(nivel, hasta):
     return all(n <= h for n, h in zip(nivel, hasta))
 
 
+def abierto_hasta(nivel, hasta):
+    """`hasta`: los niveles que pudo abrir la orden; ninguno, si no abrió nada."""
+    return any(cabe(nivel, h) for h in hasta)
+
+
 def alcanza(quien, nivel):
     """Lo de un grupo o un personaje lo ve quien dirige; y si no se puede comparar con lo demás que lo cierra, solo quien además clasifica."""
     rango, de_alguien = nivel
@@ -74,12 +78,24 @@ def alcanza(quien, nivel):
 
 
 def menos_cerrado(niveles, mas):
-    """El que elige el escritor de lo que sostiene un hecho, si además lo cierran `mas`: los que no se comparan, al final, y todos juntos."""
+    """El que elige el escritor de lo que sostiene un hecho, si además lo cierran `mas`. Los que no se comparan, al final: entre ellos vale
+    cualquiera de los que no cierran más que otro, pero no la suma de todos."""
     def orden(nivel):
         rango, de_alguien = junta(nivel, *mas)
         return bool(rango and de_alguien), rango, de_alguien
-    menos = min(niveles, key=orden)
-    return menos if not orden(menos)[0] else junta(*niveles)
+    menos = min(niveles, key=orden, default=None)
+    if menos is None or not orden(menos)[0]:
+        return {menos} - {None}
+    juntos = {n: junta(n, *mas) for n in niveles}
+    return {n for n, suyo in juntos.items() if not any(cabe(o, suyo) and o != suyo for o in juntos.values())}
+
+
+def test_de_lo_que_no_se_compara_se_abre_lo_que_menos_cierra():
+    """«Uno» lo cierran la dirección y el grupo; «dos», un secreto y el grupo. Quien lo abre no abre «dos», y la cuenta de aquí tiene que verlo."""
+    assert menos_cerrado([(2, 1), (1, 1)], []) == {(1, 1)} and menos_cerrado([(1, 2), (2, 1)], []) == {(1, 2), (2, 1)}
+    uno, dos = (niveles.Apoyo((i,), N.pendiente_clasificacion, de, False, que_abrir=de)
+                for i, de in (("uno", ("director", "grupo")), ("dos", ("campana", "grupo", "secreto"))))
+    assert niveles.el_menos_cerrado(None, {}, de=[dos, uno]) is uno
 
 
 class Historia:
@@ -151,7 +167,7 @@ class Historia:
     def abierto_por_nombre(self, quien, doc, que, apoyos):
         """¿Lo abre, para quien mira, la última orden sobre un hecho en el que está hoy lo que dice esa fuente?"""
         ultima = {d["hecho"]: d for d in self.decidido.values() if d["hecho"] in apoyos.get((doc, que), ())}
-        return any(d["nivel"] <= LLEGA.get(quien, 0) and cabe(self.propio(doc, que), d["hasta"]) for d in ultima.values())
+        return any(d["nivel"] <= LLEGA.get(quien, 0) and abierto_hasta(self.propio(doc, que), d["hasta"]) for d in ultima.values())
 
     def lo_que_abre(self, r, de):
         """Lo menos cerrado de lo que sostiene ese hecho, con lo que alguien decidió de los que hoy son uno con él. Lo denegado no cuenta: por
@@ -162,7 +178,7 @@ class Historia:
         suyos = [n for n in suyos if n[0] < RANGO["denegado"]]
         otros = [(d["nivel"], 0) for d in self.decidido.values() if d["que"] == que and d["hecho"] != r["id"] and d["nivel"] < RANGO["denegado"]
                  and not d["abre"] and d["de"] & de]
-        return junta(NADA, *otros, *(menos_cerrado(suyos, mas) for mas in ([], otros) if suyos))
+        return {junta(n, *otros) for mas in ([], otros) for n in menos_cerrado(suyos, mas)}
 
     def vale(self, quien, doc, que, apoyos):
         """De lo que se le reveló, lo que es de un hecho en el que está hoy lo que dice esa fuente."""
@@ -183,7 +199,7 @@ class Historia:
         cierre = self.cierre(f["de"], que) if cierre is None else cierre
         hoy = junta(nivel, (cierre, 0))
         return f["esta"] and cierre != RETIRADO and (alcanza(quien, hoy) or self.abierto_por_nombre(quien, doc, que, apoyos) or (
-            hoy[0] < RANGO["denegado"] and any(cabe(nivel, x["hasta"]) for x in self.vale(quien, doc, que, apoyos))))
+            hoy[0] < RANGO["denegado"] and any(abierto_hasta(nivel, x["hasta"]) for x in self.vale(quien, doc, que, apoyos))))
 
     def contado(self, quien, doc, cosa, apoyos):
         return cosa in ("guarda", "va_a") and self.cierre(self.fuentes[doc]["de"], cosa) < RANGO["denegado"] and any(
@@ -308,7 +324,7 @@ class Historia:
             suyos = {doc: self.propio(doc, que) for (doc, q), ids in self.apoyos().items()
                      if q == que and r["id"] in ids and self.fuentes[doc]["esta"]}
             self.revelado[nueva] = dict(persona=persona, sesion=sesion, hecho=r["id"], hasta=hasta,
-                                        contado={(doc, que) for doc, n in suyos.items() if cabe(n, hasta)})
+                                        contado={(doc, que) for doc, n in suyos.items() if abierto_hasta(n, hasta)})
 
     def revoca(self):
         if self.revelado and self.ordena("revocar_revelacion", [i := self.azar.choice(sorted(self.revelado))]):
