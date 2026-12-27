@@ -284,7 +284,7 @@
 {% if p.cierre %}
   {% if p.cierre.aviso_es %}<p>{{ p.cierre.aviso_es }}</p>{% endif %}
   {% if p.cierre.huella and not p.cierre.cerradas %}<p>{% if p.cierre.confirma %}De lo que ves, nada cambia de nivel.{% else %}No se cierra nada más de lo que ves.{% endif %}</p>{% endif %}
-  {% if not p.cierre.huella %}<p>El documento no queda más reservado que ahora. Lo que contiene conserva su propio nivel.</p>{% endif %}
+  {% if not p.cierre.huella %}<p>El documento no queda más reservado que ahora. Lo que ves en él conserva su propio nivel.</p>{% endif %}
   {{ cierre(boveda, p.cierre) }}
 {% elif p.lectura %}
   {{ titulos(p.lectura.titulos) }}

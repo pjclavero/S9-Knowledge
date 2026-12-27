@@ -556,7 +556,8 @@ def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrad
 
 
 def test_si_un_fragmento_cerrado_tapa_algo_que_se_leia_sale_un_aviso_que_lo_dice(w):
-    """En la versión nueva, lo que se leía va en el mismo fragmento que lo que alguien ocultó."""
+    """En la versión nueva, lo que se leía va en el mismo fragmento que lo que alguien ocultó: deja de constar como vigente. La cita de la versión
+    de antes, que nadie ocultó, se sigue leyendo donde estaba."""
     def version(rev, *fragmentos):
         l = Lote(f"paseo{rev}", ambito=P1, nivel="partida", doc="paseo", revision=rev)
         for frases in fragmentos:
@@ -565,17 +566,17 @@ def test_si_un_fragmento_cerrado_tapa_algo_que_se_leia_sale_un_aviso_que_lo_dice
                 l.afirma(l.referir(ANA), "cuenta", x, l.cita(x), clave=f"paseo-{x}")
         w.mundo.lote(l)
         return l.frases
-    lee = lambda: sorted(r["cita"] for r in w.abrir("jugador", ambito_id=P1_)._p._b.todos(M.EVIDENCIA)  # noqa: E731
-                         if r["cita"] in (CANTA, SECRETO) and w.abrir("jugador", ambito_id=P1_)._p.ve_registro(M.EVIDENCIA, r["id"]))
+    lee = lambda: {a.vista.object_label for a in w.abrir("jugador", ambito_id=P1_)._p.afirmaciones.values()  # noqa: E731
+                   if a.vista.state == "vigente" and a.vista.object_label in (CANTA, SECRETO)}
     trozo = version(1, [CANTA], [SECRETO])[1]["id"]
     pone(w, trozo, "secreto", "que no se sepa")
     w.lectura.publicado(V)
-    assert {*lee()} == {CANTA} and w.abrir("directora", ambito_id=P1_).avisos() == []
+    assert lee() == {CANTA} and w.abrir("directora", ambito_id=P1_).avisos() == []
     nuevo = version(2, [CANTA, SECRETO])[0]["id"]
     w.lectura.publicado(V)
     a, = w.abrir("directora", ambito_id=P1_).avisos()
     assert ([x.id for x in a.uno_a_uno], a.elementos, a.ocultacion_es) == ([nuevo], [], textos.DICE_OCULTADO)
-    assert lee() == [] and w.abrir("jugador", ambito_id=P1_).avisos() == []
+    assert lee() == set() and w.abrir("jugador", ambito_id=P1_).avisos() == []
 
 
 def test_antes_de_abrir_algo_se_dice_si_no_se_vera_porque_una_persona_cerro_su_documento(w):
@@ -625,6 +626,7 @@ def test_antes_de_cerrar_un_documento_se_dice_quien_dejara_de_leer_una_cita_que_
 
 def test_dejar_de_leer_la_misma_frase_de_dos_documentos_que_no_ve_se_dice_una_vez(w):
     dos = [reservado_por_una_frase(w.mundo, doc, "Ana vio el pozo", "pozo")[1] for doc in ("abrojo", "brezo")]
+    w.lectura.publicado(V)
 
     def dice(quien):
         p = w.abrir(quien, ambito_id=P1_)._p
@@ -647,6 +649,7 @@ def test_al_revelar_una_cita_se_dice_que_alguien_cerro_su_documento_si_se_ve(w):
     assert q.ve_registro(M.EVIDENCIA, cita) and not q.ve_registro(M.DOCUMENTO, doc)
     # Que hay algo cerrado, solo a quien lo ve.
     otro, suya = reservado_por_una_frase(w.mundo, "abrojo", "Ana vio el pozo", "pozo")
+    w.lectura.publicado(V)
     dice = lambda quien: len(w.abrir(quien, ambito_id=P1_)._p.reveladas_aunque_cerrado({suya: [otro]}))  # noqa: E731
     assert (dice("directora"), dice("general")) == (0, 1)
 
@@ -696,6 +699,21 @@ def test_confirmar_el_nivel_de_un_documento_tambien_lo_cierra_y_se_dice_antes(w)
     hecho = o.clasificar(d, V, P1_, suyo, "secreto", "m", vista=v.huella)
     assert hecho.confirma and textos.CONFIRMA_DOCUMENTO in hecho.aviso_es and not la_lee()
     assert not o.que_cierra(d, V, P1_, doc, "partida").huella and not o.que_cierra(d, V, P1_, doc, "partida").confirma
+
+
+def test_abrir_un_documento_solo_en_parte_cierra_lo_que_tenia_mas_abierto_y_se_dice_antes(w):
+    """El documento es secreto por una frase suya, con otra a la vista. Pasarlo a «referencia» lo abre, y cierra la que ya se leía."""
+    o, g, (doc, cita) = w.ordenes, w["general"], reservado_por_una_frase(w.mundo, "abrojo", "Ana vio el pozo", "pozo")
+    antes, suyo = w.lectura.publicado(V).revision, elemento("documento", doc)
+    la_lee = lambda: w.abrir("jugador", ambito_id=P1_)._p.ve_registro(M.EVIDENCIA, cita)  # noqa: E731
+    v = o.que_cierra(g, V, R, doc, "referencia")
+    assert la_lee() and not v.confirma and textos.CIERRE_DOCUMENTO in v.aviso_es
+    assert (cita, "general", "referencia") in {(x.elemento.id, x.nivel_actual.value, x.nivel_nuevo.value) for x in v.cerradas}
+    for vista in (None, "", "otra"):
+        assert error(lambda: o.clasificar(g, V, R, suyo, "referencia", "m", vista=vista))[0] is CierreSinVer
+    assert w.lectura.publicado(V).revision == antes and la_lee()
+    assert o.clasificar(g, V, R, suyo, "referencia", "m", vista=v.huella).cerradas == v.cerradas and not la_lee()
+    assert not o.que_cierra(g, V, R, doc, "general").huella                              # del todo, no cierra nada
 
 
 def test_resolver_el_aviso_de_un_documento_con_el_nivel_publicado_tambien_lo_cierra(w):
@@ -805,7 +823,7 @@ def test_una_frase_que_esta_en_dos_documentos_que_no_ve_sale_una_vez_al_cerrar_u
     citas = lambda v: [(x.contexto_es, x.pieza.texto_es) for x in v.piezas if x.pieza.elemento.tipo.value == "evidencia"]  # noqa: E731
     assert len(citas(mira("general"))) == 3 and ("Cita", "«Fidel teme al agua»") not in citas(mira("general"))
     v = mira("directora")
-    assert citas(v)[-1] == ("Cita", "«Fidel teme al agua»") and len(citas(v)) == 2
+    assert citas(v) == [("Cita", "«Fidel teme al agua»"), ("oficios.txt", "«Fidel toca la gaita»")]      # la del que sí ve, con su título
     assert not [x for x in ("abrojo", "brezo", *suyos) if x in v.model_dump_json()]
     w.ordenes.clasificar(d, V, R, nombre, "referencia", "m", piezas={x.clave: "referencia" for x in v.piezas}, vista=v.huella)
     assert {w.mundo.almacen.nodos[(M.EVIDENCIA, V, i)]["nivel"] for i in suyos.values()} == {"referencia"}
@@ -2435,9 +2453,11 @@ def test_quien_edita_un_hecho_que_tambien_dice_una_fuente_que_no_ve_ni_la_lee_ni
     assert lee() == ("afirmativa", "custodia", False, [("editar", "se leyó mal"), ("deshacer", "estaba bien")])
 
 
-def test_que_un_hecho_se_corrigio_solo_lo_sabe_quien_lee_lo_corregido_o_ve_la_orden(w):
-    """Quien dirige lo edita viendo solo una de sus dos fuentes. Después se abre la otra y se cierra el documento de la que vio: a quien juega
-    le llega el hecho cambiado, con las palabras de la que nadie tocó."""
+@pytest.mark.parametrize("cerrado", [True, False], ids=["se cierra", "se retira"])
+def test_que_un_hecho_se_corrigio_solo_lo_sabe_quien_lee_lo_corregido_o_ve_la_orden(w, cerrado):
+    """Quien dirige lo edita viendo solo una de sus dos fuentes. Después se abre la otra, y el documento de la que vio se cierra o se retira: a
+    quien juega le llega el hecho cambiado, con las palabras de la que nadie tocó. Si se cierra, quien dirige tampoco lee ya lo que corrigió, ni
+    ve una orden que habla de ello; si se retira, sigue siendo suya."""
     o, d, hecho, citas, docs = w.ordenes, w["directora"], clm("ganzúa"), [], []
     for doc in ("bodega", "posada"):
         l = Lote(doc, ambito=P1, nivel="partida", doc=doc)
@@ -2456,9 +2476,12 @@ def test_que_un_hecho_se_corrigio_solo_lo_sabe_quien_lee_lo_corregido_o_ve_la_or
         return a.polarity, {e.evidence_id for e in a.evidences}, a.corrected
     pone(w, citas[0], "partida", "ya se puede leer")
     assert lee("directora") == lee("jugador") == ("negativa", {*citas}, True)
-    pone(w, docs[1], "denegado", "que no lo lea nadie tampoco")
-    pone(w, citas[1], "partida", "la frase, sí")
-    assert (lee("directora"), lee("jugador")) == (("negativa", {citas[0]}, True), ("negativa", {citas[0]}, False))
+    if cerrado:
+        pone(w, docs[1], "denegado", "que no lo lea nadie tampoco")
+        pone(w, citas[1], "partida", "la frase, sí")
+    else:
+        w.mundo.ok(w.mundo.esc.retirar_fuente(V, docs[1], autor="direccion", motivo="ya no vale"))
+    assert (lee("directora"), lee("jugador")) == (("negativa", {citas[0]}, not cerrado), ("negativa", {citas[0]}, False))
 
 
 def test_a_quien_edita_un_hecho_le_consta_aunque_otra_persona_editara_antes_la_fuente_que_no_ve(w):

@@ -115,10 +115,11 @@ LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo av
                    "trabajo que se interrumpió no continúa solo: hay que reanudarlo aparte.")
 
 
-CIERRE_DOCUMENTO = ("Al hacer más reservado un documento se cierran también sus fragmentos, sus citas y lo que solo se apoya en él. Lo que tiene "
-                    "además otra fuente se queda con el nivel de esa. La lista enseña lo que ves tú: puede haber más.")
+_LISTA_DEL_CIERRE = "La lista enseña lo que ves tú: puede haber más."
+CIERRE_DOCUMENTO = ("Lo que un documento tenga más abierto que su nuevo nivel se cierra con él: sus fragmentos, sus citas y lo que solo se apoya en "
+                    f"ellas. Lo que tiene además otra fuente se queda con el nivel de esa. {_LISTA_DEL_CIERRE}")
 CONFIRMA_DOCUMENTO = ("Confirmar el nivel que ya tiene un documento también es cerrarlo: desde entonces, quien no pueda verlo no lee sus citas, tampoco "
-                      "las que hoy lee sin que se le diga de dónde son, ni lo que solo se apoya en ellas.")
+                      f"las que hoy lee sin que se le diga de dónde son, ni lo que solo se apoya en ellas. {_LISTA_DEL_CIERRE}")
 REVELADO_SIGUE = "Lo ya revelado sigue concedido a quien se le reveló hasta que se revoque."
 NOTAS_AJENAS = "Las notas personales de otras personas no se ven aquí: puede haberlas. No se pierden; cada una sigue viendo las suyas."
 FUSION_APARTE = "No se fundirían las entidades que se indican: quien ve solo una sabría que es la otra. Quedaría dicho que son la misma, y lo " \

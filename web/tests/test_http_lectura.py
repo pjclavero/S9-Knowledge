@@ -227,7 +227,8 @@ def test_una_cita_sin_documento_se_ensena_sola(tmp_path):
     """Quien no ve el documento lee la frase: sin pie, sin enlace y sin que se distinga «en la fuente» de otra que dice lo mismo."""
     mundo = Mundo()
     doc, cita = reservado_por_una_frase(mundo, "abrojo", "Vio Ana el pozo", "pozo")
-    app, b = montar(Puesto(tmp_path, mundo)), f"/bovedas/{V}"
+    w = Puesto(tmp_path, mundo)
+    app, b = montar(w), f"/bovedas/{V}"
     ve, no_ve = (dentro(app, q).ver(f"{b}/afirmaciones/{derive_id('clm', V, 'pozo')}").texto for q in ("general", "jugador"))
     assert "Vio Ana el pozo" in ve and "Vio Ana el pozo" in no_ve and "<figcaption>" in ve and f"/cita/{cita}" in ve
     assert "<figcaption>" not in no_ve and f"/cita/{cita}" not in no_ve and doc not in no_ve and "abrojo" not in no_ve
@@ -235,6 +236,7 @@ def test_una_cita_sin_documento_se_ensena_sola(tmp_path):
     l = Lote("pregón", doc="pregón")                           # lo mismo, en otro que sí ve: una cita y no dos
     l.afirma(l.referir(ANA), "vio", "el pozo", l.frase("Vio Ana el pozo"), clave="pozo")
     mundo.lote(l)
+    w.lectura.publicado(V)
     ve, no_ve = (dentro(app, q).ver(f"{b}/afirmaciones/{derive_id('clm', V, 'pozo')}").texto for q in ("general", "jugador"))
     assert (ve.count("Vio Ana el pozo</blockquote>"), no_ve.count("Vio Ana el pozo</blockquote>")) == (2, 1)
     assert 'Citas <span class="cuenta">(2)' in ve and 'Citas <span class="cuenta">(1)' in no_ve and "abrojo" not in no_ve

@@ -705,20 +705,23 @@ class ServicioOrdenes(DesdeUnaVista):
         return [CONFIRMA_DOCUMENTO] if confirma else [CIERRE_DOCUMENTO, REVELADO_SIGUE]
 
     def _al_cerrar(self, cx: _Contexto, document_id: str, n: NivelVisibilidad) -> AlcanceView | None:
-        """Qué cerraría dejar el documento en `n`, según el propio escritor y sin escribir nada. None si es menos reservado. Con el mismo nivel
-        (`confirma`) también se cierra: pasa a tenerlo cerrado una persona, y no solo su fuente (`citas.encima_de`)."""
+        """Qué cerraría dejar el documento en `n`, según el propio escritor y sin escribir nada. Con el mismo nivel (`confirma`)
+        también se cierra: pasa a tenerlo cerrado una persona, y no solo su fuente (`citas.encima_de`). Con uno menos reservado se cierra lo que
+        tuviera aún más abierto: None, si de lo que ve quien ordena no se cierra nada."""
         como = comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, document_id)["nivel"]))
-        if como == "menor":
-            return None
         with _sin_detalles():
             a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [document_id], {"nivel": n.value})
         if a.codigo is not None:
+            if como == "menor":
+                return None                                  # lo dirá la orden
             raise _rechazo([a.codigo])
         cerradas, refs = [], set()
         for x in a.elementos:
             r = x.antes
             if x.etiqueta not in _CON_NIVEL or r is None or x.nivel_visto_antes in (None, x.nivel_visto_despues):
                 continue                                     # None: se lo revelaron, y no ve nada de lo que la sostiene
+            if como == "menor" and x.cambio != "cierra":
+                continue
             if not cx.p.ve_registro(x.etiqueta, x.id):       # aunque vea lo mismo en otro ámbito: ni su nivel ni que existe
                 continue
             e = ref_de(r)
@@ -729,6 +732,8 @@ class ServicioOrdenes(DesdeUnaVista):
         cerradas.sort(key=lambda x: (x.elemento.tipo.value, x.texto_es, x.model_dump_json()))
         suyas = self._sustituidas(cx, a.decisiones_sustituidas)
         leen, dejan = self._siguen(cx, a.siguen_revelados), self._dejan(cx, a.dejan_de_leer)
+        if como == "menor" and not (cerradas or leen or dejan):
+            return None
         siguen = {r.revelacion_id: r for _, p in self._alcances(cx) for r in p.revelaciones      # también en las partidas que cuelgan de él
                   if r.estado in (None, EstadoRevelacion.vigente) and any(clave_elemento(x.elemento) in refs for x in r.elementos)}
         huella = M.huella("cierre", document_id, n.value, como, *(x.model_dump_json() for x in cerradas), "sustituidas", *(x.model_dump_json() for x in suyas),

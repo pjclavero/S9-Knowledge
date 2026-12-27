@@ -267,7 +267,6 @@ def test_ver_como_da_una_cita_sin_su_documento_mientras_no_lo_cierre_nadie():
             s.abrir(V, usr(quien), Seleccion(ver_como=ANA, ambito_id=P1_)) for quien in ("director", "general")))]
     sin, con = [("Ana custodia el sello", False)], [("Ana custodia el sello", True)]
     assert leen() == [sin] * 4
-    corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "referencia"}, "menos cerrada que su fuente")
     w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("documento", l.doc)], Destinatario(tipo="personaje", id=ANA), 3)))
     assert leen() == [sin, con, sin, con]
     corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, "la carta no la lee nadie")
