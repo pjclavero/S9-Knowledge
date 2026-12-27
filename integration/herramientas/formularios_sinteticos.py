@@ -1494,15 +1494,22 @@ def resumen(resultados: list[dict]) -> dict:
     return tot
 
 
-#: Criterio para encender recuadros y formularios: PROVISIONAL, fijado por el propietario sin haber visto la
-#: plantilla C. Sobre la medición COMPLETA y sin casos con error: 0 estados erróneos, 0 casillas inventadas, 0 grupos
-#: con la elegida omitida y el resto en «[ ]» (en todos los casos), y como mucho esta fracción de omisiones en C.
+#: Criterio para encender recuadros y formularios: PROVISIONAL, fijado por el organizador antes de medir (sin haber
+#: visto la plantilla C); encender exige la decisión del propietario: cumplirlo no autoriza a encender. Sobre la
+#: medición COMPLETA y sin casos con error: 0 estados erróneos, 0 casillas inventadas, 0 grupos con la elegida
+#: omitida y el resto en «[ ]» (en todos los casos), y como mucho esta fracción de omisiones en C.
 CRITERIO_OMISION_C_MAX = 0.4
+
+
+AVISO_CRITERIO = ("Criterio provisional, fijado por el organizador antes de medir; encender exige la decisión del "
+                  "propietario. Cumplirlo NO autoriza a encender.")
 
 
 def criterio_encender(totales: dict, completo: bool) -> dict:
     """El criterio de encendido (`CRITERIO_OMISION_C_MAX`) aplicado a los totales: cada comprobación con su valor,
-    su máximo y si cumple, y si se cumple todo (solo con la medición completa, sin errores y con la plantilla C)."""
+    su máximo y si cumple, y si se cumple todo (solo con la medición completa, sin errores y con la plantilla C).
+    Provisional, fijado por el organizador antes de medir: «cumple» NO autoriza a encender (`AVISO_CRITERIO`);
+    encender exige la decisión del propietario."""
     t = (totales.get("todas") or {}).get("casillas") or {}
     c = (totales.get("plantilla:plantilla_c") or {}).get("casillas") or {}
     n_c = c.get("n", 0)
@@ -1516,7 +1523,8 @@ def criterio_encender(totales: dict, completo: bool) -> dict:
     for x in comprobaciones:
         x["cumple"] = x["valor"] is not None and x["valor"] <= x["maximo"]
     errores = (totales.get("todas") or {}).get("errores", 0)
-    return {"provisional": True, "completo": completo, "casos_con_error": errores,
+    return {"provisional": True, "fijado_por": "organizador, antes de medir",
+            "aviso": AVISO_CRITERIO, "completo": completo, "casos_con_error": errores,
             "marcadas_omitidas": t.get("marcadas_omitidas", 0),
             "marcadas_omitidas_c": c.get("marcadas_omitidas", 0), "comprobaciones": comprobaciones,
             "cumple": bool(completo and not errores and all(x["cumple"] for x in comprobaciones))}
@@ -1655,10 +1663,12 @@ def markdown(informe: dict) -> str:
                  f"{q.get('sin_tira', 0)}/{q.get('tramos', 0)} | {q.get('fuera_del_texto', 0)} |")
     cr = informe.get("criterio_encender")
     if cr:
-        L += ["", "## Criterio para encender recuadros y formularios (PROVISIONAL, del propietario, fijado sin ver C)",
+        L += ["", "## Criterio para encender recuadros y formularios (provisional, fijado por el organizador antes de "
+              "medir; encender exige la decisión del propietario)", "", f"> **{cr['aviso']}**",
               "", f"Medición {'completa' if cr['completo'] else 'INCOMPLETA'}, {cr['casos_con_error']} casos con "
               f"error. Marcadas omitidas: {cr['marcadas_omitidas']} (en C: {cr['marcadas_omitidas_c']}). "
-              f"**{'CUMPLE' if cr['cumple'] else 'NO CUMPLE'}.**", "", "| Comprobación | Valor | Máximo | Cumple |",
+              f"**{'CUMPLE (no autoriza a encender)' if cr['cumple'] else 'NO CUMPLE'}.**", "",
+              "| Comprobación | Valor | Máximo | Cumple |",
               "|---|---:|---:|---|"]
         L += [f"| {x['que']} | {x['valor']} | {x['maximo']} | {'sí' if x['cumple'] else 'no'} |"
               for x in cr["comprobaciones"]]

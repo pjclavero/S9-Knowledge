@@ -1162,7 +1162,8 @@ def test_generador_verdad_y_puntuacion():
         return {"todas": {"errores": errores, "casillas": {"estado_erroneo": 0, "invencion": 0,
                                                            "grupos_elegida_omitida": grupos}},
                 "plantilla:plantilla_c": {"casillas": {"n": 10, "omision": c_omision}}}
-    assert fs.criterio_encender(totales(4), True)["cumple"] is True
+    cr = fs.criterio_encender(totales(4), True)
+    assert cr["cumple"] is True and cr["fijado_por"].startswith("organizador") and "NO autoriza" in cr["aviso"]
     assert [fs.criterio_encender(t, True)["cumple"] for t in (totales(5), totales(0, grupos=1), totales(0, errores=1))] \
         == [False, False, False]
     assert fs.criterio_encender(totales(0), False)["cumple"] is False                      # incompleta
