@@ -112,16 +112,20 @@ class CierreSinVer(OrdenNoAplicable):
 
 
 class AbiertasSinCita(OrdenNoAplicable):
-    """Algo de lo que se abre no se verá, o algo de lo que se cierra lo seguirá leyendo alguien porque se le reveló; y no se le había dicho a
-    quien ordena, o ya no es lo que se le dijo. Se repite con su `huella`."""
+    """Algo de lo que se abre no se verá, alguien seguirá o dejará de leer algo que se le reveló, o la orden vale también para otra cosa; y no
+    se le había dicho a quien ordena, o ya no es lo que se le dijo. Se repite con su `huella`."""
 
     mensaje_es = "Parte de lo que abres no se verá, porque sus citas siguen cerradas. Revísalo: puedes abrirlas también o confirmarlo así."
+    DEJAN = "Alguien dejará de leer una cita que se le había revelado. Revísalo: puedes confirmarlo así, y revelársela otra vez después."
+    TAMBIEN = "Lo que decides vale también para otra cosa. Revísalo antes de confirmarlo."
 
-    def __init__(self, sin_cita: Sequence[Any], huella: str, siguen_revelados: Sequence[Any] = ()) -> None:
+    def __init__(self, sin_cita: Sequence[Any], huella: str, siguen_revelados: Sequence[Any] = (), dejan_de_leer: Sequence[Any] = (),
+                 vale_tambien: Sequence[Any] = ()) -> None:
         super().__init__()
         self.sin_cita, self.huella, self.siguen_revelados = list(sin_cita), huella, list(siguen_revelados)
-        if siguen_revelados:
-            self.mensaje_es = " ".join([*([self.mensaje_es] if sin_cita else []), SiguenRevelados.mensaje_es])
+        self.dejan_de_leer, self.vale_tambien = list(dejan_de_leer), list(vale_tambien)
+        self.mensaje_es = " ".join(t for t, hay in ((self.mensaje_es, sin_cita), (SiguenRevelados.mensaje_es, siguen_revelados),
+                                                    (self.DEJAN, dejan_de_leer), (self.TAMBIEN, vale_tambien)) if hay) or self.mensaje_es
 
 
 class SiguenRevelados(OrdenNoAplicable):

@@ -57,7 +57,7 @@ from s9k_contrato.web import (
     decidir_visibilidad,
 )
 from s9k_integracion.escritor import modelo as M
-from s9k_integracion.escritor.alcance import A_ALGUIEN, Alcance, ElementoAfectado
+from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, ElementoAfectado
 from s9k_integracion.escritor.citas import cita_a_la_vista
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
 from s9k_integracion.escritor.fundidas import cierres, con_los_unidos, sigue_aparte
@@ -100,6 +100,7 @@ from .vistas import (
     CopiaView,
     CitaCerradaView,
     CorreccionView,
+    DejaDeLeerView,
     DeshacerView,
     AmbitoView,
     AvisoView,
@@ -122,7 +123,9 @@ from .vistas import (
     PiezaSinCitaView,
     PiezaView,
     PropuestaRevelacionView,
+    ReveladaAunqueCerradaView,
     ReveladaView,
+    ValeTambienView,
     ReveladoAView,
     RevelacionView,
     SesionView,
@@ -564,20 +567,22 @@ class Proyeccion:
 
     def _citas(self, ids: Iterable[str]) -> list[EvidenceView]:
         """Una frase que consta en varias versiones del documento sale una vez: la más reciente de las que ve. Si no ve su documento, la cita va
-        sin nada de él, al final y ordenada por lo que dice; y la misma frase, una sola vez: que salieran dos diría que las dicen dos."""
+        sin nada de él, al final y ordenada por lo que dice; y la misma frase, una sola vez, y ninguna si ya sale con un documento que ve: que
+        salieran dos diría que las dicen dos."""
         def reciente(i: str) -> tuple:
             e = self._b.nodo(M.EVIDENCIA, i)
             return (0, self._version(e), e["inicio"], i) if self.documento_de(i) is not None else (1, i)
-        res, dichas = [], set()
+        res, dichas, con_el_suyo = [], set(), set()          # estos van antes
         for i in sorted(ids, key=reciente):
             e, de = self._b.nodo(M.EVIDENCIA, i), self.documento_de(i)
-            if (de, e["cita"]) in dichas:
+            if (de, e["cita"]) in dichas or (de is None and e["cita"] in con_el_suyo):
                 continue
             dichas.add((de, e["cita"]))
             if de is None:
                 res.append(((1, e["cita"], i), EvidenceView(evidence_id=i, document_title="", vault_path="", quote=e["cita"], char_start=0,
                                                             char_end=len(e["cita"]))))
                 continue
+            con_el_suyo.add(e["cita"])
             d = self._b.nodo(M.DOCUMENTO, de)
             # La posición mide lo que hay antes, también lo oculto: fuera de quien lo ve todo, se da dentro de la propia cita.
             ini, fin = (e["inicio"], e["fin"]) if self._mide(e["ambito_id"]) else (0, len(e["cita"]))
@@ -1849,7 +1854,8 @@ class Proyeccion:
                           sigue=r["id"] in a.copias_cerradas) for r, v in self._nombradas([*a.copias_cerradas, *pedidas])]
 
     def al_deshacer(self, a: Alcance, sustituidas: list[ElementoVisible], pedidas: Collection[str] = (), ya_deshecha: bool = False,
-                    siguen: Sequence[SigueReveladoView] = ()) -> DeshacerView:
+                    siguen: Sequence[SigueReveladoView] = (), dejan: Sequence[DejaDeLeerView] = (),
+                    vale: Sequence[ValeTambienView] = ()) -> DeshacerView:
         """Cómo se enseña. Solo después de `ve_afectados`."""
         listas: dict[str, list[CambioView]] = {k: [] for k in (*_LISTA_DE.values(), "esperan")}
         for x in a.elementos:
@@ -1869,7 +1875,9 @@ class Proyeccion:
         return DeshacerView(huella=M.huella("deshacer", *(f"{k}|{c.model_dump_json()}" for k, v in listas.items() for c in v), "sustituidas",
                                             *(s.model_dump_json() for s in sustituidas), "copias", *(c.model_dump_json() for c in copias),
                                             "ya no están", *(v.model_dump_json() for v in vacias), str(ya_deshecha), *(s.model_dump_json() for s in sin_cita),
-                                            "siguen revelados", *(s.model_dump_json() for s in siguen)),
+                                            "siguen revelados", *(s.model_dump_json() for s in siguen), "dejan de leer",
+                                            *(s.model_dump_json() for s in dejan), "vale también", *(s.model_dump_json() for s in vale)),
+                            dejan_de_leer=list(dejan), vale_tambien=list(vale),
                             sustituidas=sustituidas, sin_cita=sin_cita, siguen_revelados=list(siguen), copias=copias, ya_no_estan=vacias, ya_deshecha=ya_deshecha,
                             aviso_es=" ".join(avisos) or None, **listas)
 
@@ -1884,6 +1892,10 @@ class Proyeccion:
             if x is None or not (i in afectados or self._ve(*x)):
                 continue
             r, suyas = self._b.nodo(*x), [self._b.nodo(M.EVIDENCIA, c) for c in citas if self._ve(M.EVIDENCIA, c)]
+            # Como en `_citas`: si no ve de dónde es una, que no se note que otra dice lo mismo.
+            con = {c["cita"] for c in suyas if self.documento_de(c["id"]) is not None}
+            suyas = [c for c in suyas if self.documento_de(c["id"]) is not None] + [*{
+                c["cita"]: c for c in suyas if self.documento_de(c["id"]) is None and c["cita"] not in con}.values()]
             res.append(PiezaSinCitaView(elemento=ref_de(r), texto_es=self._texto_tocado(x, r, {}), citas=[CitaCerradaView(
                 evidence_id=c["id"], document_id=self.documento_de(c["id"]), ambito_id=c["ambito_id"], texto_es=textos.cita(c["cita"]),
                 decidible=self._tiene(Permiso.clasificar, c["ambito_id"]) and any(
@@ -1900,14 +1912,41 @@ class Proyeccion:
             return None
         return ElementoVisible(elemento=ref_de(r), texto_es=self._texto_tocado((etiqueta, ident), r, {}))
 
+    def quien_es(self, beneficiario_id: str) -> str:
+        """Un personaje o una cuenta a quien se le reveló algo. Si no sabe quién es, o no le toca, «alguien»."""
+        if beneficiario_id in (A_ALGUIEN, DE_FORMA_DIRECTA):
+            return textos.A_ALGUIEN
+        return self._destinatario(TipoDestinatario.usuario.value if prefijo_de(beneficiario_id) == "usr" else TipoDestinatario.personaje.value,
+                                  beneficiario_id) or textos.A_ALGUIEN
+
+    def vale_tambien(self, de: Mapping[str, str]) -> list[ValeTambienView]:
+        """Lo que dice el escritor que les pasa a otras por lo que se decide de la que se nombra (`Alcance.vale_tambien`), publicadas o no: las que
+        ve, con su propio nombre."""
+        res = []
+        for clave, que in de.items():
+            etiqueta, ident = clave.split()
+            r = self._b.nodo(etiqueta, ident)
+            if r is not None and self._alcanza((etiqueta, ident), None, (), {}):
+                res.append(ValeTambienView(elemento=ref_de(r), texto_es=self._con_sus_nombres((etiqueta, ident), r), que=que))
+        return sorted(res, key=lambda v: (v.que, v.texto_es, clave_elemento(v.elemento)))
+
+    def reveladas_aunque_cerrado(self, de: Mapping[str, Iterable[str]]) -> list[ReveladaAunqueCerradaView]:
+        """Las citas que se revelan aunque alguien cerró su documento o su fragmento (`Alcance.revelada_aunque_cerrado`). Si no ve ninguno de los
+        dos, no se le dice: sabría que hay algo cerrado."""
+        res = []
+        for i, cierran in de.items():
+            cita, suyos = self.pieza(f"{M.EVIDENCIA} {i}"), [v for x in cierran if (v := self.pieza(f"{_POR_PREFIJO[prefijo_de(x) or '']} {x}"))]
+            if cita is not None and suyos:
+                res.append(ReveladaAunqueCerradaView(elemento=cita.elemento, texto_es=cita.texto_es, cerrados=suyos))
+        return sorted(res, key=lambda v: (v.texto_es, v.elemento.id))
+
     def revelado_a(self, clave: str, beneficiario_id: str) -> ReveladoAView | None:
         """A quién se le reveló esa pieza, o un hecho que es parte de ella, y con qué revelaciones de las que podría anular: las ve quien dirige
         donde se hicieron. Si no sabe quién es, «alguien»: que lo sigue leyendo lo ha dicho el escritor. None: esta pieza no está aquí.
         `clave`: como en `pieza`; lo que se reveló de un acontecimiento no es lo de su entidad."""
         if beneficiario_id == A_ALGUIEN:
             return ReveladoAView(quien_es=textos.A_ALGUIEN, revelaciones=[])      # no dirige donde se hizo: solo que cerrarlo no basta
-        quien = self._destinatario(TipoDestinatario.usuario.value if prefijo_de(beneficiario_id) == "usr" else TipoDestinatario.personaje.value,
-                                   beneficiario_id) or textos.A_ALGUIEN
+        quien = self.quien_es(beneficiario_id)
         etiqueta = clave.split()[0]
         r = self._b.nodo(etiqueta, clave.split()[1])
         if r is None:

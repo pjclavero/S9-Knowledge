@@ -153,6 +153,7 @@ class RevelarView(Modelo):
     destinatario_es: str
     sesion: SesionView | None = None
     llega: list[LlegaView] = Field(default_factory=list, description="Vacío si ya está revelado.")
+    reveladas_aunque_cerrado: list[ReveladaAunqueCerradaView] = Field(default_factory=list, description="Las abre solo a quien llega.")
     ya_revelado: bool = Field(default=False, description="Confirmarlo no hace nada.")
     aviso_es: str
 
@@ -371,6 +372,30 @@ class SigueReveladoView(Modelo):
     quienes: list[ReveladoAView] = Field(min_length=1)
 
 
+class DejaDeLeerView(Modelo):
+    """Una cita que se le había revelado a alguien y que la orden le vuelve a cerrar. Para que la lea, hay que revelársela otra vez."""
+
+    elemento: ElementoRef
+    texto_es: str
+    quienes: list[str] = Field(min_length=1, description="Como en `ReveladoAView.quien_es`.")
+
+
+class ValeTambienView(Modelo):
+    """Otra que es una con la que se nombra, o que se quedó cerrada por ella, y qué le pasa. Solo si la ve quien ordena."""
+
+    elemento: ElementoRef
+    texto_es: str
+    que: Literal["cierra", "retira", "deja_de_cerrar", "sigue_cerrada"]
+
+
+class ReveladaAunqueCerradaView(Modelo):
+    """Una cita que se revela aunque una persona cerró su documento o su fragmento: la leerá quien la recibe, y solo esa persona."""
+
+    elemento: ElementoRef
+    texto_es: str
+    cerrados: list[ElementoVisible] = Field(min_length=1, description="De los que cerró alguien, los que ve quien ordena.")
+
+
 class AlcanceView(Modelo):
     """Lo que una clasificación cambia además del elemento. Solo lo que ve quien ordena."""
 
@@ -385,6 +410,8 @@ class AlcanceView(Modelo):
                                            "porque hoy son uno, y seguirá cerrado aunque se separen.")
     sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Se abre, y no se verá.")
     siguen_revelados: list[SigueReveladoView] = Field(default_factory=list, description="Se cierra, y alguien lo seguirá leyendo.")
+    dejan_de_leer: list[DejaDeLeerView] = Field(default_factory=list, description="Citas que alguien leía porque se le revelaron, y dejará de leer.")
+    vale_tambien: list[ValeTambienView] = Field(default_factory=list, description="Otras a las que alcanza lo que se decide de esta.")
     aviso_es: str | None = None
 
 
@@ -417,6 +444,8 @@ class NombreLegibleView(Modelo):
     sustituidas: list[ElementoVisible] = Field(default_factory=list, description="Como en `AlcanceView`.")
     sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
     siguen_revelados: list[SigueReveladoView] = Field(default_factory=list, description="Como en `AlcanceView`.")
+    dejan_de_leer: list[DejaDeLeerView] = Field(default_factory=list, description="Como en `AlcanceView`.")
+    vale_tambien: list[ValeTambienView] = Field(default_factory=list, description="Como en `AlcanceView`.")
 
 
 class ParadaView(Modelo):
@@ -610,6 +639,8 @@ class DeshacerView(Modelo):
     ya_deshecha: bool = Field(default=False, description="La corrección ya lo estaba: solo se recuperan copias.")
     sin_cita: list[PiezaSinCitaView] = Field(default_factory=list, description="Como en `AlcanceView`.")
     siguen_revelados: list[SigueReveladoView] = Field(default_factory=list, description="Como en `AlcanceView`.")
+    dejan_de_leer: list[DejaDeLeerView] = Field(default_factory=list, description="Como en `AlcanceView`.")
+    vale_tambien: list[ValeTambienView] = Field(default_factory=list, description="Como en `AlcanceView`.")
     aviso_es: str | None = None
 
 

@@ -14,7 +14,8 @@ from escritor_fabrica import decision, grupo, membresia
 from mundo import (ANA, BRUNO, CAMPANA, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, SOMBRA, T, TREGUA, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento,
                    revelacion)
 from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, confesion, contado, cuaderno, dama, dos_nombres
-from ocultaciones import cerrado_siendo_uno, contado_que_espera, enlaces_iguales, fecha_de, hecho_copiado, identidad_copiada, ocultar_pasaje, siendo_uno
+from ocultaciones import cerrado_siendo_uno, contado_que_espera, enlaces_iguales, fecha_de, hecho_copiado
+from ocultaciones import identidad_copiada, ocultar_pasaje, reservado_por_una_frase, siendo_uno
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
@@ -552,6 +553,120 @@ def test_antes_de_abrir_algo_se_dice_que_no_se_vera_mientras_su_cita_siga_cerrad
     o.clasificar(d, V, P1_, af("faro"), "partida", "m", vista="")
     q = w.abrir("jugador", ambito_id=P1_)
     assert [(c.quote, c.document_title) for c in q.afirmacion(hecho).evidences] == [("Eva confiesa que apagó el faro", "")] and doc not in q.exportar().decode()
+
+
+def test_si_un_fragmento_cerrado_tapa_algo_que_se_leia_sale_un_aviso_que_lo_dice(w):
+    """En la versión nueva, lo que se leía va en el mismo fragmento que lo que alguien ocultó."""
+    def version(rev, *fragmentos):
+        l = Lote(f"paseo{rev}", ambito=P1, nivel="partida", doc="paseo", revision=rev)
+        for frases in fragmentos:
+            l.frase(" ".join(frases), citada=False)
+            for x in frases:
+                l.afirma(l.referir(ANA), "cuenta", x, l.cita(x), clave=f"paseo-{x}")
+        w.mundo.lote(l)
+        return l.frases
+    lee = lambda: sorted(r["cita"] for r in w.abrir("jugador", ambito_id=P1_)._p._b.todos(M.EVIDENCIA)  # noqa: E731
+                         if r["cita"] in (CANTA, SECRETO) and w.abrir("jugador", ambito_id=P1_)._p.ve_registro(M.EVIDENCIA, r["id"]))
+    trozo = version(1, [CANTA], [SECRETO])[1]["id"]
+    pone(w, trozo, "secreto", "que no se sepa")
+    w.lectura.publicado(V)
+    assert {*lee()} == {CANTA} and w.abrir("directora", ambito_id=P1_).avisos() == []
+    nuevo = version(2, [CANTA, SECRETO])[0]["id"]
+    w.lectura.publicado(V)
+    a, = w.abrir("directora", ambito_id=P1_).avisos()
+    assert ([x.id for x in a.uno_a_uno], a.elementos, a.ocultacion_es) == ([nuevo], [], textos.DICE_OCULTADO)
+    assert lee() == [] and w.abrir("jugador", ambito_id=P1_).avisos() == []
+
+
+def test_antes_de_abrir_algo_se_dice_si_no_se_vera_porque_una_persona_cerro_su_documento(w):
+    """La cita y su fragmento están abiertos. Mientras la carta la cierra solo su fuente, no hace falta; si la cierra alguien, sí."""
+    o, d, (doc, cita, hecho) = w.ordenes, w["directora"], confesion(w.mundo)
+    suyos = (w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], cita)
+    que = lambda: [(x.elemento.id, [c.evidence_id for c in x.citas]) for x in o.que_abre(d, V, P1_, af("faro"), "partida").sin_cita]  # noqa: E731
+    for n in (1, 2):
+        for i in suyos:
+            pone(w, i, "partida", f"esto sí: {n} {i}")
+        w.lectura.publicado(V)
+        assert que() == ([] if n == 1 else [(hecho, [cita])])
+        pone(w, doc, "secreto", f"la carta no la lee nadie: {n}")
+    for i in suyos:
+        pone(w, i, "partida", f"esto sí: 3 {i}")
+    w.lectura.publicado(V)
+    with pytest.raises(VistaCambiada):
+        o.clasificar(d, V, P1_, af("faro"), "partida", "m", vista="")
+    o.clasificar(d, V, P1_, af("faro"), "partida", "m", vista=o.que_abre(d, V, P1_, af("faro"), "partida").huella)
+    assert not ve(w, "jugador", "faro", ambito_id=P1_)
+    pone(w, doc, "partida", "que se lea")
+    w.lectura.publicado(V)
+    assert que() == [] and ve(w, "jugador", "faro", ambito_id=P1_)
+
+
+def se_le_revela_el_rumor(w):
+    """A Ana, la cita de que Bruno robó el grano, que es de la partida."""
+    cita, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Dicen que Bruno robó el grano")
+    revela(w, w["directora"], P1_, [elemento("evidencia", cita)], A_ANA, sesion_id(V, P1_, 2), "se lo cuentan")
+    return cita, derive_id("doc", V, "diario1")
+
+
+def test_antes_de_cerrar_un_documento_se_dice_quien_dejara_de_leer_una_cita_que_se_le_revelo(w):
+    """El cierre de una persona manda sobre lo que se reveló antes. A quién, solo lo sabe quien dirige donde se hizo."""
+    o, d, (cita, doc) = w.ordenes, w["directora"], se_le_revela_el_rumor(w)
+    la_lee = lambda: w.abrir("jugador", personaje_id=ANA)._p.ve_registro(M.EVIDENCIA, cita)  # noqa: E731
+    dejan = lambda v: [(x.elemento.id, x.quienes) for x in v.dejan_de_leer]  # noqa: E731
+    v = o.que_cierra(d, V, P1_, doc, "secreto")
+    assert dejan(v) == [(cita, ["Ana"])] and la_lee()
+    assert error(lambda: o.clasificar(d, V, P1_, elemento("documento", doc), "secreto", "m", vista=""))[0] is CierreSinVer
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {"dirigir"}), "m")
+    assert dejan(o.que_cierra(d, V, P1_, doc, "secreto")) == [(cita, [textos.A_ALGUIEN])]
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, CASI, "m")
+    v = o.que_cierra(d, V, P1_, doc, "secreto")
+    assert dejan(o.clasificar(d, V, P1_, elemento("documento", doc), "secreto", "m", vista=v.huella)) == [(cita, ["Ana"])] and not la_lee()
+
+
+def test_dejar_de_leer_la_misma_frase_de_dos_documentos_que_no_ve_se_dice_una_vez(w):
+    dos = [reservado_por_una_frase(w.mundo, doc, "Ana vio el pozo", "pozo")[1] for doc in ("abrojo", "brezo")]
+
+    def dice(quien):
+        p = w.abrir(quien, ambito_id=P1_)._p
+        cx = SimpleNamespace(p=p, b=p._b, ambito_id=P1_, persona_id=w[quien])
+        return [x.quienes for x in w.ordenes._dejan(cx, {dos[0]: [ANA], dos[1]: [BRUNO]})]
+    assert dice("directora") == [["Ana", "Bruno"]] and sorted(dice("general")) == [["Ana"], ["Bruno"]]
+
+
+def test_al_revelar_una_cita_se_dice_que_alguien_cerro_su_documento_si_se_ve(w):
+    o, d, (cita, doc) = w.ordenes, w["directora"], se_le_revela_el_rumor(w)
+    mira = lambda: o.que_revela(d, V, P1_, [elemento("evidencia", cita)], A_ANA, sesion_id(V, P1_, 2))  # noqa: E731
+    assert mira().ya_revelado
+    v = o.que_cierra(d, V, P1_, doc, "secreto")
+    o.clasificar(d, V, P1_, elemento("documento", doc), "secreto", "m", vista=v.huella)
+    v = mira()
+    x, = v.reveladas_aunque_cerrado
+    assert not v.ya_revelado and x.elemento.id == cita and doc in {y.elemento.id for y in x.cerrados}
+    assert o.revelar(d, V, P1_, [elemento("evidencia", cita)], A_ANA, sesion_id(V, P1_, 2), "otra vez", huella=v.huella) == v
+    q = w.abrir("jugador", personaje_id=ANA)._p
+    assert q.ve_registro(M.EVIDENCIA, cita) and not q.ve_registro(M.DOCUMENTO, doc)
+    # Que hay algo cerrado, solo a quien lo ve.
+    otro, suya = reservado_por_una_frase(w.mundo, "abrojo", "Ana vio el pozo", "pozo")
+    dice = lambda quien: len(w.abrir(quien, ambito_id=P1_)._p.reveladas_aunque_cerrado({suya: [otro]}))  # noqa: E731
+    assert (dice("directora"), dice("general")) == (0, 1)
+
+
+def test_lo_que_se_decide_de_una_entidad_dice_a_que_otra_alcanza_si_se_ve(w):
+    ids = []
+    for n in ("Olga", "Olaya"):
+        l = Lote(n, ambito=P1, nivel="partida", doc=n)
+        ids.append(l.entidad(n, l.frase(f"En 1204 se habló de {n}")))
+        w.mundo.lote(l)
+    corregir(w.mundo, "fusionar", [ids[1]], {"superviviente": ids[0], "revela_identidad": True}, "Olaya es Olga")
+    w.lectura.publicado(V)
+    o, d, suya = w.ordenes, w["directora"], elemento("entidad", ids[0])
+    dice = lambda v: [(x.elemento.id, x.que) for x in v.vale_tambien]  # noqa: E731
+    v = o.que_abre(d, V, P1_, suya, "secreto")
+    assert dice(v) == [(ids[1], "cierra")] and error(lambda: o.clasificar(d, V, P1_, suya, "secreto", "m", vista=""))[0] is VistaCambiada
+    assert dice(o.clasificar(d, V, P1_, suya, "secreto", "m", vista=v.huella)) == dice(v)
+    assert dice(o.que_abre(d, V, P1_, suya, "partida")) == [(ids[1], "deja_de_cerrar")]
+    de_otra = lambda quien: [x.texto_es for x in w.abrir(quien, ambito_id=P1_)._p.vale_tambien({f"{M.ENTIDAD} {SOMBRA}": "cierra"})]  # noqa: E731
+    assert de_otra("directora") == [] and de_otra("general") == ["Sombra"]
 
 
 def test_de_lo_que_sigue_denegado_solo_se_dicen_las_ordenes_que_le_constan_a_quien_ordena(w):
@@ -1952,6 +2067,22 @@ def test_lo_que_cierra_un_documento_no_cuenta_un_registro_que_no_ve(w, monkeypat
     real = w.lectura.lectores
     monkeypatch.setattr(w.lectura, "lectores", lambda b, _: real(b, w["general"]))
     assert que() == r
+
+
+def test_de_una_entidad_y_su_acontecimiento_solo_se_dice_que_cambia_la_decision_que_habia(w):
+    """Tienen el mismo id. Alguien decidió sobre el acontecimiento, y no sobre la entidad."""
+    l = Lote("fiesta", ambito=P1, nivel="partida", doc="fiesta")
+    cita = l.frase("Hubo una fiesta en el molino")
+    ident = l.entidad("la fiesta", cita, is_event=True)
+    l.eventos.append({"event_id": ident, "evidence_ids": [cita], "decision": decision()})
+    w.mundo.lote(l)
+    ocurrio, o, d = elemento("evento", ident), w.ordenes, w["directora"]
+    for n in ("secreto", "partida"):
+        corregir(w.mundo, "cambiar_visibilidad", [ident], {"nivel": n, "ambito_id": P1_, "elementos": [ocurrio.model_dump(mode="json")]}, n)
+    w.lectura.publicado(V)
+    v = o.que_cierra(d, V, P1_, l.doc, "secreto")
+    assert [x.elemento for x in v.sustituidas] == [ocurrio]
+    assert o.clasificar(d, V, P1_, elemento("documento", l.doc), "secreto", "m", vista=v.huella).sustituidas == v.sustituidas
 
 
 def test_una_confirmacion_perdida_tambien_dice_lo_que_sustituye(w, monkeypatch):

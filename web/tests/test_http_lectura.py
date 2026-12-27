@@ -232,6 +232,12 @@ def test_una_cita_sin_documento_se_ensena_sola(tmp_path):
     assert "Vio Ana el pozo" in ve and "Vio Ana el pozo" in no_ve and "<figcaption>" in ve and f"/cita/{cita}" in ve
     assert "<figcaption>" not in no_ve and f"/cita/{cita}" not in no_ve and doc not in no_ve and "abrojo" not in no_ve
     assert dentro(app, "jugador").ver(f"{b}/cita/{cita}").estado == 404
+    l = Lote("pregón", doc="pregón")                           # lo mismo, en otro que sí ve: una cita y no dos
+    l.afirma(l.referir(ANA), "vio", "el pozo", l.frase("Vio Ana el pozo"), clave="pozo")
+    mundo.lote(l)
+    ve, no_ve = (dentro(app, q).ver(f"{b}/afirmaciones/{derive_id('clm', V, 'pozo')}").texto for q in ("general", "jugador"))
+    assert (ve.count("Vio Ana el pozo</blockquote>"), no_ve.count("Vio Ana el pozo</blockquote>")) == (2, 1)
+    assert 'Citas <span class="cuenta">(2)' in ve and 'Citas <span class="cuenta">(1)' in no_ve and "abrojo" not in no_ve
 
 
 # ------------------------------------------------------------- textos
