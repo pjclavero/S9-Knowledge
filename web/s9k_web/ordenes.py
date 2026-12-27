@@ -537,6 +537,7 @@ class ServicioOrdenes(DesdeUnaVista):
         cierre = self._al_cerrar(cx, e.id, n) if e.tipo == T.documento else None
         if cierre is not None and (cierre.confirma or cierre.cerradas or cierre.siguen_revelados or cierre.dejan_de_leer) and vista != cierre.huella:
             raise CierreSinVer
+        se_abre = e.tipo == T.documento and comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, e.id)["nivel"])) == "menor"
         pasos, deja, suya = [([e.id], [e.id], payload)], None, None
         if e.tipo == T.descripcion:
             d = self._al_cambiar_descripcion(cx, e, n)
@@ -558,7 +559,7 @@ class ServicioOrdenes(DesdeUnaVista):
             if cierre is not None:
                 ahora = cierre if c is cx else self._al_cerrar(c, e.id, n)
                 v["cierre"] = (ahora.huella if ahora is not None else "", frozenset())
-            elif e.tipo == T.documento:                      # al abrirlo cuenta lo que contiene
+            if se_abre:                                      # cuenta lo que contiene, también si algo de ello se cierra
                 v |= self._mirar_fragmentos(c.p.fragmentos(e.id, c.ambito_id))
             return v
         self._visibilidad(cx, pasos, mirar, motivo)

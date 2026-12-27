@@ -59,8 +59,8 @@ OCULTACION_DUDOSA = ("En esta versión se ha retocado o borrado algo que alguien
                      "oculto hasta que lo decidas.")
 TEXTO_NUEVO_ESPERA = ("Hay texto nuevo en un documento en el que falta algo que alguien ocultó: podría ser eso mismo con otras palabras. Queda "
                       "oculto hasta que lo decidas; puedes hacerlo de una vez.")
-DICE_OCULTADO = ("Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Mientras, no se lee nada de ellos, tampoco lo que antes "
-                 "se leyera. Solo se abren uno a uno, después de mirarlos.")
+DICE_OCULTADO = ("Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Mientras, no se lee nada de ellos, tampoco lo que ya se "
+                 "leía: la cita de una versión anterior, si nadie la ocultó, sigue donde estaba. Solo se abren uno a uno, después de mirarlos.")
 SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
 ORDEN_SIN_VERLO = ("Una orden ha cambiado también esto, que quien la dio no ve, y no se le ha dicho. Míralo: si está bien así, da el aviso por "
                    "visto; si no, corrígelo o deshaz la orden.")

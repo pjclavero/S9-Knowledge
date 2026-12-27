@@ -568,15 +568,19 @@ def test_si_un_fragmento_cerrado_tapa_algo_que_se_leia_sale_un_aviso_que_lo_dice
         return l.frases
     lee = lambda: {a.vista.object_label for a in w.abrir("jugador", ambito_id=P1_)._p.afirmaciones.values()  # noqa: E731
                    if a.vista.state == "vigente" and a.vista.object_label in (CANTA, SECRETO)}
+
+    def citas():
+        p = w.abrir("jugador", ambito_id=P1_)._p
+        return [r["cita"] for r in p._b.todos(M.EVIDENCIA) if r["cita"] in (CANTA, SECRETO) and p.ve_registro(M.EVIDENCIA, r["id"])]
     trozo = version(1, [CANTA], [SECRETO])[1]["id"]
     pone(w, trozo, "secreto", "que no se sepa")
     w.lectura.publicado(V)
-    assert lee() == {CANTA} and w.abrir("directora", ambito_id=P1_).avisos() == []
+    assert lee() == {CANTA} and citas() == [CANTA] and w.abrir("directora", ambito_id=P1_).avisos() == []
     nuevo = version(2, [CANTA, SECRETO])[0]["id"]
     w.lectura.publicado(V)
     a, = w.abrir("directora", ambito_id=P1_).avisos()
     assert ([x.id for x in a.uno_a_uno], a.elementos, a.ocultacion_es) == ([nuevo], [], textos.DICE_OCULTADO)
-    assert lee() == set() and w.abrir("jugador", ambito_id=P1_).avisos() == []
+    assert lee() == set() and citas() == [CANTA] and w.abrir("jugador", ambito_id=P1_).avisos() == []
 
 
 def test_antes_de_abrir_algo_se_dice_si_no_se_vera_porque_una_persona_cerro_su_documento(w):
@@ -714,6 +718,19 @@ def test_abrir_un_documento_solo_en_parte_cierra_lo_que_tenia_mas_abierto_y_se_d
     assert w.lectura.publicado(V).revision == antes and la_lee()
     assert o.clasificar(g, V, R, suyo, "referencia", "m", vista=v.huella).cerradas == v.cerradas and not la_lee()
     assert not o.que_cierra(g, V, R, doc, "general").huella                              # del todo, no cierra nada
+
+
+def test_si_cambia_algo_de_un_documento_mientras_se_abre_solo_en_parte_hay_que_volver_a_mirar(w, monkeypatch):
+    """Lo que se cerraría con él sigue igual; lo que ha cambiado es otro pasaje suyo, que quien ordena veía."""
+    o, g, (doc, _) = w.ordenes, w["general"], reservado_por_una_frase(w.mundo, "abrojo", "Ana vio el pozo", "pozo")
+    w.lectura.publicado(V)
+    trozo, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.FRAGMENTO and r["document_id"] == doc and r["nivel"] == "secreto")
+    v = o.que_cierra(g, V, R, doc, "referencia")
+    mandadas = entremedias(w, monkeypatch, lambda n: pone(w, trozo, "denegado", "otra persona"))
+    assert error(lambda: o.clasificar(g, V, R, elemento("documento", doc), "referencia", "m", vista=v.huella))[0] is VistaCambiada
+    assert len(mandadas) == 1 and w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["nivel"] == "secreto"
+    w.lectura.publicado(V)
+    assert o.que_cierra(g, V, R, doc, "referencia").huella == v.huella                   # si no, no se prueba nada
 
 
 def test_resolver_el_aviso_de_un_documento_con_el_nivel_publicado_tambien_lo_cierra(w):
