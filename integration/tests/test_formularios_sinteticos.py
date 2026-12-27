@@ -650,6 +650,11 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     sino = _tsv([(1, 5, 70, 40, 25, 95, "Sí"), (1, 500, 70, 40, 25, 95, "No")], ancho=700, alto=200)
     r2 = falta_recuadro_junto_a_etiqueta(img, sino, r)
     assert [(c.marcada, c.regla) for c in r2] == [(None, "grupo_con_rellena")] and r2.descartadas == {"rellena": 1}
+    # Con cifras («1 [ ] … 5 [■]») y con la etiqueta leída pegada al relleno en una pieza («No■»), también.
+    for palabras in ([(1, 5, 70, 20, 25, 95, "1"), (1, 510, 70, 20, 25, 95, "5")],
+                     [(1, 500, 70, 92, 25, 95, "No■")]):
+        r2 = falta_recuadro_junto_a_etiqueta(img, _tsv(palabras, ancho=700, alto=200), r)
+        assert [(c.marcada, c.regla) for c in r2] == [(None, "grupo_con_rellena")], palabras
     vineta = np.full((200, 700), 255, np.uint8)            # «■ Uno … Dos [ ]»: la viñeta abre el renglón
     vineta[60:60 + LADO, 50:50 + LADO] = 0
     _recuadro(vineta, 550, 60)
@@ -658,6 +663,20 @@ def test_un_recuadro_cruzado_por_la_marca_se_ve_y_si_falta_uno_en_la_fila_no_se_
     rv = falta_recuadro_junto_a_etiqueta(vineta, uno_dos, rv)
     assert [(c.marcada, c.regla) for c in rv] == [(False, "sin_tinta")]
     assert rv.descartadas == {"rellena": 1, "relleno_en_su_renglon": 1}
+    # La misma cuenta que el aviso: un relleno con palabras a su izquierda cuyas casillas lejanas ya son del grupo
+    # de OTRO relleno («No [■] … [ ][■]») no avisó, así que no descuenta el aviso de la viñeta de otra línea.
+    dos = np.full((300, 700), 255, np.uint8)
+    dos[60:60 + LADO, 50:50 + LADO] = 0
+    _recuadro(dos, 550, 60)
+    dos[60:60 + LADO, 650:650 + LADO] = 0
+    dos[200:200 + LADO, 50:50 + LADO] = 0                   # «■ Uno … [ ]», otra línea
+    _recuadro(dos, 550, 200)
+    rd = casillas_dibujadas(dos, DPI)
+    assert rd.descartadas == {"rellena": 3, "relleno_en_su_renglon": 1}
+    lineas_d = _tsv([(1, 5, 70, 35, 25, 95, "No"), (2, 100, 210, 40, 25, 95, "Uno")], ancho=700, alto=300)
+    rd = falta_recuadro_junto_a_etiqueta(dos, lineas_d, rd)
+    assert sorted((round(c.caja.y * 300), c.regla) for c in rd) == [(60, "grupo_con_rellena"), (200, "sin_tinta")]
+    assert rd.descartadas == {"rellena": 3, "relleno_en_su_renglon": 1}
     _recuadro(img, 280, 50, lado=60)
     r = casillas_dibujadas(img, DPI)
     assert sorted((round(c.caja.x * 700), c.regla) for c in r) == [(50, "sin_tinta"), (280, "sin_tinta")]

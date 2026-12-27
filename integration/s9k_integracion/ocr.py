@@ -474,6 +474,13 @@ def _alineadas(ref: Caja, cajas: Sequence[Caja], ejes: tuple[bool, ...] = (True,
     return out
 
 
+def _relleno_lejos(rellenas: Sequence[Caja], cajas: Sequence[Caja]) -> list[set[int]]:
+    """Por relleno, las casillas de su tamaño lejos en su renglón (sin otra en medio) que no son del grupo seguido
+    de NINGÚN relleno: lo que avisa `_grupo_con_rellena` y descuenta `_relleno_lejano` (la misma cuenta)."""
+    cerca = set().union(*(_alineadas(r, cajas) for r in rellenas))
+    return [_alineadas(r, cajas, (True,), renglon=True) - cerca for r in rellenas]
+
+
 def _grupo_con_rellena(cs: "ResultadoCasillas") -> "ResultadoCasillas":
     """Un recuadro descartado por relleno (`rellena`: la opción elegida rellena o con un aspa gruesa) alineado, en
     fila o en columna, con casillas de su tamaño seguidas: todo ese grupo queda dudoso (`grupo_con_rellena`); si no,
@@ -485,7 +492,7 @@ def _grupo_con_rellena(cs: "ResultadoCasillas") -> "ResultadoCasillas":
         return cs
     cajas = [c.caja for c in cs]
     malas = set().union(*(_alineadas(r, cajas) for r in rellenas))
-    lejos = sum(1 for r in rellenas if _alineadas(r, cajas, (True,), renglon=True) - malas)
+    lejos = sum(1 for x in _relleno_lejos(rellenas, cajas) if x)
     if not malas and not lejos:
         return cs
     out = _con_estados(cs, [replace(c, marcada=None, regla="grupo_con_rellena") if i in malas else c
@@ -1178,27 +1185,30 @@ LINEA_SIGUE_MAX = 0.3
 
 def _relleno_lejano(casillas: "ResultadoCasillas | Sequence[CasillaDibujada]", tsv: str,
                     pagina_tsv: int | None = None) -> "ResultadoCasillas | Sequence[CasillaDibujada]":
-    """Un relleno lejos de casillas de su tamaño en su renglón (`relleno_en_su_renglon`) con alguna palabra con
-    letras a su IZQUIERDA en ese renglón («Sí [ ] … No [■]») no es una viñeta (que abre el renglón): su grupo del
-    renglón queda dudoso (`grupo_con_rellena`) y deja de contarse como aviso. Si abre el renglón, solo el aviso."""
+    """Un relleno lejos de casillas de su tamaño en su renglón (`relleno_en_su_renglon`, `_relleno_lejos`) con
+    alguna palabra con letras o cifras que empiece a su IZQUIERDA en ese renglón («Sí [ ] … No [■]», «1 [ ] … 5
+    [■]», «No■» leída en una pieza) no es una viñeta (que abre el renglón): su grupo del renglón queda dudoso
+    (`grupo_con_rellena`) y deja de contarse como aviso (nunca por debajo de 0). Si abre el renglón, solo el aviso.
+    Sin mirar cuán lejos está la palabra: en una página a dos columnas, el texto de la izquierda hace dudosas las
+    casillas de una línea con viñeta de la derecha (pierde, no inventa; acotarlo por el hueco devolvería a «[ ]» el
+    «[ ] Sí … [■] No» con la etiqueta a la derecha)."""
     rellenas = getattr(casillas, "rellenas", None) or []
     avisos = (getattr(casillas, "descartadas", None) or {}).get("relleno_en_su_renglon", 0)
     if not rellenas or not avisos or not casillas or not tsv:
         return casillas
     cajas = [c.caja for c in casillas]
-    palabras = [w for w, t in _palabras_tsv(tsv, pagina_tsv) if any(ch.isalpha() for ch in t)]
+    palabras = [w for w, t in _palabras_tsv(tsv, pagina_tsv) if any(ch.isalnum() for ch in t)]
     malas: set[int] = set()
     hechos = 0
-    for r in rellenas:
-        lejos = _alineadas(r, cajas, (True,), renglon=True) - _alineadas(r, cajas)
-        if lejos and any(r.y <= w.y + w.h / 2 <= r.y + r.h and w.x + w.w <= r.x + r.w / 2 for w in palabras):
+    for r, lejos in zip(rellenas, _relleno_lejos(rellenas, cajas)):
+        if lejos and any(r.y <= w.y + w.h / 2 <= r.y + r.h and w.x < r.x for w in palabras):
             malas |= lejos | _alineadas(r, cajas)
             hechos += 1
     if not malas:
         return casillas
     out = _con_estados(casillas, [replace(c, marcada=None, regla="grupo_con_rellena") if k in malas else c
                                   for k, c in enumerate(casillas)])
-    quedan = {**(out.descartadas or {}), "relleno_en_su_renglon": avisos - hechos}
+    quedan = {**(out.descartadas or {}), "relleno_en_su_renglon": max(0, avisos - hechos)}
     out.descartadas = {k: v for k, v in quedan.items() if v} or None
     return out
 
