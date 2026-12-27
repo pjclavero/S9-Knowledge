@@ -1141,9 +1141,10 @@ def test_unir_etiqueta_y_valor_de_la_misma_fila():
 def test_una_linea_con_casillas_no_da_campos_y_el_valor_unido_sale_sin_ruido():
     """Encender no debe inventar campos: una línea con casillas vistas (escritas o dudosas) no da campos desde la
     primera casilla, ni el título del grupo; un campo con valor claramente antes de ellas se queda, y si no se sabe
-    dónde acaba, se pierde. Apagada, como siempre. El valor unido a su etiqueta, sin el ruido de sus extremos."""
+    dónde acaba, se pierde. Apagada, como siempre. El valor unido a su etiqueta sale sin el ruido de sus extremos
+    al sacar el campo; el texto de la línea, intacto."""
     from s9k_integracion import ocr
-    from s9k_integracion.estructura import casillas_y_campos
+    from s9k_integracion.estructura import casillas_y_campos, sin_ruido_en_los_bordes
     from s9k_integracion.ocr import CasillaDibujada
 
     def cas(x, marcada):
@@ -1171,16 +1172,39 @@ def test_una_linea_con_casillas_no_da_campos_y_el_valor_unido_sale_sin_ruido():
         ("campo", "Fecha", "3 de mayo"), ("casilla", "Urgente", False)]
     assert [c for c in campos([*fecha, (390, 120, "Urgente")], [cas(330, False)])[1] if c[0] == "campo"] == []
     # Con las etiquetas delante de sus casillas («… Urgente [ ]») lo de antes puede ser la primera: tampoco.
-    assert [c for c in campos([*fecha, (760, 120, "Urgente")], [cas(900, False)])[1] if c[0] == "campo"] == []
-    # El valor unido, sin ruido en sus extremos; un signo que es parte del valor se queda.
-    quitar = ocr._sin_ruido_en_los_bordes
-    assert [quitar(x) for x in ("+ | Camino Viejo 50", "266 759 889 *", "| . 7 .")] == [
-        "Camino Viejo 50", "266 759 889", "7"]
-    assert [quitar(x) for x in ("+34 600 111 222", "50 %", "(s/n)", "-5")] == [
-        "+34 600 111 222", "50 %", "(s/n)", "-5"]
+    assert [c for c in campos([*fecha, (640, 120, "Urgente")], [cas(900, False)])[1] if c[0] == "campo"] == []
+    # «Piso: [3]»: la dudosa cuyo contenido entró por la lectura aparte de recuadros no es una casilla.
+    tsv = _tsv([(1, 100, 205, 70, 32, 95, "Piso:"), (1, 650, 205, 20, 32, 95, "3")])
+    tsv = tsv.replace("\t1\t1\t650\t", f"\t1\t{ocr.PALABRA_DE_RECUADRO}\t650\t")
+    lineas, *_ = lineas_de_tsv(tsv, casillas=[cas(640, None)])
+    assert lineas[0].antes_de_casillas is None
+    assert [c["etiqueta"] for c in casillas_y_campos(lineas, 1)[1] if c["tipo"] == "campo"] == ["Piso"]
+    # El ruido de los extremos del valor; un signo que es parte del valor, una cifra con su signo o una casilla
+    # se quedan.
+    quitar = sin_ruido_en_los_bordes
+    assert [quitar(x) for x in ("+ | Camino Viejo 50", "266 759 889 *", "| . 7 .", "—")] == [
+        "Camino Viejo 50", "266 759 889", "7", ""]
+    assert [quitar(x) for x in ("+34 600 111 222", "50 %", "(s/n)", "-5", "[ ] Soltero")] == [
+        "+34 600 111 222", "50 %", "(s/n)", "-5", "[ ] Soltero"]
+    assert [quitar(x) for x in ("- 5 °C", "< 10", "+ 34 600 111 222", "( 91 ) 555")] == [
+        "- 5 °C", "< 10", "+ 34 600 111 222", "( 91 ) 555"]
+    # Unida: el texto intacto y el valor limpio solo en el campo; «Observaciones: —», sin valor y sin perder texto.
     out, _ = unir_etiqueta_valor([_l("Nombre:", 0.1, 0.10, 0.1), _l("+ | Lucía Ferrer Soto *", 0.45, 0.101, 0.25),
+                                  _l("Localidad:", 0.1, 0.20, 0.12), _l("Robledo", 0.45, 0.25),
+                                  _l("Observaciones:", 0.1, 0.30, 0.15), _l("—", 0.45, 0.301, 0.02)])
+    assert [x.texto for x in out][0::2] == ["Nombre: + | Lucía Ferrer Soto *", "Robledo"] and out[0].valor_unido
+    unidos = [(c["etiqueta"], c["valor"]) for c in casillas_y_campos(out, 1)[1]]
+    assert ("Nombre", "Lucía Ferrer Soto") in unidos and ("Observaciones", None) in unidos
+    assert "Observaciones: —" in [x.texto for x in out]
+    # Apagada (sin unir) el valor no se limpia: «Observaciones: —» sigue igual.
+    assert [(c["etiqueta"], c["valor"]) for c in casillas_y_campos([_l("Observaciones: —", 0.1, 0.30)], 1)[1]] == [
+        ("Observaciones", "—")]
+    # «Estado civil:» leído aparte y «[ ] Soltero [X] Casado» a su derecha: las dos casillas siguen intactas.
+    out, _ = unir_etiqueta_valor([_l("Estado civil:", 0.1, 0.10, 0.15), _l("[ ] Soltero [X] Casado", 0.45, 0.101),
                                   _l("Localidad:", 0.1, 0.20, 0.12), _l("Robledo", 0.45, 0.25)])
-    assert out[0].texto == "Nombre: Lucía Ferrer Soto"
+    assert out[0].texto == "Estado civil: [ ] Soltero [X] Casado"
+    assert [(c["etiqueta"], c["marcada"]) for c in casillas_y_campos(out, 1)[1] if c["tipo"] == "casilla"] == [
+        ("Soltero", False), ("Casado", True)]
 
 
 def test_la_busqueda_de_casillas_tiene_plazo_tope_y_reduce_sin_perder_posiciones(monkeypatch):

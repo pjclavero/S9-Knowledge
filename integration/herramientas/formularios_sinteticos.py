@@ -1789,7 +1789,8 @@ def markdown(informe: dict) -> str:
         faltan = [k for k, v in cr["entera"].items() if not v]
         entera = "ENTERA" if not faltan else "NO ENTERA (no puede cumplir): " + ", ".join(faltan)
         L += ["", "## Criterio para encender recuadros y formularios (provisional, fijado por el organizador antes de "
-              "medir; encender exige la decisión del propietario)", "", f"> **{cr['aviso']}**",
+              "medir; encender exige la decisión del propietario)", "", f"> **{cr['aviso']}**", "",
+              f"> **{AVISO_C_YA_USADA}**",
               "", f"Medición {entera}; {cr['casos_con_error']} casos con "
               f"error. Marcadas omitidas: {cr['marcadas_omitidas']} (en C: {cr['marcadas_omitidas_c']}). "
               f"**{'CUMPLE (no autoriza a encender)' if cr['cumple'] else 'NO CUMPLE'}.**", "",
@@ -2040,6 +2041,11 @@ def medir_caso(caso: Caso, motor, semilla: int, motor_sin=None) -> dict:
         fila["sin_formularios_producto"] = (fila["sin_formularios"] if otro_producto is otro
                                             else puntuar_documento(caso, otro_producto))
     return fila
+
+
+#: La plantilla C ya se midió una vez (2cb21d6c): desde entonces se conocen sus totales y ya no es ciega.
+AVISO_C_YA_USADA = ("La plantilla C ya se usó una vez (primera lectura gastada en la medición de 2cb21d6c): medirla "
+                    "otra vez solo dice si algo empeora; no es una comprobación a ciegas.")
 
 
 #: Qué dos lecturas compara cada cifra de lo nuevo al encender (encendida frente a apagada, misma imagen).

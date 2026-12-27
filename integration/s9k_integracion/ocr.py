@@ -1120,9 +1120,9 @@ MARCAS_LEIDAS = "xX×"
 #: v4: en el hueco entre dos trozos bastan los lados de un recuadro, con tinta o sin ella.
 LECTURA_RECUADROS = "recuadros-v4"
 #: Versión de los campos de un formulario escaneado (entra en la clave con formularios): v1, lo que va desde la
-#: primera casilla vista de una línea no da campos (`LineaOcr.antes_de_casillas`) y el valor unido sin ruido en sus
-#: extremos.
-CAMPOS_DE_FORMULARIO = "campos-v1"
+#: primera casilla vista de una línea no da campos (`LineaOcr.antes_de_casillas`); v2, la línea unida guarda su
+#: texto intacto y la señal `valor_unido`, y una dudosa con lectura aparte de recuadro no cuenta como casilla.
+CAMPOS_DE_FORMULARIO = "campos-v2"
 #: Tiempo COMÚN de una página para leer tiras de recuadros y comprobar marcas (s), dentro del plazo de la página:
 #: agotado, se para, se avisa y la página es provisional (no se reanuda como definitiva).
 RECUADROS_PLAZO_S = 60.0
@@ -1840,28 +1840,13 @@ def _se_puede_unir(e: LineaOcr, v: LineaOcr, otras: Sequence[LineaOcr]) -> bool:
     return not (no_etiquetas >= 2 and no_etiquetas > len(izquierda) - no_etiquetas)
 
 
-#: Trozos (separados por espacios) que, en los extremos de un valor unido, son ruido de la lectura: solo puntuación,
-#: rayas o signos sueltos («+ | Camino Viejo 50», «266 759 889 *»). Un trozo con letras o cifras («+34», «-5»,
-#: «(s/n)») o un signo que forma parte del valor («%», «€») no lo es.
-_RUIDO_DE_BORDE = frozenset("|+*·•.,;:_=~^<>«»\"'`!?¡¿-–—/\\[](){}#")
-
-
-def _sin_ruido_en_los_bordes(texto: str) -> str:
-    """El valor sin los trozos de ruido (`_RUIDO_DE_BORDE`) al principio y al final; lo de dentro no se toca."""
-    trozos = texto.split()
-    while trozos and set(trozos[0]) <= _RUIDO_DE_BORDE:
-        trozos.pop(0)
-    while trozos and set(trozos[-1]) <= _RUIDO_DE_BORDE:
-        trozos.pop()
-    return " ".join(trozos)
-
-
 def unir_etiqueta_valor(lineas: Sequence[LineaOcr]) -> tuple[list[LineaOcr], int]:
     """Une «Etiqueta:» con la línea que tiene a su derecha en la MISMA fila (solapan en altura más de la mitad) cuando
     Tesseract las ha separado y `_se_puede_unir` lo permite (sin medianil, valor que no es otra etiqueta y estructura
-    de formulario en la zona). La línea unida conserva la caja de las dos y la confianza media ponderada. Del valor
-    salen los trozos de ruido de sus extremos (`_sin_ruido_en_los_bordes`). Una línea que no acaba en «:», sin
-    vecina en su fila o en duda no se toca."""
+    de formulario en la zona). La línea unida conserva la caja de las dos, la confianza media ponderada y el texto
+    INTACTO de las dos; queda señalada (`valor_unido`): el ruido de los extremos del valor se quita solo al sacar el
+    campo (`estructura.casillas_y_campos`). Una línea que no acaba en «:», sin vecina en su fila o en duda no se
+    toca."""
     out = list(lineas)
     unidas = 0
     i = 0
@@ -1884,17 +1869,16 @@ def unir_etiqueta_valor(lineas: Sequence[LineaOcr]) -> tuple[list[LineaOcr], int
             i += 1
             continue
         v = out[mejor]
-        valor = _sin_ruido_en_los_bordes(v.texto)
         antes = e.antes_de_casillas
         if antes is None and v.antes_de_casillas is not None:
-            antes = f"{e.texto.rstrip()} {_sin_ruido_en_los_bordes(v.antes_de_casillas)}"
+            antes = f"{e.texto.rstrip()} {v.antes_de_casillas}"
         x0, y0 = min(e.caja.x, v.caja.x), min(e.caja.y, v.caja.y)
         x1, y1 = max(e.caja.x + e.caja.w, v.caja.x + v.caja.w), max(e.caja.y + e.caja.h, v.caja.y + v.caja.h)
         n = e.palabras + v.palabras
-        nueva = LineaOcr(f"{e.texto.rstrip()} {valor}".rstrip(),
+        nueva = LineaOcr(f"{e.texto.rstrip()} {v.texto.strip()}",
                          round((e.confianza * e.palabras + v.confianza * v.palabras) / n, 4) if n else e.confianza,
                          Caja(x0, y0, x1 - x0, y1 - y0), n, e.parrafo, e.lectura,
-                         tuple(e.casillas_pos) + tuple(v.casillas_pos), antes_de_casillas=antes)
+                         tuple(e.casillas_pos) + tuple(v.casillas_pos), antes_de_casillas=antes, valor_unido=True)
         out[i] = nueva
         del out[mejor]
         unidas += 1
@@ -2024,6 +2008,9 @@ class LineaOcr:
     #: `ETIQUETA_HUECO_MAX` anchos de casilla, sin ninguna palabra en ese hueco; si no, ""), lo único que puede dar
     #: un campo `etiqueta: valor` (`estructura.casillas_y_campos`). None = línea sin casillas vistas.
     antes_de_casillas: str | None = None
+    #: La línea es «Etiqueta:» unida con su valor (`unir_etiqueta_valor`): al sacar el campo, el valor pierde el
+    #: ruido de sus extremos (`estructura.sin_ruido_en_los_bordes`); el texto de la línea queda intacto.
+    valor_unido: bool = False
 
 
 @dataclass
@@ -2092,7 +2079,7 @@ class PaginaOcr:
     def de_json(cls, d: dict) -> "PaginaOcr":
         lineas = [LineaOcr(x["texto"], x["confianza"], Caja(**x["caja"]), x["palabras"], tuple(x["parrafo"]),
                            x.get("lectura"), tuple(tuple(c) for c in x.get("casillas_pos") or ()),
-                           bool(x.get("sin_su_linea")), x.get("antes_de_casillas"))
+                           bool(x.get("sin_su_linea")), x.get("antes_de_casillas"), bool(x.get("valor_unido")))
                   for x in d.pop("lineas", [])]
         return cls(lineas=lineas, **{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
@@ -2216,17 +2203,19 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
 
 def _antes_de_casillas(grupo: Sequence[tuple]) -> str | None:
     """Ver `LineaOcr.antes_de_casillas`: de las entradas de una línea (`lineas_de_tsv`), None si no hay casillas
-    vistas (`c` escrita, `d` dudosa); si las hay, el texto de las palabras que acaban a más de `ETIQUETA_HUECO_MAX`
-    anchos de casilla antes de la primera, o "" si alguna palabra cae en ese hueco (no se sabe si es la etiqueta de
+    vistas (`c` escrita, `d` dudosa sin lectura aparte de recuadro dentro); si las hay, el texto de las palabras
+    que acaban a más de `ETIQUETA_HUECO_MAX` anchos de casilla antes de la primera, o "" si alguna palabra cae en ese hueco (no se sabe si es la etiqueta de
     la casilla o el final de un valor: mejor perder el campo que inventarlo) o si la línea acaba en una casilla (las
     etiquetas van delante de sus casillas, «Sí [X] No [ ]», y lo de antes puede ser la de la primera)."""
-    cas = [p[2] for p in grupo if p[4] in ("c", "d")]
+    leido = [p[2] for p in grupo if p[4] == "t" and p[5] == "recuadro"]
+    # Una dudosa cuyo contenido entró por la lectura aparte de recuadros («Piso: [3]») no es una casilla.
+    cas = [p[2] for p in grupo if p[4] == "c" or (p[4] == "d" and not any(_toca(r, p[2]) for r in leido))]
     if not cas:
         return None
     primera = min(cas, key=lambda c: c.x)
     limite = primera.x - ETIQUETA_HUECO_MAX * primera.w
     antes = [p for p in grupo if p[4] == "t" and p[2].x < primera.x]
-    if any(p[2].x + p[2].w > limite for p in antes) or max(grupo, key=lambda p: p[2].x)[4] != "t":
+    if any(p[2].x + p[2].w > limite for p in antes) or max(grupo, key=lambda p: p[2].x)[2] in cas:
         return ""
     return " ".join(p[0] for p in sorted(antes, key=lambda p: p[2].x))
 

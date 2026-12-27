@@ -163,6 +163,25 @@ def _campo_simple(texto: str) -> tuple[str, str | None] | None:
     return None
 
 
+#: Caracteres que, solos en un trozo (separado por espacios) de un extremo del valor unido, son ruido de la lectura
+#: («+ | Camino Viejo 50», «266 759 889 *»). Un trozo con letras o cifras («+34», «-5», «(s/n)»), un signo que forma
+#: parte del valor («%», «€») o una casilla («[ ]», «[» y «]») no lo es.
+_RUIDO_DE_BORDE = frozenset("|+*·•.,;:_=~^<>«»\"'`!?¡¿-–—/\\(){}#")
+#: Signos que se quedan si les sigue una cifra, aunque haya un espacio («- 5 °C», «< 10», «+ 34 600», «( 91 ) 555»).
+_SIGNO_DE_CIFRA = frozenset("-+<>(")
+
+
+def sin_ruido_en_los_bordes(valor: str) -> str:
+    """El valor sin los trozos de ruido (`_RUIDO_DE_BORDE`) de sus extremos; lo de dentro no se toca."""
+    trozos = valor.split()
+    while trozos and set(trozos[0]) <= _RUIDO_DE_BORDE and not (
+            trozos[0][-1] in _SIGNO_DE_CIFRA and len(trozos) > 1 and trozos[1][:1].isdigit()):
+        trozos.pop(0)
+    while trozos and set(trozos[-1]) <= _RUIDO_DE_BORDE:
+        trozos.pop()
+    return " ".join(trozos)
+
+
 def campos_de_linea(texto: str) -> list[tuple[str, str | None]]:
     """Campos `etiqueta: valor` de una línea. Si la línea tiene trozos separados por «|» (una raya vertical que el
     OCR lee así entre dos pares) y alguno, que no es el primero, es otra etiqueta, cada etiqueta abre su campo: el
@@ -225,7 +244,9 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
     Una línea con casillas vistas (escritas o dudosas, `antes_de_casillas` no None): lo que va desde la primera
     casilla no da campos, ni la etiqueta que las encabeza («Estado civil: Soltero Casado» con las casillas dudosas
     no es un campo); solo un campo con valor que acaba claramente antes de ellas («Fecha: 3 de mayo    [ ] Urgente»).
-    Sin casillas vistas (y siempre con formularios apagados), como siempre."""
+    Sin casillas vistas (y siempre con formularios apagados), como siempre; si la línea es una etiqueta unida con su
+    valor (`valor_unido`, solo con formularios), el valor del campo sale sin el ruido de sus extremos
+    (`sin_ruido_en_los_bordes`) y el texto de la línea queda intacto («Observaciones: —» da el campo sin valor)."""
     out, campos = [], []
     for x in lineas:
         texto, estados = normalizar_casillas(x.texto)
@@ -250,7 +271,10 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
                     c["caja_casilla"] = dict(zip(("x", "y", "w", "h"), pos[k][1:5]))
                 campos.append(c)
         elif antes is None:
+            unida = getattr(x, "valor_unido", False)
             for etiqueta, valor in campos_de_linea(texto):
+                if unida and valor is not None:          # el valor unido, sin el ruido de sus extremos
+                    valor = sin_ruido_en_los_bordes(valor) or None
                 campos.append({"tipo": "campo", "etiqueta": etiqueta, "valor": valor, **base})
         out.append(x)
     return out, campos[:CAMPOS_MAX_POR_PAGINA]
