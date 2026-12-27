@@ -58,7 +58,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(RAIZ / "integration"), str(RAIZ / "contracts")]
 
 ANCHO_PT, ALTO_PT = 612.0, 792.0
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 AVISO = "Medición sintética (formularios inventados y degradados por código): no es calidad de H1."
 
 # ------------------------------------------------------------------ contenido inventado (genérico)
@@ -726,6 +726,68 @@ def dibujar_vistos(rng: random.Random, y0: float = 80.0) -> tuple[Lienzo, dict]:
     return lz, verdad
 
 
+#: Plantilla C (COMPROBACIÓN de casillas): marcas que no usan A (aspa fina impresa) ni B (visto), ni las de ajuste
+#: (a mano): relleno, aspa gruesa de rotulador y aspa pequeña centrada.
+MARCAS_C = ("relleno", "aspa_gruesa", "aspa_pequena")
+OPCIONES_C = ["Por la radio", "Un cartel en la calle", "Una amistad", "La página de la entidad", "Otra"]
+FRASES_C = ["La atención fue amable", "Las instalaciones estaban limpias", "Los horarios me convienen",
+            "El precio es razonable"]
+GRADOS_C = ["Nada", "Poco", "Bastante", "Mucho"]
+
+
+def _marca_c(lz: Lienzo, tipo: str, bx: float, by: float, lado: float) -> None:
+    if tipo == "relleno":
+        lz.relleno(bx + 1.5, by + 1.5, lado - 3, lado - 3)
+    elif tipo == "aspa_gruesa":
+        lz.linea(bx + 1, by + 1, bx + lado - 1, by + lado - 1, 2.2)
+        lz.linea(bx + 1, by + lado - 1, bx + lado - 1, by + 1, 2.2)
+    else:
+        a, b = 0.3 * lado, 0.7 * lado
+        lz.linea(bx + a, by + a, bx + b, by + b, 1.0)
+        lz.linea(bx + a, by + b, bx + b, by + a, 1.0)
+
+
+def dibujar_formulario_c(rng: random.Random, y0: float = 70.0) -> tuple[Lienzo, dict]:
+    """COMPROBACIÓN de casillas (no se mira para ajustar): disposición distinta de A y B. Una lista vertical (una
+    opción por renglón, recuadro pequeño a la IZQUIERDA de su texto, varias elegibles), una matriz de valoración
+    (frases por filas y grados por columnas, el texto de la columna arriba, una marca por fila) y una casilla
+    grande suelta. La marca de cada página (`MARCAS_C`) sale de la semilla."""
+    lz = Lienzo()
+    verdad: dict = {"campos": [], "casillas": [], "tabla": []}
+    tipo = rng.choice(MARCAS_C)
+    lz.texto(60, y0, "Cuestionario de valoración", 13)
+
+    def casilla(etiqueta: str, grupo: str | None, bx: float, by: float, lado: float, m: bool) -> None:
+        lz.recuadro(bx, by, lado, lado, 0.9)
+        if m:
+            _marca_c(lz, tipo, bx, by, lado)
+        verdad["casillas"].append({"etiqueta": etiqueta, "marcada": m, "grupo": grupo,
+                                   "x": (bx + lado / 2) / ANCHO_PT, "y": (by + lado / 2) / ALTO_PT})
+    y = y0 + 32
+    lz.texto(60, y, "Cómo nos conoció (puede marcar varias):", 10)
+    elegidas = set(rng.sample(range(len(OPCIONES_C)), rng.randint(1, 2)))
+    for k, op in enumerate(OPCIONES_C):
+        y += 18
+        lado = 9.0
+        casilla(op, "Cómo nos conoció", 72.0, y - lado + 1, lado, k in elegidas)
+        lz.texto(72.0 + lado + 7, y, op, 10)
+    y += 34
+    columnas = [330.0, 385.0, 440.0, 495.0]
+    for x, g in zip(columnas, GRADOS_C):
+        lz.texto(x - 2.6 * len(g) + 5.5, y, g, 9)
+    for frase in FRASES_C:
+        y += 22
+        lz.texto(60, y, frase, 10)
+        elegida = rng.randrange(len(GRADOS_C))
+        for k, (x, g) in enumerate(zip(columnas, GRADOS_C)):
+            casilla(g, frase, x, y - 11 + 1, 11.0, k == elegida)
+    y += 40
+    lado = 14.0
+    casilla("Deseo recibir información de nuevas actividades", None, 60.0, y - lado + 2, lado, rng.random() < 0.5)
+    lz.texto(60 + lado + 8, y, "Deseo recibir información de nuevas actividades", 10)
+    return lz, verdad
+
+
 #: COMPROBACIÓN: negativos con forma propia, que no se miran para ajustar. El crucigrama ocupa el sitio (y las
 #: semillas) de la leyenda con letras, que pasó a ajuste.
 NEGATIVOS = (("prosa", dibujar_prosa_dos_columnas), ("vinetas", dibujar_vinetas),
@@ -761,6 +823,12 @@ DEGRADACIONES = (
     Degradacion("combinada", dpi=150, ruido=18.0, giro=1.0, sal_pimienta=0.002),
     Degradacion("ilegible", dpi=60, ruido=95.0, desenfoque=5, sal_pimienta=0.05, ilegible=True),
     Degradacion("confianza_baja", dpi=150, ruido=60.0, desenfoque=3, sal_pimienta=0.015, dudosa=True),
+)
+#: Degradaciones de la plantilla C, ninguna de A ni de B: escaneo tenue, giro fuerte y manchas con desenfoque leve.
+DEGRADACIONES_C = (
+    Degradacion("c_tenue", dpi=240, ruido=12.0),
+    Degradacion("c_giro_fuerte", giro=2.6),
+    Degradacion("c_manchas", dpi=200, sal_pimienta=0.008, desenfoque=2),
 )
 CONJUNTOS = ("ajuste", "comprobacion")
 
@@ -882,8 +950,9 @@ def dibujar_dos_pares(rng: random.Random, y0: float = 60.0) -> tuple[Lienzo, dic
 
 
 def casos(semilla: int = 7) -> list[Caso]:
-    """Todos los casos, deterministas. AJUSTE: plantilla A. COMPROBACIÓN: plantilla B y negativos, con semillas y
-    contenido propios (independiente de lo que se ajusta)."""
+    """Todos los casos, deterministas. AJUSTE: plantilla A. COMPROBACIÓN: plantilla B (sus casillas cuentan en
+    ajuste), plantilla C (la comprobación de casillas) y negativos, con semillas y contenido propios (independiente
+    de lo que se ajusta)."""
     out = []
     for i, (disp, deg) in enumerate((d, g) for d in DISPOSICIONES for g in DEGRADACIONES):
         rng = random.Random(semilla * 1000 + i)
@@ -951,6 +1020,12 @@ def casos(semilla: int = 7) -> list[Caso]:
         out.append(Caso(f"imagen_{formato}_b-{nombre}", "plantilla_b", _degradacion(nombre), False,
                         pdf_de_paginas([{"ops": lz.ops}]), verdad, conjunto="comprobacion", conjunto_casillas="ajuste",
                         formato=formato))
+    # Plantilla C: la comprobación de casillas (marcas, disposición y degradaciones propias). No se ajusta con
+    # ella: si se mira un fallo suyo para corregir, pasa a ajuste y se dice.
+    for g, deg in enumerate(DEGRADACIONES_C):
+        lz, verdad = dibujar_formulario_c(random.Random(base + 300 + g))
+        out.append(Caso(f"c-{deg.nombre}", "plantilla_c", deg, False, pdf_de_paginas([{"ops": lz.ops}]), verdad,
+                        conjunto="comprobacion"))
     for j, (nombre, dibujo) in enumerate(NEGATIVOS):
         for d, deg in enumerate(("limpio", "combinada")):
             lz, verdad = dibujo(random.Random(base + 200 + 10 * j + d))
@@ -1457,7 +1532,7 @@ def markdown(informe: dict) -> str:
     L += ["", "## Totales por conjunto y por degradación (con relectura)", "",
           "Los umbrales se miran SOLO con `conjunto:ajuste`; `conjunto:comprobacion` dice si generalizan. Las "
           "casillas de la plantilla B cuentan en `ajuste` (con sus vistos se ajustó); el resto de la plantilla B, en "
-          "`comprobacion`.", "",
+          "`comprobacion`. Las casillas de `comprobacion` son las de la plantilla C (no se ajusta con ella).", "",
           "| Grupo | Páginas | Errores | Campos ✓ | ≈ | Valor ✗ | Sin valor | Omisión | Invención | Casillas ✓ | "
           "Estado ✗ de emparejadas (X→vacía / vacía→X) | Omitidas de total | Inventadas ([X] / [ ]) | Filas tabla | Señaladas | Texto dudoso | Releídas | Δ campos | Δ casillas | "
           "Tablas: por celdas / dudosas |",

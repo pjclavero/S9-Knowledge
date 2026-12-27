@@ -964,12 +964,23 @@ def test_generador_verdad_y_puntuacion():
     assert len(manos) == 2 and all(sum(x["marcada"] for x in c.verdad["casillas"]) == 4 for c in manos)
     vistos_aj = [c for c in ajuste if c.disposicion == "vistos"]
     assert len(vistos_aj) == 3 and all(sum(x["marcada"] for x in c.verdad["casillas"]) == 4 for c in vistos_aj)
-    assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + 2 * len(fs.NEGATIVOS) == len(todos) - len(ajuste)
+    assert len(comprobacion) == len(fs.DEGRADACIONES) + 4 + len(fs.DEGRADACIONES_C) + 2 * len(fs.NEGATIVOS) \
+        == len(todos) - len(ajuste)
     # Comprobación independiente: otra plantilla (otra tabla) y negativos sin casillas ni campos que acertar.
     # Solo disposiciones declaradas: la rejilla y las sueltas de ajuste (cada una con su contraste en comprobación).
     assert {c.disposicion for c in ajuste} <= set(fs.DISPOSICIONES) | set(fs.DISPOSICIONES_SUELTAS)
     assert {c.disposicion for c in ajuste} - set(fs.DISPOSICIONES) == set(fs.DISPOSICIONES_SUELTAS)
-    assert {c.disposicion for c in comprobacion} == {"plantilla_b", "negativo"}
+    assert {c.disposicion for c in comprobacion} == {"plantilla_b", "plantilla_c", "negativo"}
+    # Plantilla C: la comprobación de casillas, con degradaciones que no usan A ni B, casillas que cuentan en
+    # comprobación, una marca por fila de la matriz y al menos una en la lista.
+    pc = [c for c in comprobacion if c.disposicion == "plantilla_c"]
+    assert {c.degradacion.nombre for c in pc} == {d.nombre for d in fs.DEGRADACIONES_C}
+    assert not {d.nombre for d in fs.DEGRADACIONES_C} & {d.nombre for d in fs.DEGRADACIONES}
+    assert all(c.conjunto_casillas is None and len(c.verdad["casillas"]) == 5 + 4 * 4 + 1 for c in pc)
+    for c in pc:
+        matriz = [x for x in c.verdad["casillas"] if x["grupo"] in fs.FRASES_C]
+        assert all(sum(x["marcada"] for x in matriz if x["grupo"] == f) == 1 for f in fs.FRASES_C)
+        assert 1 <= sum(x["marcada"] for x in c.verdad["casillas"] if x["grupo"] == "Cómo nos conoció") <= 2
     assert {c.degradacion.nombre for c in comprobacion if c.disposicion == "plantilla_b"} \
         == {d.nombre for d in fs.DEGRADACIONES}
     # La tabla de la plantilla A, en los casos de la rejilla y los que la reutilizan; un caso suelto no lleva tabla.
