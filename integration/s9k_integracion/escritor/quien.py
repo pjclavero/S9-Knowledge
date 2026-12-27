@@ -22,9 +22,10 @@ from s9k_contrato.web import ContextoLector, Permiso, decidir_visibilidad
 
 from . import modelo as M
 from .apoyos import sin_notas
+from .citas import cita_a_la_vista, encima_de
 from .contexto import ETIQUETA_DE, SIN_VERLO, Contexto, clave_elemento, mas_permisivo
 from .estado import Borrador, Registro
-from .lectura import concedida, estado_de, palabras_reveladas
+from .lectura import concedida, estado_de, palabras_reveladas, revelada_en
 from .niveles import (
     DE_UN_APOYO,
     Apoyo,
@@ -119,6 +120,8 @@ class QuienOrdena:
             return self._referidos(r.get("entidades") or r.get("referidos") or [r["titular_id"]]) and (
                 any(concedida(self._b, r, x) for x in self._lectores or ())
                 or sostenida_para(self._b, r, self._alcanza, lambda i: self.ve(M.EVIDENCIA, i)))
+        if etiqueta == M.EVIDENCIA:
+            return self._ve_cita(r)
         if etiqueta not in _ELEMENTOS or not self._alcanza(r):     # la contabilidad del escritor no se le enseña a nadie
             return False
         if etiqueta == M.ENTIDAD:
@@ -126,6 +129,13 @@ class QuienOrdena:
         if etiqueta == M.NOMBRE:
             return self.ve(M.ENTIDAD, r["titular_id"])
         return True
+
+    def _ve_cita(self, e: Registro, como: Mapping[str, Registro] | None = None) -> bool:
+        """`como`: con otro nivel del que tienen hoy, ella, su fragmento o su documento."""
+        def alcanza(x: Registro, lector: ContextoLector) -> bool:
+            return self._alcanza((como or {}).get(x["id"], x), [lector])
+        return any(cita_a_la_vista(self._b, e, lambda x, l=l: alcanza(x, l), lambda x, l=l: revelada_en(self._b, x, [l]))     # type: ignore[misc]
+                   for l in self._lectores or ())
 
     def apoyos(self, r: Registro) -> list[Apoyo]:
         """Los que ve de esa pieza (`niveles.apoyos_vistos`), también los que han perdido alguna cita: que se retire una se nota. Y los que
@@ -178,6 +188,7 @@ class QuienOrdena:
         """De una pieza que tiene el nivel de sus apoyos: ¿es otro, para quien ordena, por algo de esas revisiones? Se compara el que ve
         hoy con el que vería sin ellas: el de la pieza puede cambiar por una fuente que no ve, y decírselo la delataría."""
         b, sin, nuevas = self._b, {}, set()
+        eran: dict[str, Registro] = {}                       # las citas, sus fragmentos y sus documentos, sin esas revisiones
 
         def suyas(x: Registro) -> list[Registro]:
             return sorted((c for c in b.buscar(M.CLASIFICACION, "elemento_clave", [x["elemento_clave"]]) if c["registro_id"] == x["id"]),
@@ -186,19 +197,22 @@ class QuienOrdena:
         if (historia := suyas(r)) and historia[0]["revision"] in ajenas:
             return hoy is not None                           # acaba de nacer
         for i in {i for a in apoyos for i in a.citas}:
-            historia = suyas(b.nodo(M.EVIDENCIA, i))                                                   # type: ignore[arg-type]
-            otras = [c for c in historia if c["revision"] not in ajenas]
-            if not otras:
-                nuevas.add(i)
-            elif len(otras) < len(historia):
-                sin[i] = N(otras[-1]["nivel"])
+            e = b.nodo(M.EVIDENCIA, i)
+            for x in (e, b.nodo(M.FRAGMENTO, e["chunk_id"]), b.nodo(M.DOCUMENTO, e["document_id"])):   # type: ignore[index]
+                historia = suyas(x) if x is not None else []
+                otras = [c for c in historia if c["revision"] not in ajenas]
+                if otras and len(otras) < len(historia):
+                    eran[x["id"]] = {**x, "nivel": otras[-1]["nivel"]}                                 # type: ignore[index]
+                elif x is e and not otras:
+                    nuevas.add(i)
+            if i in eran:
+                sin[i] = N(eran[i]["nivel"])
         nuevos = {a.registro for a in apoyos if a.registro and b.nodo(M.APOYO, a.registro)["revision"] in ajenas}    # type: ignore[index]
-        if not (sin or nuevas or nuevos):
+        if not (eran or nuevas or nuevos):
             return False
 
         def veia(i: str) -> bool:
-            e = b.nodo(M.EVIDENCIA, i)
-            return self._alcanza({**e, "nivel": sin[i].value}) if i in sin else self.ve(M.EVIDENCIA, i)       # type: ignore[dict-item]
+            return self._ve_cita(b.nodo(M.EVIDENCIA, i), eran)                                         # type: ignore[arg-type]
         antes = con_el_nivel_de(r, [a for a in apoyos_vistos(b, r, self._alcanza, veia, sin)
                                     if a.registro not in nuevos and nuevas.isdisjoint(a.citas)])
         return (con_lo_cerrado(b, antes) or {}).get("nivel") != hoy
@@ -222,7 +236,8 @@ class QuienOrdena:
 
     def como_se_le_ensena(self, etiqueta: str, r: Registro | None) -> Registro | None:
         """Una afirmación, con las palabras que puede leer (`sus_palabras`); si no consta ninguna, sin ellas: `contenido` y `predicado_es` son
-        None, y nunca los de la pieza, que pueden ser de una fuente que no ve. Lo demás, con las citas que ve."""
+        None, y nunca los de la pieza, que pueden ser de una fuente que no ve. Lo demás, con las citas que ve. Qué abrió quien decidió su nivel
+        no se dice: puede llevar citas que no ve."""
         if r is None or not self.consta:
             return r
         if etiqueta in (M.PARTICIPACION, M.CONTRADICCION):   # con las palabras de las fuentes por las que lo conoce
@@ -233,9 +248,10 @@ class QuienOrdena:
             return r
         if etiqueta != M.AFIRMACION:
             suyas = self.sus_citas(r)
-            return {**r, "evidencias": [i for i in r.get("evidencias") or [] if i in suyas]}
+            return {**r, "evidencias": [i for i in r.get("evidencias") or [] if i in suyas], "nivel_abierto": None}
         contenido = self.sus_palabras(r)
-        return {**r, "contenido": contenido, "predicado_es": json.loads(contenido)["predicate"]["label_es"] if contenido else None}
+        return {**r, "contenido": contenido, "predicado_es": json.loads(contenido)["predicate"]["label_es"] if contenido else None,
+                "nivel_abierto": None}
 
     def sus_palabras(self, r: Registro) -> str | None:
         """Las de una fuente que ve o, si se le reveló y no ve ninguna, las que se guardaron al revelárselo (`lectura.texto_para`)."""
@@ -283,10 +299,10 @@ class QuienOrdena:
     def _referidos(self, ids: Iterable[str]) -> bool:
         return all(self.ve(M.AFIRMACION if self._b.nodo(M.AFIRMACION, i) is not None else M.ENTIDAD, i) for i in ids)
 
-    def _alcanza(self, r: Registro) -> bool:
+    def _alcanza(self, r: Registro, lectores: Sequence[ContextoLector] | None = None) -> bool:
         niveles = {r["nivel"], *([n] if (n := self._nivel_que_vio(r)) else [])}
         return any(decidir_visibilidad(estado, x).visible for n in sorted(niveles)
-                   for estado in [estado_de(self._b, {**r, "nivel": n})] for x in self._lectores or ())
+                   for estado in [estado_de(self._b, {**r, "nivel": n})] for x in lectores or self._lectores or ())
 
     def _por_si(self, r: Registro) -> bool:
         """Como `_alcanza`; pero si lo que se pregunta es por uno de sus apoyos, que viera la pieza no dice que viera ese."""
@@ -337,7 +353,8 @@ def _reserva(b: Borrador, etiqueta: str, r: Registro) -> N:
     if etiqueta == M.ENTIDAD:
         entidades, citas = [r["id"]], []
     niveles += [n for _, n in cerrado_siendo_una(b, r)]
-    niveles += [N(x["nivel"]) for i in citas if (x := b.nodo(M.EVIDENCIA, i)) is not None]
+    es = [e for i in citas if (e := b.nodo(M.EVIDENCIA, i)) is not None] + ([r] if etiqueta == M.EVIDENCIA else [])
+    niveles += [N(x["nivel"]) for e in es for x in (e, *(x for _, x in encima_de(b, e)))]
     for i in entidades:
         entidad = b.nodo(M.ENTIDAD, i)
         if (x := entidad or b.nodo(M.AFIRMACION, i)) is not None:
@@ -360,7 +377,7 @@ def avisar_de_lo_que_no_ve(cx: Contexto, c: Correction) -> None:
     grupos: dict[tuple[str, str, str, str], list[tuple[str, str]]] = {}
     for e, i in sorted(tocadas | cx.sin_unir | set(cx.hermanas) | {x for x in cx.sin_restaurar if x[0] in _ELEMENTOS}):
         r = antes.nodo(e, i)
-        if r is not None and not quien.ve(e, i):
+        if r is not None and (i in cx.junto_a or not quien.ve(e, i)):      # de uno aparte, aunque quien ordena lo vea: otros no lo saben
             hoy = cx.b.nodo(e, i)
             # La orden aún no consta: lo que cierra a las que eran una con la nombrada se cuenta aquí.
             era = _reserva(antes, e, r).value

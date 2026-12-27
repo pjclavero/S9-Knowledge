@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Iterable
+from typing import Any, Container, Iterable
 
 from s9k_contrato.comun import (
     AMBITOS_PARTICULARES,
@@ -469,9 +469,14 @@ class Contexto:
         """Alguien ha decidido sobre ella: ya no está cerrada o retirada por lo que se decidió sobre otra (`equivalencias`)."""
         if r.get("copia_de"):
             self.b.cambiar(etiqueta, r["id"], copia_de=None, copia_revision=None, antes_de_copiar=None)
-            for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
-                if (a["clase"], a["estado"], a.get("registro_id")) == (CIERRE_COPIADO, "pendiente", r["id"]):
-                    self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
+            self.resolver_copiado(r)
+
+    def resolver_copiado(self, r: Registro, ordenes: Container[str] | None = None) -> None:
+        """El aviso de que se quedó así por otra. `ordenes`: solo si fue por una de esas."""
+        for a in self.b.buscar(M.AVISO, "elemento_clave", [r["elemento_clave"]]):
+            if (a["clase"], a["estado"], a.get("registro_id")) == (CIERRE_COPIADO, "pendiente", r["id"]) and (
+                    ordenes is None or a.get("correccion_id") in ordenes):
+                self.b.cambiar(M.AVISO, a["id"], estado="resuelto")
 
     def anotar_restauracion(self, etiqueta: str, ident: str, por: str) -> None:
         """Deshacer un cambio de nivel también queda en el historial de clasificación. El aviso de una fuente que

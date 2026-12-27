@@ -1381,3 +1381,35 @@ def test_al_cerrar_una_entidad_y_su_acontecimiento_se_dice_a_quien_se_revelo_cad
     dicen = esc.alcance_de(cierra, lectores=quien_dirige_sin_secretos(esc)).siguen_revelados
     assert [dicen.get(f"{etiqueta} {FIESTA}") for etiqueta in (M.ENTIDAD, M.EVENTO)] == [[ana], [bruno]]
     assert esc.apply_correction(cierra, lectores=quien_dirige_sin_secretos(esc)).siguen_revelados == dicen
+
+
+def test_lo_que_alguien_habia_decidido_de_una_entidad_y_de_su_acontecimiento_se_dice_por_separado_y_solo_lo_que_se_ve(esc):  # noqa: F811
+    tres(esc)
+    l = celebran(esc, "una", "partida")
+    corregir(esc, "cambiar_visibilidad", [FIESTA], {"nivel": "partida"}, n="entidad")
+    suyo = {"ambito_id": P1.ambito_id, "elementos": [elemento("evento", FIESTA).model_dump(mode="json")]}
+    corregir(esc, "cambiar_visibilidad", [FIESTA], {"nivel": "futuro", **suyo}, n="acontecimiento")
+    cierra = orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"})
+    todo = quien_dirige_sin_secretos(esc, Permiso.dirigir, Permiso.clasificar, Permiso.ver_secreto, Permiso.ver_futuro)
+    dicen = [[x for x in esc.alcance_de(cierra, lectores=quien).decisiones_sustituidas if x.endswith(FIESTA)]
+             for quien in (quien_dirige_sin_secretos(esc, *LECTORES["secretos"]), todo)]
+    assert dicen == [[f"{M.ENTIDAD} {FIESTA}"], sorted([f"{M.ENTIDAD} {FIESTA}", f"{M.EVENTO} {FIESTA}"])]
+
+
+def test_si_dos_acontecimientos_vuelven_a_ser_uno_no_hay_cierre_que_decidir_hasta_que_se_separen(esc):  # noqa: F811
+    tres(esc)
+    celebran(esc, "una", "partida")
+    celebran(esc, "otra", "partida", de="la verbena")
+
+    def pendientes():
+        return [a["registro_id"] for a in nodos(esc, M.AVISO, estado="pendiente") if a["clase"] == CIERRE_COPIADO]
+    cierra = {"ambito_id": P1.ambito_id, "elementos": [elemento("evento", VERBENA).model_dump(mode="json")]}
+    for n in ("1", "2"):
+        corregir(esc, "fusionar", [FIESTA], {"superviviente": VERBENA, "revela_identidad": True}, n=n)
+        assert pendientes() == []
+        if n == "1":
+            corregir(esc, "cambiar_visibilidad", [VERBENA], {"nivel": "secreto", **cierra}, n="cierra")
+        corregir(esc, "deshacer", [FIESTA], undo_of=derive_id("cor", V, "fusionar", n), n=f"separa{n}")
+        assert pendientes() == [FIESTA]
+    abre = orden("cambiar_visibilidad", [VERBENA], {"nivel": "partida", **cierra}, n="abre")
+    assert esc.alcance_de(abre).vale_tambien == {f"{M.EVENTO} {FIESTA}": "sigue_cerrada"}

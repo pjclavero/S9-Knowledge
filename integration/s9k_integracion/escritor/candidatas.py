@@ -33,6 +33,7 @@ from s9k_contrato.motor import AlcanceConsulta, EntityCandidate
 from ..busqueda import Acierto, BusquedaCandidatos, en_alcance
 from ..errores import AislamientoBoveda
 from . import modelo as M
+from .citas import cita_a_la_vista
 from .contexto import NoAplicable, ambito_ref, mas_reservada
 from .estado import Borrador, Registro
 from .lectura import con_fuente, tipo_visible
@@ -120,9 +121,16 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
     cadena = _cadena(b, alcance)
     cercania = {a: n for n, a in enumerate(cadena)}
 
+    def en_su_alcance(r: Registro) -> bool:
+        return en_alcance(_Clasificado(r["ambito_id"], N(r["nivel"])), b.vault_id, alcance)                # type: ignore[arg-type]
+
+    def ve_cita(x: str) -> bool:
+        e = b.nodo(M.EVIDENCIA, x)
+        f = b.nodo(M.FRAGMENTO, e["chunk_id"]) if e is not None and e["estado"] == "vigente" else None
+        return f is not None and f["estado"] == "vigente" and cita_a_la_vista(b, e, en_su_alcance, lambda _: None)      # type: ignore[arg-type]
+
     def ve(r: Registro | None) -> bool:
-        return r is not None and r["estado"] == "vigente" and \
-            en_alcance(_Clasificado(r["ambito_id"], N(r["nivel"])), b.vault_id, alcance) and con_fuente(b, r, ve)  # type: ignore[arg-type]
+        return r is not None and r["estado"] == "vigente" and en_su_alcance(r) and con_fuente(b, r, lambda e: ve_cita(e["id"]))
 
     entidades = {r["id"]: r for r in b.buscar(M.ENTIDAD, "ambito_id", cadena) if ve(r)}
     nombres = _por_titular(r for r in b.buscar(M.NOMBRE, "titular_id", entidades) if ve(r))
@@ -131,13 +139,10 @@ def _candidatas(b: Borrador, alcance: AlcanceConsulta | None) -> tuple[list[Enti
                 {i for rs in nombres.values() for r in rs for i in r.get("evidencias") or []})
     b.precargar(M.FRAGMENTO, {e["chunk_id"] for r in [*entidades.values(), *dichas, *(n for ns in nombres.values() for n in ns)]
                               for i in r.get("evidencias") or [] if (e := b.nodo(M.EVIDENCIA, i)) is not None})
+    b.precargar(M.DOCUMENTO, {e["document_id"] for r in [*entidades.values(), *dichas, *(n for ns in nombres.values() for n in ns)]
+                              for i in r.get("evidencias") or [] if (e := b.nodo(M.EVIDENCIA, i)) is not None})
     ofrecidas = {i for i in entidades if nombres.get(i)}
 
-    def ve_cita(x: str) -> bool:
-        return ve(e := b.nodo(M.EVIDENCIA, x)) and ve(b.nodo(M.FRAGMENTO, e["chunk_id"]))       # type: ignore[index]
-
-    def en_su_alcance(r: Registro) -> bool:
-        return en_alcance(_Clasificado(r["ambito_id"], N(r["nivel"])), b.vault_id, alcance)                # type: ignore[arg-type]
     descripciones = _por_titular(r for r in dichas if sostenida_para(b, r, en_su_alcance, ve_cita))
     pares = [r for r in b.buscar(M.EQUIVALENCIA, "entidades", ofrecidas) if r["estado"] == "vigente"]
     b.precargar(M.EVIDENCIA, {x for r in pares for x in r.get("evidencias") or []})

@@ -240,7 +240,7 @@ def test_manda_la_ultima_decision_y_la_respuesta_dice_cual_sustituye(esc, otra_v
     corregir(esc, "cambiar_visibilidad", [abierta["id"]], {"nivel": "partida"}, n="abre")
     antes = a_la_vista(esc)
     r = corregir(esc, "cambiar_visibilidad", [cita_de(esc, 2 if otra_version else 1, SECRETO)["chunk_id"]], {"nivel": "secreto"}, n="oculta")
-    assert r.decisiones_sustituidas == [abierta["id"]]
+    assert r.decisiones_sustituidas == [f"{M.EVIDENCIA} {abierta['id']}"]
     assert a_la_vista(esc) == (hechos(CANTA, MAR), {CANTA, MAR})
     corregir(esc, "deshacer", [ent("Dora")], undo_of=derive_id("cor", V, "cambiar_visibilidad", "oculta"))
     assert a_la_vista(esc) == antes and SECRETO in antes[1]
@@ -313,9 +313,10 @@ def test_repetir_que_un_documento_es_reservado_cierra_lo_que_se_abrio_entre_medi
     publicar(esc, l := version(1, V1))
     corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="una")
     corregir(esc, "cambiar_visibilidad", [cita_de(esc, 1, CANTA)["id"]], {"nivel": "partida"}, n="abre")
-    assert a_la_vista(esc)[1] == {CANTA}
+    canta = cita_de(esc, 1, CANTA)["id"]
+    assert nodo(esc, M.EVIDENCIA, canta)["nivel"] == "partida" and a_la_vista(esc)[1] == set()      # el documento sigue cerrado (`citas`)
     corregir(esc, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="dos")
-    assert a_la_vista(esc)[1] == set()
+    assert nodo(esc, M.EVIDENCIA, canta)["nivel"] == "secreto"
 
 
 def test_lo_movido_y_retocado_se_avisa_aunque_nada_lo_cite(esc):  # noqa: F811
