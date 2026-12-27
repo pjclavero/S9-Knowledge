@@ -401,7 +401,7 @@ MUTACIONES = [
     ("B61", "una misma fecha dicha con otras palabras, como si fueran dos", P, 'if k != "original_text"}, sort_keys=True)', "}, sort_keys=True)"),
     ("O207", "deshacer algo de lo que el escritor no dice ningún nivel", P, "            if not niveles and not (x.etiqueta in M.CON_APOYOS and",
      "            if False and not (x.etiqueta in M.CON_APOYOS and"),
-    ("O200", "lo que volvería abierto y sin verse al deshacer", P, "sin_cita = self.sin_cita(a.abiertas_sin_cita, {x.id for x in a.elementos})", "sin_cita = []"),
+    ("O200", "lo que volvería abierto y sin verse al deshacer", P, "sin_cita = self.sin_cita(a.abiertas_sin_cita, {x.id for x in a.elementos}, a.denegado_por)", "sin_cita = []"),
     ("O163", "el nivel de una fuente que no ve, donde se lee un nombre", O, '"nivel": p.nivel_visto(ETIQUETA_DE[e.tipo], r)}', '"nivel": r["nivel"]}'),
     ("O144", "repetir una revelación de la segunda generación", O, "*self._la_vigente(cx, elementos, d, session_id, lectores))", "0, None)"),
     ("O107", "lo que revelaría la regla, sin enseñarlo", O, "            abre = [r for r in p.revelaciones if r.revelacion_id not in habia]", "            abre = []"),

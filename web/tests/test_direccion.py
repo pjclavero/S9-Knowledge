@@ -1,6 +1,8 @@
 """Quien dirige consulta todo lo narrativo de lo suyo, y «ver como» da exactamente lo que recibe el otro."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from consultar import diferencias
@@ -10,7 +12,7 @@ from ocultaciones import dos_nombres
 from s9k_contrato.web import Permiso
 from s9k_integracion.escritor import modelo as M
 from s9k_web import Cuenta, NoEncontrado, SinPermiso, acceso, textos
-from s9k_web.perspectivas import sin_lo_ajeno
+from s9k_web.perspectivas import _lo_comun, sin_lo_ajeno
 
 GRUPO = grupo(P1).grupo_id
 NOTA = "Bruno me recuerda a mi primo de Burgos"
@@ -294,6 +296,16 @@ def test_ver_como_no_ensena_las_palabras_de_una_fuente_que_quien_mira_no_ve():
     assert como_lo_lee(q) is None and b"escamotea" not in q.exportar() and como_lo_lee(como("general")) == "escamotea"
     lo_dice(w, "bando", "general", "atesora")
     assert como_lo_lee(como("mira")) == "atesora"
+
+
+def test_a_un_grupo_se_le_abre_un_nivel_que_tengan_todos_aunque_a_cada_uno_se_le_abrieran_dos():
+    """Dos que no se comparan los guarda el escritor juntos, y al grupo le queda uno: lee de menos, y nunca lo que no lee uno de ellos."""
+    def comun(*de_cada):
+        suyas = {str(q): [SimpleNamespace(concesion_id=f"{q}", desde_sesion_orden=None)] for q, _ in enumerate(de_cada)}
+        return _lo_comun(suyas, {f"{q}": {"niveles": [f"x {h}"]} for q, h in enumerate(de_cada)}, 0)
+    assert comun("director,grupo", "director,grupo") in (["x director"], ["x grupo"])
+    assert comun("secreto", "director,grupo") == ["x director"] and comun("secreto", "secreto") == ["x secreto"]
+    assert comun("pendiente_clasificacion", "general") is None
 
 
 def recortado(s, w, otro, ident):

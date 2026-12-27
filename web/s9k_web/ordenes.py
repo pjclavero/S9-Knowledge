@@ -49,7 +49,7 @@ from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
 from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
 from s9k_integracion.escritor import EscritorCanonico, catalogo, fuentes, modelo as M
-from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, abiertas_sin_cita, planificar_correccion, siguen_revelados
+from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, abiertas_sin_cita, denegado_por, planificar_correccion, siguen_revelados
 from s9k_integracion.escritor.catalogo import YA_EXISTE
 from s9k_integracion.escritor.contexto import ETIQUETA_DE, POR_DECIDIR, Contexto, NoAplicable, clave_elemento, ref_de, volcar
 from s9k_integracion.escritor.correcciones import ANTES_LA_POSTERIOR, EDITABLES, EN_OTRO_AMBITO
@@ -571,13 +571,13 @@ class ServicioOrdenes(DesdeUnaVista):
     def _ensayada(self, cx: _Contexto, planificar: Callable[[Contexto], None]) -> _Deja:
         lectores = tuple(self._lectores(cx))
 
-        def ensayo(b: Borrador) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        def ensayo(b: Borrador) -> tuple[dict[str, list[str]], ...]:
             hoy = Contexto(b, self._reloj())
             hoy.lectores = lectores
             planificar(hoy)
-            return abiertas_sin_cita(hoy), siguen_revelados(hoy)
-        sin_cita, siguen = self._lectura.ensayar(cx.vault_id, ensayo)
-        return cx.p.sin_cita(sin_cita), self._siguen(cx, siguen)
+            return abiertas_sin_cita(hoy), denegado_por(hoy), siguen_revelados(hoy)
+        sin_cita, denegado, siguen = self._lectura.ensayar(cx.vault_id, ensayo)
+        return cx.p.sin_cita(sin_cita, (), denegado), self._siguen(cx, siguen)
 
     def _siguen(self, cx: _Contexto, de: Mapping[str, Sequence[str]]) -> list[SigueReveladoView]:
         """Lo que dice el escritor que alguien sigue leyendo solo porque se le reveló (`Alcance.siguen_revelados`: pieza -> a quiénes), con las
@@ -721,7 +721,7 @@ class ServicioOrdenes(DesdeUnaVista):
             raise _rechazo([a.codigo])
         otras = sorted(x.antes["texto"] for x in a.elementos if x.etiqueta == M.DESCRIPCION and x.antes is not None and x.id != suya["id"]
                        and cx.p.ve_registro(x.etiqueta, x.id))
-        sin_cita, siguen = cx.p.sin_cita(a.abiertas_sin_cita), self._siguen(cx, a.siguen_revelados)
+        sin_cita, siguen = cx.p.sin_cita(a.abiertas_sin_cita, (), a.denegado_por), self._siguen(cx, a.siguen_revelados)
         return CierreDescripcionView(
             huella=M.huella("descripcion", clave_elemento(e), cx.ambito_id, n.value, cx.p.nivel_visto(M.DESCRIPCION, suya), suya["texto"], *otras,
                             _huella_sin_cita(sin_cita, siguen)),

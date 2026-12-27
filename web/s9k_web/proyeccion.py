@@ -1823,7 +1823,7 @@ class Proyeccion:
                 listas[lista].append(CambioView(elemento=ref_de(r), texto_es=self._texto_tocado((x.etiqueta, x.id), r, a.registros),
                                                 ambito_id=r["ambito_id"], nivel_actual=x.nivel_visto_antes,
                                                 nivel_nuevo=x.nivel_visto_despues))
-        sin_cita = self.sin_cita(a.abiertas_sin_cita, {x.id for x in a.elementos})
+        sin_cita = self.sin_cita(a.abiertas_sin_cita, {x.id for x in a.elementos}, a.denegado_por)
         for v in listas.values():
             v.sort(key=lambda c: (c.elemento.tipo.value, c.texto_es, c.model_dump_json()))
         avisos = [t for t, hay in ((textos.DESHACE_ABRE, listas["abre"]), (textos.DESHACE_CIERRA, listas["cierra"]),
