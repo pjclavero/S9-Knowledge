@@ -1,6 +1,7 @@
 """Lo que el instalador (`deploy/`) escribe y comprueba, sin instalar nada."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ import pytest
 from s9k_integracion.administracion_proveedores import NO_ES_EVALUACION, AdministracionProveedores
 from s9k_integracion.comprobacion import NUM_CTX
 from s9k_integracion.credenciales import ENV_CLAVE_MAESTRA
-from s9k_integracion.orden_worker import CAMPOS
+from s9k_integracion.orden_worker import CAMPOS, ConfiguracionInvalida, leer_config
 from s9k_integracion.recursos import _morir_con_el_padre
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
@@ -31,6 +32,16 @@ def test_worker_json_lleva_lo_medido_y_conserva_lo_que_alguien_cambio():
     otra, avisos = config_worker.fundir(cambiada, "/otra", "/estado", "base")
     assert otra == {**cambiada, "raiz": "/otra", "escritor_opciones": {"base": "base"}}
     assert sorted(a.split(":")[0] for a in avisos) == ["escritor_opciones", "espera_s", "plazo_s", "raiz"]
+
+
+def test_el_worker_admite_la_configuracion_que_escribe_el_instalador(tmp_path):
+    f, nueva = tmp_path / "worker.json", config_worker.fundir({}, str(tmp_path), str(tmp_path / "estado"), "")[0]
+    f.write_text(json.dumps(nueva), encoding="utf-8")
+    assert leer_config(f)["max_salida_tokens"] == 3072          # «tokens» aquí es un tope, no una credencial
+    for malo in ({"max_salida_tokens": "x"}, {"token": 1}, {"escritor_opciones": {"max_salida_tokens": 1}}):
+        f.write_text(json.dumps({**nueva, **malo}), encoding="utf-8")
+        with pytest.raises(ConfiguracionInvalida, match="no admite secretos"):
+            leer_config(f)
 
 
 def test_el_proveedor_inicial_y_lo_que_se_dice_de_el(tmp_path, ollama):

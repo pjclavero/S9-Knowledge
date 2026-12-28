@@ -83,7 +83,9 @@ def leer_config(ruta: Path) -> dict[str, Any]:
         raise ConfiguracionInvalida(f"configuración ilegible: {type(exc).__name__}") from None
     if not isinstance(cfg, dict):
         raise ConfiguracionInvalida("la configuración debe ser un objeto JSON")
-    secretas = [k for k in _claves(cfg) if _SECRETO.search(k)]
+    # `max_salida_tokens` es un tope: solo pasa como número y en su sitio; con ese nombre, un texto sigue siendo sospechoso.
+    resto = {k: v for k, v in cfg.items() if not (k == "max_salida_tokens" and type(v) is int)}
+    secretas = [k for k in _claves(resto) if _SECRETO.search(k)]
     if secretas:   # se nombra la clave, nunca el valor
         raise ConfiguracionInvalida(f"la configuración no admite secretos ({', '.join(secretas)}): "
                                     "van al almacén cifrado de credenciales")
