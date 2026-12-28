@@ -22,7 +22,7 @@
 - `?como=…` mira como otro (personaje, grupo o persona) en `ambito` y, si se quiere, hasta una `sesion` suya; `?personaje=…`, con un personaje propio. Con cualquiera de las tres miradas no se da ninguna orden sobre la bóveda, y la elección se conserva en todos los enlaces (`Boveda.enlace`). Ver como otro también deja rastro en cada página.
 - Sesiones, personajes, grupos y revelaciones son de campañas y partidas, y optativos: el menú solo los enseña ahí.
 - Un solo formulario lleva un fichero (`SUBIDAS`), de hasta `MAX_SUBIDA`: el proxy tiene que dejar pasar cuerpos de ese tamaño en esa ruta, y tiene que caber en el disco, en `temporales`, junto a la base de cuentas. El permiso se mira antes de recibirlo.
-- Corregir, retirar y unir solo enseñan lo que cambiaría (`/corregir/…`): no hay forma de confirmarlo. Pasar un documento a otro ámbito se ensaya antes, con un formulario, porque el ensayo consta en el registro.
+- Editar, retirar y separar (`/corregir/…`) enseñan lo que cambiaría y se confirman después, con un motivo. Unir dos fichas solo se puede mirar (`SOLO_SE_MIRA`). Pasar un documento a otro ámbito se ensaya antes, con un formulario, porque el ensayo consta en el registro.
 - El grafo pide las relaciones por vecindades (`POR_PASO`) y no dibuja más de `EN_PANTALLA` entidades. La tabla vale sin JavaScript.
 - `web/herramientas/capturas.py` retrata todas las pantallas, solo en un ejecutor de GitHub. Una ruta de lectura nueva sin su imagen es un fallo.
 - No hay registro de accesos: las direcciones llevan lo que cada persona busca. El del proxy, si se activa, no debería guardar la parte de la consulta.
