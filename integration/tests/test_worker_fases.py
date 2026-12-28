@@ -15,9 +15,11 @@ from s9k_contrato.ejecucion import JobState
 
 from s9k_integracion import orden_worker, recursos
 from s9k_integracion.administracion_proveedores import NO_ES_EVALUACION
-from s9k_integracion.errores import ConfiguracionInvalida, ParadaFinal
+from s9k_integracion.cola import MAX_REINTENTOS_PASAJEROS
+from s9k_integracion.errores import ConfiguracionInvalida, ParadaFinal, ProveedorNoDisponible
 from s9k_integracion.recursos import Coordinador
-from s9k_integracion.worker import Worker, comprobar_modelo_visible, hash_fichero
+from s9k_integracion.worker import (EN_ESPERA_GUARDA, ProveedoresInvalidos, Worker, comprobar_modelo_visible,
+                                    hash_fichero)
 
 from test_cola_worker import TEXTO, EscritorDoble, MotorDoble, Muerte, entorno  # noqa: F401 - fixture
 
@@ -256,3 +258,125 @@ def test_un_motor_que_no_toma_la_ventana_para_en_vez_de_seguir(entorno, tmp_path
     w = _worker(raiz, cola, EscritorDoble(), coord, tmp_path, motor_spec="test_worker_fases:crear_motor_otra_ventana")
     with pytest.raises(ParadaFinal, match="ventana_distinta"):
         w.motor()
+
+
+# ------------------------------------------------------------------ arreglos menores tras el ensayo real (28-12)
+class AdmDoble:
+    """Administración de proveedores de prueba: su huella cambia cuando «la web» cambia la configuración."""
+
+    def __init__(self, fallo=None) -> None:
+        self.huella, self.fallo, self.conjuntos = "v1", fallo, []
+
+    def huella_configuracion(self):
+        return self.huella
+
+    def construir(self, *, evaluacion):
+        if self.fallo is not None:
+            raise self.fallo
+        self.conjuntos.append(ConjuntoDoble())
+        return self.conjuntos[-1]
+
+
+def test_refrescar_el_conjunto_suelta_los_modelos_del_viejo(entorno, tmp_path):
+    """4: un cambio en la web reconstruye el conjunto; el viejo suelta E5 antes (no quedan dos cargados)."""
+    raiz, cola, _, _, _ = entorno
+    adm = AdmDoble()
+    w = _worker(raiz, cola, EscritorDoble(), None, tmp_path, administracion=adm)
+    viejo = w.conjunto()
+    viejo.embeddings.cargado = True
+    adm.huella = "v2"
+    w.refrescar_conjunto()
+    assert viejo.embeddings.cargado is False and w.conjunto() is not viejo
+
+
+@pytest.mark.parametrize("fallo", [ConfiguracionInvalida("el modelo otro:1b no está en S9K_MODELOS_PRODUCTO"),
+                                   ProveedorNoDisponible("no hay proveedor de generación disponible")])
+def test_proveedores_que_no_sirven_detienen_antes_de_stanza_sin_gastar_el_trabajo(entorno, tmp_path, monkeypatch,
+                                                                                    fallo):
+    """1: la configuración de proveedores rota se detecta antes del análisis: ni Stanza, ni error_interno en cada
+    documento; el trabajo vuelve a la cola intacto y el worker para con su motivo."""
+    raiz, cola, job, _, _ = entorno
+    coord = _preparar(tmp_path, monkeypatch)
+    w = _worker(raiz, cola, EscritorDoble(), coord, tmp_path, administracion=AdmDoble(fallo))
+    with pytest.raises(ProveedoresInvalidos, match="proveedores_no_validos"):
+        w.una_vuelta()
+    t = cola.trabajo(job)
+    assert t["estado"] == "pendiente" and int(t["reintentos"]) == 0 and t["bloqueado_por"] is None
+    assert "pid_con_stanza" not in _registro(tmp_path)
+
+
+def test_sin_proveedor_activo_al_arrancar_sale_con_codigo_2_y_su_motivo(tmp_path, monkeypatch, capsys):
+    """3: salida 2 con mensaje, no una traza (que el servicio relanzaría sin fin)."""
+    from s9k_integracion.administracion_proveedores import AdministracionProveedores
+    (tmp_path / "montaje").mkdir()
+
+    def sin_proveedor(self, **_):
+        raise ProveedorNoDisponible("no hay proveedor de generación disponible")
+    monkeypatch.setattr(AdministracionProveedores, "construir", sin_proveedor)
+    f = tmp_path / "worker.json"
+    f.write_text(json.dumps({"raiz": str(tmp_path / "montaje"), "estado": str(tmp_path / "estado"),
+                             "proveedores": str(tmp_path / "proveedores"), "evaluacion": NO_ES_EVALUACION,
+                             "motor": ESPEC}), encoding="utf-8")
+    assert orden_worker.main(["--config", str(f), "--una-pasada"], escritor=EscritorDoble()) == 2
+    salida = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert salida["salida"] == 2 and "sin proveedor activo" in salida["error"]
+
+
+def _guarda_que(monkeypatch, permitido, clase="denegada"):
+    from s9k_integracion import vigilancia
+    monkeypatch.setattr(vigilancia, "consultar_guarda_vigente", lambda orden: {
+        "configurada": True, "permitido": permitido, "motivo": "guarda_denegada: salida 1", "clase": clase})
+
+
+def test_con_la_guarda_denegando_no_se_reclama_nada_y_la_emergencia_si_para(entorno, tmp_path, monkeypatch):
+    """2: denegación ordinaria = espera del entorno: no se reclama el trabajo ni se gasta nada; se vuelve a
+    preguntar en el siguiente ciclo. Solo la emergencia que distingue la guarda es parada definitiva."""
+    raiz, cola, job, _, _ = entorno
+    w = _worker(raiz, cola, EscritorDoble(), _preparar(tmp_path, monkeypatch), tmp_path)
+    _guarda_que(monkeypatch, False)
+    assert w.una_vuelta() == EN_ESPERA_GUARDA
+    t = cola.trabajo(job)
+    assert t["estado"] == "pendiente" and t["bloqueado_por"] is None and int(t["reintentos"]) == 0
+    assert w.ejecutar(espera_s=0) == 0                                  # una pasada: termina sin tocarlo
+    _guarda_que(monkeypatch, False, clase="emergencia")
+    with pytest.raises(ParadaFinal, match="guarda_emergencia"):
+        w.una_vuelta()
+    recursos.reiniciar_proceso()
+
+
+def test_la_guarda_durante_el_analisis_aplaza_sin_gastar_reintentos(entorno, tmp_path, monkeypatch):
+    """2: `analisis_en_espera` (guarda durante el análisis) no consume el contador ni pide decisión humana."""
+    raiz, cola, job, reloj, _ = entorno
+    coord = _preparar(tmp_path, monkeypatch)
+    monkeypatch.setattr(Worker, "_vigia_analisis", lambda self, t, latido: "guarda: guarda_denegada: salida 1")
+
+    def hijo_abortado_por_el_vigia(self, orden, vigia):     # sin lanzar el hijo: lo que hace el vigía al abortarlo
+        assert vigia()
+        return recursos.SALIDA_ABORTADA_POR_VIGIA
+    monkeypatch.setattr(Worker, "_ejecutar_hijo", hijo_abortado_por_el_vigia)
+    w = _worker(raiz, cola, EscritorDoble(), coord, tmp_path)
+    for _ in range(MAX_REINTENTOS_PASAJEROS + 2):                        # más veces que el tope de reintentos
+        assert w.una_vuelta() == JobState.pendiente.value
+        t = cola.trabajo(job)
+        assert t["estado"] == "pendiente" and int(t["reintentos"]) == 0 and not t["requiere_decision"]
+        reloj[0] += 10_000                                               # pasa su espera
+    assert "analisis_en_espera" in t["incidencias_json"] and "sin gastar reintentos" in t["incidencias_json"]
+
+
+def crear_motor_guarda(**opciones):
+    m = MotorConFases(**opciones)
+
+    def process(chunks, ctx, analisis_precalculado=None):
+        raise recursos.GuardaEnEspera("guarda_denegada_mas_de_20_min: guarda_denegada: salida 1 (antes de llm)")
+    m.process = process
+    return m
+
+
+def test_la_guarda_agotada_en_la_fase_llm_es_espera_no_parada(entorno, tmp_path, monkeypatch):
+    """2: la pausa larga de la guarda (más de 20 min) aplaza sin contar; no es ParadaFinal ni detiene la cola."""
+    raiz, cola, job, _, _ = entorno
+    coord = _preparar(tmp_path, monkeypatch)
+    w = _worker(raiz, cola, EscritorDoble(), coord, tmp_path, motor_spec="test_worker_fases:crear_motor_guarda")
+    assert w.una_vuelta() == JobState.pendiente.value
+    t = cola.trabajo(job)
+    assert int(t["reintentos"]) == 0 and "guarda_en_espera" in t["incidencias_json"] and cola.parada() is None
