@@ -74,6 +74,7 @@ from s9k_contrato.conocimiento import KnowledgeBatch
 from s9k_contrato.ejecucion import PLAZO_POR_TRABAJO_S, JobOperation, JobState, Stage
 from s9k_contrato.ids import config_id, derive_id, sha256_de
 from s9k_contrato.motor import EngineContext, EngineSettings
+from s9k_contrato.publicacion import PublicationState
 
 from .administracion_proveedores import NO_ES_EVALUACION
 from .cola import Cola
@@ -252,6 +253,11 @@ class Worker:
             if entrada not in avisos:
                 avisos.append(entrada)
         incid_lote.clear()
+
+    def _recoger_rechazo(self, lote: list[Any], codigos: set[str], avisos: list[dict]) -> None:
+        """Por qué el escritor no ha publicado nada de un lote: sus códigos. Su mensaje no, que podría nombrar algo del documento."""
+        self._recoger(lote, [{"code": "lote_rechazado", "message_es": f"el escritor no ha publicado el lote ({c})"} for c in sorted(codigos)],
+                      avisos)
 
     def busqueda(self) -> Any:
         if self.lookup is None and self.crear_lookup is not None:
@@ -870,6 +876,7 @@ class Worker:
                             return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible", avisos)
                         if not self.rechazo_declarado(exc):  # un fallo del código, no del contenido
                             return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
+                        self._recoger_rechazo(lote, {str(exc.codigo)}, avisos)                 # type: ignore[attr-defined]
                         break                            # rechazo declarado del escritor (con su código)
                     if CLASIFICACION_CAMBIADA not in {str(x.code) for x in recibo.rejected}:
                         break
@@ -884,6 +891,8 @@ class Worker:
                     continue
                 cont["entities_extracted"] += len(batch.entities)
                 cont["claims_extracted"] += len(batch.claims)
+                if recibo.state == PublicationState.rechazado:   # de lo publicado en parte no se dice: contaría lo que alguien retiró
+                    self._recoger_rechazo(lote, {str(x.code) for x in recibo.rejected}, avisos)
                 confirmados = set(recibo.confirmed_chunk_ids) & set(batch.chunk_ids_processed)
                 self.cola.confirmar_fragmentos(job, vault, document_id, t["source_hash"], version, sorted(confirmados))
                 fallidos |= ids - confirmados
