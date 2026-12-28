@@ -62,6 +62,66 @@ def test_relee_a_mas_resolucion_y_se_queda_con_la_mejor_lectura_sin_mezclar():
     assert doc.informe_paginas[1]["dpi"] == 300
 
 
+def test_la_relectura_no_gana_si_pierde_una_linea_con_letras_y_lo_guardado_antes_no_se_recupera(tmp_path):
+    """Más confianza y casi todas las palabras no bastan: si la relectura deja una línea con letras de la original
+    sin equivalente (ninguna línea suya cubre su caja), la zona se queda con la original. También con formularios
+    apagados (el producto de hoy relee). Una relectura guardada con la elección anterior no se recupera."""
+    from s9k_integracion import ocr
+
+    original = [_l("Rodnigo de Vivar parti0", 0.70), _l("hacia el destierr0", 0.72, ABAJO)]
+    sin_abajo = [_l("Rodrigo de Vivar partió con los suyos hacia", 0.95)]       # 8 palabras: no pierde por número
+    motor = MotorRelectura(original, sin_abajo)
+    assert motor.config.formularios is False
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor)
+    zona = doc.informe_paginas[1]["relectura"]["zonas"][0]
+    assert (zona["elegida"], zona["lineas_sin_equivalente"], zona.get("vetada")) == ("original", 1, True)
+    assert "hacia el destierr0" in doc.texto
+    # El veto cambió la elección: el texto es otro que antes, y la versión del texto lo dice (otro id).
+    assert doc.versiones_texto == ["eleccion-v2"]
+    # Con las dos líneas cubiertas, gana; nada cambia de versión.
+    motor = MotorRelectura(original, [*sin_abajo, _l("hacia el destierro", 0.95, ABAJO)])
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor)
+    zona = doc.informe_paginas[1]["relectura"]["zonas"][0]
+    assert (zona["elegida"], zona["lineas_sin_equivalente"], zona.get("vetada")) == ("relectura", 0, None)
+    assert doc.versiones_texto == []
+    # Veta una línea con una palabra aunque su confianza sea baja; una mancha con una letra suelta no veta (se
+    # cuenta).
+    poco_fiable = [_l("Rodnigo de Vivar parti0 con los suyos hacia", 0.72), _l("destierr0", 0.20, ABAJO)]
+    larga = [_l("Rodrigo de Vivar partió con los suyos hacia", 0.95)]
+    zona = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf",
+                    ocr=MotorRelectura(poco_fiable, larga)).informe_paginas[1]["relectura"]["zonas"][0]
+    assert (zona["elegida"], zona["lineas_sin_equivalente"]) == ("original", 1)
+    mancha = [_l("Rodnigo de Vivar parti0 con los suyos hacia", 0.72), _l("l", 0.20, ABAJO)]   # misma media que arriba
+    zona = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf",
+                    ocr=MotorRelectura(mancha, larga)).informe_paginas[1]["relectura"]["zonas"][0]
+    assert (zona["elegida"], zona["lineas_sin_equivalente"], zona["lineas_sin_equivalente_sin_veto"]) == (
+        "relectura", 0, 1)
+    # Un documento con otra página dudosa (su sufijo de calidad ya estaba): solo el veto que cambió la elección
+    # cambia su versión del texto.
+    from s9k_integracion.documentos import _versiones_texto
+    dudosa = {"calidad_ocr": {"decision": "revision_humana"}}
+    vetada = {"relectura": {"zonas": [{"elegida": "original", "vetada": True}]}}
+    sin_veto = {"relectura": {"zonas": [{"elegida": "original", "lineas_sin_equivalente": 1}]}}
+    assert _versiones_texto({1: vetada, 2: dudosa}, "x") == ["eleccion-v2"]
+    assert _versiones_texto({1: sin_veto, 2: dudosa}, "x") == []
+    # Lo guardado con la clave anterior (solo los topes) no se recupera: se relee.
+    t = ocr.TrabajoPagina(1, (Caja(0, 0, 1, 1),), 612.0, 792.0)
+    previa = PaginaOcr(1, original, None, 0.1, None, None, 300)
+    for clave, llamadas in ((repr(TopesRelectura()), [400]), (ocr._clave_relectura(TopesRelectura()), [])):
+        r = ocr.Reanudacion(tmp_path / str(len(llamadas)), "h" * 64, "spa|150")
+        r.guardar_relectura(1, clave, PaginaOcr(1, sin_abajo, None, 0.1, None, None, 400),
+                            {"zonas": [{"elegida": "relectura"}]})
+        motor = MotorRelectura([], sin_abajo)
+        ocr.releer_mayor_resolucion(motor, "x.pdf", [t], {1: previa}, TopesRelectura(), reanudacion=r)
+        assert [ll[2] for ll in motor.llamadas] == llamadas         # con la clave de ahora, sí se recupera
+    # Una zona vetada guardada se recupera con su marca (la versión del texto depende de ella).
+    r = ocr.Reanudacion(tmp_path / "vetada", "h" * 64, "spa|150")
+    clave = ocr._clave_relectura(TopesRelectura())
+    r.guardar_relectura(1, clave, previa, {"zonas": [{"elegida": "original", "vetada": True}]})
+    _, informe = r.cargar_relectura(1, clave)
+    assert informe["zonas"][0]["vetada"] is True
+
+
 def test_relee_solo_la_zona_mala_de_una_pagina_mixta():
     from s9k_integracion import ocr
 
@@ -218,7 +278,7 @@ def test_al_continuar_las_relecturas_recuperadas_cuentan_para_el_tope_y_el_plazo
                                              reanudacion=r)
         assert inf[1]["diagnostico_relectura"] == ocr.OCR_TIEMPO_AGOTADO
         assert inf[1]["plazo_recortado"] is not guardada
-        assert (r.cargar_relectura(1, repr(topes)) is not None) is guardada
+        assert (r.cargar_relectura(1, ocr._clave_relectura(topes)) is not None) is guardada
     assert [v[:7] for v in _versiones_texto({1: {"diagnostico": "OCR_FUERA_DE_PLAZO"}}, "x")] == ["huella-"]
     assert _versiones_texto({1: {"diagnostico": None}}, "x") == []
 

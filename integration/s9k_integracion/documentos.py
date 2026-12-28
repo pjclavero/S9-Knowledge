@@ -220,13 +220,19 @@ def _etiqueta_pegada(r: Any) -> int:
 def _versiones_texto(informe: dict[int, dict], texto: str) -> list[str]:
     """`formularios-v1` si los formularios cambiaron el texto. Y la huella del texto (`huella-…`) cuando intervienen
     formularios o algo dependió del reloj: el mismo id no puede llevar dos textos. Un documento sin formularios que
-    no relee, o que termina su relectura, conserva sus ids."""
+    no relee, o que termina su relectura, conserva sus ids. `eleccion-v2` (`ocr.ELECCION_RELECTURA`) si en alguna
+    zona el veto de la relectura cambió la elección (`vetada`): su texto es otro que con la elección anterior; los
+    demás documentos conservan sus ids."""
     import hashlib
+
+    from .ocr import ELECCION_RELECTURA
 
     cambio = any(f.get("casillas") or f.get("uniones_etiqueta_valor") for f in informe.values())
     recuadros = any(f.get("recuadros_leidos") or f.get("recuadros_tiras_fallidas") for f in informe.values())
     reloj = any(_depende_del_reloj(f) for f in informe.values())
     out = ([VERSION_TEXTO_FORMULARIOS] if cambio else []) + ([VERSION_TEXTO_RECUADROS] if recuadros else [])
+    if any(z.get("vetada") for f in informe.values() for z in (f.get("relectura") or {}).get("zonas") or ()):
+        out.append(ELECCION_RELECTURA)
     if cambio or recuadros or reloj:
         out.append("huella-" + hashlib.sha256(texto.encode("utf-8")).hexdigest()[:16])
     return out
