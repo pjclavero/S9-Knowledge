@@ -7,7 +7,7 @@
 <p class="tipo">Bóveda <span class="ruta">{{ vault_id }}</span></p>
 {{ m.errores_de(errores) }}
 {% if sin_publicar %}
-<p>Todavía no se ha publicado nada en esta bóveda. En cuanto se publique el primer documento se podrán crear campañas, partidas y otros ámbitos.</p>
+<p>Esta bóveda está sin preparar. <a href="/administracion/bovedas/{{ vault_id }}/nombre">Prepárala</a> y podrás crear campañas, partidas y otros ámbitos, también antes de leer ningún documento.</p>
 {% else %}
 {% if creado %}
 <p class="aviso" role="status">Creado: <bdi>{{ creado.nombre }}</bdi> ({{ creado.nivel|es }}).</p>

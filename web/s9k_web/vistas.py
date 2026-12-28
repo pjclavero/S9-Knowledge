@@ -303,6 +303,13 @@ class DesaparecidoView(Modelo):
     document_id: ObjId
 
 
+class OmitidoView(Modelo):
+    """Algo de la carpeta que el lector de bóvedas no puede leer: nunca llega a la cola."""
+
+    ruta: str
+    motivo: str
+
+
 class RegresoView(Modelo):
     """Un documento dado de baja que ha vuelto a su bóveda. Hasta que alguien decida, ni se ve ni se procesa."""
 

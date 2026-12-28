@@ -18,7 +18,7 @@ from ocultaciones import EN_1204, cerrado_siendo_uno, contado_que_espera, enlace
 from ocultaciones import identidad_copiada, ocultar_pasaje, oculto, ocultos_en, reservado_por_una_frase, siendo_uno
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
-from s9k_contrato.ids import sesion_id
+from s9k_contrato.ids import ambito_raiz, sesion_id
 from s9k_contrato.ejecucion import JobState, Stage
 from s9k_contrato.publicacion import Correction, CorrectionOp, PublicationState, Rejection, Sesion
 from s9k_contrato.web import Permiso
@@ -2211,7 +2211,8 @@ def test_si_se_ofrece_otra_descripcion_que_se_llama_igual_no_se_cambia_sin_verla
 
 def test_ninguna_orden_de_una_boveda_se_da_sin_decir_desde_donde_ni_desde_una_vista_de_solo_lectura(w):
     """Recorre todas: una nueva tiene que declarar de cuáles es, y las que no son de una bóveda son estas y ninguna más."""
-    otras = {ServicioOrdenes: dict.fromkeys(("metricas", "paradas", "levantar_parada", "proveedores", "origenes"), "sistema"),
+    otras = {ServicioOrdenes: dict.fromkeys(("metricas", "paradas", "levantar_parada", "proveedores", "origenes",
+                                               "carpetas_omitidas"), "sistema"),
              AdministracionAccesos: {"exigir": "interna", "personajes_de": "interna", "quien_juega": "interna",
                                      **dict.fromkeys(("excepcionales", "revocar_excepcional"), "excepcional")},
              Autenticacion: declaradas(Autenticacion)}
@@ -3410,6 +3411,41 @@ def test_procesar_una_boveda_entera_no_devuelve_cuantos_documentos_tiene(sin_enc
     assert error(o.procesar_boveda, w["general"], "boveda-nueva", "m") == error(o.procesar_boveda, w["general"], "no-existe", "m")
     o.procesar_boveda(w.raiz, "boveda-nueva", "m")
     assert len(w.cola.trabajos()) == 4 and error(o.procesar_boveda, w.raiz, "no-existe", "m")[0] is NoEncontrado
+
+
+def test_una_boveda_se_prepara_antes_de_leer_nada_y_entonces_se_dan_permisos_y_se_ve_lo_que_falla(w):
+    o, d, nueva = w.ordenes, w["ajena"], "boveda-nueva"
+    raiz, nombres = ambito_raiz(nueva), lambda: w.accesos.nombres_de_bovedas(w.raiz, [V, nueva])
+    for q in ("general", "administradora"):                   # ni quien administra o dirige la raíz de una
+        assert error(o.preparar_boveda, w[q], V, "Otra", "m")[0] is error(w.accesos.nombres_de_bovedas, w[q], [V])[0] is SinPermiso
+    for v, n in ((nueva, "  "), (nueva, "x" * 201), ("../otra", "Otra"), (None, "Otra")):
+        assert error(o.preparar_boveda, w.raiz, v, n, "m")[0] is PeticionInvalida
+    w.accesos.fijar_acceso(w.raiz, nueva, d, True, "la dirigirá")
+    assert nombres() == {V: "Bóveda de prueba", nueva: None} and error(o.trabajos, d, nueva, raiz)[0] is NoEncontrado
+    o.preparar_boveda(w.raiz, nueva, " Las   Marismas ", "primera ingesta")
+    assert nombres() == {V: "Bóveda de prueba", nueva: "Las Marismas"}
+    suyas = [x for x in w.registro() if x["accion"] == "preparar_boveda" and x["resultado"] != "denegada"]
+    assert [x["resultado"] for x in suyas] == ["solicitada", "hecha"] and "Marismas" not in str(suyas)
+    assert o.trabajos(d, nueva, raiz) == []
+    w.accesos.fijar_permisos(w.raiz, nueva, d, raiz, CASI, "la dirige")
+    for f in ("uno.md", "plano.dwg"):
+        w.fichero(f"../{nueva}/{f}")
+    w.pasadas()
+    t = w.cola.reclamar("prueba")
+    w.cola.terminar(t["job_id"], t["bloqueado_por"], JobState.fallido, incidencias=[{"code": "respuesta_no_valida", "message_es": "no contestó", "retryable": False}])
+    assert o.progreso_boveda(d, nueva, raiz).por_estado == {"fallido": 1}
+    assert [(x.ruta, x.mensaje_es) for x in o.incidencias(d, nueva, raiz)] == [("uno.md", "no contestó")]
+    assert [(x.ruta, x.motivo) for x in o.omitidos(d, nueva, raiz)] == [("plano.dwg", "formato_no_soportado")]
+    w.accesos.fijar_acceso(w.raiz, nueva, w["jugador"], True, "juega")
+    assert o.omitidos(w["jugador"], nueva, raiz) == [] and o.crear_ambito(w.raiz, nueva, raiz, "campana", "Primera", "m").padre_id == raiz
+    o.preparar_boveda(w.raiz, nueva, "El Delta", "se llamaba así")
+    assert nombres()[nueva] == "El Delta"
+
+
+def test_las_carpetas_que_no_pueden_ser_una_boveda_las_sabe_quien_administra_el_sistema(w):
+    (w.origen.parent / "¿?").mkdir()
+    assert [(x.ruta, x.motivo) for x in w.ordenes.carpetas_omitidas(w.raiz)] == [("¿?", "nombre_de_boveda_invalido")]
+    assert error(w.ordenes.carpetas_omitidas, w["general"])[0] is SinPermiso
 
 
 def test_las_incidencias_son_las_de_lo_que_se_ve_y_las_metricas_de_quien_administra_el_sistema(sin_encolar):

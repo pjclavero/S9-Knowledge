@@ -25,7 +25,7 @@
   </tbody>
 </table></div>
 {% else %}
-<p>Todavía no se ha publicado nada en ella: no hay ámbitos en los que darle permisos.</p>
+<p>Está sin preparar: todavía no hay ámbitos en los que darle permisos.{% if sistema %} <a href="/administracion/bovedas/{{ v.vault_id }}/nombre">Prepararla</a>{% endif %}</p>
 {% endif %}
 {% if sistema %}
 <details class="orden">

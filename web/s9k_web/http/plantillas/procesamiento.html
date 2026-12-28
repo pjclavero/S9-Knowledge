@@ -77,6 +77,19 @@
 {% endfor %}
 </section>
 {% endif %}
+{% if omitidos %}
+<section>
+<h2>No se pueden leer <span class="cuenta">({{ omitidos|length }})</span></h2>
+<p>Están en la carpeta de la bóveda, pero no llegan a la cola. Se leen estos formatos: {{ formatos|join(", ") }}.</p>
+{% for motivo, xs in omitidos|groupby("motivo") %}
+<details class="orden">
+<summary>{{ motivo|legible }} <span class="cuenta">({{ xs|length }})</span></summary>
+<ul>{% for x in xs[:limite] %}<li class="ruta">{{ x.ruta }}</li>{% endfor %}</ul>
+{% if xs|length > limite %}<p>Y {{ (xs|length - limite)|cifra }} más.</p>{% endif %}
+</details>
+{% endfor %}
+</section>
+{% endif %}
 {% if desaparecidos %}
 <section>
 <h2>Ya no están en su carpeta <span class="cuenta">({{ desaparecidos|length }})</span></h2>

@@ -10,6 +10,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from s9k_contrato.ejecucion import JobState
+from s9k_integracion.lector_bovedas import EXTENSIONES
 
 from ..errores import NoEncontrado, OrdenNoAplicable, PeticionInvalida, SiguenRevelados, SinPermiso
 from .nucleo import LIMITE, Boveda, Web, entero, falta_motivo, formulario, ir, periodo
@@ -30,7 +31,7 @@ def registrar(app: FastAPI, web: Web) -> None:
                  mirar: tuple[str, SiguenRevelados, str] | None = None) -> Response:
         """`mirar`: el documento cuya baja hay que confirmar otra vez, lo que se seguiría leyendo y el motivo ya escrito."""
         try:
-            v, trabajos, idos, vueltos = (b.ordenar(x) for x in ("progreso_boveda", "trabajos", "desaparecidos", "regresos"))
+            v, trabajos, idos, vueltos, omitidos = (b.ordenar(x) for x in ("progreso_boveda", "trabajos", "desaparecidos", "regresos", "omitidos"))
         except OrdenNoAplicable:                              # este servidor no tiene cola
             b.exigir_ordenes()
             return web.pagina(request, "procesamiento.html", boveda=b, disponible=False, errores=[])
@@ -46,7 +47,8 @@ def registrar(app: FastAPI, web: Web) -> None:
         vivos = {JobState.ejecutando.value} if v.en_pausa else {*SIN_ACABAR}
         en_marcha = any(x in vivos for x in (*(d.estado for d in v.por_documento), *(t.progreso.state for t in otros)))
         return web.pagina(request, "procesamiento.html", estado, boveda=b, disponible=True, en_marcha=en_marcha, v=v, docs=docs[desde:desde + LIMITE], total=len(docs), desde=desde,
-                          limite=LIMITE, cual=cual, otros=otros, desaparecidos=idos, regresos=vueltos, pausas=pausas, errores=errores or [],
+                          limite=LIMITE, cual=cual, otros=otros, desaparecidos=idos, regresos=vueltos, omitidos=omitidos,
+                          formatos=sorted(EXTENSIONES), pausas=pausas, errores=errores or [],
                           a_medias=ACABADOS_A_MEDIAS, sin_acabar=SIN_ACABAR, sin_empezar=SIN_EMPEZAR, mirar=mirar)
 
     @app.get(BASE + "/procesamiento", response_model=None)
@@ -156,6 +158,7 @@ def registrar(app: FastAPI, web: Web) -> None:
             datos = {"disponible": True, "metricas": o.metricas(yo, desde=desde), "paradas": o.paradas(yo), "pausas": o.pausas(yo)}
             datos["bovedas"] = sorted(web.todas())
             datos["nombres"] = web.nombres_de_bovedas(yo, {*datos["bovedas"], *(p.vault_id for p in datos["pausas"] if p.vault_id)})
+            datos["sin_preparar"] = [v for v, n in web.accesos().nombres_de_bovedas(yo, datos["bovedas"]).items() if n is None]
         except OrdenNoAplicable:
             datos = {"disponible": False}
         return web.pagina(request, "cola.html", estado, dias=dias, errores=errores or [], **datos)
