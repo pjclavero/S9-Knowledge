@@ -438,7 +438,8 @@ def test_a_quien_retira_no_se_le_menciona_lo_que_no_ve(w):
     suyas = d.ver(f"{B}/correcciones{DE_P1}").texto
     assert r.estado == 200 and "Retirada. Consta en" in r.texto and suyas.count("era de otra partida") == 1
     for x in (p, r.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
-        assert not any(y in x for y in ("a los gatos", "querría", "desea a", "quien la dio", "que no ves"))
+        x = x.replace(textos.LO_QUE_VES, "")                   # sale siempre, haya o no algo que no ve
+        assert [y for y in ("a los gatos", "querría", "desea a", "quien la dio", "que no ves") if y in x] == []
 
 
 def test_unir_dos_entidades_solo_se_puede_mirar(w):

@@ -61,7 +61,7 @@ from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcanc
 from s9k_integracion.escritor.apoyos import apoyado_en
 from s9k_integracion.escritor.citas import cita_a_la_vista
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
-from s9k_integracion.escritor.fundidas import cierres, con_los_unidos, sigue_aparte
+from s9k_integracion.escritor.fundidas import cierres, con_los_unidos
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     abierta_por,
@@ -213,10 +213,11 @@ def avisos_vivos(b: Instantanea) -> list[Registro]:
         return not citas or any(e is not None and e["estado"] in _PUBLICADO for e in citas)
 
     def sigue(a: Registro) -> bool:
-        """De algo que se quedó retirado también hay que decidir: si se recupera. De lo que ha vuelto a ser uno con lo otro, nada."""
+        """De algo que se quedó retirado también hay que decidir: si se recupera. De lo que hoy es parte de otra cosa, nada; si es de aquello
+        por lo que se cerró, el aviso ya lo ha resuelto el escritor (`fundidas.vuelven_a_ser_una`)."""
         if a["clase"] == CIERRE_COPIADO:
             return any(r["estado"] not in (ANULADA, "fusionada", "unida") and (e != M.EVENTO or any(
-                c.orden == a["correccion_id"] and sigue_aparte(b, r, c) for c in cierres(b, r)))
+                c.orden == a["correccion_id"] for c in cierres(b, r)))
                 for e, i in _afectadas(a) if (r := b.nodo(e, i)) is not None)
         return bool(registros_del_elemento(b, ref_de(a))) and all(r["estado"] in _PUBLICADO for r in _los_dos(b, a))
     return [a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and a["clase"] != SIN_VERLO and sigue(a) and queda(a)]
@@ -340,12 +341,12 @@ class _Afirmacion:
     con_opacos: bool = False                           # nombra alguna entidad de la que no ve ningún nombre
 
 
-class _SoloCitables:
-    """Los apoyos de una afirmación reducidos a las citas que el lector puede leer, para preguntar el estado
-    a `estado_para`. El estado guardado no se usa: lo puede haber fijado una fuente que el lector no ve."""
+class _ComoVigente:
+    """Para preguntar el estado a `estado_para`, que mira los apoyos que ve el lector. El estado guardado no se usa: lo puede haber fijado una
+    fuente que no ve."""
 
-    def __init__(self, b: Instantanea, citas: list[str]) -> None:
-        self._b, self._citas, self.vault_id = b, citas, b.vault_id
+    def __init__(self, b: Instantanea) -> None:
+        self._b, self.vault_id = b, b.vault_id
 
     def nodo(self, etiqueta: str, ident: str | None) -> Registro | None:
         r = self._b.nodo(etiqueta, ident)
@@ -355,8 +356,7 @@ class _SoloCitables:
         self._b.precargar(etiqueta, ids)
 
     def buscar(self, etiqueta: str, campo: str, valores: Iterable[str]) -> list[Registro]:
-        rs = self._b.buscar(etiqueta, campo, valores)
-        return [r for r in rs if r["evidencia_id"] in self._citas] if etiqueta == M.APOYO else rs
+        return self._b.buscar(etiqueta, campo, valores)
 
 
 class _ComoEstaba:
@@ -682,8 +682,8 @@ class Proyeccion:
             (e, i) == (M.AFIRMACION, r["id"]) and "clave_logica" in props and props["clave_logica"][0] != props["clave_logica"][1]
             for e, i, props in json.loads(o["cambios"])["cambios"]) for o in ordenes)
 
-    def _estado(self, r: Registro, citas: list[str]) -> PublishedState:
-        return PublishedState(estado_para(_SoloCitables(self._b, citas), r["id"], self._ctx))
+    def _estado(self, r: Registro) -> PublishedState:
+        return PublishedState(estado_para(_ComoVigente(self._b), r["id"], self._ctx))
 
     def _afirmacion(self, r: Registro, a: _Afirmacion) -> AfirmacionVisible:
         c, citas = a.contenido, [x["evidencia_id"] for x in a.apoyos]
@@ -701,7 +701,7 @@ class Proyeccion:
                                        stance=at.stance) if at else None,
             valid_time=c.valid_time, vigencia=c.vigencia, qualifiers=c.qualifiers, evidences=self._citas(citas),
             decided_by=a.aceptada[0], auto_accepted=a.aceptada[1], corrected=self._corregida(r, a),
-            state=self._estado(r, citas), ambito_id=r["ambito_id"], registrado_en=a.registrado_en,
+            state=self._estado(r), ambito_id=r["ambito_id"], registrado_en=a.registrado_en,
             revelada_desde_sesion=numero, fuente_revelacion_es=textos.revelado(numero, titulo) if concedida else None,
             nivel_visibilidad=NivelVisibilidad(self.nivel_visto(M.AFIRMACION, r)) if self._dirige(r["ambito_id"]) else None)
         anonima = any(i not in nombre for i in (c.subject_id, c.object_entity_id) if i)
