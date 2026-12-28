@@ -114,6 +114,12 @@ def test_la_relectura_no_gana_si_pierde_una_linea_con_letras_y_lo_guardado_antes
         motor = MotorRelectura([], sin_abajo)
         ocr.releer_mayor_resolucion(motor, "x.pdf", [t], {1: previa}, TopesRelectura(), reanudacion=r)
         assert [ll[2] for ll in motor.llamadas] == llamadas         # con la clave de ahora, sí se recupera
+    # Una zona vetada guardada se recupera con su marca (la versión del texto depende de ella).
+    r = ocr.Reanudacion(tmp_path / "vetada", "h" * 64, "spa|150")
+    clave = ocr._clave_relectura(TopesRelectura())
+    r.guardar_relectura(1, clave, previa, {"zonas": [{"elegida": "original", "vetada": True}]})
+    _, informe = r.cargar_relectura(1, clave)
+    assert informe["zonas"][0]["vetada"] is True
 
 
 def test_relee_solo_la_zona_mala_de_una_pagina_mixta():
