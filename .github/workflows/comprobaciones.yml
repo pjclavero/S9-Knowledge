@@ -52,6 +52,11 @@ jobs:
       S9K_NEO4J_PRUEBAS_OBLIGATORIAS: "1"
       S9K_PRUEBAS_OCR_REAL: "1"
     steps:
+      - name: Neo4j no envía estadísticas de uso (REQ-18)
+        # Se pregunta al propio servidor: si el parámetro cambiara de nombre en otra versión, esto falla.
+        run: |
+          v=$(docker exec ${{ job.services.neo4j.id }} cypher-shell -u neo4j -p sin-uso --format plain "SHOW SETTINGS 'dbms.usage_report.enabled' YIELD value")
+          echo "$v"; [ "$(echo "$v" | tail -1 | tr -d '"')" = false ]
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -193,6 +198,11 @@ jobs:
       S9K_NEO4J_PRUEBAS_URL: bolt://localhost:7687
       S9K_NEO4J_PRUEBAS_OBLIGATORIAS: "1"
     steps:
+      - name: Neo4j no envía estadísticas de uso (REQ-18)
+        # Se pregunta al propio servidor: si el parámetro cambiara de nombre en otra versión, esto falla.
+        run: |
+          v=$(docker exec ${{ job.services.neo4j.id }} cypher-shell -u neo4j -p sin-uso --format plain "SHOW SETTINGS 'dbms.usage_report.enabled' YIELD value")
+          echo "$v"; [ "$(echo "$v" | tail -1 | tr -d '"')" = false ]
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -310,6 +320,11 @@ jobs:
       S9K_NEO4J_PRUEBAS_OBLIGATORIAS: "1"
       S9K_PRUEBAS_OCR_REAL: "1"
     steps:
+      - name: Neo4j no envía estadísticas de uso (REQ-18)
+        # Se pregunta al propio servidor: si el parámetro cambiara de nombre en otra versión, esto falla.
+        run: |
+          v=$(docker exec ${{ job.services.neo4j.id }} cypher-shell -u neo4j -p sin-uso --format plain "SHOW SETTINGS 'dbms.usage_report.enabled' YIELD value")
+          echo "$v"; [ "$(echo "$v" | tail -1 | tr -d '"')" = false ]
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
