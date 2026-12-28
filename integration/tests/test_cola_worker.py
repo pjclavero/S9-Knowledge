@@ -285,7 +285,8 @@ def test_sin_ningun_texto_legible_el_trabajo_falla(entorno, monkeypatch):
 
 
 def test_sin_esquema_en_neo4j_se_detiene_la_cola_y_no_se_gasta_mas_inferencia(entorno):
-    raiz, cola, job, _, doc = entorno
+    raiz, cola, job, reloj, doc = entorno
+    reloj[0] += 1                                            # el segundo, después
     (doc.parent / "b.txt").write_text(TEXTO + "\n\nY vuelven.", encoding="utf-8")
     otro = cola.encolar("boveda-a", "BovedaA", "notas/b.txt", hash_fichero(doc.parent / "b.txt"))
     motor, esc = MotorDoble(), EscritorDoble(falla=EsquemaIncompleto("faltan en el servidor"))
