@@ -48,7 +48,8 @@ from .identity import (LNK, PUB, _Union, Arista, Audiencia, EnlaceAlias, Grupo, 
                        tipos_compatibles, variante_grafica)
 from .lectores import madres, nivel_de, vistas_de_lectores
 from .langextract_adapter import (VERSION_INSTRUCCIONES, VERSIONES_INSTRUCCIONES, CacheRespuestas, MotivoFallo, PuenteProveedor,
-                                  RegistroLlamadas, ResultadoPasada, atributo, atributo_lista, ejecutar_pasada)
+                                  RegistroLlamadas, ResultadoPasada, atributo, atributo_lista, ejecutar_pasada,
+                                  es_pasajera)
 from . import factualidad_sintactica as fs
 from .regla_sintactica import sustenta_por_regla
 from .stanza_adapter import (AnalizadorStanza, MentionCandidate, ResultadoStanza, agrupar_ventanas, rss_pico_mib,
@@ -1605,6 +1606,8 @@ class _Ejecucion:
                     cands = lk.find(self.vault, [g.nombre, *perfil.aliases], self.m.config.limite_candidatos,
                                     alcance=alcance)
             except Exception as e:
+                if es_pasajera(e):       # p. ej. la guarda deniega cargar E5: el trabajo espera, no se degrada
+                    raise
                 busqueda_ok = False
                 self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
                 cands = []
@@ -2375,6 +2378,8 @@ class _Ejecucion:
                     if x is not None:
                         de_partida[eid] = x
         except Exception as e:
+            if es_pasajera(e):           # espera del entorno: sale del motor tal cual (interfaz con B, 24-12)
+                raise
             self.incidencia("busqueda_no_disponible", Severidad.error, detalle=type(e).__name__, retryable=True)
             return None
         out = []

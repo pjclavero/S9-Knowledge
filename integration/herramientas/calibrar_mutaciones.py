@@ -2702,7 +2702,7 @@ MUTACIONES = [
      '            if pendientes:\n                self._preparar_proveedores(t)', '            if False:\n                self._preparar_proveedores(t)',
      'tests/test_worker_fases.py::test_proveedores_que_no_sirven_detienen_antes_de_stanza_sin_gastar_el_trabajo'),
     ('WF8', 'con la guarda denegando se reclaman trabajos', 'worker.py',
-     '        if self.guarda_deniega():\n            return EN_ESPERA_GUARDA', '        if False:\n            return EN_ESPERA_GUARDA',
+     '        if self.guarda_deniega():\n            self._soltar_modelos_del_padre()', '        if False:\n            self._soltar_modelos_del_padre()',
      'tests/test_worker_fases.py::test_con_la_guarda_denegando_no_se_reclama_nada_y_la_emergencia_si_para'),
     ('WF9', 'la espera del entorno gasta reintentos', 'cola.py',
      '        n = int(t["reintentos"]) + (1 if cuenta else 0)', '        n = int(t["reintentos"]) + 1',
@@ -2723,6 +2723,19 @@ MUTACIONES = [
     ('WF12', 'el conjunto viejo no suelta sus modelos al refrescarse', 'worker.py',
      '            if liberar is not None:      # el conjunto viejo suelta', '            if False:      # el conjunto viejo suelta',
      'tests/test_worker_fases.py::test_refrescar_el_conjunto_suelta_los_modelos_del_viejo'),
+    # Revisión de 1788a23f: M1-M3 y la prueba conjunta.
+    ('WF13', 'esperando a la guarda, el worker retiene sus modelos', 'worker.py',
+     '            self._soltar_modelos_del_padre()    # mientras se espera', '            pass    # mientras se espera',
+     'tests/test_worker_fases.py::test_con_la_guarda_denegando_no_se_reclama_nada_y_la_emergencia_si_para'),
+    ('WF14', 'sin turno con la guarda permitiendo no cuenta', 'worker.py',
+     '                                         cuenta=self.guarda_permite())', '                                         cuenta=False)',
+     'tests/test_worker_fases.py::test_sin_turno_para_stanza_se_aplaza_con_el_motivo_del_coordinador'),
+    ('WF15', 'la emergencia antes de reclamar no detiene la cola', 'worker.py',
+     '            self.cola.detener(None, self.worker_id, motivo)', '            pass',
+     'tests/test_worker_fases.py::test_con_la_guarda_denegando_no_se_reclama_nada_y_la_emergencia_si_para'),
+    ('WF16', 'la guarda en la fase LLM gasta reintentos', 'worker.py',
+     '        if exc is not None and es_espera_del_entorno(exc):', '        if False:',
+     'tests/test_worker_fases.py::test_guarda_denegando_con_ollama_y_busqueda_reales_el_trabajo_espera_entero'),
 ]
 
 

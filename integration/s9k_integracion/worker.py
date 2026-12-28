@@ -333,6 +333,7 @@ class Worker:
         self.cola.liberar_huerfanos(self.huerfanos_s)
         self._limpiar_si_toca()
         if self.guarda_deniega():
+            self._soltar_modelos_del_padre()    # mientras se espera, el worker no retiene E5 ni la reserva del modelo
             return EN_ESPERA_GUARDA
         t = self.cola.reclamar(self.worker_id)
         if t is None:
@@ -595,8 +596,8 @@ class Worker:
             return                                       # espera del servidor de IA: sigue su camino de siempre
         except (ConfiguracionInvalida, ProveedorNoDisponible) as exc:
             self.cola.ceder(t["job_id"], t["bloqueado_por"])
-            raise ProveedoresInvalidos(f"proveedores_no_validos: {exc}; corríjase la configuración de proveedores "
-                                       "y reláncese el worker") from None
+            raise ProveedoresInvalidos(f"proveedores_no_validos: {exc}; corríjase la configuración de proveedores en "
+                                       "la web: el servicio vuelve a intentarlo solo cada minuto") from None
 
     def guarda_deniega(self) -> str | None:
         """Antes de reclamar un trabajo: con la guarda denegando no se reclama nada (es espera del entorno, no del
@@ -607,8 +608,17 @@ class Worker:
         if not r["configurada"] or r["permitido"]:
             return None
         if r.get("clase") == "emergencia":
-            raise parada_definitiva(f"guarda_emergencia: {r['motivo']} (antes de reclamar un trabajo)")
+            motivo = f"guarda_emergencia: {r['motivo']} (antes de reclamar un trabajo)"
+            self.cola.detener(None, self.worker_id, motivo)      # la web la enseña y una persona la levanta
+            raise parada_definitiva(motivo)
         return str(r["motivo"])
+
+    @staticmethod
+    def guarda_permite() -> bool:
+        """¿La guarda permite ahora (o no hay guarda)? Sin parar por nada: solo para clasificar una espera."""
+        from . import vigilancia as vig
+        r = vig.consultar_guarda_vigente(os.environ.get(vig.VARIABLE_GUARDA))
+        return not r["configurada"] or bool(r["permitido"])
 
     @staticmethod
     def _mensaje_seguro(exc: BaseException) -> str:
@@ -770,8 +780,11 @@ class Worker:
                     self.cola.ceder(t["job_id"], t["bloqueado_por"])
                     return JobState.pendiente
                 if m.startswith("espera_agotada"):
+                    # Con la guarda denegando es espera del entorno; con la guarda permitiendo, SÍ cuenta: un turno
+                    # que no llega nunca (p. ej. un modelo que no vence) acaba en decisión humana, no en espera sin fin.
                     return self._aplazar(t, "analisis_sin_turno", f"sin turno para el análisis lingüístico tras "
-                                         f"{self.espera_analisis_max_s:.0f} s ({m[:240]})", extra, cuenta=False)
+                                         f"{self.espera_analisis_max_s:.0f} s ({m[:240]})", extra,
+                                         cuenta=self.guarda_permite())
                 return self._aplazar(t, "analisis_en_espera", f"análisis lingüístico detenido ({m[:120]}); "
                                      "lo analizado se conserva", extra, cuenta=False)
             if rc == HIJO_PARADA:

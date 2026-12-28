@@ -171,7 +171,7 @@ def _construir(cfg: dict[str, Any], escritor: Any):
             worker.conjunto()
         except ProveedorNoDisponible as exc:
             raise ConfiguracionInvalida(f"sin proveedor activo: {exc}; actívese uno en la administración de "
-                                        "proveedores y reláncese el worker") from None
+                                        "proveedores: el servicio vuelve a intentarlo solo cada minuto") from None
     return lector, worker
 
 

@@ -66,3 +66,37 @@ def test_excepcion_no_declarada_sigue_siendo_fallo_del_fragmento():
                                                                                VerificadorFalso()))
     assert chs[1].chunk_id in lote.chunk_ids_failed + lote.chunk_ids_pending
     assert chs[1].chunk_id not in lote.chunk_ids_processed
+
+
+class BusquedaCaida:
+    """La búsqueda de candidatas (E5) con la guarda denegando su carga: excepción pasajera."""
+
+    def __init__(self, error=Caida):
+        self.error, self.llamadas = error, 0
+
+    def find(self, vault_id, names, limit=10, *, alcance=None):
+        self.llamadas += 1
+        raise self.error("la guarda deniega cargar los embeddings")
+
+    def find_contextual(self, vault_id, profile, limit=10, *, alcance=None):
+        self.llamadas += 1
+        raise self.error("la guarda deniega cargar los embeddings")
+
+    def get_entity(self, vault_id, entity_id, *, alcance=None):
+        raise self.error("la guarda deniega cargar los embeddings")
+
+
+def test_busqueda_pasajera_sale_del_motor_sin_degradar_el_lote():
+    """Revisión de 1788a23f, A2: si la búsqueda cae por algo pasajero (la guarda deniega E5), no se anota
+    `busqueda_no_disponible` ni sigue el lote sin candidatas: la excepción sale y el worker espera."""
+    b = BusquedaCaida()
+    with pytest.raises(Caida):
+        MotorIntegrado(analizador=AnalizadorFalso({})).process(_chs(), contexto(Gen(), VerificadorFalso(), b))
+    assert b.llamadas >= 1
+
+
+def test_busqueda_rota_sin_declarar_sigue_siendo_incidencia():
+    """Caso contrario: una excepción no declarada pasajera sigue como `busqueda_no_disponible` (no sale)."""
+    lote = MotorIntegrado(analizador=AnalizadorFalso({})).process(
+        _chs(), contexto(Gen(), VerificadorFalso(), BusquedaCaida(Rota)))
+    assert "busqueda_no_disponible" in {i.code for i in lote.issues}
