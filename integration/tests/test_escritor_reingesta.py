@@ -529,6 +529,38 @@ def test_listar_da_todo_lo_de_una_boveda_en_la_misma_transaccion(mundo):
     assert {(e, r["id"]): r for e, rs in por_etiqueta.items() for r in rs} == mundo.almacen.volcado(V) and len(revision) == 1
 
 
+@pytest.mark.parametrize("cambia", ["su texto", "su región", "su sitio", "no viene"])
+def test_un_fragmento_publicado_no_se_vuelve_a_publicar_con_otro_texto(esc, cambia):  # noqa: F811
+    """La misma versión leída de otra manera, con los mismos ids: se rechaza entera, sin decir qué texto era. Releída igual, no cambia nada."""
+    def lote(frase="Ana guarda la llave", plano="Plano del sótano", antes="Bruma es un puerto"):
+        l = Lote("a", doc="leído")
+        l.frase(antes, citada=False)
+        e = l.frase(frase)
+        l.region(plano, None)
+        l.afirma(l.entidad("Ana", e), "guarda", "algo", e)
+        return l
+    assert esc.publish(*lote().lote()).state == "publicado"
+    antes = esc.almacen.volcado(V)
+    assert esc.publish(*lote().lote()).state == "publicado" and esc.almacen.volcado(V) == antes
+    otro = lote(**{"su texto": {"frase": "Ana guarda la nave"}, "su región": {"plano": "Plano del sobrado"}}.get(cambia, {}))
+    b, chunks = otro.lote()
+    suyo = otro.frases[1]["id"]
+    if cambia == "su sitio":
+        c = chunks[suyo]
+        chunks[suyo] = c.model_copy(update={"char_start": c.char_start + 1, "char_end": c.char_end + 1})
+        for e in b.evidences:
+            if e.char_start is not None:
+                e.char_start, e.char_end = e.char_start + 1, e.char_end + 1
+    elif cambia == "no viene":
+        viejo = Lote("viejo", ambito=None, nivel=None, version="1.1.0", doc="leído")
+        viejo.frase("Bruma es un puerto", citada=False)
+        viejo.entidad("Ana", viejo.frase("Ana guarda la nave"))
+        b, chunks = viejo.lote()[0], None
+    r = esc.publish(b, chunks)
+    assert (r.state, [(x.code, x.object_id) for x in r.rejected]) == ("rechazado", [("FRAGMENTO_DISTINTO", suyo)])
+    assert "Ana" not in r.rejected[0].message_es and esc.almacen.volcado(V) == antes
+
+
 def test_un_id_de_evidencia_repetido_con_otra_cita_es_otra_evidencia(esc):  # noqa: F811
     def lote(quien):
         l = Lote("a")
