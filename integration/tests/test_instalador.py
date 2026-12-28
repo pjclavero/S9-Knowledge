@@ -36,7 +36,8 @@ def test_worker_json_lleva_lo_medido_y_conserva_lo_que_alguien_cambio():
 
 
 def test_el_worker_admite_la_configuracion_que_escribe_el_instalador(tmp_path):
-    f, nueva = tmp_path / "worker.json", config_worker.fundir({}, str(tmp_path), str(tmp_path / "estado"), "")[0]
+    f, nueva = tmp_path / "worker.json", config_worker.fundir({}, str(tmp_path / "bovedas"), str(tmp_path / "estado"), "")[0]
+    (tmp_path / "bovedas").mkdir()
     f.write_text(json.dumps(nueva), encoding="utf-8")
     assert leer_config(f)["max_salida_tokens"] == 3072          # «tokens» aquí es un tope, no una credencial
     for malo in ({"max_salida_tokens": "x"}, {"token": 1}, {"escritor_opciones": {"max_salida_tokens": 1}}):
