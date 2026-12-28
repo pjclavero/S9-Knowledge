@@ -76,6 +76,7 @@ def con_lo_del_sistema(w):
     w.ordenes.proveedores(w.raiz, "alta", {"provider_id": "propio", "kind": "openai_compatible", "local": True, "capabilities": ["generacion", "verificacion"],
                                            "model": "modelo-de-prueba"}, base_url="http://localhost:9/v1", motivo="prueba")
     w.ordenes.origenes(w.raiz, "alta", nombre="nube", url_webdav="https://nube.prueba/dav", usuario="lector", motivo="prueba")
+    w.ordenes.origenes(w.raiz, "admitir_subidas", "nube", True, motivo="prueba")
     return w
 
 

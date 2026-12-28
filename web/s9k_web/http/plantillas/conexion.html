@@ -5,7 +5,7 @@
 {% set aqui = "/administracion/conexiones/" ~ v.nombre %}
 <p><a href="/administracion/conexiones">Conexiones con Nextcloud</a></p>
 <h1>{{ v.nombre }}</h1>
-<p class="tipo">Solo lectura · {{ "En Internet" if v.publica else "En la red propia" }}</p>
+<p class="tipo">{{ "Admite subidas" if v.admite_subidas else "Solo lectura" }} · {{ "En Internet" if v.publica else "En la red propia" }}</p>
 {{ m.errores_de(errores) }}
 {% for x in v.avisos %}<p class="advertencia">{{ x }}</p>{% endfor %}
 {% if prueba %}
@@ -43,6 +43,13 @@
 <p id="credencial-ayuda" class="ayuda">Mejor una propia de esta aplicación, creada en Nextcloud, y no la de la cuenta. Se guarda cifrada y no vuelve a enseñarse.</p>
 {% endcall %}
 {% if v.credencial.existe %}{{ m.orden(aqui, csrf, "Borrar la credencial", [("borrar_credencial", "Borrarla")], "motivo-borrar") }}{% endif %}
+{% if v.admite_subidas %}
+{{ m.orden(aqui, csrf, "Dejar de admitir subidas", [("no_admitir_subidas", "Dejarla en solo lectura")], "motivo-subidas") }}
+{% else %}
+{% call m.orden(aqui, csrf, "Admitir subidas", [("admitir_subidas", "Admitirlas")], "motivo-subidas") %}
+<p>Quien dirige una bóveda entera podrá añadirle documentos por esta conexión. No podrá sobrescribir, borrar, mover ni crear carpetas. La cuenta de Nextcloud necesita permiso para crear ficheros ahí.</p>
+{% endcall %}
+{% endif %}
 {% call m.orden(aqui, csrf, "Quitar la conexión", [("baja", "Quitarla")], "motivo-baja") %}
 <p>Se borra también su credencial. En el servidor y en lo ya publicado no cambia nada.</p>
 <label for="confirma-baja">Para confirmarlo, escribe {{ v.nombre }}</label>

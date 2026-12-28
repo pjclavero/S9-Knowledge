@@ -239,6 +239,27 @@ class AplicadaEnParte(OrdenNoAplicable):
         self.aplicadas, self.pendientes, self.sin_confirmar = aplicadas, pendientes, sin_confirmar
 
 
+class NoSePuedeSubir(OrdenNoAplicable):
+    """No se ha añadido el documento. El motivo, por su código; de la conexión y del servidor no se cuenta nada a quien no los administra."""
+
+    MOTIVOS = {
+        "ya_existe": "Ya hay algo con ese nombre en la carpeta de la bóveda, y no se sobrescribe. Ponle otro nombre al fichero.",
+        "nombre_no_valido": "El nombre del fichero no sirve. Quítale barras y signos como : * ? \" < > |, y que no empiece por un punto.",
+        "formato_no_admitido": "Ese formato no se lee.",
+        "vacio": "Elige un fichero que no esté vacío.",
+        "demasiado_grande": "El fichero es demasiado grande.",
+        "sin_conexion": "Ninguna conexión que admita subidas llega a esta bóveda. Díselo a quien administra el sistema.",
+        "varias_conexiones": "Hay más de una conexión con esta bóveda y no se sabe por cuál subirlo. Díselo a quien administra el sistema.",
+        "sin_espacio": "En el servidor de los documentos no queda sitio.",
+        "sin_permiso": "La cuenta de la conexión no puede escribir en esa carpeta. Díselo a quien administra el sistema.",
+    }
+
+    def __init__(self, codigo: str) -> None:
+        super().__init__(codigo)
+        self.codigos = [codigo]
+        self.mensaje_es = "No se ha subido. " + self.MOTIVOS.get(codigo, "El servidor de los documentos no ha respondido o no lo admite.")
+
+
 class SinConfirmar(ErrorLectura):
     """Algo falló cuando la orden ya se estaba ejecutando y no se ha podido comprobar si quedó hecha."""
 

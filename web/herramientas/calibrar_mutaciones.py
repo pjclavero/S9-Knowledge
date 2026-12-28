@@ -535,6 +535,8 @@ MUTACIONES = [
     ("B88", "la página entera, a quien no ve lo sin clasificar", P, "self._ve(M.DOCUMENTO, documento_id) and self.sin_clasificar_visible(self._b.vault_id, d[\"ambito_id\"]) and all(",
      "self._ve(M.DOCUMENTO, documento_id) and all("),
     ("B89", "la página entera, con un fragmento que no ve", P, "self._por_su_nivel(e, r) for e in (M.FRAGMENTO, M.EVIDENCIA)", "True for e in (M.FRAGMENTO, M.EVIDENCIA)"),
+    ("H9", "cualquier formulario admite un fichero", "http/aplicacion.py", "MAX_SUBIDA if sube else 0)", "MAX_SUBIDA)"),
+    ("H10", "subir documentos se ofrece a quien no dirige la bóveda", O, "        self._autorizar(persona_id, vault_id, ambito_raiz(vault_id), Permiso.dirigir)\n        try:", "        try:"),
     ("H8", "un worker parado, como en marcha", J, "self.cola.reloj() - senal <= self._silencio_s", "True"),
     ("H1", "la portada de la administración no lleva a lo que no ve nadie", "http/plantillas/cuentas.html", "{% if bovedas %}", "{% if false %}"),
     ("H2", "a quien solo dirige se le trata como a quien administra, en las personas", "http/rutas_accesos.py",

@@ -18,7 +18,7 @@ import uuid
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from functools import partial
-from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
+from typing import Any, BinaryIO, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from pydantic import ValidationError
 
@@ -48,7 +48,7 @@ from s9k_contrato.publicacion import (
 from s9k_contrato.web import ContextoLector, Permiso
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
-from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
+from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro, SubidaRechazada, SubidaSinConfirmar
 from s9k_integracion.escritor import EscritorCanonico, catalogo, fuentes, modelo as M
 from s9k_integracion.escritor.alcance import (A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, abiertas_sin_cita, con_todo_lo_suyo, dejan_de_leer, denegado_por,
                                               planificar_correccion, siguen_revelados, siguen_sin_verse, vale_tambien)
@@ -72,7 +72,7 @@ from .base import Base, motivo_valido
 from .directorio import GESTION, AdministracionAccesos
 from .errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
-                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, OrdenNoAplicable, OtraParada, PeticionInvalida,
+                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, NoSePuedeSubir, OrdenNoAplicable, OtraParada, PeticionInvalida,
                       RegresoCambiado, RevelacionNoAdmitida, SiguenRevelados, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia,
                       VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
@@ -115,9 +115,9 @@ CONSULTAS_PROVEEDORES = frozenset({"listar", "ver", "ajustes", "auditoria", "cos
 CAMBIOS_PROVEEDORES = frozenset({
     "alta", "editar", "baja", "permitir_externos", "activar", "guardar_credencial", "borrar_credencial", "aceptar_privado",
     "retirar_privado", "autorizar_en_evaluacion", "retirar_de_evaluacion", "seleccionar", "probar"})
-#: Las de `AdministracionOrigenes` (Nextcloud, solo lectura). `probar` y `listar_bovedas` se conectan.
+#: Las de `AdministracionOrigenes` (Nextcloud). Subir un documento no es de ellas: va con `subir_documento`. `probar` y `listar_bovedas` se conectan.
 CONSULTAS_ORIGENES = frozenset({"listar", "ver", "auditoria", "listar_bovedas"})
-CAMBIOS_ORIGENES = frozenset({"alta", "guardar_credencial", "borrar_credencial", "baja", "probar"})
+CAMBIOS_ORIGENES = frozenset({"alta", "guardar_credencial", "borrar_credencial", "baja", "probar", "admitir_subidas"})
 
 
 #: Lo que tiene nivel propio y se enseña al cerrar un documento. Los fragmentos se enseñan por sus citas.
@@ -1644,6 +1644,33 @@ class ServicioOrdenes(DesdeUnaVista):
             cx.solicitar()
             with _sin_detalles():
                 self._con_trabajos().control.procesar_boveda(vault_id)
+
+    @de_una_boveda
+    def admite_subidas(self, persona_id: str, vault_id: str) -> bool:
+        """Si se ofrece `subir_documento`, a quien podría darla. Sin conectar con el servidor."""
+        self._autorizar(persona_id, vault_id, ambito_raiz(vault_id), Permiso.dirigir)
+        try:
+            return self._origenes is not None and self._origenes.admite_subidas()
+        except ErrorIntegracion:                              # las conexiones no se pueden leer: lo dice su pantalla
+            return False
+
+    @de_una_boveda
+    def subir_documento(self, persona_id: str, vault_id: str, nombre: str, fichero: BinaryIO, tamano: int, motivo: str) -> None:
+        """Lo añade a la carpeta de la bóveda en Nextcloud, sin sobrescribir nada. Entra como cualquier otro: lo encuentra el lector y queda sin
+        clasificar. Quien dirige la bóveda entera, y solo por una conexión que las admita. El nombre no va al registro."""
+        motivo, raiz = motivo_valido(motivo), ambito_raiz(vault_id)
+        with self._orden(persona_id, vault_id, raiz, Permiso.dirigir, "subir_documento", None, motivo=motivo) as cx:
+            if self._origenes is None:
+                raise NoSePuedeSubir("sin_conexion")
+            cx.solicitar()
+            try:
+                self._origenes.subir(persona_id, vault_id, nombre, fichero, tamano)
+            except SubidaRechazada as e:
+                raise NoSePuedeSubir(e.codigo) from None
+            except SubidaSinConfirmar:                        # `_orden` lo anota y lo dice así
+                raise
+            except ErrorIntegracion as e:                      # antes de enviar nada
+                raise NoSePuedeSubir(e.codigo) from None
 
     @de_una_boveda
     def pausar(self, persona_id: str, motivo: str, vault_id: str | None = None) -> bool:

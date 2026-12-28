@@ -7,6 +7,8 @@ from urllib.parse import quote
 
 from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
+from s9k_integracion.origenes import MAX_SUBIDA
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
@@ -17,6 +19,7 @@ from ..errores import ErrorLectura, NoEncontrado, PeticionInvalida, SesionNoVali
 from . import (rutas_acceso, rutas_accesos, rutas_boveda, rutas_bovedas, rutas_cola, rutas_conexiones, rutas_correccion, rutas_cuentas, rutas_direccion,
                rutas_grafo, rutas_ordenes, rutas_partida, rutas_proveedores)
 from .nucleo import AQUI, Ajustes, Servicios, Web, ir
+from .rutas_cola import SUBIDAS, exigir_subidas
 from .sesion import ENTRAR, leer_formulario
 
 _log = logging.getLogger("s9k_web.http")
@@ -81,7 +84,11 @@ def crear_aplicacion(servicios: Servicios, ajustes: Ajustes) -> FastAPI:
     async def proteger(request: Request) -> None:
         """Toda ruta pasa por aquí: lo que no sea de lectura trae un formulario nuestro, o no llega a la ruta."""
         if request.method not in LECTURA:
-            request.state.formulario = await leer_formulario(request, ajustes.origenes)
+            sube = SUBIDAS.fullmatch(request.url.path)
+            if sube and request.headers.get("content-type", "").lower().startswith("multipart/"):
+                # Antes de recibir el fichero: puede ser grande, y no es para cualquiera.
+                await run_in_threadpool(exigir_subidas, web, request, sube[1])
+            request.state.formulario = await leer_formulario(request, ajustes.origenes, MAX_SUBIDA if sube else 0)
 
     app = FastAPI(
         title="S9-Knowledge", dependencies=[Depends(proteger)], openapi_url=None, docs_url=None, redoc_url=None,

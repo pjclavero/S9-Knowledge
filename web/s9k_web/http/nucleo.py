@@ -65,6 +65,7 @@ AVISOS = {
     "cola_ya_procesado": "Ya se había procesado: no hay nada nuevo que leer en él.",
     "cola_encolado_en_pausa": "Está en la cola, que está en pausa: esperará a que se quite.",
     "boveda_encolada": "Lo nuevo y lo cambiado está en la cola. Lo que ya se había procesado no se repite.",
+    "documento_subido": "Subido a la carpeta de la bóveda. Saldrá aquí cuando se vuelva a mirar la carpeta, en unos minutos, y entrará sin clasificar.",
     "pausada": "En pausa. Lo que estaba en marcha para al acabar el fragmento que está leyendo, y conserva lo hecho.",
     "ya_pausada": "Ya estaba en pausa.",
     "sin_pausa": "Pausa quitada.",

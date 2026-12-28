@@ -9,15 +9,17 @@ from datetime import timedelta
 
 import pytest
 
-from http_cliente import a_la_vista, campos, montar
+from http_cliente import ORIGEN, a_la_vista, campos, montar
 from mundo import P1_, R, T, V, Mundo, derive_id
 from ocultaciones import COMPRA, cuaderno, ocultar_pasaje, oculto, ocultos_en
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
+from s9k_integracion.errores import SubidaRechazada, SubidaSinConfirmar
 from s9k_integracion.escritor import modelo as M
+from s9k_integracion.origenes import AdministracionOrigenes
 from s9k_web import AdministracionAccesos, salud, textos
 from s9k_web.errores import NoDisponible, SinPermiso
-from s9k_web.http import etiquetas
+from s9k_web.http import aplicacion, etiquetas
 from test_http_lectura import dentro
 
 B = f"/bovedas/{V}"
@@ -325,3 +327,54 @@ def test_una_conexion_nunca_ensena_su_credencial(w):
     r = raiz.enviar(una, {"csrf": datos["csrf"], "que": "probar", "motivo": "m"})
     assert r.estado == 200 and "La prueba ha fallado" in r.texto
     assert raiz.enviar(una, {"csrf": datos["csrf"], "que": "baja", "confirmacion": "nube", "motivo": "m"}).estado == 303 and raiz.ver(una).estado == 404
+
+
+def con_fichero(n, ruta: str, datos: dict[str, str], nombre: str = "acta.pdf", texto: bytes = b"hoja", origen: str = ORIGEN):
+    partes = "".join(f'--corte\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in datos.items())
+    partes += f'--corte\r\nContent-Disposition: form-data; name="fichero"; filename="{nombre}"\r\nContent-Type: application/pdf\r\n\r\n'
+    return n.pedir("POST", ruta, partes.encode() + texto + b"\r\n--corte--\r\n", {"content-type": "multipart/form-data; boundary=corte", "origin": origen})
+
+
+def test_subir_un_documento_es_de_quien_dirige_la_boveda_y_solo_donde_se_admite(w, monkeypatch):
+    app = montar(w)
+    raiz, g, d, j, ajena = (dentro(app, x) for x in ("raíz", "general", "directora", "jugador", "ajena"))
+    pagina, llegan = f"{B}/procesamiento", []
+    ruta, una = f"{pagina}/subir", f"{CONEXIONES}/nube"
+
+    def subir(self, actor, vault_id, nombre, fichero, tamano):
+        llegan.append((actor, vault_id, nombre, fichero.read(), tamano))
+    monkeypatch.setattr(AdministracionOrigenes, "subir", subir)
+    w.ordenes.origenes(w.raiz, "alta", nombre="nube", url_webdav="https://nube.prueba/dav", usuario="lector", motivo="m")
+    datos = {"csrf": g.csrf(), "motivo": "de la última sesión"}
+    assert "Subir un documento" not in g.ver(pagina).texto and con_fichero(g, ruta, datos).estado == 409
+    assert "Solo lectura" in raiz.ver(una).texto
+    assert raiz.enviar(una, {"csrf": raiz.csrf(), "que": "admitir_subidas", "motivo": "m"}).estado == 303 and "Admite subidas" in raiz.ver(una).texto
+
+    p = g.ver(pagina).texto
+    assert "Subir un documento" in p and f'action="{ruta}" enctype="multipart/form-data"' in p
+    for quien, estado in ((d, 403), (j, 403), (ajena, 404)):                    # dirigir una partida no basta: va a la bóveda entera
+        assert con_fichero(quien, ruta, {**datos, "csrf": quien.csrf()}).estado == estado
+    assert "Subir un documento" not in d.ver(pagina).texto + j.ver(pagina).texto
+    assert con_fichero(g, ruta, {"motivo": "m"}).estado == con_fichero(g, ruta, {**datos, "csrf": "0" * 64}).estado == 403
+    assert con_fichero(g, ruta, datos, origen="https://mal.example").estado == 403
+    assert con_fichero(g, ruta, {**datos, "motivo": " "}).estado == 400 and con_fichero(g, ruta, datos, nombre="", texto=b"").estado == 409
+    assert con_fichero(g, pagina, {**datos, "que": "pausar"}).estado == 400     # ninguna otra admite ficheros
+    assert g.enviar(ruta, {"csrf": datos["csrf"], "motivo": "m"}).estado == 409 and llegan == []
+    r = con_fichero(g, ruta, datos)
+    assert r.estado == 303 and "aviso=documento_subido" in r.cabecera("location")
+    assert llegan == [(w["general"], V, "acta.pdf", b"hoja", 4)]
+    ultimo = w.registro()[-1]
+    assert (ultimo["accion"], ultimo["resultado"]) == ("subir_documento", "hecha") and "acta.pdf" not in repr(w.registro())
+
+    def falla(e):
+        def subir(self, *datos):
+            raise e
+        monkeypatch.setattr(AdministracionOrigenes, "subir", subir)
+        return con_fichero(g, ruta, datos)
+    r = falla(SubidaRechazada("nube: ya está", codigo="ya_existe"))
+    assert r.estado == 409 and "no se sobrescribe" in r.texto and "nube:" not in r.texto
+    r = falla(SubidaRechazada("nube: HTTP 418"))
+    assert r.estado == 409 and "418" not in r.texto
+    assert falla(SubidaSinConfirmar("nube: se cortó")).estado == 503 and w.registro()[-1]["resultado"] == "sin_confirmar"
+    monkeypatch.setattr(aplicacion, "MAX_SUBIDA", 10)
+    assert con_fichero(g, ruta, datos, texto=b"x" * 70_000).estado == 413

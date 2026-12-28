@@ -104,6 +104,18 @@ class OrigenNoDisponible(ErrorIntegracion):
     codigo = "origen_no_disponible"
 
 
+class SubidaRechazada(ErrorIntegracion):
+    """No se ha subido nada; el código dice por qué."""
+
+    codigo = "subida_rechazada"
+
+
+class SubidaSinConfirmar(ErrorIntegracion):
+    """Se envió y no se sabe si el servidor lo guardó: antes de repetirlo hay que mirarlo."""
+
+    codigo = "subida_sin_confirmar"
+
+
 class CosteAgotado(ErrorIntegracion):
     """La petición superaría el tope de gasto declarado para el proveedor externo: no se envía."""
 
