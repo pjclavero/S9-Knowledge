@@ -20,7 +20,7 @@ def test_corta_como_el_worker_y_cuenta_lo_que_cambia(forma):
     m, azar = medir.Medida(100, forma), random.Random(1)
     nombre, separa = medir.FORMAS[forma]
     chunks = fragmentar(leer_texto(separa.join(b.texto for b in m.bloques).encode(), nombre=nombre), vault_id=V, vault_path=nombre,
-                        source_hash="a" * 64, document_revision=1, run_id=derive_id("run", V, "1"), job_id=derive_id("job", V, "1"),
+                        source_hash="sha256:" + "a" * 64, document_revision=1, run_id=derive_id("run", V, "1"), job_id=derive_id("job", V, "1"),
                         config_snapshot_id=config_id("prueba", "1"))
     assert m.textos == [c.text for c in chunks] and len(chunks) > 5
     assert m.con({}, azar) == {"fragmentos": len(chunks), "rehechos": 0, "tocados": 0}
