@@ -6,6 +6,8 @@
 <dl>
   <dt>Quien lee los documentos</dt>
   <dd>{% if s.worker_vivo is none %}Este servidor no tiene acceso a la cola de procesamiento.
+  {% elif s.detenido == "parada" %}<span class="marca-matiz">Detenido</span> Se detuvo por una emergencia. Para que vuelva, primero hay que levantar la parada y después {{ ARRANCAR_INGESTA }}.
+  {% elif s.detenido %}<span class="marca-matiz">Parado</span> La parada ya se ha levantado, pero no ha vuelto a dar señales: {{ ARRANCAR_INGESTA }}.
   {% elif s.ultima_senal is none %}<span class="marca-matiz">Todavía no ha arrancado</span> Nunca ha dado señales: hay que ponerlo en marcha en el servidor.
   {% elif not s.worker_vivo %}<span class="marca-matiz">Parado</span> Sin señales desde el {{ s.ultima_senal|instante }}. Nada se lee hasta que vuelva a ponerse en marcha en el servidor.
   {% else %}En marcha. Última señal, el {{ s.ultima_senal|instante }}; {{ "leyendo " ~ s.leyendo|cuantos("documento", "documentos") if s.leyendo else "sin nada a medio leer" }}.

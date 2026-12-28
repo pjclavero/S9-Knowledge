@@ -120,10 +120,15 @@ class Trabajos:
         return [OmitidoView(ruta=x.ruta, motivo=x.motivo) for x in self.lector.bovedas()[1]]
 
     def salud(self) -> dict[str, Any]:
-        """Del worker. Mientras lee un documento largo no hay pasadas: entonces cuenta su latido."""
+        """Del worker. Mientras lee un documento largo no hay pasadas: entonces cuenta su latido. Con una parada se cierra y el sistema no lo
+        relanza, así que sus señales de antes de levantarla no dicen que siga; tampoco si alguien lo arranca con ella en pie, que se cierra otra vez."""
+        parada, levantada = self.cola.parada(), max((x["momento"] for x in self.cola.registro_decisiones() if x["accion"] == "levantar_parada"),
+                                                    default=None)
         pasada, marcha = self.lector.ultima_pasada(), self.cola.trabajos(estado=JobState.ejecutando)
         senal = max([*([pasada["acabada"]] if pasada else []), *(t["latido"] for t in marcha if t["latido"] is not None)], default=None)
-        return {"ultima_senal": senal, "worker_vivo": senal is not None and self.cola.reloj() - senal <= self._silencio_s,
+        ha_vuelto = levantada is None or (senal is not None and senal > levantada)
+        return {"ultima_senal": senal, "detenido": "parada" if parada is not None else None if ha_vuelto else "sin_arrancar",
+                "worker_vivo": senal is not None and parada is None and ha_vuelto and self.cola.reloj() - senal <= self._silencio_s,
                 "leyendo": len(marcha), "ultima_pasada": pasada["acabada"] if pasada else None,
                 "avisos": [OmitidoView(ruta=x["vault_id"], motivo=x["motivo"]) for x in pasada["avisos"]] if pasada else []}
 

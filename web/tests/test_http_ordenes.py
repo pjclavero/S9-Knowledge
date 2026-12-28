@@ -94,11 +94,12 @@ def test_cerrar_un_documento_ensena_lo_que_se_cierra_con_el(w):
     assert g.enviar(B + ruta, datos).estado == 200 and j.ver(mapa).estado == 404
 
 
-def test_al_abrir_a_direccion_un_documento_secreto_se_dice_que_lo_publico_sigue_a_la_vista_y_como_cerrarlo_todo(w):
+@pytest.mark.parametrize("nivel_suyo, dicho", [("secreto", "Secreto"), ("futuro", "Futuro")])
+def test_al_abrir_a_direccion_un_documento_reservado_se_dice_que_lo_publico_sigue_a_la_vista_y_como_cerrarlo_todo(w, nivel_suyo, dicho):
     docs = {}
     for nombre, publica in (("dos", True), ("tres", True), ("sin nada público", False)):
         l = Lote(nombre, doc=nombre)
-        l.afirma(l.referir(ANA), "teme", f"lo {nombre}", l.frase(f"Ana teme lo {nombre}", nivel="secreto"))
+        l.afirma(l.referir(ANA), "teme", f"lo {nombre}", l.frase(f"Ana teme lo {nombre}", nivel=nivel_suyo))
         if publica:
             l.afirma(ANA, "cuida", f"lo {nombre}", l.frase(f"Ana cuida lo {nombre}"), clave=f"cuida {nombre}")
         w.mundo.lote(l)
@@ -113,10 +114,11 @@ def test_al_abrir_a_direccion_un_documento_secreto_se_dice_que_lo_publico_sigue_
     def se_lee(nombre):
         return j.ver(f"{B}/afirmaciones/{derive_id('clm', V, f'cuida {nombre}')}").estado == 200
     for nombre in docs:                                        # también si no tiene nada público: que faltara lo diría
-        assert [textos.DE_SECRETO_A_DIRECCION in html.unescape(ver(nombre, n)) for n in ("director", "secreto", "general")] == [True, False, False]
+        assert [textos.ABRIR_A_DIRECCION.format(dicho) in html.unescape(ver(nombre, n)) for n in ("director", nivel_suyo, "general")] == [
+            True, False, False]
     # Y es verdad lo que dice.
     assert se_lee("dos") and se_lee("tres")
-    for nombre, nivel, sigue in (("dos", "director", True), ("tres", "secreto", False)):
+    for nombre, nivel, sigue in (("dos", "director", True), ("tres", nivel_suyo, False)):
         assert g.enviar(B + docs[nombre], {**campos(ver(nombre, nivel), docs[nombre]), "motivo": "m"}).estado == 200
         assert se_lee(nombre) == sigue
 

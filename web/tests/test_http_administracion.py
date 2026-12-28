@@ -105,6 +105,24 @@ def test_el_estado_dice_que_se_ha_parado_y_desde_cuando(w, monkeypatch):
     assert "No contesta No se puede consultar" in lee() and "casa (m): No contesta no responde" in lee() and "con nada" not in lee()
 
 
+def test_tras_una_parada_no_esta_en_marcha_hasta_que_se_levanta_y_vuelve_a_arrancar(w):
+    raiz = dentro(montar(w), "raíz")
+    lee = lambda: " ".join(a_la_vista(raiz.ver("/administracion/estado").texto).split())  # noqa: E731
+    w.pasadas()
+    assert "En marcha." in lee()
+    w.cola.detener(None, "w", "guarda_emergencia: prueba")    # el proceso termina: su última señal es de ahora mismo
+    for _ in range(2):
+        assert "En marcha." not in lee() and "Detenido" in lee() and textos.ARRANCAR_INGESTA in lee()
+        w.pasadas()                                           # lo arrancan sin levantarla: da una pasada y se cierra otra vez
+    p = raiz.ver(COLA).texto
+    assert textos.ARRANCAR_INGESTA in a_la_vista(p)
+    r = raiz.enviar(COLA, {**campos(p, COLA), "que": "levantar", "motivo": "revisado"})
+    assert r.estado == 303 and textos.ARRANCAR_INGESTA in a_la_vista(raiz.ver(r.cabecera("location")).texto)
+    assert "En marcha." not in lee() and "La parada ya se ha levantado" in lee()
+    w.pasadas()
+    assert "En marcha." in lee()
+
+
 def test_una_parte_que_se_queda_colgada_no_hace_esperar_a_las_demas(w, monkeypatch):
     raiz, suelta, veces = dentro(montar(w), "raíz"), threading.Event(), []
 

@@ -544,6 +544,8 @@ MUTACIONES = [
     ("H9", "cualquier formulario admite un fichero", "http/aplicacion.py", "MAX_SUBIDA if sube else 0)", "MAX_SUBIDA)"),
     ("H10", "subir documentos se ofrece a quien no dirige la bóveda", O, "        self._autorizar(persona_id, vault_id, ambito_raiz(vault_id), Permiso.dirigir)\n        try:", "        try:"),
     ("H8", "un worker parado, como en marcha", J, "self.cola.reloj() - senal <= self._silencio_s", "True"),
+    ("H15", "una parada en pie, como un silencio cualquiera", J, '"parada" if parada is not None else None if ha_vuelto', "None if ha_vuelto"),
+    ("H16", "el worker, en marcha en cuanto se levanta la parada", J, "levantada is None or (senal is not None and senal > levantada)", "True"),
     ("H1", "la portada de la administración no lleva a lo que no ve nadie", "http/plantillas/cuentas.html", "{% if bovedas %}", "{% if false %}"),
     ("H2", "a quien solo dirige se le trata como a quien administra, en las personas", "http/rutas_accesos.py",
      "gestiona = administra(yo, vault_id, b.activo) ", "gestiona = True "),
