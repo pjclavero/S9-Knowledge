@@ -8,7 +8,7 @@ from starlette.responses import Response
 from s9k_contrato.ids import ambito_raiz
 
 from .. import textos
-from ..errores import (CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, NoEncontrado, OrdenNoAplicable, PeticionInvalida,
+from ..errores import (CredencialesInvalidas, DemasiadosALaVez, DemasiadosIntentos, NoDisponible, NoEncontrado, OrdenNoAplicable, PeticionInvalida,
                        SinConfirmar)
 from .nucleo import Web, falta_motivo, formulario, ir
 from .sesion import origen_de
@@ -39,11 +39,18 @@ def registrar(app: FastAPI, web: Web) -> None:
                           nombres=web.accesos().nombres_de_bovedas(yo, todas))
 
     # ------------------------------------------------------------- prepararla, o cambiarle el nombre
+    def nombre_actual(yo: str, vault_id: str) -> str | None:
+        """`None` es «sin preparar». Si no se ha podido leer no se dice eso: se ofrecería prepararla y perdería el nombre que tuviera."""
+        nombres = web.accesos().nombres_de_bovedas(yo, [vault_id])
+        if vault_id not in nombres:
+            raise NoDisponible
+        return nombres[vault_id]
+
     def con_nombre(request: Request, yo: str, vault_id: str, estado: int = 200, errores: list[str] | None = None,
                    escrito: str | None = None, motivo: str = "") -> Response:
         if vault_id not in web.todas():
             raise NoEncontrado
-        actual = web.accesos().nombres_de_bovedas(yo, [vault_id]).get(vault_id)
+        actual = nombre_actual(yo, vault_id)
         return web.pagina(request, "preparar.html", estado, vault_id=vault_id, actual=actual, errores=errores or [], motivo=motivo,
                           escrito=(actual or "") if escrito is None else escrito)
 
@@ -62,7 +69,7 @@ def registrar(app: FastAPI, web: Web) -> None:
             return con_nombre(request, yo, vault_id, PeticionInvalida.estado, errores, nombre, motivo)
         if vault_id not in web.todas():
             raise NoEncontrado
-        nueva = web.accesos().nombres_de_bovedas(yo, [vault_id]).get(vault_id) is None
+        nueva = nombre_actual(yo, vault_id) is None
         try:
             web.ordenes_del_panel().preparar_boveda(yo, vault_id, nombre, motivo)
         except (OrdenNoAplicable, SinConfirmar) as e:
