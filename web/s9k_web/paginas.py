@@ -5,11 +5,13 @@ en una y con tope de tiempo, de memoria y de tamaño. Se dibuja desde una copia 
 también si el servicio se cae: el del montaje podría cambiar entretanto. La imagen no se guarda."""
 from __future__ import annotations
 
+import contextlib
 import shutil
 import subprocess
 import tempfile
 import threading
 from concurrent.futures import Future
+from pathlib import Path
 from typing import BinaryIO
 
 from s9k_integracion.lector_bovedas import LectorBovedas
@@ -20,13 +22,16 @@ from .vistas import PaginaOriginal
 #: Lo que mide el lado mayor, en puntos: se lee bien y una página enorme no ocupa más.
 LADO = 1500
 PLAZO_S, PLAZO_COPIA_S, TURNO_S = 20, 15, 1
-MEMORIA, PDF_MAXIMO, IMAGEN_MAXIMA = 2**30, 200 * 2**20, 8 * 2**20
+#: La memoria, con holgura dentro de la que tiene el servicio (`WEB_MEMORIA_MAX`).
+MEMORIA, PDF_MAXIMO, IMAGEN_MAXIMA = 512 * 2**20, 200 * 2**20, 8 * 2**20
 #: Copias que pueden quedarse esperando a un montaje que no contesta. Con todas así no se empieza ninguna más hasta que alguna acabe.
 COPIAS = 3
 
 
 class Paginas:
-    def __init__(self, lector: LectorBovedas) -> None:
+    def __init__(self, lector: LectorBovedas, temporales: Path | None = None) -> None:
+        """`temporales`: dónde copiar el PDF. Mejor en el disco: `/tmp` puede estar en memoria."""
+        self._temporales = temporales
         self._lector, self._turno, self._copias = lector, threading.BoundedSemaphore(1), threading.BoundedSemaphore(COPIAS)
 
     def hay(self, x: PaginaOriginal | None) -> bool:
@@ -55,18 +60,22 @@ class Paginas:
         hecha: Future[BinaryIO | None] = Future()
 
         def copiar() -> None:
-            pdf = tempfile.TemporaryFile()
+            """Pase lo que pase (también con el disco lleno) suelta su plaza y contesta."""
+            pdf, vale = None, False
             try:
+                pdf = tempfile.TemporaryFile(dir=self._temporales)
                 vale = self._lector.copiar_leido(x.vault_id, x.ruta, x.source_hash, pdf, PDF_MAXIMO)
                 pdf.flush()
             except Exception:
                 vale = False
-            self._copias.release()
-            esperan = hecha.set_running_or_notify_cancel()
-            if not (vale and esperan):
-                pdf.close()
-            if esperan:
-                hecha.set_result(pdf if vale else None)
+            finally:
+                self._copias.release()
+                esperan = hecha.set_running_or_notify_cancel()
+                if esperan:
+                    hecha.set_result(pdf if vale else None)
+                if pdf is not None and not (vale and esperan):
+                    with contextlib.suppress(Exception):
+                        pdf.close()
         try:
             threading.Thread(target=copiar, name="s9k-pagina", daemon=True).start()
         except RuntimeError:                                  # no caben más hilos
@@ -77,7 +86,10 @@ class Paginas:
         except TimeoutError:
             if hecha.cancel():
                 raise NoDisponible from None
-            pdf = hecha.result()                              # acabó justo ahora
+            try:
+                pdf = hecha.result(timeout=TURNO_S)           # acabó justo ahora
+            except TimeoutError:
+                raise NoDisponible from None
         if pdf is None:
             raise NoEncontrado
         return pdf

@@ -128,11 +128,11 @@ def main() -> int:
 
     @mira("herramientas del sistema")
     def _():
-        faltan = [x for x in ("pdftotext", "pdftoppm", "tesseract") if shutil.which(x) is None]
+        faltan = [x for x in ("pdftotext", "pdftoppm", "prlimit", "tesseract") if shutil.which(x) is None]
         assert not faltan, f"falta {', '.join(faltan)}"
         idiomas = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=30).stdout.split()
         assert "spa" in idiomas, "tesseract no tiene el castellano"
-        return "pdftotext, pdftoppm y tesseract"
+        return "pdftotext, pdftoppm, prlimit y tesseract"
 
     @mira("proveedores de IA")
     def _():

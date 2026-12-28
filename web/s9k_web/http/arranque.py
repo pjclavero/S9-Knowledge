@@ -5,6 +5,7 @@ proyecciones viven en su memoria."""
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -36,6 +37,13 @@ def _exigir(env: Mapping[str, str], nombre: str) -> str:
     return v
 
 
+def _temporales(env: Mapping[str, str]) -> Path:
+    """Junto a la base de cuentas, en el disco: `/tmp` puede estar en memoria, y aquí se copian documentos enteros."""
+    p = Path(_exigir(env, "S9K_WEB_CUENTAS")).parent / "temporales"
+    p.mkdir(mode=0o700, exist_ok=True)
+    return p
+
+
 def construir(env: Mapping[str, str]) -> tuple[FastAPI, Callable[[], None]]:
     """(aplicación, cómo cerrarla). La base de cuentas se comprueba lo primero, antes de conectar con nada."""
     base = Base(_exigir(env, "S9K_WEB_CUENTAS"))
@@ -61,7 +69,7 @@ def construir(env: Mapping[str, str]) -> tuple[FastAPI, Callable[[], None]]:
                                                       float(cfg.get("espera_s", 60))),
                                     origenes=AdministracionOrigenes(conexiones) if conexiones else None),
             bovedas_de=directorio.bovedas_de, bovedas=lambda: lector.bovedas()[0], personajes_de=personajes_de(directorio),
-            paginas=Paginas(lector)), ajustes)
+            paginas=Paginas(lector, _temporales(env))), ajustes)
     except BaseException:
         escritor.cerrar()
         raise
@@ -74,6 +82,7 @@ def main() -> int:
     try:
         puerto = int(os.environ.get("S9K_WEB_PUERTO", "8700"))
         app, cerrar = construir(os.environ)
+        tempfile.tempdir = str(_temporales(os.environ))       # lo que se sube también espera ahí
     except (BaseNoUtilizable, ConfiguracionInvalida) as e:
         raise SystemExit(str(e)) from None
     except ValueError:

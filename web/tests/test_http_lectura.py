@@ -22,7 +22,7 @@ from puesto import CLAVE, Puesto
 from s9k_contrato import comun, conocimiento, ejecucion, publicacion
 from s9k_integracion.escritor import modelo as M
 from s9k_web import paginas
-from s9k_web.errores import NoDisponible
+from s9k_web.errores import NoDisponible, NoEncontrado
 from s9k_web.http import etiquetas
 from s9k_web.http.aplicacion import CABECERAS
 from s9k_web.http.rutas_boveda import EN_SU_TIPO
@@ -270,6 +270,34 @@ def test_mientras_se_dibuja_una_pagina_las_demas_no_esperan(dibujante, monkeypat
     assert sale == [b"imagen"] == [ps.imagen(x)] and all(c.closed for c in lector.copias)
 
 
+def test_si_falla_la_copia_quedan_libres_el_turno_y_las_plazas(dibujante, monkeypatch):
+    """Con el disco lleno falla crear el temporal, vaciarlo o cerrarlo."""
+    lector, x = dibujante
+    lector.sigue.set()
+    monkeypatch.setattr(paginas, "dibujar", lambda pdf, pagina: b"imagen")
+    de_verdad = paginas.tempfile.TemporaryFile
+
+    def lleno(*_, **__):
+        raise OSError(28, "no queda sitio")
+
+    class SinSitio:
+        write = lambda self, _: None  # noqa: E731
+        flush = close = lleno
+    ps = paginas.Paginas(lector)
+    for temporal in (lleno, lambda **_: SinSitio()):
+        monkeypatch.setattr(paginas.tempfile, "TemporaryFile", temporal)
+        for _ in range(paginas.COPIAS + 1):
+            with pytest.raises(NoEncontrado):
+                ps.imagen(x)
+        plazas = [ps._copias.acquire(blocking=False) for _ in range(paginas.COPIAS)]
+        assert plazas == [True] * paginas.COPIAS and ps._turno.acquire(blocking=False)
+        ps._turno.release()
+        for _ in plazas:
+            ps._copias.release()
+    monkeypatch.setattr(paginas.tempfile, "TemporaryFile", de_verdad)
+    assert ps.imagen(x) == b"imagen"
+
+
 def test_un_montaje_que_no_contesta_no_se_queda_con_el_turno_ni_acumula_hilos(dibujante, monkeypatch):
     lector, x = dibujante
     monkeypatch.setattr(paginas, "PLAZO_COPIA_S", 0.05)
@@ -293,9 +321,11 @@ def test_un_montaje_que_no_contesta_no_se_queda_con_el_turno_ni_acumula_hilos(di
 
 @pytest.mark.skipif(not all(map(shutil.which, ("prlimit", "pdftoppm"))), reason="sin pdftoppm o prlimit en esta máquina")
 def test_una_pagina_se_dibuja_de_verdad_y_con_topes(tmp_path, monkeypatch):
-    p = tmp_path / "hoja.pdf"
-    p.write_bytes(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
-                  b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+    p, texto = tmp_path / "hoja.pdf", b"BT /F1 12 Tf 72 720 Td (Una pagina normal, con su texto) Tj ET"
+    p.write_bytes(b"%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+                  b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n"
+                  b"4 0 obj<</Length %d>>stream\n%s\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n"
+                  b"trailer<</Root 1 0 R>>\n%%%%EOF\n" % (len(texto), texto))
 
     def dibuja(pagina: int) -> bytes:
         with p.open("rb") as f:

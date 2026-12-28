@@ -21,6 +21,8 @@ RestartSec=15
 
 MemoryHigh=@WEB_MEMORIA_ALTA@
 MemoryMax=@WEB_MEMORIA_MAX@
+# Si una página del original gasta de más, cae el programa que la dibuja, no la web.
+OOMPolicy=continue
 OOMScoreAdjust=100
 
 UMask=0077
