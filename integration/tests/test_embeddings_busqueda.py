@@ -60,6 +60,22 @@ def test_prefijo_e5_y_sin_truncamiento_silencioso():
         e.embed(["una frase con demasiadas palabras para el límite"], PrivacyClass.privado)
 
 
+def test_una_ficha_larga_no_deja_sin_busqueda_a_la_boveda(caplog):
+    """Lo que no cabe en el modelo se compara por nombre y tipo; ni tumba la búsqueda ni se trunca callando."""
+    e, m = _emb(SentenceTransformerSimulado(max_seq_length=14))
+    lk = BusquedaCandidatos(e)
+    larga = _cand("boveda-a", "Rodrigo", desc="capitán " * 40)
+    corta = _cand("boveda-a", "Toledo", LUGAR, "ciudad")
+    lk.registrar("boveda-a", [larga, corta])
+    perfil = PerfilConsulta(name="don Rodrigo", entity_type="Persona", context=["una cita muy larga " * 20])
+    r = lk.find_contextual("boveda-a", perfil, limit=2)
+    assert {c.entity_id for c in r} == {larga.entity_id, corta.entity_id}
+    codificado = [t for lote in m.codificados for t in lote]
+    assert "query: nombre: Rodrigo; tipo: Persona" in codificado and "query: nombre: don Rodrigo" in codificado
+    assert "query: nombre: Toledo; tipo: Lugar; descripción: ciudad" in codificado
+    assert "no cabe en el modelo" in caplog.text and "Rodrigo" not in caplog.text
+
+
 def test_filtra_por_boveda_antes_de_buscar():
     e, m = _emb()
     lk = BusquedaCandidatos(e)
