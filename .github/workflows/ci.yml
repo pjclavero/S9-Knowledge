@@ -109,6 +109,7 @@ jobs:
         image: neo4j:5.26.34
         env:
           NEO4J_AUTH: none
+          NEO4J_dbms_usage__report_enabled: "false"   # sin telemetría a terceros (REQ-18)
           # Cada prueba llena y vacía la base: con el valor de fábrica (10 s) el servidor da por viejos sus planes y los rehace.
           NEO4J_dbms_cypher_min__replan__interval: "1h"
         ports:
