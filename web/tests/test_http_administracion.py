@@ -346,10 +346,11 @@ def test_una_conexion_nunca_ensena_su_credencial(w):
     assert raiz.enviar(una, {"csrf": datos["csrf"], "que": "baja", "confirmacion": "nube", "motivo": "m"}).estado == 303 and raiz.ver(una).estado == 404
 
 
-def con_fichero(n, ruta: str, datos: dict[str, str], nombre: str = "acta.pdf", texto: bytes = b"hoja", origen: str = ORIGEN):
+def con_fichero(n, ruta: str, datos: dict[str, str], nombre: str = "acta.pdf", texto: bytes = b"hoja", origen: str | None = ORIGEN):
     partes = "".join(f'--corte\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in datos.items())
     partes += f'--corte\r\nContent-Disposition: form-data; name="fichero"; filename="{nombre}"\r\nContent-Type: application/pdf\r\n\r\n'
-    return n.pedir("POST", ruta, partes.encode() + texto + b"\r\n--corte--\r\n", {"content-type": "multipart/form-data; boundary=corte", "origin": origen})
+    return n.pedir("POST", ruta, partes.encode() + texto + b"\r\n--corte--\r\n", {
+        "content-type": "multipart/form-data; boundary=corte", **({"origin": origen} if origen is not None else {})})
 
 
 def test_subir_un_documento_es_de_quien_dirige_la_boveda_y_solo_donde_se_admite(w, monkeypatch):
@@ -373,7 +374,8 @@ def test_subir_un_documento_es_de_quien_dirige_la_boveda_y_solo_donde_se_admite(
         assert con_fichero(quien, ruta, {**datos, "csrf": quien.csrf()}).estado == estado
     assert "Subir un documento" not in d.ver(pagina).texto + j.ver(pagina).texto
     assert con_fichero(g, ruta, {"motivo": "m"}).estado == con_fichero(g, ruta, {**datos, "csrf": "0" * 64}).estado == 403
-    assert con_fichero(g, ruta, datos, origen="https://mal.example").estado == 403
+    for origen in ("https://mal.example", None):               # tampoco sin decirlo, aunque todo lo demás esté bien
+        assert con_fichero(g, ruta, datos, origen=origen).estado == 403 and llegan == []
     assert con_fichero(g, ruta, {**datos, "motivo": " "}).estado == 400 and con_fichero(g, ruta, datos, nombre="", texto=b"").estado == 409
     assert con_fichero(g, pagina, {**datos, "que": "pausar"}).estado == 400     # ninguna otra admite ficheros
     assert g.enviar(ruta, {"csrf": datos["csrf"], "motivo": "m"}).estado == 409 and llegan == []
@@ -395,8 +397,6 @@ def test_subir_un_documento_es_de_quien_dirige_la_boveda_y_solo_donde_se_admite(
     for e, dice in ((SubidaSinConfirmar("nube: se cortó"), "No se sabe si"), (SubidaPudoSustituir("nube: HTTP 204"), "restaurar la anterior")):
         r = falla(e)
         assert r.estado == 503 and dice in r.texto and w.registro()[-1]["resultado"] == "sin_confirmar"
-    sin_origen = {"content-type": "multipart/form-data; boundary=corte"}
-    assert g.pedir("POST", ruta, b"--corte--\r\n", sin_origen).estado == 403
     monkeypatch.setattr(aplicacion, "MAX_SUBIDA", 10)
     assert con_fichero(g, ruta, datos, texto=b"x" * 70_000).estado == 413
 
