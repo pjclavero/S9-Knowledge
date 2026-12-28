@@ -335,7 +335,7 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
         if c.op != CorrectionOp.deshacer:                    # de lo que nombraba
             tocado = [(POR_PREFIJO[p], i, []) for i in c.target_ids if (p := prefijo_de(i)) in POR_PREFIJO]   # type: ignore[index]
     quienes = [QuienOrdena(b, cx.lectores) for b in ([hoy.b] if motivo is not None else [hoy.b, cx.b])]
-    tocado += [(e, i, []) for e, i in escritos if not _solo_lo_que_no_ve(e, hoy.b.nodo(e, i), cx.b.nodo(e, i), quienes)]
+    tocado += [(e, i, []) for e, i in escritos if e not in _INTERNAS and not _solo_lo_que_no_ve(e, hoy.b.nodo(e, i), cx.b.nodo(e, i), quienes)]
     for e, i in escritos:                                    # y lo que empieza o deja de esperar, aunque no cambie él mismo
         if e == M.AVISO:
             tocado += [(*x, []) for x in sorted(_piezas(hoy.b.nodo(e, i)) ^ _piezas(cx.b.nodo(e, i)))]
@@ -349,14 +349,13 @@ def alcance_de(cx: Contexto, hoy: Contexto, c: Correction) -> Alcance:
 
     def ve(etiqueta: str, ident: str) -> bool:
         return any(q.ve(etiqueta, ident) for q in quienes)
-    tocado = [x for x in tocado if x[0] in (M.CONCESION, M.REVOCACION) or ve(x[0], x[1])]
+    # Lo interno, antes de mirar si se ve: el historial de una orden sobre un libro son decenas de miles, y se leerían de uno en uno.
+    tocado = [x for x in tocado if x[0] not in _INTERNAS and (x[0] in (M.CONCESION, M.REVOCACION) or ve(x[0], x[1]))]
     estados = [hoy.b] if motivo is not None else [hoy.b, cx.b]
     ambitos: dict[Clave, set[str]] = {}
     niveles: dict[Clave, set[str]] = {}
     de_paso: dict[Clave, set[str]] = {}
     for etiqueta, ident, suyos in tocado:
-        if etiqueta in _INTERNAS:
-            continue
         por = _de_paso(etiqueta, hoy.b.nodo(etiqueta, ident), cx.b.nodo(etiqueta, ident)) if motivo is None else None
         for b, quien in zip(estados, quienes):
             for clave, r, mas in _afectados(b, etiqueta, ident):

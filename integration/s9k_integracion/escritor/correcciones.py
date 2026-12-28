@@ -220,8 +220,15 @@ def _leer_de_una_vez(cx: Contexto, c: Correction) -> None:
         for etiqueta, i, *_ in [*registrado["cambios"], *registrado["altas"]]:
             ids.setdefault(etiqueta, set()).add(i)
         for etiqueta, suyos in ids.items():
-            cx.b.precargar(etiqueta, suyos)
+            if etiqueta not in _HISTORIAL:                   # de lo que anotó esa orden en el historial no se toca ni se mira nada
+                cx.b.precargar(etiqueta, suyos)
         documentos = sorted(ids.get(M.DOCUMENTO, ()))
+        # Lo que se mira de cada pieza que vuelve: sus avisos, y si otra tiene hoy su clave o la aprendió.
+        vuelven = [r for e, suyos in ids.items() if e not in _HISTORIAL for i in suyos if (r := cx.b.nodo(e, i)) is not None]
+        claves = {r["clave_logica"] for r in vuelven if r.get("clave_logica")}
+        cx.b.buscar(M.AVISO, "elemento_clave", {r["elemento_clave"] for r in vuelven if r.get("elemento_clave")})
+        cx.b.buscar(M.AFIRMACION, "clave_logica", claves)
+        cx.b.precargar(M.CLAVE_HISTORICA, claves)
     precargar_documentos(cx.b, documentos)
 
 
@@ -686,6 +693,8 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
     a_su_entidad: dict[str, str] = {}
     propuestas: list[str] = []
     for etiqueta, ident in huella["altas"]:
+        if etiqueta in _HISTORIAL:
+            continue
         r = cx.b.nodo(etiqueta, ident)
         if etiqueta == M.EQUIVALENCIA:                       # la que dejó una persona en lugar de fundir (`equivalencias`)
             if (r["estado"], r["entidades"]) == ("vigente", r["entidades_ingesta"]):
@@ -702,7 +711,7 @@ def _deshacer_orden(cx: Contexto, c: Correction) -> None:
                 raise _no("la entidad creada por la corrección ya tiene conocimiento posterior", ident)
             a_su_entidad[ident] = r["separada_de"]                # no lo ve: vuelve a la entidad de la que se separó, con lo demás
             continue
-        if etiqueta in _HISTORIAL or r is None or "estado" not in r:
+        if r is None or "estado" not in r:
             continue
         if etiqueta == M.CLAVE_HISTORICA and (M.AFIRMACION, r["registro_id"]) in cx.sin_restaurar:
             continue
