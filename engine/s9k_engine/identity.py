@@ -80,7 +80,8 @@ class Grupo:
         if a is None:
             return None
         nombres = [m for m in self.nominales if "le_alias" not in m.origen or len(self.nominales) == 1]
-        return (nombres[0] if nombres else a).texto
+        propios = [m for m in nombres if not m.descrita]        # «Jaime» antes que «rey»
+        return (propios or nombres or [a])[0].texto
 
     def nombres(self) -> set[str]:
         """Nombres normalizados; también sin las palabras iniciales en minúscula
@@ -115,6 +116,9 @@ def cadena_compatible(menciones: list[MentionCandidate], alias: list[EnlaceAlias
     tipos = {m.tipo_ner for m in nombradas if m.tipo_ner}
     if len(tipos) > 1:
         return False
+    # «el rey … Jaime»: el nombre común no compite con el nombre propio de su misma cadena.
+    if any(not m.descrita for m in nombradas):
+        nombradas = [m for m in nombradas if not m.descrita]
     distintos = {normalizar(m.texto) for m in nombradas}
     if len(distintos) <= 1:
         return True

@@ -356,9 +356,17 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
     contenedor: dict[tuple, tuple] = {}
     for m in menciones:
         m.no_entidad = None
-        if m.pronominal or not (m.origen & nominal):
+        if m.pronominal or not (m.origen & nominal) or m.descrita:
             continue
         pal = [p for p in palabras if m.inicio <= p.inicio and p.fin <= m.fin]
+        descrita = next((d for d in menciones if d.descrita and m.inicio < d.inicio and d.fin == m.fin), None)
+        if descrita is not None and all(p.upos == "DET" for p in pal if p.fin <= descrita.inicio):
+            m.no_entidad = "nombre_con_articulo"           # «le renard» es la mención «renard», no otra entidad
+            contenedor[m.clave] = descrita.clave
+            continue
+        if m.texto[:1] in "-—–":
+            m.no_entidad = "marca_de_dialogo"               # «-Ah!»: el guion abre un parlamento, no un nombre
+            continue
         upos = [p.upos for p in pal]
         partes = partes_coordinadas(m.texto)
         contenido = [p for p in pal if p.upos not in _FUNCIONALES]
@@ -437,6 +445,66 @@ def clasificar_tramos(menciones: list[MentionCandidate], palabras: list, exentas
         if any(m.texto in n.texto.split() and not (n.inicio <= m.inicio and m.fin <= n.fin) for n in personas):
             m.no_entidad = "nombre_parcial_suelto"
     return contenedor
+
+
+def _definido(p) -> bool:
+    return p.upos == "DET" and p.rasgo("Definite") == "Def"
+
+
+def nombre_descrito(texto: str, literal: str | None, palabras: list) -> tuple[str, list[tuple[int, int]]] | None:
+    """«le renard», «el posadero», «the old king»: quien el texto nombra SIEMPRE con un nombre común y artículo
+    definido en singular es un personaje, un lugar o un objeto como otro cualquiera, aunque no tenga nombre propio.
+    Devuelve el nombre sin su artículo y todas sus apariciones, o None si no lo es: lleva un nombre propio, va en
+    plural, nunca lleva artículo definido o solo se menciona una vez (una descripción suelta no abre una ficha).
+    Solo usa la sintaxis y la morfología de Stanza: ninguna lista de palabras."""
+    literal = (literal or "").strip()
+    if not literal or len(literal.split()) > 6:
+        return None
+    primera = next(((i, i + len(literal)) for i in _apariciones_sin_caja(texto, literal)), None)
+    if primera is None:
+        return None
+    pal = [p for p in palabras if primera[0] <= p.inicio and p.fin <= primera[1]]
+    while pal and pal[0].upos == "DET":
+        pal = pal[1:]
+    if not pal or any(p.upos not in ("NOUN", "ADJ", "ADP", "DET") for p in pal) \
+            or not any(p.upos == "NOUN" for p in pal) or any(p.posesivo or p.copula for p in pal) \
+            or not texto[pal[0].inicio].islower():
+        return None
+    nucleo = next(p for p in pal if p.upos == "NOUN")
+    if nucleo.rasgo("Number") == "Plur":
+        return None
+    nombre = texto[pal[0].inicio:pal[-1].fin]
+    tramos = [(i, i + len(nombre)) for i in _apariciones_sin_caja(texto, nombre)]
+    if len(tramos) < 2:
+        return None
+    anteriores = [max((p for p in palabras if p.fin <= i), key=lambda p: p.fin, default=None) for i, _ in tramos]
+    if not any(a is not None and _definido(a) and not texto[a.fin:i].strip() for a, (i, _) in zip(anteriores, tramos)):
+        return None
+    return nombre, tramos
+
+
+def _apariciones_sin_caja(texto: str, t: str) -> list[int]:
+    """Apariciones de `t` como palabra completa, sin distinguir mayúsculas («Le renard» al empezar la frase)."""
+    return [m.start() for m in re.finditer(rf"(?<!\w){re.escape(t)}(?!\w)", texto, re.IGNORECASE)]
+
+
+def sin_articulo(valor, descritos: dict[str, str], determinantes: frozenset):
+    """Un extremo escrito como «Le renard» se lee como el nombre registrado, «renard»."""
+    if not isinstance(valor, str):
+        return [sin_articulo(v, descritos, determinantes) for v in valor] if isinstance(valor, list) else valor
+    cabeza, barra, rol = valor.partition("|")
+    n = normalizar(cabeza)
+    for clave, nombre in descritos.items():
+        if n == clave or (n.endswith(clave) and n[:-len(clave)].strip() in determinantes):
+            return nombre + barra + rol
+    return valor
+
+
+def sin_articulos(ex, descritos: dict[str, str], determinantes: frozenset):
+    if ex.attributes:
+        ex.attributes = {k: sin_articulo(v, descritos, determinantes) if k in _CLAVES_CON_ID else v
+                         for k, v in ex.attributes.items()}
+    return ex
 
 
 def nombres_cortos_de_persona(menciones: list[MentionCandidate]) -> set[tuple]:
@@ -701,6 +769,8 @@ class _Ejecucion:
         self.issues: dict[str, Issue] = {}
         #: B02.4: descartes de cada fragmento, para que ninguno quede sin incidencia visible.
         self.descartes_de: dict[str, Counter] = {}
+        #: Por fragmento, los personajes sin nombre propio («renard»): nombre normalizado → nombre en el texto.
+        self.descritos: dict[str, dict[str, str]] = {}
         self.descartes: Counter = Counter()
         self.evidencias: dict[str, Evidence] = {}
         self.modelos: dict[tuple, ModelRef] = {}
@@ -1063,6 +1133,15 @@ class _Ejecucion:
 
     def elemento_e(self, ch: SourceChunk, ex, asig_e, registrar, alias_ch, descartes_e: Counter, st) -> None:
         """Una entidad o un alias de la llamada de extracción (aislado: si falla, solo se pierde él)."""
+        descrito = (nombre_descrito(ch.text, ex.extraction_text, st.palabras_pos)
+                    if ex.extraction_class == "entidad" else None)
+        if descrito is not None:
+            nombre, tramos = descrito
+            claves = [registrar("le_entidad", i, f, tipo_le=atributo(ex, "tipo_es"), descrita=True) for i, f in tramos]
+            self.descritos.setdefault(ch.chunk_id, {})[normalizar(nombre)] = nombre
+            # Mismo nombre común con artículo definido en el mismo fragmento: el mismo referente.
+            self.cadenas.setdefault(f"descrita:{ch.chunk_id}:{normalizar(nombre)}", claves)
+            return
         if ex.extraction_class == "entidad" and ex.extraction_text:
             # Tercera revisión (propiedad «alias rechazado = sin ese alias»): una fila de entidad dice que ESE NOMBRE
             # es una entidad en el fragmento; se registran todas sus apariciones como palabra completa. La posición
@@ -1122,6 +1201,10 @@ class _Ejecucion:
         pr = ResultadoPasada("ER", extracciones=est["hechos"])           # devueltos por la llamada única
         referente = self.referente_de(ch, locales, st)
         borr = []
+        descritos = self.descritos.get(ch.chunk_id, {})
+        if descritos:
+            dets = frozenset(normalizar(ch.text[p.inicio:p.fin]) for p in st.palabras_pos if p.upos == "DET")
+            pr.extracciones = [sin_articulos(ex, descritos, dets) for ex in pr.extracciones]
         for ex in pr.extracciones:
             try:
                 b = self.hecho_r(ch, ex, st, locales, registrar, referente, alias_ch, descartes)
@@ -1655,12 +1738,16 @@ class _Ejecucion:
 
         # Pares a verificar: publicados con evidencia, y del lote con nombre o alias común.
         elementos, mapa_pub, mapa_lote = [], {}, {}
+        self.mismas_descritas: set[tuple[str, str]] = set()
         self.mapa_lnk: dict[str, tuple] = {}
         for g in nominales:
             for c in candidatos[g.clave]:
                 zs = self.enlace_pub.get((g.clave, c.entity_id))
                 # Revisión (1): lo que trae la consulta de otro lector se pregunta POR ENLACE, con la versión que ve
                 # su lector; el veredicto se guarda por enlace.
+                if zs is None and self.mismo_descrito(g, c):
+                    self.mismas_descritas.add((g.clave, c.entity_id))
+                    continue
                 for z, v in ([(None, c)] if zs is None else [(z, self.version_lnk[z]) for z in sorted(zs)]):
                     if not v.evidences:
                         continue   # sin evidencia verificable no se confirma por esta vía
@@ -1867,8 +1954,18 @@ class _Ejecucion:
             return Elemento(j, texto, [cita], [cita])
         return Elemento(j, f"«{a.nombre}» y «{b.nombre}»", self.citas_grupo(a), self.citas_grupo(b))
 
+    def mismo_descrito(self, g: Grupo, c: EntityCandidate) -> bool:
+        """«el zorro» de un fragmento y «el zorro» ya publicado del MISMO documento son el mismo: es lo que dice el
+        artículo definido. En otro documento puede ser otro zorro, y se verifica como cualquier identidad."""
+        nominales = g.nominales
+        docs = {self.por_id[m.chunk_id].document_id for m in nominales}
+        return (bool(nominales) and all(m.descrita for m in nominales)
+                and normalizar(c.preferred_label) == normalizar(g.nombre)
+                and any(e.document_id in docs for e in c.evidences))
+
     def veredictos_publicadas(self, ver, mapa_pub, candidatos, por_clave) -> dict:
         vpub = {mapa_pub[i]: v for i, v in ver.items() if i in mapa_pub}
+        vpub.update({k: Veredicto.misma for k in self.mismas_descritas if k[0] in por_clave})
         for (gk, eid), v in list(vpub.items()):
             if v != Veredicto.misma:
                 continue

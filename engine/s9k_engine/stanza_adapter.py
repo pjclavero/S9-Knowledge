@@ -108,6 +108,7 @@ class MentionCandidate:
     nucleo: tuple[int, int] | None = None  # caracteres del núcleo sintáctico (solo menciones de cadena)
     no_entidad: str | None = None          # motivo por el que el tramo no puede anclar una entidad
     aposiciones: list[tuple[int, int]] = field(default_factory=list)  # palabras en aposición al núcleo
+    descrita: bool = False                 # nombre común con artículo definido que hace de nombre («renard»)
 
     @property
     def clave(self) -> tuple[str, int, int]:
