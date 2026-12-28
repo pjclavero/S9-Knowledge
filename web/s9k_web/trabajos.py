@@ -28,8 +28,10 @@ _TODAS = 2**31
 
 
 class Trabajos:
-    def __init__(self, cola: Cola, lector: LectorBovedas, escritor: RetiradaDeFuentes, historial: Any = None) -> None:
-        """`historial`: el de uso de los proveedores, para que `metricas` lleve tokens y coste."""
+    def __init__(self, cola: Cola, lector: LectorBovedas, escritor: RetiradaDeFuentes, historial: Any = None, espera_s: float = 60.0) -> None:
+        """`historial`: el de uso de los proveedores, para que `metricas` lleve tokens y coste. `espera_s`: lo que
+        descansa el worker entre dos pasadas."""
+        self._silencio_s = max(300.0, 3 * espera_s)
         self.cola, self.lector, self.decisiones = cola, lector, Decisiones(lector, cola, escritor)
         self.control = ControlWorker(lector, cola, historial)
 
@@ -116,6 +118,22 @@ class Trabajos:
     def carpetas_omitidas(self) -> list[OmitidoView]:
         """Las carpetas que no pueden ser una bóveda. Lanza `OSError` si el montaje no contesta."""
         return [OmitidoView(ruta=x.ruta, motivo=x.motivo) for x in self.lector.bovedas()[1]]
+
+    def salud(self) -> dict[str, Any]:
+        """Del worker. Mientras lee un documento largo no hay pasadas: entonces cuenta su latido."""
+        pasada, marcha = self.lector.ultima_pasada(), self.cola.trabajos(estado=JobState.ejecutando)
+        senal = max([*([pasada["acabada"]] if pasada else []), *(t["latido"] for t in marcha if t["latido"] is not None)], default=None)
+        return {"ultima_senal": senal, "worker_vivo": senal is not None and self.cola.reloj() - senal <= self._silencio_s,
+                "leyendo": len(marcha), "ultima_pasada": pasada["acabada"] if pasada else None,
+                "avisos": [OmitidoView(ruta=x["vault_id"], motivo=x["motivo"]) for x in pasada["avisos"]] if pasada else []}
+
+    def carpetas(self) -> str:
+        """Cómo está la carpeta de las bóvedas. Sin el servidor de ficheros puede tardar mucho. Vacía no es que se lea bien: así se queda el
+        punto de montaje cuando no hay nada montado en él."""
+        try:
+            return "se_lee" if self.lector.bovedas()[0] else "vacia"
+        except OSError:
+            return "no_se_lee"
 
     def regresos(self, b: Instantanea, p: Proyeccion) -> list[RegresoView]:
         """Dados de baja que han vuelto. Lo que traen aún no lo ha clasificado nadie: el mismo filtro que la cola."""

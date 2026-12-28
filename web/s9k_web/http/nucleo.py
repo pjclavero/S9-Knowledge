@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,7 @@ from ..consultas import Consultas
 from ..directorio import GESTION, AdministracionAccesos, DirectorioPersistente
 from ..errores import ErrorLectura, NoDisponible, NoEncontrado, PeticionInvalida, SesionNoValida, SinPermiso, SoloLectura
 from ..ordenes import ServicioOrdenes
+from ..paginas import Paginas
 from ..servicio import ServicioLectura
 from ..vistas import AccesoExcepcionalView, PerspectivaView
 from . import etiquetas
@@ -64,6 +66,7 @@ AVISOS = {
     "cola_ya_procesado": "Ya se había procesado: no hay nada nuevo que leer en él.",
     "cola_encolado_en_pausa": "Está en la cola, que está en pausa: esperará a que se quite.",
     "boveda_encolada": "Lo nuevo y lo cambiado está en la cola. Lo que ya se había procesado no se repite.",
+    "documento_subido": "Subido a la carpeta de la bóveda. Saldrá aquí cuando se vuelva a mirar la carpeta, en unos minutos, y entrará sin clasificar.",
     "pausada": "En pausa. Lo que estaba en marcha para al acabar el fragmento que está leyendo, y conserva lo hecho.",
     "ya_pausada": "Ya estaba en pausa.",
     "sin_pausa": "Pausa quitada.",
@@ -118,6 +121,8 @@ class Servicios:
     bovedas: Callable[[], Iterable[str]]
     #: Los que encarna una persona en una bóveda, con el ámbito de cada uno: véase `personajes_de`.
     personajes_de: Callable[[str, str], Iterable[tuple[str, str]]]
+    #: Para dibujar la página de una cita; sin ella, no se ofrece.
+    paginas: Paginas | None = None
 
 
 @dataclass(frozen=True)
@@ -147,6 +152,8 @@ class Ajustes:
 class Web:
     def __init__(self, servicios: Servicios, ajustes: Ajustes) -> None:
         self.s, self.ajustes = servicios, ajustes
+        #: Un documento cada vez, desde antes de recibirlo hasta que está enviado: cada uno ocupa sitio en el disco y un hilo.
+        self.subida = threading.BoundedSemaphore(1)
         # `autoescape` siempre: los textos vienen de documentos. Una variable que falte es un fallo, no un hueco en blanco.
         self.entorno = Environment(loader=FileSystemLoader(AQUI / "plantillas"), autoescape=True, undefined=StrictUndefined,
                                    trim_blocks=True, lstrip_blocks=True, auto_reload=False)
@@ -154,7 +161,7 @@ class Web:
                                      euros=etiquetas.euros, duracion=etiquetas.duracion, estado_de_cola=etiquetas.estado_de_cola, etapa=etiquetas.etapa,
                                      quien_decide=etiquetas.quien_decide)
         self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas, reservado=etiquetas.reservado, PERIODOS=PERIODOS,
-                                    SIN_NOMBRE=textos.SIN_NOMBRE, SIN_CLASIFICAR=textos.SIN_CLASIFICAR,
+                                    SIN_NOMBRE=textos.SIN_NOMBRE, SIN_CLASIFICAR=textos.SIN_CLASIFICAR, SIN_IMAGEN=textos.SIN_IMAGEN,
                                     VER_LO_SIN_CLASIFICAR=textos.VER_LO_SIN_CLASIFICAR, LO_QUE_VES=textos.LO_QUE_VES, SI_ESTA_UNIDO=textos.SI_ESTA_UNIDO,
                                     NIVELES=etiquetas.NIVELES, subclave=subclave_texto,
                                     PERMISOS=tuple(Permiso), ADMINISTRAR=Permiso.administrar, CONCEDER_DIRIGIR=textos.CONCEDER_DIRIGIR, ayuda_nivel=etiquetas.AYUDA_NIVEL)

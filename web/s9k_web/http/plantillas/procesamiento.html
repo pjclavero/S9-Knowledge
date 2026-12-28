@@ -11,6 +11,20 @@
 {% set aqui = boveda.enlace("/procesamiento") %}
 <p>Solo salen los documentos que podrías leer enteros. {{ VER_LO_SIN_CLASIFICAR }}</p>
 <p id="frescura" class="ayuda">Es el estado al cargar la página: vuelve a cargarla para actualizarlo.</p>
+{% if sube %}
+<details class="orden">
+  <summary>Subir un documento</summary>
+  <form method="post" action="{{ boveda.enlace("/procesamiento/subir") }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p>Se añade a la carpeta de la bóveda en Nextcloud. No sobrescribe nada, y desde aquí no se puede borrar ni mover. Entra sin clasificar: hasta que alguien lo clasifique, solo lo ve quien puede hacerlo.</p>
+    <label for="fichero">Fichero</label>
+    <input id="fichero" name="fichero" type="file" required accept="{{ formatos|join(",") }}" aria-describedby="fichero-ayuda">
+    <p id="fichero-ayuda" class="ayuda">Hasta {{ maximo_mb }} MB. {{ formatos|join(", ") }}. Su nombre será el del documento.</p>
+    {{ m.motivo("motivo-subir", "") }}
+    <button>Subirlo</button>
+  </form>
+</details>
+{% endif %}
 <div id="vivo" data-en-marcha="{{ "si" if en_marcha else "no" }}" data-al-dia="{{ boveda.enlace("/procesamiento/al-dia", estado=cual, desde=desde or none) }}">
 {% if v.en_pausa %}<p class="advertencia" role="status">La cola está en pausa: nada nuevo se procesa hasta que se quite.</p>{% endif %}
 {% if pausas is not none %}

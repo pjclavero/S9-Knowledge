@@ -77,6 +77,14 @@ class ServicioLectura:
         saber si una orden quedó aplicada."""
         return self._instantaneas.de(vault_id, respaldo=respaldo)
 
+    def contesta(self) -> bool:
+        """¿Se puede leer ahora lo publicado? No mira ninguna bóveda: el identificador no es de ninguna."""
+        try:
+            self._almacen.leer_con("salud", lambda tx: tx.leer(M.BOVEDA, [tx.vault_id]))
+        except Exception:                                     # el fallo de un almacén que no se conoce aquí
+            return False
+        return True
+
     def ensayar(self, vault_id: str, trabajo: Callable[[Borrador], T]) -> T:
         """Sin filtrar: `trabajo` planifica sobre un borrador de lo publicado, que nunca se escribe."""
         return self._almacen.leer_con(vault_id, lambda tx: trabajo(Borrador(tx)))

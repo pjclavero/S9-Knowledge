@@ -134,6 +134,8 @@ COLUMNAS_NUEVAS = {"paginas_sin_leer": "INTEGER NOT NULL DEFAULT 0", "revision":
                    "no_antes": "REAL", "reintentos": "INTEGER NOT NULL DEFAULT 0"}
 #: Fallos pasajeros: espera creciente (base · 2ⁿ, con techo) y tope de reintentos sin gastar intentos.
 ESPERA_PASAJERO_S, ESPERA_PASAJERO_MAX_S, MAX_REINTENTOS_PASAJEROS = 30.0, 3600.0, 12
+#: Espera del entorno (guarda que deniega, sin turno para Stanza): vuelve a la cola tras este tiempo, sin contar.
+ESPERA_ENTORNO_S = 120.0
 TERMINALES = {JobState.completo, JobState.completo_sin_hechos, JobState.fallido, JobState.cancelado,
               JobState.parcial}
 #: El dueño devuelve el trabajo a la cola; si pidieron cancelarlo, queda cancelado (nadie lo reclamaría). Un parámetro: ahora.
@@ -442,16 +444,18 @@ class Cola:
                                     json.dumps(inc, ensure_ascii=False)))
 
     def aplazar(self, job_id: str, reclamacion: str, codigo: str, mensaje: str,
-                incidencias: list[dict] | None = None) -> JobState:
+                incidencias: list[dict] | None = None, *, cuenta: bool = True) -> JobState:
         """Fallo PASAJERO: vuelve a la cola tras una espera creciente, sin gastar un intento. Con el tope de
         reintentos agotado: `fallido`, reintentable y pendiente de decisión (nunca un bucle infinito).
+        `cuenta=False`: espera del ENTORNO (guarda, turno de Stanza), no del documento: no suma reintentos, no
+        lleva a decisión humana y vuelve tras `ESPERA_ENTORNO_S`.
         `incidencias`: lo que el intento dejó (fragmentos fallidos, avisos de lectura); se conservan, sin repetir
         las que ya constan."""
         ahora = self.reloj()
         t = self.trabajo(job_id)
-        n = int(t["reintentos"]) + 1
+        n = int(t["reintentos"]) + (1 if cuenta else 0)
         previas = sumar_incidencias(json.loads(t["incidencias_json"]), incidencias)
-        if n > MAX_REINTENTOS_PASAJEROS:
+        if cuenta and n > MAX_REINTENTOS_PASAJEROS:
             inc = previas + [{
                 "code": "reintentos_agotados", "retryable": True,
                 "message_es": f"{mensaje}; {MAX_REINTENTOS_PASAJEROS} reintentos sin éxito: pendiente de decisión"}]
@@ -462,10 +466,11 @@ class Cola:
                                 (JobState.fallido.value, Stage.terminado.value, ahora, ahora,
                                  json.dumps(inc, ensure_ascii=False)))
             return JobState.fallido
-        espera = min(ESPERA_PASAJERO_S * 2 ** (n - 1), ESPERA_PASAJERO_MAX_S)
+        espera = min(ESPERA_PASAJERO_S * 2 ** (n - 1), ESPERA_PASAJERO_MAX_S) if cuenta else ESPERA_ENTORNO_S
+        detalle = (f"reintento {n} de {MAX_REINTENTOS_PASAJEROS} en {int(espera)} s" if cuenta else
+                   f"espera del entorno, sin gastar reintentos; de nuevo en {int(espera)} s")
         inc = [x for x in previas if x.get("code") != codigo] + [{
-            "code": codigo, "retryable": True,
-            "message_es": f"{mensaje}; reintento {n} de {MAX_REINTENTOS_PASAJEROS} en {int(espera)} s"}]
+            "code": codigo, "retryable": True, "message_es": f"{mensaje}; {detalle}"}]
         with self._con() as c:
             self._del_dueno(c, job_id, reclamacion,
                             f"UPDATE trabajos SET {DE_VUELTA}, bloqueado_por=NULL, latido=NULL, actualizado=?,"

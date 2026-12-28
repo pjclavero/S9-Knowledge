@@ -54,12 +54,13 @@ def test_la_presion_de_la_swap_es_pausa_acotada_no_error(tmp_path, monkeypatch, 
     with carga_pesada("ocr", "prueba", intervalo_s=60.0, dormir=dormir):
         dentro.append(True)
     assert dentro == [True] and pausas == [60.0] and recursos._PROCESO["parada"] is None
-    permiso.unlink()                                 # ahora no cede: parada al superar 20 min en total
+    permiso.unlink()                                 # ahora no cede: 20 min más, aunque el proceso ya esperó antes
     pausas.clear()
-    with pytest.raises(ParadaFinal, match="guarda_denegada_mas_de_20_min: guarda_denegada: salida"):
+    with pytest.raises(recursos.GuardaEnEspera, match="guarda_denegada_mas_de_20_min: guarda_denegada: salida"):
         with carga_pesada("llm", "prueba", intervalo_s=60.0, dormir=pausas.append):
             dentro.append(False)
-    assert dentro == [True] and recursos._PROCESO["pausa_s"] == 20 * 60.0 and sum(pausas) == 19 * 60.0
+    assert dentro == [True] and sum(pausas) == 20 * 60.0
+    assert recursos._PROCESO["parada"] is None       # espera del entorno: no es parada definitiva del proceso
 
 
 def test_emergencia_y_ambigua_persistente_paran_todo_el_proceso(tmp_path, monkeypatch):

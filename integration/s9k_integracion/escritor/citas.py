@@ -26,7 +26,7 @@ from __future__ import annotations
 from math import inf
 from typing import Callable, Mapping
 
-from s9k_contrato.comun import NivelVisibilidad as N
+from s9k_contrato.comun import NivelVisibilidad as N, combinar_restrictivo
 
 from . import modelo as M
 from .estado import Borrador, Registro
@@ -51,6 +51,15 @@ def sin_abrir(x: Registro) -> bool:
     return _nivel(x) in _SIN_ABRIR
 
 
+def dados_por_su_fuente(x: Registro) -> list[N]:
+    """Los niveles con los que se mide si una persona lo ha cerrado más que su fuente. Los de un documento son los de sus partes, y los de las más
+    abiertas solo constan si llegaron antes: cuenta el del conjunto, que es el que tiene. Si no se comparan, todos."""
+    niveles = [N(n) for n in x.get("niveles_origen") or [_nivel(x)]]
+    if x["elemento_clave"].split("|")[0] == "documento" and (junto := combinar_restrictivo(*niveles)) != N.pendiente_clasificacion:
+        return [junto]
+    return niveles
+
+
 def cerrado_por_alguien(x: Registro) -> bool:
     """¿Lo tiene cerrado una persona, ella misma o por lo que decidió de otra versión o de todo lo que esperaba? Con más de lo que lo cierra su
     fuente; o con lo mismo, si lo último que ordenó nombrándolo fue eso: no, si lo que hizo fue devolverlo a ese nivel (`cerrada_en`, 0). De lo
@@ -60,8 +69,8 @@ def cerrado_por_alguien(x: Registro) -> bool:
         return False
     if expreso(x) and x["elemento_clave"].split("|")[0] not in _DE_UNA_CITA:
         return x.get("cerrada_en") != 0
-    origenes = x.get("niveles_origen") or [_nivel(x)]
-    if any(restringe(N(_nivel(x)), N(n)) for n in origenes):
+    origenes = dados_por_su_fuente(x)
+    if any(restringe(N(_nivel(x)), n) for n in origenes):
         return True
     return expreso(x) and _nivel(x) in origenes and x.get("cerrada_en") != 0
 

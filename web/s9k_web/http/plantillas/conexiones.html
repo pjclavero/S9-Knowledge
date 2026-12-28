@@ -3,7 +3,7 @@
 {% block titulo %}Nextcloud{% endblock %}
 {% block contenido %}
 <h1>Conexiones con Nextcloud</h1>
-<p>Siempre de solo lectura. Sirven para comprobar que se llega al servidor y qué bóvedas hay en él. La carpeta de la que se leen los documentos se fija al instalar: una conexión no la cambia.</p>
+<p>Sirven para comprobar que se llega al servidor y qué bóvedas hay en él. Son de solo lectura, salvo que en una se admita añadir documentos. La carpeta de la que se leen los documentos se fija al instalar: una conexión no la cambia.</p>
 {{ m.errores_de(errores) }}
 {% if xs is none %}
 <p>Este servidor no tiene configurada la carpeta de las conexiones.</p>

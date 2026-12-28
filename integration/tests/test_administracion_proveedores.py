@@ -162,6 +162,22 @@ def test_en_evaluacion_solo_con_autorizacion_para_esa(adm, ollama, monkeypatch):
     assert not adm.politica("H1").permite(U, cfg) and ollama.peticiones == []
 
 
+def test_se_sabe_si_contesta_cada_ollama_activado_sin_anotar_nada_ni_preguntar_a_los_externos(adm, ollama, monkeypatch):
+    _listo(adm, ollama.url)
+    _local(adm, ollama.url)
+    _local(adm, ollama.url, "apagado")
+    adm.activar(YO, "apagado", False)
+    preguntas, contesta = [], [{"ok": True}, {"error": "no responde"}]
+    monkeypatch.setattr(adm, "_probar_ollama", lambda cfg, url: preguntas.append(cfg.provider_id) or contesta.pop(0))
+    antes = adm.auditoria()
+    assert adm.modelos_locales() == [{"proveedor_id": "loc", "modelo": "modelo-l"}] and preguntas == []
+    assert [adm.modelo_contesta("loc") for _ in range(2)] == [{"contesta": ok, "error": e} for ok, e in ((True, None), (False, "no responde"))]
+    for otro in ("ext", "apagado", "no-existe"):
+        with pytest.raises(ConfiguracionInvalida):
+            adm.modelo_contesta(otro)
+    assert preguntas == ["loc", "loc"] and adm.auditoria() == antes
+
+
 def test_prueba_de_conexion_a_peticion_y_con_coste_declarado(adm, ollama):
     _externo(adm, ollama.url)
     adm.guardar_credencial(YO, "ext", CLAVE)
@@ -344,12 +360,16 @@ def test_los_embeddings_de_la_instalacion_se_cargan_al_usarlos(adm, ollama, e5):
     assert len(e5) == 2
 
 
-def test_quien_elige_otros_embeddings_no_recibe_los_de_la_instalacion(adm, ollama, e5):
+def test_quien_elige_otros_embeddings_no_recibe_los_de_la_instalacion(adm, ollama, e5, tmp_path):
     _local(adm, ollama.url)
     adm.alta(YO, {"provider_id": "propios", "kind": "openai_compatible", "local": True, "capabilities": ["embeddings"],
                   "model": "modelo-e", "params": {"timeout_s": 5}}, base_url=ollama.url)
     adm.activar(YO, "propios", True)
     assert adm.construir(evaluacion=NO).embeddings.proveedor.provider_id == "propios"
+    # Los de la instalación ni se miran: que falten no impide trabajar con los que alguien eligió.
+    (tmp_path / "e5" / "modules.json").unlink()
+    assert adm.construir(evaluacion=NO).embeddings.proveedor.provider_id == "propios" and e5 == []
+    (tmp_path / "e5" / "modules.json").write_text("[]")
     adm.activar(YO, "propios", False)
     adm.alta(YO, {"provider_id": "st-local", "kind": "local_en_proceso", "local": True, "capabilities": ["embeddings"],
                   "model": "intfloat/multilingual-e5-small", "params": {}})

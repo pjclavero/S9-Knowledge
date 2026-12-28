@@ -214,3 +214,7 @@ def frase(c: ClaimView, hablante: str | None) -> str:
 def espera(nuevos: Sized, dicen: Sized) -> str:
     """Por qué espera decisión algo de un documento."""
     return " ".join([*([TEXTO_NUEVO_ESPERA] if nuevos else []), *([DICE_OCULTADO] if dicen else [])])
+
+
+#: Siempre el mismo, falte por lo que falte: si dijera que es por permisos, diría que hay algo que no se ve.
+SIN_IMAGEN = "La imagen de esta página no está disponible."

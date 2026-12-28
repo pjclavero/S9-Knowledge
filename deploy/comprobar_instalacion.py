@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -60,6 +62,30 @@ def proveedor_en_uso(adm, env) -> tuple[str, list[str]]:
                              ("concurrencia distinta de 1", concurrencia != 1), ("keep_alive distinto de 5m", params.get("keep_alive") != "5m")) if si]
     aviso = f"; AVISO, no son los ajustes medidos: {', '.join(raros)}" if raros else ""
     return f"{dice}{'' if mal else ' (el de la instalación)'}; {ajustes}{aviso}", mal
+
+
+def locales_sin_guarda(adm) -> list[str]:
+    """Los proveedores locales activos que no son Ollama ni van en proceso: el producto les pide sin consultar la guarda ni reservar."""
+    return [p["provider_id"] for p in adm.listar() if p["enabled"] and p["local"] and p["kind"] == "openai_compatible"]
+
+
+def estado_guarda(orden: str | None, plazo_s: float) -> str:
+    """Salida 0: permite. Si deniega, tiene que decirlo («DENEGADO motivos=…»). Al producto le basta con que la salida no sea 0, así que una
+    guarda rota le parece una que deniega: la ingesta esperaría para siempre sin que nadie supiera por qué."""
+    if not orden:
+        return "no hay ninguna configurada"
+    try:
+        r = subprocess.run(shlex.split(orden), stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=plazo_s)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f"no contesta en {plazo_s:g} s") from None
+    except (OSError, ValueError, IndexError) as e:
+        raise AssertionError(f"el servicio no puede ejecutar S9K_IA_GUARDA_CMD ({type(e).__name__})") from None
+    if r.returncode == 0:
+        return "permite usar la IA ahora"
+    motivos = re.search(r"^DENEGADO motivos=(\S.*)$", r.stdout, re.M)
+    assert motivos, f"sale con {r.returncode} sin decir «DENEGADO motivos=…»: no se sabe si deniega o está rota"
+    assert "sin_respuesta" not in motivos[1], "se ejecuta, pero quien tiene que responderle no contesta (motivos=sin_respuesta)"
+    return f"AVISO: funciona, y ahora no deja usar la IA ({motivos[1][:200]}). Los documentos esperan en la cola"
 
 
 def main() -> int:
@@ -128,11 +154,11 @@ def main() -> int:
 
     @mira("herramientas del sistema")
     def _():
-        faltan = [x for x in ("pdftotext", "pdftoppm", "tesseract") if shutil.which(x) is None]
+        faltan = [x for x in ("pdftotext", "pdftoppm", "prlimit", "tesseract") if shutil.which(x) is None]
         assert not faltan, f"falta {', '.join(faltan)}"
         idiomas = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=30).stdout.split()
         assert "spa" in idiomas, "tesseract no tiene el castellano"
-        return "pdftotext, pdftoppm y tesseract"
+        return "pdftotext, pdftoppm, prlimit y tesseract"
 
     @mira("proveedores de IA")
     def _():
@@ -149,6 +175,21 @@ def main() -> int:
         dice = f"{dice}. {'; '.join(mal)}: {arreglo}"
         assert previa, dice
         return f"AVISO, {dice}"
+
+    if (Path(cfg.get("proveedores", "/nada")) / "proveedores.json").exists():
+        @mira("proveedores locales sin guarda")
+        def _():
+            from s9k_integracion.administracion_proveedores import AdministracionProveedores
+            ids = locales_sin_guarda(AdministracionProveedores(cfg["proveedores"]))
+            if not ids:
+                return "ninguno"
+            return (f"AVISO: {', '.join(ids)} (compatible con OpenAI) usa su modelo sin consultar la guarda ni reservar memoria. Si está en esta "
+                    "máquina o en la que protege la guarda, desactívalo en la web")
+
+    @mira("guarda de IA")
+    def _():
+        from s9k_integracion import vigilancia
+        return estado_guarda(env.get(vigilancia.VARIABLE_GUARDA), vigilancia._plazo())
 
     @mira("recursos")
     def _():

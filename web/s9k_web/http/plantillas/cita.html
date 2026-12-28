@@ -10,4 +10,15 @@
   {% if x.cita.page is not none %}<dt>Página</dt><dd>{{ x.cita.page }}</dd>{% endif %}
   {% if x.cita.char_start is not none %}<dt>Lugar</dt><dd>Caracteres {{ x.cita.char_start }} a {{ x.cita.char_end }}</dd>{% endif %}
 </dl>
+{% if x.cita.page is not none %}
+<section>
+<h2>En el original</h2>
+{% if hay_imagen %}
+{% set imagen = boveda.enlace("/cita/" ~ x.cita.evidence_id ~ "/pagina") %}
+<p><a href="{{ imagen }}"><img class="hoja" src="{{ imagen }}" alt="Página {{ x.cita.page }} del original. Si no se ve: {{ SIN_IMAGEN }}"></a></p>
+{% else %}
+<p>{{ SIN_IMAGEN }}</p>
+{% endif %}
+</section>
+{% endif %}
 {% endblock %}

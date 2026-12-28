@@ -74,6 +74,53 @@ def test_lo_que_dice_una_parte_publica_se_lee_sin_decir_de_que_documento_es_salv
     assert lee(w, publica) == (True, None)
 
 
+@pytest.mark.parametrize("niveles", [("secreto", "partida"), ("partida", "secreto"), ("partida", "director", "secreto")])
+def test_abrir_un_documento_secreto_por_una_de_sus_partes_no_cierra_la_que_ya_era_publica(niveles):
+    """Lo es porque lo dice su fuente: pasarlo a «director» lo abre. Lleguen sus partes en el orden que lleguen."""
+    w = _escritor_en_memoria()
+    tres(w)
+    l = Lote("uno", ambito=P1, nivel="secreto", doc="uno")
+    citas = {n: l.frase(f"Dora guarda lo {n}", nivel=n) for n in niveles}
+    hechos = {n: l.afirma(l.referir(DORA) if n == niveles[0] else DORA, "guarda", f"lo {n}", c) for n, c in citas.items()}
+    publicar(w, l)
+
+    def se_leen():
+        return {n for n in niveles if lee(w, citas[n])[0]}, {
+            n for n in niveles if leer(w, lambda b: ver_afirmacion(b, hechos[n], jugador(b, P1, None, 99))).visible}
+    assert nodo(w, M.DOCUMENTO, l.doc)["nivel"] == "secreto" and se_leen() == ({"partida"}, {"partida"})
+    da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "director"}))
+    assert nodo(w, M.DOCUMENTO, l.doc)["nivel"] == "director" and se_leen() == ({"partida"}, {"partida"})
+    assert {n: nodo(w, M.EVIDENCIA, c)["nivel"] for n, c in citas.items()} == {n: n for n in niveles}
+
+
+def test_rebajar_un_documento_secreto_no_vuelve_a_cerrar_la_parte_que_alguien_habia_abierto():
+    w = _escritor_en_memoria()
+    tres(w)
+    l = Lote("uno", ambito=P1, nivel="secreto", doc="uno")
+    cita = l.frase("Dora guarda la llave")
+    l.afirma(l.referir(DORA), "guarda", "la llave", cita)
+    publicar(w, l)
+    da(w, orden("cambiar_visibilidad", [l.frases[0]["id"], cita], {"nivel": "partida"}, n="abre"))
+    assert lee(w, cita)[0]
+    da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "director"}, n="rebaja"))
+    assert lee(w, cita)[0]
+
+
+def test_cerrar_un_documento_con_el_nivel_que_ya_tenia_cierra_tambien_la_parte_que_alguien_habia_abierto():
+    """Manda la orden más reciente. Su fuente la daba tan cerrada como él: que era más abierta solo se sabe porque se vuelve a cerrar todo."""
+    w = _escritor_en_memoria()
+    tres(w)
+    l = Lote("uno", ambito=P1, nivel="secreto", doc="uno")
+    cita = l.frase("Dora guarda la llave")
+    hecho = l.afirma(l.referir(DORA), "guarda", "la llave", cita)
+    publicar(w, l)
+    da(w, orden("cambiar_visibilidad", [l.frases[0]["id"], cita, hecho], {"nivel": "partida"}, n="abre"))
+    assert lee(w, cita)[0]
+    da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="cierra"))
+    assert nodo(w, M.FRAGMENTO, l.frases[0]["id"])["nivel"] == nodo(w, M.EVIDENCIA, cita)["nivel"] == "secreto"
+    assert not lee(w, cita)[0] and not leer(w, lambda b: ver_afirmacion(b, hecho, jugador(b, P1, None, 99))).visible
+
+
 def test_abrir_una_cita_no_basta_si_alguien_cerro_su_documento():
     """Ni para quien juega, ni para quien dirige sin ver secretos, ni para el motor."""
     w = _escritor_en_memoria()

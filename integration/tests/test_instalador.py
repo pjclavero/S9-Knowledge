@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -62,6 +63,36 @@ def test_el_proveedor_inicial_y_lo_que_se_dice_de_el(tmp_path, ollama):
     adm.editar("yo", "ollama-local", {"params": {**proveedor_inicial.PARAMS, "keep_alive": "30m"}})
     dice, mal = comprobar_instalacion.proveedor_en_uso(adm, {"S9K_OLLAMA_URL": "http://192.0.2.1:11434", "S9K_MODELOS_PRODUCTO": "otro"})
     assert len(mal) == 2 and "keep_alive distinto de 5m" in dice
+
+
+def test_se_avisa_de_un_local_compatible_que_no_pasa_por_la_guarda(tmp_path, ollama):
+    adm = AdministracionProveedores(tmp_path / "prov", env={ENV_CLAVE_MAESTRA: "m" * 40})
+    for pid, kind in (("ollama-local", "ollama"), ("compatible", "openai_compatible")):
+        adm.alta("yo", {"provider_id": pid, "kind": kind, "local": True, "model": "m", "capabilities": ["generacion"],
+                        "params": {"num_ctx": 8192}}, base_url=ollama.url)
+    adm.activar("yo", "ollama-local", True)
+    assert comprobar_instalacion.locales_sin_guarda(adm) == []
+    adm.activar("yo", "compatible", True)
+    assert comprobar_instalacion.locales_sin_guarda(adm) == ["compatible"]
+
+
+@pytest.mark.parametrize("guion,dice,falla", [
+    ("echo PERMITIDO; exit 0", "permite", False),
+    ("echo 'DENEGADO motivos=memoria_baja'; exit 1", "AVISO.*memoria_baja", False),
+    ("echo 'DENEGADO motivos=sin_respuesta'; exit 1", "no contesta", True),
+    ("orden-que-no-existe", "sin decir", True),
+    (None, "no puede ejecutar", True),
+])
+def test_una_guarda_rota_no_se_toma_por_una_que_deniega(tmp_path, guion, dice, falla):
+    g = tmp_path / "guarda.sh"
+    if guion is not None:
+        g.write_text(f"#!/bin/sh\n{guion}\n")
+        g.chmod(0o700)
+    if falla:
+        with pytest.raises(AssertionError, match=dice):
+            comprobar_instalacion.estado_guarda(str(g), 10)
+    else:
+        assert re.search(dice, comprobar_instalacion.estado_guarda(str(g), 10))
 
 
 def test_sin_memoria_cae_antes_el_hijo_que_quien_lo_lanza():

@@ -19,9 +19,10 @@ como bóveda vacía) y la detección de bóvedas de `bovedas.py`.
 pruebas).
 
 Conexiones para la web (`AdministracionOrigenes`, desarrollo nuevo): alta de una conexión a Nextcloud (WebDAV),
-credencial cifrada que no vuelve a salir, prueba de conexión y listado de bóvedas. SIEMPRE solo lectura: el
-cliente (`ClienteWebDAV`) solo sabe hacer `PROPFIND` con profundidad 1 (ni subir, ni borrar, ni mover, ni crear
-carpetas) y no toca el montaje. El producto no depende de una instalación concreta: por defecto, solo red propia
+credencial cifrada que no vuelve a salir, prueba de conexión y listado de bóvedas. El cliente (`ClienteWebDAV`)
+solo sabe hacer `PROPFIND` con profundidad 1 y, en una conexión que admita subidas (`admite_subidas`, apagado por
+defecto), `PUT` de un fichero NUEVO en la carpeta de una bóveda que ya existe: ni sobrescribe, ni borra, ni mueve,
+ni crea carpetas. No toca el montaje, que sigue siendo de solo lectura. El producto no depende de una instalación concreta: por defecto, solo red propia
 (`http_seguro.abrir_local`, http o https); una dirección pública se admite solo si es https (certificado válido
 para su nombre, que se comprueba al conectar) y quien administra lo confirma expresamente al darla de alta
 (`confirmar_publica` = el nombre de la conexión); entonces se conecta solo a direcciones públicas
@@ -31,20 +32,25 @@ lectura de documentos sigue siendo la del montaje (`lector_bovedas`); la conexi�
 from __future__ import annotations
 
 import base64
+import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
+import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from enum import StrEnum
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable, Mapping, Protocol
+from typing import Any, BinaryIO, Callable, Iterable, Mapping, Protocol
 from urllib.parse import quote, unquote, urlsplit
 
 from s9k_contrato.ids import sha256_de
@@ -52,7 +58,7 @@ from s9k_contrato.ids import sha256_de
 from .bovedas import Boveda, detectar_bovedas, documentos_de
 from . import http_seguro
 from .credenciales import AlmacenCredenciales, validar_credencial
-from .errores import ConfiguracionInvalida, CredencialNoDisponible, ErrorIntegracion, OrigenNoDisponible
+from .errores import ConfiguracionInvalida, CredencialNoDisponible, ErrorIntegracion, OrigenNoDisponible, SubidaPudoSustituir, SubidaRechazada, SubidaSinConfirmar
 from .externos import validar_url_base
 from .fragmentacion import id_documento
 from .seguridad import buscar_secretos
@@ -252,10 +258,13 @@ def reconciliar(previo: Inventario, origen: OrigenDocumental,
     return cambios, nuevo
 
 
-# ===================================================================== conexiones para la web (solo lectura)
+# ===================================================================== conexiones para la web
 _NOMBRE_CONEXION = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
-#: Lo único que hace el cliente: listar una carpeta. Nada que escriba, mueva o borre.
-METODOS_WEBDAV = frozenset({"PROPFIND"})
+#: Lo único que hace el cliente: listar una carpeta y añadir un fichero que no esté. Nada que mueva, borre o cree carpetas.
+METODOS_WEBDAV = frozenset({"PROPFIND", "PUT"})
+MAX_SUBIDA = 200 * 1024 * 1024
+#: De cada espera (el servidor puede tardar en contestar después de recibirlo entero) y del envío completo.
+PLAZO_SUBIDA_S, PLAZO_ENVIO_S = 120.0, 600.0
 _CUERPO_PROPFIND = (b'<?xml version="1.0" encoding="utf-8"?>'
                     b'<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>')
 MAX_RESPUESTA_WEBDAV = 4 * 1024 * 1024
@@ -267,7 +276,7 @@ AVISO_PUBLICA = ("El servidor está en Internet: la credencial y los nombres de 
 class ClienteWebDAV:
     """Lista carpetas de un servidor WebDAV (Nextcloud). Solo `PROPFIND` con `Depth: 1`, sin redirecciones ni
     proxies y con la respuesta acotada; a la red propia o, si la conexión es pública, solo a direcciones públicas
-    por https. Nunca escribe."""
+    por https. Lo único que escribe es un fichero nuevo (`subir`)."""
 
     def __init__(self, conexion: ConexionDocumental, credencial: str) -> None:
         self.conexion = conexion
@@ -282,6 +291,48 @@ class ClienteWebDAV:
 
     def carpetas(self, relativa: str = "") -> list[str]:
         """Nombres de las subcarpetas inmediatas (sin la propia carpeta)."""
+        return sorted(n for n, es_carpeta in self._contenido(relativa) if es_carpeta)
+
+    def subir(self, carpeta: str, nombre: str, fichero: BinaryIO, tamano: int) -> None:
+        """Un fichero nuevo en esa carpeta, que ya tiene que existir. Dos cierres para no pisar nada: se mira antes, y se pide al
+        servidor que lo rechace si ya está (`If-None-Match: *`). LÍMITE: con un servidor que no haga caso de esa cabecera, algo que
+        aparezca con ese nombre entre lo uno y lo otro se sustituiría; se sabe por su respuesta, y se dice (`SubidaPudoSustituir`).
+        Pasado `PLAZO_ENVIO_S` se deja de esperar; el envío se corta en cuanto quien llama cierra el fichero."""
+        if any(_igualado(n) == _igualado(nombre) for n, _ in self._contenido(carpeta, con_la_propia=True)):
+            raise SubidaRechazada("ya hay algo con ese nombre", codigo="ya_existe")
+        _en_plazo(lambda: self._enviar(carpeta, nombre, fichero, tamano), PLAZO_ENVIO_S)
+
+    def _enviar(self, carpeta: str, nombre: str, fichero: BinaryIO, tamano: int) -> None:
+        metodo = "PUT"
+        assert metodo in METODOS_WEBDAV
+        req = urllib.request.Request(self._url(carpeta) + quote(nombre, safe=""), data=fichero, method=metodo, headers={
+            "Authorization": self._auth, "Content-Type": "application/octet-stream", "Content-Length": str(tamano),
+            "If-None-Match": "*"})
+        abrir = http_seguro.abrir_externo if self.conexion.publica else http_seguro.abrir_local
+        try:
+            with abrir(req, timeout=max(self.conexion.timeout_s, PLAZO_SUBIDA_S)) as resp:
+                estado = resp.status
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code < 500 or exc.code == 507:             # lo ha rechazado él; con otro 5xx no se sabe hasta dónde llegó
+                codigo = {401: "autenticacion_rechazada", 403: "sin_permiso", 412: "ya_existe", 413: "demasiado_grande",
+                          507: "sin_espacio"}.get(exc.code)
+                raise SubidaRechazada(f"el servidor respondió HTTP {exc.code}", codigo=codigo) from None
+            raise SubidaSinConfirmar(f"el servidor respondió HTTP {exc.code}") from None
+        except ErrorIntegracion as exc:                        # destino no permitido o redirección: no llegó a guardarse
+            raise SubidaRechazada(str(exc)) from None
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            if getattr(getattr(exc, "reason", exc), "s9k_sin_conexion", False):
+                raise SubidaRechazada("no se pudo conectar") from None
+            raise SubidaSinConfirmar(f"la conexión se cortó ({type(exc).__name__})") from None
+        if estado in (200, 204):
+            raise SubidaPudoSustituir(f"el servidor respondió HTTP {estado}")
+        if estado != 201:                                      # «creado» es la única respuesta que lo confirma
+            raise SubidaSinConfirmar(f"el servidor respondió HTTP {estado}")
+
+    def _contenido(self, relativa: str, *, con_la_propia: bool = False) -> list[tuple[str, bool]]:
+        """(nombre, si es una carpeta) de lo que hay dentro. `con_la_propia`: solo vale si la respuesta trae también la carpeta que se
+        pidió; sin ella no se sabe si lo que falta no está o es que se ha contestado de otra."""
         metodo = "PROPFIND"
         assert metodo in METODOS_WEBDAV
         url = self._url(relativa)
@@ -300,9 +351,12 @@ class ClienteWebDAV:
             raise
         except (OSError, ValueError) as exc:
             raise OrigenNoDisponible(f"{self.conexion.nombre}: no se pudo conectar ({type(exc).__name__})") from None
-        return self._subcarpetas(crudo, urlsplit(url).path)
+        dentro, propia = self._leido(crudo, urlsplit(url).path)
+        if con_la_propia and not propia:
+            raise SubidaRechazada("el servidor no contestó de la carpeta pedida", codigo="respuesta_no_valida")
+        return dentro
 
-    def _subcarpetas(self, crudo: bytes, propia: str) -> list[str]:
+    def _leido(self, crudo: bytes, propia: str) -> tuple[list[tuple[str, bool]], bool]:
         if b"<!DOCTYPE" in crudo.upper() or b"<!ENTITY" in crudo.upper():
             raise OrigenNoDisponible(f"{self.conexion.nombre}: respuesta WebDAV con declaraciones no admitidas",
                                      codigo="respuesta_no_valida")
@@ -311,17 +365,55 @@ class ClienteWebDAV:
         except ET.ParseError:
             raise OrigenNoDisponible(f"{self.conexion.nombre}: respuesta WebDAV ilegible",
                                      codigo="respuesta_no_valida") from None
-        propia = unquote(propia).rstrip("/")
-        out = []
+        nfc = lambda x: unicodedata.normalize("NFC", x)  # noqa: E731  (los acentos pueden volver escritos de otra forma)
+        propia, sale, out = nfc(unquote(propia).rstrip("/")), False, []
         for r in raiz.iter("{DAV:}response"):
             href = r.findtext("{DAV:}href") or ""
             ruta = unquote(urlsplit(href).path).rstrip("/")
-            if ruta == propia or r.find(".//{DAV:}resourcetype/{DAV:}collection") is None:
-                continue
             padre, _, nombre = ruta.rpartition("/")
-            if padre == propia and nombre:
-                out.append(nombre)
-        return sorted(out)
+            sale = sale or nfc(ruta) == propia
+            if nfc(ruta) != propia and nfc(padre) == propia and nombre:
+                out.append((nombre, r.find(".//{DAV:}resourcetype/{DAV:}collection") is not None))
+        return out, sale
+
+
+def _en_plazo(hacer: Callable[[], None], plazo_s: float) -> None:
+    """`hacer` en otro hilo, para no esperarlo más de `plazo_s` en total: los plazos de la red son de cada operación."""
+    hecho: Future[None] = Future()
+
+    def hilo() -> None:
+        try:
+            hacer()
+        except BaseException as exc:
+            hecho.set_exception(exc)
+        else:
+            hecho.set_result(None)
+    try:
+        threading.Thread(target=hilo, name="s9k-subida", daemon=True).start()
+    except RuntimeError:
+        raise SubidaRechazada("no caben más hilos") from None
+    try:
+        hecho.result(timeout=plazo_s)
+    except TimeoutError:
+        raise SubidaSinConfirmar("no acabó a tiempo") from None
+
+
+def _igualado(nombre: str) -> str:
+    """Para comparar: hay servidores y equipos que no distinguen mayúsculas ni cómo se escriben los acentos."""
+    return unicodedata.normalize("NFC", nombre).casefold()
+
+
+def nombre_de_subida(nombre: str) -> str:
+    """El nombre con el que se guardará, si el lector lo leería después y no puede salirse de su carpeta."""
+    from .lector_bovedas import EXTENSIONES, excluido
+
+    n = unicodedata.normalize("NFC", (nombre or "").strip())
+    if not n or any(c in '/\\:*?"<>|' or unicodedata.category(c)[0] == "C" for c in n) or n.endswith(".") or excluido(n) \
+            or len(n.encode("utf-8")) > 200:
+        raise SubidaRechazada("el nombre del fichero no sirve", codigo="nombre_no_valido")
+    if PurePosixPath(n).suffix.lower() not in EXTENSIONES:
+        raise SubidaRechazada("ese formato no se lee", codigo="formato_no_admitido")
+    return n
 
 
 def _ahora_iso() -> str:
@@ -404,7 +496,7 @@ class AdministracionOrigenes:
         c = self._conexion(f)
         existe = self.credenciales.existe(c.credencial_ref)
         return {"nombre": c.nombre, "url_webdav": c.url_webdav, "usuario": c.usuario, "raiz": c.raiz,
-                "timeout_s": c.timeout_s, "solo_lectura": True, "publica": c.publica,
+                "timeout_s": c.timeout_s, "admite_subidas": f.get("admite_subidas") is True, "publica": c.publica,
                 "credencial": {"existe": existe,
                                "pista": self.credenciales.pista(c.credencial_ref, c.url_webdav) if existe else None},
                 "ultima_prueba": f.get("ultima_prueba"),
@@ -451,13 +543,19 @@ class AdministracionOrigenes:
         self._cambiar(actor, "credencial_borrada", nombre, lambda d: self._ficha(d, nombre))
         self.credenciales.borrar(f["credencial_ref"])
 
+    def admitir_subidas(self, actor: str, nombre: str, admite: bool) -> dict[str, Any]:
+        """Si por esta conexión se pueden añadir documentos a sus bóvedas (`subir`). Apagado mientras no se diga."""
+        self._cambiar(actor, "subidas_admitidas" if admite else "subidas_retiradas", nombre,
+                      lambda d: self._ficha(d, nombre).update(admite_subidas=admite is True))
+        return self.ver(nombre)
+
     def baja(self, actor: str, nombre: str) -> None:
         """Quita la conexión y su credencial. No toca el servidor, el montaje ni nada de lo ingerido."""
         f = self._ficha(self._leer(), nombre)
         self._cambiar(actor, "baja", nombre, lambda d: d.pop(nombre) if self._ficha(d, nombre) else None)
         self.credenciales.borrar(f["credencial_ref"])
 
-    # ------------------------------------------------------------------ servidor (solo lectura)
+    # ------------------------------------------------------------------ servidor
     def _cliente(self, nombre: str) -> ClienteWebDAV:
         c = self._conexion(self._ficha(self._leer(), nombre))
         return ClienteWebDAV(c, self.credenciales.obtener(c.credencial_ref, c.url_webdav))
@@ -480,11 +578,20 @@ class AdministracionOrigenes:
     def listar_bovedas(self, nombre: str) -> dict[str, Any]:
         """Las bóvedas que hay en la raíz de la conexión, con el `vault_id` que les dará el lector, y las carpetas
         descartadas con su motivo. Solo lectura."""
+        from .lector_bovedas import visible
+
+        bovedas, descartadas = self._bovedas_en(self._cliente(nombre))
+        return {"conexion": nombre, "bovedas": [{"vault_id": v, "carpeta": visible(c)} for v, c in bovedas.items()],
+                "descartadas": descartadas}
+
+    @staticmethod
+    def _bovedas_en(cliente: ClienteWebDAV) -> tuple[dict[str, str], list[dict[str, str]]]:
+        """(carpeta de cada bóveda, descartadas)."""
         from .lector_bovedas import excluido, vault_id_de, visible
 
         vistas: dict[str, list[str]] = {}
         descartadas = []
-        for carpeta in self._cliente(nombre).carpetas():
+        for carpeta in cliente.carpetas():
             if excluido(carpeta):
                 continue
             v = vault_id_de(carpeta)
@@ -492,10 +599,52 @@ class AdministracionOrigenes:
                 descartadas.append({"carpeta": visible(carpeta), "motivo": "nombre_de_boveda_invalido"})
             else:
                 vistas.setdefault(v, []).append(carpeta)
-        bovedas = []
+        bovedas = {}
         for v, cs in sorted(vistas.items()):
             if len(cs) > 1:
                 descartadas += [{"carpeta": visible(c), "motivo": "id_de_boveda_repetido"} for c in sorted(cs)]
             else:
-                bovedas.append({"vault_id": v, "carpeta": visible(cs[0])})
-        return {"conexion": nombre, "bovedas": bovedas, "descartadas": descartadas}
+                bovedas[v] = cs[0]
+        return bovedas, descartadas
+
+    # ------------------------------------------------------------------ subidas
+    def admite_subidas(self) -> bool:
+        """Si alguna conexión las admite. Sin conectar con nadie: si llega a una bóveda concreta se mira al subir."""
+        return any(f.get("admite_subidas") is True for f in self._leer().values())
+
+    def subir(self, actor: str, vault_id: str, nombre: str, fichero: BinaryIO, tamano: int) -> None:
+        """Añade un documento a la carpeta de esa bóveda, por la conexión que las admita y la tenga. El lector lo encontrará por el
+        montaje, como cualquier otro. En la auditoría, antes de enviarlo y después; sin su nombre, que puede contar algo."""
+        nombre = nombre_de_subida(nombre)
+        if not 0 < tamano <= MAX_SUBIDA:
+            raise SubidaRechazada("está vacío" if tamano <= 0 else "es demasiado grande", codigo="vacio" if tamano <= 0 else "demasiado_grande")
+        donde = []
+        for n in sorted(n for n, f in self._leer().items() if f.get("admite_subidas") is True):
+            try:
+                cliente = self._cliente(n)
+                carpeta = self._bovedas_en(cliente)[0].get(vault_id)
+            except ErrorIntegracion:                           # podría ser esta la suya, o tenerla también: no se elige otra a ciegas
+                raise SubidaRechazada("no se ha podido mirar en todas las conexiones que las admiten", codigo="sin_mirar") from None
+            if carpeta is not None:
+                donde.append((n, cliente, carpeta))
+        if not donde:
+            raise SubidaRechazada("ninguna conexión que las admita tiene esa bóveda", codigo="sin_conexion")
+        if len(donde) > 1:                                     # dos cuentas con una carpeta que se llama igual: no se adivina
+            raise SubidaRechazada("la tiene más de una conexión", codigo="varias_conexiones")
+        n, cliente, carpeta = donde[0]
+
+        def aun(d):
+            if self._ficha(d, n).get("admite_subidas") is not True:
+                raise SubidaRechazada("la conexión ha dejado de admitirlas", codigo="sin_conexion")
+        self._cambiar(actor, "subida", n, aun, {"vault_id": vault_id, "bytes": tamano})
+        resultado = "subida_sin_confirmar"
+        try:
+            cliente.subir(carpeta, nombre, fichero, tamano)
+            resultado = "hecha"
+        except ErrorIntegracion as exc:
+            resultado = exc.codigo
+            raise
+        finally:
+            # Ya está enviado: si esto no se puede anotar, queda la entrada de antes, sin su final.
+            with contextlib.suppress(ErrorIntegracion, OSError):
+                self._cambiar(actor, "subida_terminada", n, lambda d: None, {"vault_id": vault_id, "resultado": resultado})

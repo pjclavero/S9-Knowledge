@@ -63,7 +63,7 @@ from .errores import AislamientoBoveda, ConfiguracionInvalida, MotorNoDisponible
 from .fragmentacion import fragmentar
 from .politica import PoliticaSalida, mas_restrictiva
 from .proveedores import construir_proveedores
-from .recursos import carga_pesada
+from .recursos import GuardaEnEspera, carga_pesada
 from .simulacion import GenerativoSimulado
 from . import fases as fases_mod
 from . import vigilancia as vigilancia_mod
@@ -103,7 +103,7 @@ def _cerrar_en_pausa(exc: PausaSolicitada) -> None:
                    "reanudar": "relanzar la misma fase con el mismo almacén: lo completado no se repite"})
 
 
-def _cerrar_en_parada(exc: ParadaFinal) -> None:
+def _cerrar_en_parada(exc: ParadaFinal | GuardaEnEspera) -> None:
     if _EN_CURSO["salida"] is not None:
         _escribir(_EN_CURSO["salida"] / "parada.json",
                   {"estado": "parada_emergencia", "motivo": str(exc), "instante": datetime.now(timezone.utc).isoformat(),
@@ -1041,7 +1041,7 @@ def _main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         codigo_final = _main()
-    except ParadaFinal as exc:
+    except (ParadaFinal, GuardaEnEspera) as exc:       # aquí no hay cola a la que volver: relanzar lo decide una persona
         _cerrar_en_parada(exc)
         _quitar_pid()
         print(f"parada_emergencia: {exc}; lo completado queda guardado", file=sys.stderr, flush=True)

@@ -2,21 +2,27 @@
 pruebas; aquí, que las pantallas las cumplen, que no enseñan de más y que una credencial escrita no vuelve a salir."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
+from starlette.requests import Request
 
-from http_cliente import a_la_vista, campos, montar
+from http_cliente import ORIGEN, a_la_vista, campos, montar
 from mundo import P1_, R, T, V, Mundo, derive_id
 from ocultaciones import COMPRA, cuaderno, ocultar_pasaje, oculto, ocultos_en
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
+from s9k_integracion.errores import SubidaPudoSustituir, SubidaRechazada, SubidaSinConfirmar
 from s9k_integracion.escritor import modelo as M
-from s9k_web import AdministracionAccesos, textos
-from s9k_web.errores import NoDisponible, SinPermiso
-from s9k_web.http import etiquetas
+from s9k_integracion.origenes import AdministracionOrigenes
+from s9k_web import AdministracionAccesos, salud, textos
+from s9k_web.errores import DemasiadoLento, NoDisponible, SinPermiso
+from s9k_web.http import aplicacion, etiquetas, rutas_cola, sesion
 from test_http_lectura import dentro
 
 B = f"/bovedas/{V}"
@@ -66,6 +72,55 @@ def test_el_procesamiento_ensena_el_avance_y_dice_si_algo_se_mueve(w):
     assert vivo() == "no"                                      # lo que queda espera a que se quite la pausa
     w.cola.quitar_pausa(autor="general", motivo="m", vault_id=V)
     assert vivo() == "si"
+
+
+def test_el_estado_dice_que_se_ha_parado_y_desde_cuando(w, monkeypatch):
+    app, ruta = montar(w), "/administracion/estado"
+    raiz = dentro(app, "raíz")
+    lee = lambda: " ".join(a_la_vista(raiz.ver(ruta).texto).split())  # noqa: E731
+
+    def hace_una_hora() -> None:
+        with w.lector._con() as c:
+            c.execute("UPDATE ultima_pasada SET acabada = acabada - 3600")
+    assert "Nunca ha dado señales" in lee() and dentro(app, "general").ver(ruta).estado == 403
+    w.fichero("largo.txt")
+    w.pasadas()
+    assert "En marcha." in lee() and "sin nada a medio leer" in lee() and "Se puede leer." in lee() and " Contesta." in lee()
+    hace_una_hora()
+    assert "Sin señales desde" in lee() and "En marcha." not in lee()
+    w.cola.reclamar("prueba")                                 # mientras lee uno largo no hay pasadas
+    assert "En marcha." in lee() and "leyendo 1 documento" in lee()
+    w.origen.parent.rename(w.origen.parent.with_name("sin-montar"))
+    w.origen.parent.mkdir()                                   # como queda el punto de montaje cuando no hay nada montado
+    assert "Está vacía" in lee() and "Se puede leer." not in lee()
+    w.origen.parent.rmdir()
+    w.lector.pasada()
+    assert "No se puede leer" in lee() and "La carpeta de las bóvedas no contesta" in lee()
+
+    def caido(*_):
+        raise RuntimeError("no hay conexión con nada")
+    monkeypatch.setattr(w.mundo.almacen, "leer_con", caido)
+    monkeypatch.setattr(w.proveedores, "modelos_locales", lambda: [{"proveedor_id": "casa", "modelo": "m"}])
+    monkeypatch.setattr(w.proveedores, "modelo_contesta", lambda _: {"contesta": False, "error": "no responde"})
+    assert "No contesta No se puede consultar" in lee() and "casa (m): No contesta no responde" in lee() and "con nada" not in lee()
+
+
+def test_una_parte_que_se_queda_colgada_no_hace_esperar_a_las_demas(w, monkeypatch):
+    raiz, suelta, veces = dentro(montar(w), "raíz"), threading.Event(), []
+
+    def colgado(*_):
+        veces.append(1)
+        suelta.wait(30)
+    monkeypatch.setattr(salud, "PLAZO_S", 0.2)
+    monkeypatch.setattr(w.proveedores, "modelos_locales", lambda: [{"proveedor_id": x, "modelo": "m"} for x in ("casa", "otra")])
+    monkeypatch.setattr(w.proveedores, "modelo_contesta", lambda x: colgado() if x == "casa" else {"contesta": True, "error": None})
+    try:
+        for _ in range(3):
+            p = " ".join(a_la_vista(raiz.ver("/administracion/estado").texto).split())
+            assert "casa (m): No contesta No ha contestado a tiempo." in p and "otra (m): contesta." in p and "Se puede leer." in p
+        assert len(veces) == 1                                # recargar la página no deja más preguntas esperando
+    finally:
+        suelta.set()
 
 
 def test_la_pagina_que_se_actualiza_sola_no_alarga_la_sesion(w):
@@ -128,6 +183,20 @@ def test_pausar_es_de_quien_gestiona_la_boveda_y_lo_de_todas_del_sistema(w):
     assert a.enviar(ruta, {**datos, "que": "quitar_pausa"}).estado == 303 and w.cola.en_pausa(V)
     assert raiz.enviar(COLA, {**t, "que": "quitar_pausa"}).estado == 303 and not w.cola.en_pausa(V)
     assert raiz.enviar(COLA, {**t, "que": "procesar"}).estado == 400 and raiz.enviar(COLA, {**t, "que": "procesar", "boveda": V}).estado == 303
+
+
+def test_se_puede_pausar_cualquier_boveda_de_la_lista_aunque_no_se_haya_mirado(w):
+    raiz, nueva = dentro(montar(w), "raíz"), "boveda-nueva"
+    (w.origen.parent / nueva).mkdir()
+    t = {"csrf": raiz.csrf(), "motivo": "m", "boveda": nueva}
+    assert f'<option value="{nueva}">' in raiz.ver(COLA).texto and w.lector.documentos(nueva) == {}
+    r = raiz.enviar(COLA, {**t, "que": "procesar"})
+    assert r.estado == 409 and "todavía no se ha mirado su carpeta" in r.texto and w.registro()[-1]["resultado"] == "rechazada"
+    assert raiz.enviar(COLA, {**t, "que": "pausar"}).estado == 303 and w.cola.en_pausa(nueva) and not w.cola.en_pausa(V)
+    (w.origen.parent / nueva).rmdir()                          # sin su carpeta, la pausa se puede quitar igual
+    assert raiz.enviar(COLA, {**t, "que": "quitar_pausa"}).estado == 303 and not w.cola.en_pausa(nueva)
+    for que in ("pausar", "procesar"):
+        assert raiz.enviar(COLA, {**t, "que": que}).estado == 404
 
 
 def test_una_parada_se_levanta_tras_ver_todas_y_lo_que_no_se_sabe_no_es_cero(w):
@@ -275,3 +344,88 @@ def test_una_conexion_nunca_ensena_su_credencial(w):
     r = raiz.enviar(una, {"csrf": datos["csrf"], "que": "probar", "motivo": "m"})
     assert r.estado == 200 and "La prueba ha fallado" in r.texto
     assert raiz.enviar(una, {"csrf": datos["csrf"], "que": "baja", "confirmacion": "nube", "motivo": "m"}).estado == 303 and raiz.ver(una).estado == 404
+
+
+def con_fichero(n, ruta: str, datos: dict[str, str], nombre: str = "acta.pdf", texto: bytes = b"hoja", origen: str = ORIGEN):
+    partes = "".join(f'--corte\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in datos.items())
+    partes += f'--corte\r\nContent-Disposition: form-data; name="fichero"; filename="{nombre}"\r\nContent-Type: application/pdf\r\n\r\n'
+    return n.pedir("POST", ruta, partes.encode() + texto + b"\r\n--corte--\r\n", {"content-type": "multipart/form-data; boundary=corte", "origin": origen})
+
+
+def test_subir_un_documento_es_de_quien_dirige_la_boveda_y_solo_donde_se_admite(w, monkeypatch):
+    app = montar(w)
+    raiz, g, d, j, ajena = (dentro(app, x) for x in ("raíz", "general", "directora", "jugador", "ajena"))
+    pagina, llegan = f"{B}/procesamiento", []
+    ruta, una = f"{pagina}/subir", f"{CONEXIONES}/nube"
+
+    def subir(self, actor, vault_id, nombre, fichero, tamano):
+        llegan.append((actor, vault_id, nombre, fichero.read(), tamano))
+    monkeypatch.setattr(AdministracionOrigenes, "subir", subir)
+    w.ordenes.origenes(w.raiz, "alta", nombre="nube", url_webdav="https://nube.prueba/dav", usuario="lector", motivo="m")
+    datos = {"csrf": g.csrf(), "motivo": "de la última sesión"}
+    assert "Subir un documento" not in g.ver(pagina).texto and con_fichero(g, ruta, datos).estado == 409
+    assert "Solo lectura" in raiz.ver(una).texto
+    assert raiz.enviar(una, {"csrf": raiz.csrf(), "que": "admitir_subidas", "motivo": "m"}).estado == 303 and "Admite subidas" in raiz.ver(una).texto
+
+    p = g.ver(pagina).texto
+    assert "Subir un documento" in p and f'action="{ruta}" enctype="multipart/form-data"' in p
+    for quien, estado in ((d, 403), (j, 403), (ajena, 404)):                    # dirigir una partida no basta: va a la bóveda entera
+        assert con_fichero(quien, ruta, {**datos, "csrf": quien.csrf()}).estado == estado
+    assert "Subir un documento" not in d.ver(pagina).texto + j.ver(pagina).texto
+    assert con_fichero(g, ruta, {"motivo": "m"}).estado == con_fichero(g, ruta, {**datos, "csrf": "0" * 64}).estado == 403
+    assert con_fichero(g, ruta, datos, origen="https://mal.example").estado == 403
+    assert con_fichero(g, ruta, {**datos, "motivo": " "}).estado == 400 and con_fichero(g, ruta, datos, nombre="", texto=b"").estado == 409
+    assert con_fichero(g, pagina, {**datos, "que": "pausar"}).estado == 400     # ninguna otra admite ficheros
+    assert g.enviar(ruta, {"csrf": datos["csrf"], "motivo": "m"}).estado == 409 and llegan == []
+    r = con_fichero(g, ruta, datos)
+    assert r.estado == 303 and "aviso=documento_subido" in r.cabecera("location")
+    assert llegan == [(w["general"], V, "acta.pdf", b"hoja", 4)]
+    ultimo = w.registro()[-1]
+    assert (ultimo["accion"], ultimo["resultado"]) == ("subir_documento", "hecha") and "acta.pdf" not in repr(w.registro())
+
+    def falla(e):
+        def subir(self, *datos):
+            raise e
+        monkeypatch.setattr(AdministracionOrigenes, "subir", subir)
+        return con_fichero(g, ruta, datos)
+    r = falla(SubidaRechazada("nube: ya está", codigo="ya_existe"))
+    assert r.estado == 409 and "no se sobrescribe" in r.texto and "nube:" not in r.texto
+    r = falla(SubidaRechazada("nube: HTTP 418"))
+    assert r.estado == 409 and "HTTP 418" not in r.texto
+    for e, dice in ((SubidaSinConfirmar("nube: se cortó"), "No se sabe si"), (SubidaPudoSustituir("nube: HTTP 204"), "restaurar la anterior")):
+        r = falla(e)
+        assert r.estado == 503 and dice in r.texto and w.registro()[-1]["resultado"] == "sin_confirmar"
+    sin_origen = {"content-type": "multipart/form-data; boundary=corte"}
+    assert g.pedir("POST", ruta, b"--corte--\r\n", sin_origen).estado == 403
+    monkeypatch.setattr(aplicacion, "MAX_SUBIDA", 10)
+    assert con_fichero(g, ruta, datos, texto=b"x" * 70_000).estado == 413
+
+
+def test_se_sube_un_documento_cada_vez_y_solo_si_queda_sitio(w, monkeypatch):
+    w.ordenes.origenes(w.raiz, "alta", nombre="nube", url_webdav="https://nube.prueba/dav", usuario="lector", motivo="m")
+    w.ordenes.origenes(w.raiz, "admitir_subidas", "nube", True, motivo="m")
+    app, ruta, llegan, entretanto = montar(w), f"{B}/procesamiento/subir", [], []
+    g, otra = dentro(app, "general"), dentro(app, "general")
+    datos = {"csrf": g.csrf(), "motivo": "m"}
+
+    def subir(self, *datos):
+        llegan.append(datos)
+        if len(llegan) == 1:                                   # sin token ni motivo: si se leyera el cuerpo, se rechazaría por eso
+            entretanto.append(con_fichero(otra, ruta, {}).estado)
+    monkeypatch.setattr(AdministracionOrigenes, "subir", subir)
+    assert con_fichero(g, ruta, datos).estado == 303 and entretanto == [503] and len(llegan) == 1
+    assert con_fichero(otra, ruta, {}).estado == 403           # ya ha acabado; y rechazada, también suelta el sitio
+    assert con_fichero(g, ruta, datos).estado == 303 and len(llegan) == 2
+    monkeypatch.setattr(rutas_cola.shutil, "disk_usage", lambda _: SimpleNamespace(free=rutas_cola.MAX_SUBIDA + rutas_cola.SITIO_LIBRE - 1))
+    r = con_fichero(g, ruta, {})
+    assert r.estado == 409 and "no queda sitio" in r.texto and len(llegan) == 2
+
+
+def test_un_fichero_que_no_acaba_de_llegar_se_corta(monkeypatch):
+    async def recibir():
+        await asyncio.sleep(30)
+    monkeypatch.setattr(sesion, "PLAZO_RECIBIR_S", 0.05)
+    peticion = Request({"type": "http", "method": "POST", "path": "/x", "query_string": b"",
+                        "headers": [(b"content-type", b"multipart/form-data; boundary=corte"), (b"origin", ORIGEN.encode())]}, recibir)
+    with pytest.raises(DemasiadoLento):
+        asyncio.run(sesion.leer_formulario(peticion, frozenset({ORIGEN}), 10))

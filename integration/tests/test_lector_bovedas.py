@@ -1,6 +1,7 @@
 """Lector de bóvedas sobre un árbol temporal de solo lectura (nunca las bóvedas reales)."""
 from __future__ import annotations
 
+import io
 import os
 import stat
 import time
@@ -109,6 +110,48 @@ def test_cambio_renombrado_y_desaparicion_por_hash(arbol):
     inv = lector.documentos(V1)
     assert inv["notas/a.md"]["estado"] == "desaparecido"                # señalado, no borrado
     assert _pasada_sin_escribir(raiz, lector)[0] == []                 # se señala una vez
+
+
+def test_se_copia_el_fichero_que_se_leyo_solo_si_sigue_igual(arbol):
+    raiz, _, lector = arbol
+    lector.pasada()
+    lector.pasada()
+    suyo = lector.documentos(V1)["b.txt"]["source_hash"]
+    p = raiz / "Bóveda Uno" / "b.txt"
+    texto = p.read_bytes()
+
+    def copia(ruta="b.txt", h=suyo, maximo=10_000):
+        destino = io.BytesIO()
+        try:
+            return destino.getvalue() if lector.copiar_leido(V1, ruta, h, destino, maximo) else None
+        except OSError:
+            return None
+    assert copia() == texto and copia(maximo=len(texto) - 1) is None
+    for ruta, h in (("b.txt", "sha256:" + "0" * 64), ("no-esta.txt", suyo), ("../Bóveda Uno/b.txt", suyo)):
+        assert copia(ruta, h) is None
+    fuera = raiz.parent / "fuera.txt"                          # el mismo tamaño y la misma fecha, pero por un enlace
+    fuera.write_bytes(b"x" * len(texto))
+    st = p.stat()
+    os.utime(fuera, ns=(st.st_atime_ns, st.st_mtime_ns))
+    p.unlink()
+    p.symlink_to(fuera)
+    assert copia() is None
+    p.unlink()
+    assert copia() is None
+    _escribir(p, "El puerto abre al alba, y cierra tarde.")
+    assert copia() is None and lector.leido(V1, "b.txt", suyo)  # la entrada no cambia hasta la siguiente pasada
+
+
+def test_queda_dicho_cuando_acabo_la_ultima_pasada_y_que_no_pudo_mirar(arbol):
+    raiz, _, lector = arbol
+    assert lector.ultima_pasada() is None
+    lector.reloj = lambda: VIEJO + 1000
+    lector.pasada()
+    assert lector.ultima_pasada() == {"acabada": VIEJO + 1000, "avisos": []}
+    raiz.rename(raiz.with_name("sin-montar"))
+    lector.pasada()
+    raiz.with_name("sin-montar").rename(raiz)
+    assert lector.ultima_pasada()["avisos"] == [{"vault_id": "", "motivo": "raiz_no_disponible"}]
 
 
 def test_el_inventario_no_puede_vivir_en_el_origen(tmp_path):
@@ -415,3 +458,26 @@ def test_un_desplazado_que_reaparece_en_otra_ruta_recupera_su_trabajo(arbol):
     assert [(x.ruta, x.ruta_anterior, x.document_id) for x in r] == [("c.md", "notas/a.md", a.document_id)]
     j = cola.trabajo(a.job_id)
     assert (j["estado"], j["ruta"]) == ("pendiente", "c.md") and b.document_id != a.document_id
+
+
+def test_inodos_de_64_bits_de_un_montaje_de_red(arbol, monkeypatch):
+    """Un montaje de red (FUSE) da inodos de 64 bits sin signo, que no caben tal cual en SQLite: se dan de alta igual, sin
+    volver a leerse en cada pasada, y un inodo distinto se nota."""
+    from types import SimpleNamespace
+    raiz, cola, lector = arbol
+    de_verdad, inodo = lector._ficheros, [2**64 - 5]
+
+    def con_inodo(base, rel, malos):
+        for ruta, st in de_verdad(base, rel, malos):
+            yield ruta, SimpleNamespace(st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=inodo[0])
+
+    monkeypatch.setattr(lector, "_ficheros", con_inodo)
+    lector.pasada()
+    assert sorted(s.ruta for s in lector.pasada() if s.tipo == "alta") == ["b.txt", "notas/a.md"]
+    leidos = []
+    monkeypatch.setattr(lector, "_hash", lambda p, _h=lector._hash: leidos.append(p.name) or _h(p))
+    lector.pasada()
+    assert leidos == []
+    inodo[0] = 2**63 + 1
+    lector.pasada()
+    assert sorted(leidos) == ["a.md", "b.txt"]

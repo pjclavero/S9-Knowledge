@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import sqlite3
+import threading
+import time
 from enum import StrEnum
 from pathlib import Path
 
@@ -17,15 +20,24 @@ from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, TREGUA, V, Lote, Mundo, deriv
 from ocultaciones import reservado_por_una_frase
 from puesto import CLAVE, Puesto
 from s9k_contrato import comun, conocimiento, ejecucion, publicacion
+from s9k_integracion.escritor import modelo as M
+from s9k_web import paginas
+from s9k_web.errores import NoDisponible, NoEncontrado
 from s9k_web.http import etiquetas
 from s9k_web.http.aplicacion import CABECERAS
 from s9k_web.http.rutas_boveda import EN_SU_TIPO
+from s9k_web.textos import SIN_IMAGEN
+from s9k_web.vistas import PaginaOriginal
 
 HTTP = Path(etiquetas.__file__).parent
 NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "doc", "chk", "evd", "cor", "rev", "rvp", "job")}
 NUNCA["aviso"] = "0" * 40                                      # el de un aviso no lleva prefijo: es una huella del escritor
 #: Órdenes y gestión. Se responde lo mismo exista o no lo pedido: 403 a quien no tiene el permiso, 404 a quien lo tiene en otro ámbito.
 DE_ORDEN = ("/clasificar/", "/corregir/", "/revelar/", "/personajes/", "}/ambito", "/fragmentos", "/avisos", "/deshacer", "/personas")
+
+
+#: No hay imagen de lo que no es un PDF, y aquí ninguno lo es: ni para quien ve la cita. Tiene su propia prueba.
+DE_IMAGEN = "/bovedas/{vault_id}/cita/{evidence_id}/pagina"
 
 
 def trozo(doc: str) -> str:
@@ -64,6 +76,7 @@ def con_lo_del_sistema(w):
     w.ordenes.proveedores(w.raiz, "alta", {"provider_id": "propio", "kind": "openai_compatible", "local": True, "capabilities": ["generacion", "verificacion"],
                                            "model": "modelo-de-prueba"}, base_url="http://localhost:9/v1", motivo="prueba")
     w.ordenes.origenes(w.raiz, "alta", nombre="nube", url_webdav="https://nube.prueba/dav", usuario="lector", motivo="prueba")
+    w.ordenes.origenes(w.raiz, "admitir_subidas", "nube", True, motivo="prueba")
     return w
 
 
@@ -100,7 +113,8 @@ def con(ruta: str, w, cual: int = 0, **otros: str) -> str:
 
 def lecturas(app, w) -> list[tuple[str, str]]:
     """(quién, dirección) de todas las páginas, con algo que ver en ellas."""
-    return [("raíz" if r.startswith("/administracion") else "administradora" if r.endswith("/registro") else "general", con(r, w)) for r in rutas(app, "GET")]
+    return [("raíz" if r.startswith("/administracion") else "administradora" if r.endswith("/registro") else "general", con(r, w))
+            for r in rutas(app, "GET") if r != DE_IMAGEN]
 
 
 def foto(w) -> tuple:
@@ -149,7 +163,7 @@ def test_lo_oculto_y_lo_inexistente_dan_la_misma_respuesta_en_todas_las_rutas(ap
             assert jugador.ver(con(ruta, w)) == oculto, ruta
             oculto, inexistente = (directora.ver(con(ruta, w, i, vault_id=V) + f"?ambito={P1_}") for i in (1, 2))
             assert oculto == inexistente and oculto.estado == 404, ruta
-        assert general.ver(con(ruta, w, 1)).estado == 200, f"control: {ruta} existe"
+        assert general.ver(con(ruta, w, 1)).estado == (404 if ruta == DE_IMAGEN else 200), f"control: {ruta} existe"
         probadas += 1
     assert probadas >= 14
     # Sin haber entrado, los dos llevan a la entrada; y sin administrar, da igual que la cuenta exista.
@@ -163,6 +177,177 @@ def test_lo_oculto_y_lo_inexistente_dan_la_misma_respuesta_en_todas_las_rutas(ap
     administradora = dentro(app, "administradora")             # en una sola sesión: la ficha de los formularios es de cada una
     una, otra = (administradora.ver(f"/administracion/accesos/{i}") for i in (w["ajena"], "no-existe"))
     assert una == otra and una.estado == 404
+
+
+def test_la_pagina_del_original_solo_la_ve_quien_puede_ver_todo_lo_que_hay_en_ella(w, monkeypatch):
+    """En la imagen sale lo que ninguna vista enseñaría: lo sin clasificar, y lo de los fragmentos que no se ven."""
+    l = Lote("hoja", doc="hoja")
+    l.ruta = "notas/hoja.pdf"
+    una, otra = l.frase("Ana tiene un plano del puerto"), l.frase("El plano está roto")
+    l.afirma(l.referir(ANA), "tiene", "un plano", una, clave="plano")
+    l.afirma(ANA, "guarda", "un plano roto", otra, clave="roto")
+    w.mundo.lote(l)
+    w.fichero(l.ruta, "un pdf")
+    w.pasadas()
+
+    def cambia(etiqueta: str, ident: str, **campos) -> None:
+        nodos = w.mundo.almacen.nodos
+        nodos[(etiqueta, V, ident)] = {**nodos[(etiqueta, V, ident)], **campos}
+        nodos[(M.BOVEDA, V, V)]["revision"] += 1
+        w.lectura.publicado(V)
+    cambia(M.EVIDENCIA, una, pagina=3)
+    with w.lector._con() as c:
+        c.execute("UPDATE documentos SET source_hash=? WHERE ruta=?", (w.mundo.almacen.nodos[(M.EVIDENCIA, V, una)]["source_hash"], l.ruta))
+    pedidas = []
+
+    def dibujar(pdf, pagina: int) -> bytes:
+        pdf.seek(0)
+        pedidas.append((pdf.read(), pagina))
+        return b"imagen"
+    monkeypatch.setattr(paginas, "dibujar", dibujar)
+    monkeypatch.setattr(paginas.shutil, "which", lambda programa: programa)
+    app, cita = montar(w), f"/bovedas/{V}/cita/{una}"
+    g, j = dentro(app, "general"), dentro(app, "jugador")
+    r = g.ver(f"{cita}/pagina")
+    assert (r.estado, r.cuerpo, r.cabecera("content-type"), pedidas) == (200, b"imagen", "image/jpeg", [(b"un pdf", 3)])
+    assert f'src="{cita}/pagina"' in g.ver(cita).texto
+    p = j.ver(cita)                                            # ve la cita, y ni la imagen ni que la haya
+    assert p.estado == 200 and "/pagina" not in p.texto and j.ver(f"{cita}/pagina") == j.ver(f"/bovedas/{V}/cita/{NUNCA['evd']}/pagina")
+    trozo_de_la_otra = w.mundo.almacen.nodos[(M.EVIDENCIA, V, otra)]["chunk_id"]
+    antes = w.mundo.almacen.nodos[(M.FRAGMENTO, V, trozo_de_la_otra)]["nivel"]
+    cambia(M.FRAGMENTO, trozo_de_la_otra, nivel="denegado")
+    assert g.ver(cita).estado == 200 and "/pagina" not in g.ver(cita).texto and g.ver(f"{cita}/pagina").estado == 404
+    cambia(M.FRAGMENTO, trozo_de_la_otra, nivel=antes)
+    assert g.ver(f"{cita}/pagina").estado == 200
+    w.fichero(l.ruta, "otro contenido")                        # cambia con la página ya abierta: ni la vieja ni la nueva
+    assert g.ver(f"{cita}/pagina").estado == 404 and len(pedidas) == 2
+    w.pasadas()
+    p = g.ver(cita).texto
+    assert SIN_IMAGEN in p and "/pagina" not in p and "permiso" not in p
+
+
+class LectorFalso:
+    def __init__(self) -> None:
+        self.sigue, self.copias = threading.Event(), []
+
+    def leido(self, *_):
+        return {}
+
+    def copiar_leido(self, vault_id, ruta, source_hash, destino, maximo) -> bool:
+        self.copias.append(destino)
+        self.sigue.wait(30)
+        destino.write(b"un pdf")
+        return True
+
+
+@pytest.fixture
+def dibujante(monkeypatch):
+    monkeypatch.setattr(paginas.shutil, "which", lambda programa: programa)
+    monkeypatch.setattr(paginas, "TURNO_S", 0.05)
+    return LectorFalso(), PaginaOriginal(vault_id=V, ruta="hoja.pdf", source_hash="sha256:" + "0" * 64, pagina=1)
+
+
+def test_mientras_se_dibuja_una_pagina_las_demas_no_esperan(dibujante, monkeypatch):
+    lector, x = dibujante
+    lector.sigue.set()
+    empezada, acaba, sale = threading.Event(), threading.Event(), []
+
+    def dibujar(pdf, pagina: int) -> bytes:
+        empezada.set()
+        acaba.wait(30)
+        return b"imagen"
+    monkeypatch.setattr(paginas, "dibujar", dibujar)
+    ps = paginas.Paginas(lector)
+    hilo = threading.Thread(target=lambda: sale.append(ps.imagen(x)))
+    hilo.start()
+    try:
+        assert empezada.wait(10)
+        with pytest.raises(NoDisponible):
+            ps.imagen(x)
+    finally:
+        acaba.set()
+        hilo.join(10)
+    assert sale == [b"imagen"] == [ps.imagen(x)] and all(c.closed for c in lector.copias)
+
+
+def test_si_falla_la_copia_quedan_libres_el_turno_y_las_plazas(dibujante, monkeypatch):
+    """Con el disco lleno falla crear el temporal, vaciarlo o cerrarlo."""
+    lector, x = dibujante
+    lector.sigue.set()
+    monkeypatch.setattr(paginas, "dibujar", lambda pdf, pagina: b"imagen")
+    de_verdad = paginas.tempfile.TemporaryFile
+
+    def lleno(*_, **__):
+        raise OSError(28, "no queda sitio")
+
+    class SinSitio:
+        write = lambda self, _: None  # noqa: E731
+        flush = close = lleno
+    ps = paginas.Paginas(lector)
+    for temporal in (lleno, lambda **_: SinSitio()):
+        monkeypatch.setattr(paginas.tempfile, "TemporaryFile", temporal)
+        for _ in range(paginas.COPIAS + 1):
+            with pytest.raises(NoEncontrado):
+                ps.imagen(x)
+        plazas = [ps._copias.acquire(blocking=False) for _ in range(paginas.COPIAS)]
+        assert plazas == [True] * paginas.COPIAS and ps._turno.acquire(blocking=False)
+        ps._turno.release()
+        for _ in plazas:
+            ps._copias.release()
+    monkeypatch.setattr(paginas.tempfile, "TemporaryFile", de_verdad)
+    assert ps.imagen(x) == b"imagen"
+
+
+def test_un_montaje_que_no_contesta_no_se_queda_con_el_turno_ni_acumula_hilos(dibujante, monkeypatch):
+    lector, x = dibujante
+    monkeypatch.setattr(paginas, "PLAZO_COPIA_S", 0.05)
+    monkeypatch.setattr(paginas, "dibujar", lambda pdf, pagina: b"imagen")
+    ps = paginas.Paginas(lector)
+    try:
+        for _ in range(paginas.COPIAS + 2):
+            with pytest.raises(NoDisponible):
+                ps.imagen(x)
+        assert len(lector.copias) == paginas.COPIAS and ps._turno.acquire(blocking=False)
+        ps._turno.release()
+    finally:
+        lector.sigue.set()
+    hasta = time.monotonic() + 10
+    while not all(c.closed for c in lector.copias) and time.monotonic() < hasta:
+        time.sleep(0.01)
+    assert all(c.closed for c in lector.copias)               # nadie las esperaba ya: se borran
+    monkeypatch.setattr(paginas, "PLAZO_COPIA_S", 10)
+    assert ps.imagen(x) == b"imagen"
+
+
+@pytest.mark.skipif(not all(map(shutil.which, ("prlimit", "pdftoppm"))), reason="sin pdftoppm o prlimit en esta máquina")
+def test_una_pagina_se_dibuja_de_verdad_y_con_topes(tmp_path, monkeypatch):
+    p, texto = tmp_path / "hoja.pdf", b"BT /F1 12 Tf 72 720 Td (Una pagina normal, con su texto) Tj ET"
+    p.write_bytes(b"%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+                  b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n"
+                  b"4 0 obj<</Length %d>>stream\n%s\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n"
+                  b"trailer<</Root 1 0 R>>\n%%%%EOF\n" % (len(texto), texto))
+
+    def dibuja(pagina: int) -> bytes:
+        with p.open("rb") as f:
+            return paginas.dibujar(f, pagina)
+    assert dibuja(1).startswith(b"\xff\xd8\xff")
+    with pytest.raises(OSError):
+        dibuja(2)
+    for tope in ("IMAGEN_MAXIMA", "MEMORIA"):                 # se corta al pasarse, y no se da a medias
+        with monkeypatch.context() as c:
+            c.setattr(paginas, tope, 100)
+            with pytest.raises(OSError):
+                dibuja(1)
+    c = tmp_path / "bin"
+    c.mkdir()
+    (c / "pdftoppm").write_text("#!/bin/sh\nexec sleep 30\n")
+    (c / "pdftoppm").chmod(0o755)
+    monkeypatch.setenv("PATH", str(c), prepend=":")
+    monkeypatch.setattr(paginas, "PLAZO_S", 1)
+    antes = time.monotonic()
+    with pytest.raises(OSError):
+        dibuja(1)
+    assert time.monotonic() - antes < 15
 
 
 def test_con_la_sesion_abierta_y_el_acceso_retirado_todo_contesta_como_si_la_boveda_no_existiera(app, w):

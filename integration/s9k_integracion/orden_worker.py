@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import Any
 
 from .administracion_proveedores import NO_ES_EVALUACION
-from .errores import ConfiguracionInvalida, DependenciaSistemaAusente, ParadaFinal
+from .errores import ConfiguracionInvalida, DependenciaSistemaAusente, ParadaFinal, ProveedorNoDisponible
 from .politica import EVALUACIONES
 
 SALIDA_OK, SALIDA_INCOMPLETA, SALIDA_CONFIG, SALIDA_DEPENDENCIA, SALIDA_PARADA = 0, 1, 2, 3, 7
@@ -166,13 +166,19 @@ def _construir(cfg: dict[str, Any], escritor: Any):
                     evaluacion=cfg["evaluacion"], fabrica_motor=fabrica, motor_spec=motor, administracion=administracion,
                     worker_id=str(cfg.get("worker_id", "worker")), dir_reanudacion=estado / "reanudacion-ocr", **kw)
     if administracion is not None:
-        worker.conjunto()       # al arrancar: el coordinador tiene que ver el modelo del producto (si no, código 2)
+        # Al arrancar: sin proveedor activo, o con uno que el coordinador no vería, código 2 con su motivo (sin traza).
+        try:
+            worker.conjunto()
+        except ProveedorNoDisponible as exc:
+            raise ConfiguracionInvalida(f"sin proveedor activo: {exc}; actívese uno en la administración de "
+                                        "proveedores: el servicio vuelve a intentarlo solo cada minuto") from None
     return lector, worker
 
 
 def ciclo(lector, worker, parar: threading.Event) -> dict[str, Any]:
     """Una pasada del lector y la cola hasta vaciarla (o hasta la orden de parar). ParadaFinal se propaga.
     Un trabajo parcial por plazo agotado no es incompleto: su continuación está en la cola y se procesa aquí."""
+    from .worker import EN_ESPERA_GUARDA
     inicio = worker.cola.reloj()
     sucesos = lector.pasada()
     estados: Counter = Counter()
@@ -181,6 +187,8 @@ def ciclo(lector, worker, parar: threading.Event) -> dict[str, Any]:
         if r is None:
             break
         estados[r] += 1
+        if r == EN_ESPERA_GUARDA:        # la guarda deniega: no se reclama nada; el próximo ciclo vuelve a preguntar
+            break
     incompletos = []
     for t in worker.cola.trabajos():
         if t["estado"] in INCOMPLETOS and t["terminado"] is not None and t["terminado"] >= inicio:

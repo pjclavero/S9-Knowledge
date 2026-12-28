@@ -1,4 +1,4 @@
-"""Las conexiones con Nextcloud: alta, credencial, prueba y qué bóvedas hay allí. Siempre de solo lectura."""
+"""Las conexiones con Nextcloud: alta, credencial, prueba qué bóvedas hay allí y si se pueden añadir documentos."""
 from __future__ import annotations
 
 from typing import Any
@@ -81,6 +81,8 @@ def registrar(app: FastAPI, web: Web) -> None:
                 pedir(yo, "guardar_credencial", conexion, f.texto("credencial"), motivo=motivo)
             elif que == "borrar_credencial":
                 pedir(yo, "borrar_credencial", conexion, motivo=motivo)
+            elif que in ("admitir_subidas", "no_admitir_subidas"):
+                pedir(yo, "admitir_subidas", conexion, que == "admitir_subidas", motivo=motivo)
             elif que == "baja":
                 if f.texto("confirmacion").strip() != conexion:
                     raise ConfiguracionInvalida("para quitarla, escribe su nombre")

@@ -79,6 +79,7 @@ from s9k_contrato.publicacion import PublicationState
 from .administracion_proveedores import NO_ES_EVALUACION
 from .cola import Cola
 from .errores import ConfiguracionInvalida, ErrorIntegracion, OrigenNoDisponible, ParadaFinal, es_pasajero
+from .errores import ProveedorNoDisponible, RecursosInsuficientes
 from .errores import EsquemaIncompleto
 from .politica import EVALUACIONES
 from .uso import con_uso
@@ -99,7 +100,21 @@ VENTANA_MEDIDA = 1200
 MAX_SALIDA_MEDIDA = 3072
 MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
 #: Salidas del proceso hijo de análisis.
-HIJO_OK, HIJO_SIN_MOTOR, HIJO_CON_FALLOS, HIJO_PARADA = 0, 3, 4, 7
+HIJO_OK, HIJO_SIN_MOTOR, HIJO_CON_FALLOS, HIJO_PARADA, HIJO_EN_ESPERA = 0, 3, 4, 7, 8
+#: Lo que devuelve `una_vuelta` cuando la guarda deniega: no se reclama ningún trabajo; se vuelve a preguntar luego.
+EN_ESPERA_GUARDA = "guarda_en_espera"
+
+
+class ProveedoresInvalidos(ConfiguracionInvalida):
+    """La configuración de proveedores (la web) no sirve: sin proveedor activo, o uno que el coordinador no vería.
+    No es culpa del documento: el trabajo vuelve a la cola sin gastar nada y el worker se detiene (código 2)."""
+
+    codigo = "proveedores_no_validos"
+
+
+def es_espera_del_entorno(exc: BaseException) -> bool:
+    """La guarda deniega más allá de su tope (`recursos.GuardaEnEspera`): se espera, no es fallo del documento."""
+    return getattr(exc, "codigo", None) == "guarda_en_espera"
 #: Cada cuánto mira el worker latido, cancelación, pausa, parada y guarda mientras el hijo analiza o espera turno.
 INTERVALO_VIGIA_ANALISIS_S = 5.0
 #: Tope por defecto de la espera del turno de Stanza.
@@ -222,6 +237,9 @@ class Worker:
         if self.administracion is None or self._huella_cfg is None:
             return
         if self.administracion.huella_configuracion() != self._huella_cfg:
+            liberar = getattr(self.proveedores, "liberar_modelos", None)
+            if liberar is not None:      # el conjunto viejo suelta sus modelos (E5) antes de construir otro
+                liberar()
             self.proveedores = None
             if self.crear_lookup is not None:
                 self.lookup = None
@@ -238,7 +256,8 @@ class Worker:
             return "en_pausa"
         return None
 
-    def _tras_proveedor_caido(self, t: dict, latido: Any, incidencias: list[dict] | None = None) -> JobState:
+    def _tras_proveedor_caido(self, t: dict, latido: Any, incidencias: list[dict] | None = None,
+                              exc: BaseException | None = None) -> JobState:
         """El proveedor no está (o se dejó de esperarlo): cancelado, cedido por pausa o parada, o aplazado.
         Lo confirmado se queda; el fragmento en curso sigue pendiente (no se confirmó). Lo que el intento dejó
         (fragmentos fallidos, avisos de lectura) se conserva en el trabajo al aplazarlo o cancelarlo."""
@@ -249,6 +268,9 @@ class Worker:
         if self.cola.parada() is not None or self.cola.en_pausa(t["vault_id"]):
             self.cola.ceder(t["job_id"], t["bloqueado_por"])
             return JobState.pendiente
+        if exc is not None and es_espera_del_entorno(exc):
+            return self._aplazar(t, "guarda_en_espera", "la guarda de recursos sigue denegando; se espera",
+                                 incidencias, cuenta=False)
         return self._aplazar(t, "proveedor_no_disponible", "el proveedor de IA no está disponible", incidencias)
 
     @staticmethod
@@ -310,6 +332,9 @@ class Worker:
             raise ParadaFinal(f"cola detenida, pendiente de decisión: {p['motivo']}")
         self.cola.liberar_huerfanos(self.huerfanos_s)
         self._limpiar_si_toca()
+        if self.guarda_deniega():
+            self._soltar_modelos_del_padre()    # mientras se espera, el worker no retiene E5 ni la reserva del modelo
+            return EN_ESPERA_GUARDA
         t = self.cola.reclamar(self.worker_id)
         if t is None:
             return None
@@ -330,7 +355,7 @@ class Worker:
             except ParadaFinal:
                 return SALIDA_PARADA
             n += 1
-            if r is None:
+            if r is None or r == EN_ESPERA_GUARDA:      # cola vacía o guarda denegando: se vuelve a preguntar luego
                 if not espera_s:
                     return 0
                 time.sleep(espera_s)
@@ -553,8 +578,47 @@ class Worker:
         r = consultar(vault, document_id)
         return (r[0], r[1]) if r else (None, None)
 
-    def _aplazar(self, t: dict, codigo: str, mensaje: str, incidencias: list[dict] | None = None) -> JobState:
-        return self.cola.aplazar(t["job_id"], t["bloqueado_por"], codigo, mensaje, incidencias=incidencias)
+    def _aplazar(self, t: dict, codigo: str, mensaje: str, incidencias: list[dict] | None = None, *,
+                 cuenta: bool = True) -> JobState:
+        """`cuenta=False`: espera del entorno (guarda, turno de Stanza), no del documento: no gasta reintentos."""
+        if cuenta:
+            return self.cola.aplazar(t["job_id"], t["bloqueado_por"], codigo, mensaje, incidencias=incidencias)
+        return self.cola.aplazar(t["job_id"], t["bloqueado_por"], codigo, mensaje, incidencias=incidencias,
+                                 cuenta=False)
+
+    def _preparar_proveedores(self, t: dict) -> None:
+        """El conjunto de proveedores, construido (o reconstruido tras un cambio en la web) antes del análisis. Si la
+        configuración no sirve, el trabajo vuelve a la cola sin gastar nada y el worker se detiene con un motivo
+        claro, en vez de fallar cada documento como error interno después de Stanza."""
+        try:
+            self.conjunto()
+        except RecursosInsuficientes:
+            return                                       # espera del servidor de IA: sigue su camino de siempre
+        except (ConfiguracionInvalida, ProveedorNoDisponible) as exc:
+            self.cola.ceder(t["job_id"], t["bloqueado_por"])
+            raise ProveedoresInvalidos(f"proveedores_no_validos: {exc}; corríjase la configuración de proveedores en "
+                                       "la web: el servicio vuelve a intentarlo solo cada minuto") from None
+
+    def guarda_deniega(self) -> str | None:
+        """Antes de reclamar un trabajo: con la guarda denegando no se reclama nada (es espera del entorno, no del
+        documento); devuelve el motivo. Solo la emergencia que distingue la guarda es parada definitiva."""
+        from . import vigilancia as vig
+        from .recursos import parada_definitiva
+        r = vig.consultar_guarda_vigente(os.environ.get(vig.VARIABLE_GUARDA))
+        if not r["configurada"] or r["permitido"]:
+            return None
+        if r.get("clase") == "emergencia":
+            motivo = f"guarda_emergencia: {r['motivo']} (antes de reclamar un trabajo)"
+            self.cola.detener(None, self.worker_id, motivo)      # la web la enseña y una persona la levanta
+            raise parada_definitiva(motivo)
+        return str(r["motivo"])
+
+    @staticmethod
+    def guarda_permite() -> bool:
+        """¿La guarda permite ahora (o no hay guarda)? Sin parar por nada: solo para clasificar una espera."""
+        from . import vigilancia as vig
+        r = vig.consultar_guarda_vigente(os.environ.get(vig.VARIABLE_GUARDA))
+        return not r["configurada"] or bool(r["permitido"])
 
     @staticmethod
     def _mensaje_seguro(exc: BaseException) -> str:
@@ -716,12 +780,18 @@ class Worker:
                     self.cola.ceder(t["job_id"], t["bloqueado_por"])
                     return JobState.pendiente
                 if m.startswith("espera_agotada"):
+                    # Con la guarda denegando es espera del entorno; con la guarda permitiendo, SÍ cuenta: un turno
+                    # que no llega nunca (p. ej. un modelo que no vence) acaba en decisión humana, no en espera sin fin.
                     return self._aplazar(t, "analisis_sin_turno", f"sin turno para el análisis lingüístico tras "
-                                         f"{self.espera_analisis_max_s:.0f} s ({m[:240]})", extra)
+                                         f"{self.espera_analisis_max_s:.0f} s ({m[:240]})", extra,
+                                         cuenta=self.guarda_permite())
                 return self._aplazar(t, "analisis_en_espera", f"análisis lingüístico detenido ({m[:120]}); "
-                                     "lo analizado se conserva", extra)
+                                     "lo analizado se conserva", extra, cuenta=False)
             if rc == HIJO_PARADA:
                 raise ParadaFinal("parada definitiva en el proceso de análisis lingüístico")
+            if rc == HIJO_EN_ESPERA:
+                return self._aplazar(t, "analisis_en_espera", "la guarda de recursos sigue denegando el análisis "
+                                     "lingüístico; lo analizado se conserva", extra, cuenta=False)
             if rc == HIJO_SIN_MOTOR:
                 return self._aplazar(t, "analisis_sin_motor", "el proceso de análisis no tiene motor con Stanza "
                                      "(¿S9K_STANZA_DIR?) o no obtuvo su reserva; lo analizado se conserva", extra)
@@ -766,6 +836,9 @@ class Worker:
             self._detener(t, exc)          # también durante la lectura o el OCR
             raise
         except Exception as exc:  # noqa: BLE001 - documento ilegible: el trabajo falla con su motivo, sin inventar
+            if es_espera_del_entorno(exc):              # p. ej. el OCR, con la guarda denegando: se espera
+                return self._aplazar(t, "guarda_en_espera", "la guarda de recursos sigue denegando; se espera",
+                                     cuenta=False)
             if es_pasajero(exc):
                 codigo = "origen_no_disponible" if isinstance(exc, (OrigenNoDisponible, OSError)) else "escritor_no_disponible"
                 return self._aplazar(t, codigo, str(exc) if isinstance(exc, OrigenNoDisponible) else codigo.replace("_", " "))
@@ -805,6 +878,8 @@ class Worker:
         fallidos: set[str] = set()
         leer_analisis: Callable[[list[Any]], Any] | None = None
         try:
+            if pendientes:
+                self._preparar_proveedores(t)                  # ANTES de Stanza: una configuración rota no lo paga
             separadas = bool(pendientes) and self.fases_separadas()     # carga el motor de la fase LLM (sin Stanza)
             lotes = (self.lotes(pendientes) if separadas else
                      [pendientes[i:i + self.lote_fragmentos] for i in range(0, len(pendientes), self.lote_fragmentos)])
@@ -818,9 +893,11 @@ class Worker:
         except ParadaFinal as exc:
             self._detener(t, exc)
             raise
+        except ProveedoresInvalidos:
+            raise
         except Exception as exc:  # noqa: BLE001 - motor no disponible o fallo al preparar el análisis
             if es_pasajero(exc):
-                return self._tras_proveedor_caido(t, latido, avisos)
+                return self._tras_proveedor_caido(t, latido, avisos, exc)
             return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
         # Contadores ACUMULADOS (de este trabajo y, en una continuación, de los anteriores): el cierre se decide
         # sobre todo lo hecho, no sobre lo de esta ejecución.
@@ -880,7 +957,7 @@ class Worker:
                     except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
                         self._recoger(lote, incid_lote, avisos)
                         if es_pasajero(exc):             # proveedor caído: se espera; lo confirmado se queda
-                            return self._tras_proveedor_caido(t, latido, avisos)
+                            return self._tras_proveedor_caido(t, latido, avisos, exc)
                         return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
                     self._recoger(lote, incid_lote, avisos)
                     batch = res.batch if res.valido else None
@@ -1157,6 +1234,8 @@ def _main_analisis(argv: list[str] | None = None) -> int:
     except ParadaFinal:
         return HIJO_PARADA
     except Exception as exc:  # noqa: BLE001 - sin motor o sin reserva: el worker aplaza con esta salida
+        if es_espera_del_entorno(exc):
+            return HIJO_EN_ESPERA
         log.error("análisis lingüístico: %s", type(exc).__name__)
         return HIJO_SIN_MOTOR
 

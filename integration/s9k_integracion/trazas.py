@@ -36,6 +36,7 @@ from s9k_contrato.comun import PrivacyClass
 from s9k_contrato.proveedores import FinishReason, GenerationRequest, GenerationResult, ProviderConfig
 
 from .errores import EnvioNoPermitido, ErrorIntegracion, PresupuestoAgotado
+from .recursos import GuardaEnEspera
 from .politica import PoliticaSalida
 from .uso import respuestas_en_curso
 
@@ -365,8 +366,9 @@ class ProveedorTrazado:
                     ultimo = self._una(o, request, entrada, intento, cambio)
                 except ErrorIntegracion as exc:
                     # Un local caído (se declara pasajero, tras sus propios reintentos): relevo al siguiente local; si
-                    # no queda ninguno que responda, sale la excepción y el trabajo espera en la cola.
-                    if not (o.cfg.local and getattr(exc, "pasajero", False)):
+                    # no queda ninguno que responda, sale la excepción y el trabajo espera en la cola. La guarda que
+                    # deniega no es una caída: ningún otro local puede usarse en su lugar.
+                    if isinstance(exc, GuardaEnEspera) or not (o.cfg.local and getattr(exc, "pasajero", False)):
                         raise
                     caido = exc
                     break

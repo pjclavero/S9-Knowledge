@@ -49,6 +49,7 @@ from .vistas import (
     GrafoView,
     GrupoView,
     Pagina,
+    PaginaOriginal,
     PropuestaRevelacionView,
     ResultadoBusqueda,
     RevelacionView,
@@ -436,6 +437,12 @@ class Consultas:
         if cita is None or documento not in self._p.fuentes:
             raise NoEncontrado
         return CitaView(cita=cita, documento=self._p.fuentes[documento])
+
+    def pagina_de_la_cita(self, evidence_id: str) -> PaginaOriginal | None:
+        """Para enseñarla sobre el original. Solo a quien puede ver esa página con todo lo que haya en ella; a los demás, `None`, sin decir por
+        qué: la página enseña el mismo texto falte por lo que falte."""
+        self.cita(evidence_id)
+        return self._p.pagina_de(evidence_id)
 
     def documento(self, document_id: str) -> DocumentoLeidoView:
         """El documento y, en orden, las citas de lo que ve. No da el texto entero de un fragmento visible: dentro puede haber una cita
