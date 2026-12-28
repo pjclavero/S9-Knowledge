@@ -29,6 +29,7 @@ from s9k_contrato.comun import (
     NivelVisibilidad,
     TemporalValue,
     TipoElemento as T,
+    combinar_restrictivo,
     normalizar_texto,
 )
 from s9k_contrato.conocimiento import AliasKind, Claim
@@ -1348,10 +1349,22 @@ class Proyeccion:
 
     def lee_entero(self, documento_id: str) -> bool:
         """¿Puede ver sus páginas tal como están? En ellas está todo: lo de los fragmentos que no ve, y lo que aún nadie ha clasificado o no se
-        llegó a leer. Hace falta ver el documento, lo sin clasificar de su ámbito y cada fragmento y cita, también de otras versiones."""
+        llegó a leer. Hace falta ver el documento, lo sin clasificar de su ámbito y cada fragmento, con sus regiones, y cita, también de otras
+        versiones."""
         d = self._b.nodo(M.DOCUMENTO, documento_id)
         return d is not None and self._ve(M.DOCUMENTO, documento_id) and self.sin_clasificar_visible(self._b.vault_id, d["ambito_id"]) and all(
-            self._por_su_nivel(e, r) for e in (M.FRAGMENTO, M.EVIDENCIA) for r in self._b.buscar(e, "document_id", [documento_id]))
+            self._por_su_nivel(e, r) for e in (M.FRAGMENTO, M.EVIDENCIA) for r in self._b.buscar(e, "document_id", [documento_id])) and all(
+            map(self._ve_sus_regiones, self._b.buscar(M.FRAGMENTO, "document_id", [documento_id])))
+
+    def _ve_sus_regiones(self, f: Registro) -> bool:
+        """Una región de la página puede ser más reservada que su fragmento. Si no la cita nadie, solo consta en `nivel_contexto`, que es el del
+        fragmento al llegar con el de todas ellas. Si basta con el que le dio su fuente, o con el que tiene, no lo añadió ninguna: que alguien lo
+        haya clasificado después no cierra nada. Sin clasificar porque no se comparan, no se sabe cuál hay dentro: no."""
+        contexto, *dados = map(NivelVisibilidad, (f.get("nivel_contexto") or f["nivel"], *(f.get("niveles_origen") or [f["nivel"]])))
+        if contexto in (combinar_restrictivo(*dados), combinar_restrictivo(*dados, NivelVisibilidad(f["nivel"]))):
+            return True
+        como = estado_de(self._b, {**f, "nivel": contexto.value, "niveles_origen": [contexto.value]}).model_copy(update={"concesiones": []})
+        return contexto != NivelVisibilidad.pendiente_clasificacion and decidir_visibilidad(como, self._ctx).visible
 
     def pagina_de(self, evidence_id: str) -> PaginaOriginal | None:
         """La de una cita, si puede verla entera."""

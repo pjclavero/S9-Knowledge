@@ -94,6 +94,33 @@ def test_cerrar_un_documento_ensena_lo_que_se_cierra_con_el(w):
     assert g.enviar(B + ruta, datos).estado == 200 and j.ver(mapa).estado == 404
 
 
+def test_al_abrir_a_direccion_un_documento_secreto_se_dice_que_lo_publico_sigue_a_la_vista_y_como_cerrarlo_todo(w):
+    docs = {}
+    for nombre, publica in (("dos", True), ("tres", True), ("sin nada público", False)):
+        l = Lote(nombre, doc=nombre)
+        l.afirma(l.referir(ANA), "teme", f"lo {nombre}", l.frase(f"Ana teme lo {nombre}", nivel="secreto"))
+        if publica:
+            l.afirma(ANA, "cuida", f"lo {nombre}", l.frase(f"Ana cuida lo {nombre}"), clave=f"cuida {nombre}")
+        w.mundo.lote(l)
+        docs[nombre] = f"/clasificar/documento/{l.doc}"
+    w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído
+    app = montar(w)
+    g, j = dentro(app, "general"), dentro(app, "jugador")
+
+    def ver(nombre, nivel):
+        return g.ver(f"{B}{docs[nombre]}?nivel={nivel}").texto
+
+    def se_lee(nombre):
+        return j.ver(f"{B}/afirmaciones/{derive_id('clm', V, f'cuida {nombre}')}").estado == 200
+    for nombre in docs:                                        # también si no tiene nada público: que faltara lo diría
+        assert [textos.DE_SECRETO_A_DIRECCION in html.unescape(ver(nombre, n)) for n in ("director", "secreto", "general")] == [True, False, False]
+    # Y es verdad lo que dice.
+    assert se_lee("dos") and se_lee("tres")
+    for nombre, nivel, sigue in (("dos", "director", True), ("tres", "secreto", False)):
+        assert g.enviar(B + docs[nombre], {**campos(ver(nombre, nivel), docs[nombre]), "motivo": "m"}).estado == 200
+        assert se_lee(nombre) == sigue
+
+
 def test_cerrar_un_nombre_ensena_donde_se_lee(w):
     dama(w.mundo)
     w.lectura.publicado(V)                                     # sin esperar a que caduque lo ya leído

@@ -774,7 +774,7 @@ def test_lo_que_se_decide_de_una_entidad_dice_a_que_otra_alcanza_si_se_ve(w):
     de_otra = lambda quien, i: (x := w.abrir(quien, ambito_id=P1_)._p.tambien_vale(f"{M.ENTIDAD} {i}", "cierra")) and x.texto_es  # noqa: E731
     assert de_otra("directora", SOMBRA) is None and de_otra("general", SOMBRA) == "Sombra" and de_otra("directora", ids[1]) == "Olaya"
     clave = (M.ENTIDAD, V, ids[1])
-    for nivel, dicho in (("denegado", None), (w.mundo.almacen.nodos[clave]["nivel"], "Olaya")):      # si no la ve, aunque lea su nombre
+    for nivel, dicho in (("denegado", None), (w.mundo.almacen.nodos[clave]["nivel"], "Olaya")):      # si no la ve, tampoco su nombre
         w.mundo.almacen.nodos[clave] = {**w.mundo.almacen.nodos[clave], "nivel": nivel}
         w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"] += 1
         w.lectura.publicado(V)
@@ -785,6 +785,22 @@ def test_lo_que_se_decide_de_una_entidad_dice_a_que_otra_alcanza_si_se_ve(w):
     w.mundo.almacen.nodos[(M.BOVEDA, V, V)]["revision"] += 1
     w.lectura.publicado(V)                                    # sin esto, durante un rato vale la última que se leyó
     assert de_otra("directora", ids[1]) is None
+
+
+def test_a_que_mas_alcanza_una_orden_no_se_dice_de_lo_que_no_ve_quien_ordena_aunque_lo_diga_el_escritor(w, monkeypatch):
+    """La verbena se cerró siendo una con la fiesta, y sigue cerrada. El escritor ya la calla a quien no la ve; si no la callara, tampoco saldría."""
+    copia, nombrada, _ = cerrado_siendo_uno(w.mundo, "evento")
+    w.lectura.publicado(V)
+    mira = lambda: w.ordenes.que_abre(w["directora"], V, P1_, elemento("evento", nombrada), "partida")  # noqa: E731
+    assert (copia, "sigue_cerrada") in {(x.elemento.id, x.que) for x in mira().vale_tambien}           # si no, no se prueba nada
+    nodos = w.mundo.almacen.nodos
+    nodos[(M.DOCUMENTO, V, derive_id("doc", V, "la verbena"))]["nivel"] = "denegado"                   # y su cita, abierta
+    nodos[(M.BOVEDA, V, V)]["revision"] += 1
+    w.lectura.publicado(V)
+    v = mira()
+    assert v.vale_tambien == [] and copia not in v.model_dump_json()
+    monkeypatch.setattr("s9k_web.ordenes.vale_tambien", lambda hoy: {f"{M.EVENTO} {copia}": "sigue_cerrada"})
+    assert mira() == v                                         # ni sale, ni se cuenta, ni cambia la huella
 
 
 def test_confirmar_el_nivel_de_un_documento_tambien_lo_cierra_y_se_dice_antes(w):

@@ -10,6 +10,7 @@
 {% if sin_clasificar %}<p class="advertencia">{{ SIN_CLASIFICAR }}</p>{% endif +%}
 {{ m.errores_de(errores) }}
 {{ m.que_cambiaria(boveda, ruta, propios, propuesta.nivel.value if propuesta else "") }}
+{% if propuesta and e.tipo == "documento" and actual == "secreto" and propuesta.nivel == "director" %}<p class="advertencia">{{ DE_SECRETO_A_DIRECCION }}</p>{% endif +%}
 {% if propuesta %}{{ m.confirmar(boveda, boveda.enlace(ruta, **propios), csrf, propuesta, motivo) }}{% endif %}
 {{ m.historial(boveda, historial) }}
 {% endblock %}

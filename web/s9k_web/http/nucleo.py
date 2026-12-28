@@ -162,7 +162,8 @@ class Web:
                                      quien_decide=etiquetas.quien_decide)
         self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas, reservado=etiquetas.reservado, PERIODOS=PERIODOS,
                                     SIN_NOMBRE=textos.SIN_NOMBRE, SIN_CLASIFICAR=textos.SIN_CLASIFICAR, SIN_IMAGEN=textos.SIN_IMAGEN,
-                                    VER_LO_SIN_CLASIFICAR=textos.VER_LO_SIN_CLASIFICAR, LO_QUE_VES=textos.LO_QUE_VES, SI_ESTA_UNIDO=textos.SI_ESTA_UNIDO,
+                                    VER_LO_SIN_CLASIFICAR=textos.VER_LO_SIN_CLASIFICAR, LO_QUE_VES=textos.LO_QUE_VES,
+                                    DE_SECRETO_A_DIRECCION=textos.DE_SECRETO_A_DIRECCION, SI_ESTA_UNIDO=textos.SI_ESTA_UNIDO,
                                     NIVELES=etiquetas.NIVELES, subclave=subclave_texto,
                                     PERMISOS=tuple(Permiso), ADMINISTRAR=Permiso.administrar, CONCEDER_DIRIGIR=textos.CONCEDER_DIRIGIR, ayuda_nivel=etiquetas.AYUDA_NIVEL)
 
