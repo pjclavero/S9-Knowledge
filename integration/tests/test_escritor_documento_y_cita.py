@@ -74,33 +74,23 @@ def test_lo_que_dice_una_parte_publica_se_lee_sin_decir_de_que_documento_es_salv
     assert lee(w, publica) == (True, None)
 
 
-@pytest.mark.parametrize("en_dos_lotes", [False, True])
-@pytest.mark.parametrize("primero", ["secreto", "partida"])
-def test_reservar_un_documento_a_quien_dirige_cierra_tambien_su_parte_publica_llegue_en_el_orden_que_llegue(primero, en_dos_lotes):
+@pytest.mark.parametrize("niveles", [("secreto", "partida"), ("partida", "secreto"), ("partida", "director", "secreto")])
+def test_abrir_un_documento_secreto_por_una_de_sus_partes_no_cierra_la_que_ya_era_publica(niveles):
+    """Lo es porque lo dice su fuente: pasarlo a «director» lo abre. Lleguen sus partes en el orden que lleguen."""
     w = _escritor_en_memoria()
     tres(w)
-    niveles = [primero, "partida" if primero == "secreto" else "secreto"]
-    for n in ((0, 1) if en_dos_lotes else (None,)):
-        l = Lote(f"lote {n}", ambito=P1, nivel=primero, doc="uno")
-        citas = {x: l.frase(f"Dora guarda lo {x}", nivel=x, citada=n in (None, i)) for i, x in enumerate(niveles)}
-        for i, x in enumerate(niveles):
-            if n in (None, i):
-                l.afirma(l.referir(DORA), "guarda", f"lo {x}", citas[x])
-        lote, chunks = l.lote(validar=False)
-        if n is not None:                                    # de los dos fragmentos, en cada lote solo uno
-            suyo = l.frases[n]["id"]
-            lote = lote.model_copy(update={"chunk_ids_processed": [suyo],
-                                           "metrics": lote.metrics.model_copy(update={"chunks_received": 1, "chunks_processed": 1})})
-            chunks = {suyo: chunks[suyo]}
-        assert w.publish(lote, chunks).state == "publicado"
-    publica = citas["partida"]
-    hecho, = (r["id"] for r in nodos(w, M.AFIRMACION, predicado_codigo="guarda") if "lo partida" in r["contenido"])
+    l = Lote("uno", ambito=P1, nivel="secreto", doc="uno")
+    citas = {n: l.frase(f"Dora guarda lo {n}", nivel=n) for n in niveles}
+    hechos = {n: l.afirma(l.referir(DORA) if n == niveles[0] else DORA, "guarda", f"lo {n}", c) for n, c in citas.items()}
+    publicar(w, l)
 
     def se_leen():
-        return lee(w, publica)[0], leer(w, lambda b: ver_afirmacion(b, hecho, jugador(b, P1, None, 99))).visible
-    assert se_leen() == (True, True)
+        return {n for n in niveles if lee(w, citas[n])[0]}, {
+            n for n in niveles if leer(w, lambda b: ver_afirmacion(b, hechos[n], jugador(b, P1, None, 99))).visible}
+    assert nodo(w, M.DOCUMENTO, l.doc)["nivel"] == "secreto" and se_leen() == ({"partida"}, {"partida"})
     da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "director"}))
-    assert se_leen() == (False, False)
+    assert nodo(w, M.DOCUMENTO, l.doc)["nivel"] == "director" and se_leen() == ({"partida"}, {"partida"})
+    assert {n: nodo(w, M.EVIDENCIA, c)["nivel"] for n, c in citas.items()} == {n: n for n in niveles}
 
 
 def test_rebajar_un_documento_secreto_no_vuelve_a_cerrar_la_parte_que_alguien_habia_abierto():

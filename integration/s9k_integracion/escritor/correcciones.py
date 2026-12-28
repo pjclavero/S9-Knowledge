@@ -55,7 +55,8 @@ from s9k_contrato.publicacion import (
 
 from . import equivalencias, fundidas, modelo as M, resolucion, visto
 from .apoyos import ajeno, apoyado_en, siguen_a_sus_citas, sin_notas
-from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, dicho_por_su_fuente, mas_permisivo, ref_de, volcar
+from .citas import dados_por_su_fuente
+from .contexto import POR_DECIDIR, Contexto, NoAplicable, canonica, clave_elemento, mas_permisivo, ref_de, volcar
 from .estado import Borrador, Plan, Registro
 from .identidad import (
     absorber,
@@ -494,11 +495,8 @@ def _cambiar_visibilidad(cx: Contexto, c: Correction) -> None:
                     cx.por_decidir(j, otra)                  # puede que no lo diga: que alguien lo mire
         if etiqueta == M.DOCUMENTO:
             _adoptar_version(cx, i, nivel)
-            # Tanto o más que antes (puede tener partes más abiertas), o aún más que su fuente. La de una parte puede ser más abierta sin que
-            # conste en el documento, si llegó después de otra más cerrada. Lo que abrió una persona no cuenta: es de su fuente.
-            origenes = [*(previo.get("niveles_origen") or []), *(n for f in cx.b.buscar(M.FRAGMENTO, "document_id", [i])
-                                                                 if f["estado"] != ANULADA and (n := dicho_por_su_fuente(f)) is not None)]
-            if comparar_restriccion(nivel, N(previo["nivel"])) != "menor" or any(restringe(nivel, N(n)) for n in origenes):
+            # Tanto o más que antes (puede tener partes más abiertas), o aún más que su fuente. Si no, lo abre, y no cierra ninguna parte.
+            if comparar_restriccion(nivel, N(previo["nivel"])) != "menor" or any(restringe(nivel, n) for n in dados_por_su_fuente(previo)):
                 _cerrar_con_su_documento(cx, i, nivel, c.author)
 
 
