@@ -21,7 +21,7 @@ TimeoutStopSec=900
 Restart=on-failure
 RestartSec=60
 # 7: parada de emergencia. No se relanza sola: decide una persona, en la web.
-RestartPreventExitStatus=7
+RestartPreventExitStatus=2 7
 
 MemoryHigh=@INGESTA_MEMORIA_ALTA@
 MemoryMax=@INGESTA_MEMORIA_MAX@
