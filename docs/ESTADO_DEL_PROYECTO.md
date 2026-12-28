@@ -1,6 +1,6 @@
 # Estado del proyecto
 
-Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualización: **2026-12-23**.
+Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualización: **2026-12-24**.
 
 ## 1. Bloque en curso
 
@@ -11,7 +11,7 @@ Solo hechos verificados, con fecha. Lo mantiene el organizador. Última actualiz
 | B02.1-B02.3 — Selección de la arquitectura | **Cerrado** por decisión del propietario (DO-12): Stanza + LangExtract + Sentence Transformers. La propuesta anterior de A (#327) se conserva como antecedente en `SELECCION_MOTOR.md` | #327 (antecedente), #328 (especificación) | Independiente única de #327: conforme con observaciones, 12 hallazgos corregidos |
 | B02.4 — Implementación del motor integrado | **En curso, no superado.** Código adaptado al contrato 1.2.0; falta la validación medida con el modelo real (§5.0) | Contrato 1.2.0 **integrado** en `main`: #334, merge commit `feeee62` (incluye la propuesta #333). Borradores: #331 (motor) y #325 (integración) | Contrato: independiente, apto. Motor e integración: pendiente |
 | Preparación de VM110 (DO-13) | **Autorizada y realizada en lo descrito en §4.1**; no adelanta B08 | — | — |
-| B06 y B07 — parte independiente de B02.4 | **Preparación en ramas** (DO-16). No se despliega nada ni se cierra ningún bloque; H1 sigue siendo obligatorio | — | — |
+| B06 y B07 — parte independiente de B02.4 | **Desarrollo en ramas** (DO-16 y DO-17). Escritor de Neo4j unido a la rama de integración (#337, `3d60573`), sin integrar en `main`; faltan correcciones de la última revisión. Web: datos y órdenes escritos (#338); pantallas en curso. No se despliega nada ni se cierra ningún bloque; H1 sigue siendo obligatorio | — | — |
 | B03-B05 y B08-B10 | No iniciados | — | — |
 
 ## 2. Repositorio (verificado el 19-12-2026)
@@ -84,7 +84,8 @@ Preparación autorizada por el propietario el 19-12-2026. No es la instalación 
 | Búsqueda de candidatas limitada por ámbito y nivel | Sí | Sí | No |
 | Proveedores externos: desactivados por defecto y con límite de coste | Sí | Sí, servidor local | No; ninguna llamada externa |
 | Valores de formularios PDF y calidad de página | Sí | Sí | OCR real sin medir |
-| Persistencia en Neo4j y visibilidad en la web según 1.2.0 | No (B06 y B07) | — | — |
+| Persistencia en Neo4j según 1.2.0 | Sí, en la rama de integración | Sí: CI con Neo4j real y textos inventados | No |
+| Visibilidad en la web según 1.2.0 | Datos y órdenes, sí; pantallas, no | Sí, sin navegador | No |
 
 **Corrección:** la pérdida de elementos por anclaje, estimada antes en un 15-22 %, es del 12 % (10 de 81) sobre las respuestas grabadas con las instrucciones anteriores; 8 de las 10 son paráfrasis.
 
