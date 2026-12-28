@@ -74,12 +74,36 @@ def test_la_relectura_no_gana_si_pierde_una_linea_con_letras_y_lo_guardado_antes
     assert motor.config.formularios is False
     doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor)
     zona = doc.informe_paginas[1]["relectura"]["zonas"][0]
-    assert (zona["elegida"], zona["lineas_sin_equivalente"]) == ("original", 1)
+    assert (zona["elegida"], zona["lineas_sin_equivalente"], zona.get("vetada")) == ("original", 1, True)
     assert "hacia el destierr0" in doc.texto
-    # Con las dos líneas cubiertas, gana.
+    # El veto cambió la elección: el texto es otro que antes, y la versión del texto lo dice (otro id).
+    assert doc.versiones_texto == ["eleccion-v2"]
+    # Con las dos líneas cubiertas, gana; nada cambia de versión.
     motor = MotorRelectura(original, [*sin_abajo, _l("hacia el destierro", 0.95, ABAJO)])
-    zona = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor).informe_paginas[1]["relectura"]["zonas"][0]
-    assert (zona["elegida"], zona["lineas_sin_equivalente"]) == ("relectura", 0)
+    doc = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf", ocr=motor)
+    zona = doc.informe_paginas[1]["relectura"]["zonas"][0]
+    assert (zona["elegida"], zona["lineas_sin_equivalente"], zona.get("vetada")) == ("relectura", 0, None)
+    assert doc.versiones_texto == []
+    # Veta una línea con una palabra aunque su confianza sea baja; una mancha con una letra suelta no veta (se
+    # cuenta).
+    poco_fiable = [_l("Rodnigo de Vivar parti0 con los suyos hacia", 0.72), _l("destierr0", 0.20, ABAJO)]
+    larga = [_l("Rodrigo de Vivar partió con los suyos hacia", 0.95)]
+    zona = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf",
+                    ocr=MotorRelectura(poco_fiable, larga)).informe_paginas[1]["relectura"]["zonas"][0]
+    assert (zona["elegida"], zona["lineas_sin_equivalente"]) == ("original", 1)
+    mancha = [_l("Rodnigo de Vivar parti0 con los suyos hacia", 0.72), _l("l", 0.20, ABAJO)]   # misma media que arriba
+    zona = leer_pdf(_pdf([ESCANEADA]), nombre="e.pdf",
+                    ocr=MotorRelectura(mancha, larga)).informe_paginas[1]["relectura"]["zonas"][0]
+    assert (zona["elegida"], zona["lineas_sin_equivalente"], zona["lineas_sin_equivalente_sin_veto"]) == (
+        "relectura", 0, 1)
+    # Un documento con otra página dudosa (su sufijo de calidad ya estaba): solo el veto que cambió la elección
+    # cambia su versión del texto.
+    from s9k_integracion.documentos import _versiones_texto
+    dudosa = {"calidad_ocr": {"decision": "revision_humana"}}
+    vetada = {"relectura": {"zonas": [{"elegida": "original", "vetada": True}]}}
+    sin_veto = {"relectura": {"zonas": [{"elegida": "original", "lineas_sin_equivalente": 1}]}}
+    assert _versiones_texto({1: vetada, 2: dudosa}, "x") == ["eleccion-v2"]
+    assert _versiones_texto({1: sin_veto, 2: dudosa}, "x") == []
     # Lo guardado con la clave anterior (solo los topes) no se recupera: se relee.
     t = ocr.TrabajoPagina(1, (Caja(0, 0, 1, 1),), 612.0, 792.0)
     previa = PaginaOcr(1, original, None, 0.1, None, None, 300)

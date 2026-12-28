@@ -283,8 +283,13 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
     Sin casillas vistas (y siempre con formularios apagados), como siempre; si la línea es una etiqueta unida con su
     valor (`valor_unido`, solo con formularios), el valor del campo sale sin el ruido de sus extremos
     (`sin_ruido_en_los_bordes`) y el texto de la línea queda intacto («Observaciones: —» da el campo sin valor).
-    Un campo exige forma de etiqueta (`_forma_de_etiqueta`) y no sale de un párrafo de prosa (`_parrafos_de_prosa`):
-    ante la duda, la línea queda solo como texto (se pierde el campo, nunca el texto)."""
+    Un campo exige forma de etiqueta (`_forma_de_etiqueta`) y no sale de un párrafo de prosa (`_parrafos_de_prosa`),
+    salvo una etiqueta unida con su valor (`valor_unido`: ya tiene su prueba geométrica); ni de una lectura aparte de
+    recuadros conservada sin su línea (`sin_su_linea`). Ante la duda, la línea queda solo como texto (se pierde el
+    campo, nunca el texto). Campos reales que se pierden así: etiqueta en minúscula inicial, de más de
+    `ETIQUETA_PALABRAS_MAX` palabras, con una viñeta o una letra delante («- Nombre:», «a) Nombre:») y los de un
+    párrafo del OCR con pocos campos entre muchas líneas sin forma. Por eso las cifras de campos medidas antes de
+    esta regla (medidor anterior a 1.18.0) no son comparables con las de después."""
     prosa = _parrafos_de_prosa(lineas)
     out, campos = [], []
     for x in lineas:
@@ -309,7 +314,8 @@ def casillas_y_campos(lineas: Sequence[Any], pagina: int) -> tuple[list[Any], li
                 if por_posicion:
                     c["caja_casilla"] = dict(zip(("x", "y", "w", "h"), pos[k][1:5]))
                 campos.append(c)
-        elif antes is None and getattr(x, "parrafo", None) not in prosa:
+        elif antes is None and not getattr(x, "sin_su_linea", False) and (
+                getattr(x, "valor_unido", False) or getattr(x, "parrafo", None) not in prosa):
             unida = getattr(x, "valor_unido", False)
             for etiqueta, valor in campos_de_linea(texto):
                 if unida and valor is not None:          # el valor unido, sin el ruido de sus extremos

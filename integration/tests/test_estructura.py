@@ -129,3 +129,12 @@ def test_un_campo_exige_forma_de_etiqueta_y_no_sale_de_la_prosa():
              linea("Domicilio: Calle Mayor 3", 0.14, (1, 1, 2)), linea("segundo piso", 0.16, (1, 1, 2))]
     assert [c["etiqueta"] for c in casillas_y_campos(ficha, 1)[1]] == ["Nombre", "Apellidos", "Domicilio"]
     assert [c["etiqueta"] for c in casillas_y_campos(relato[:1], 1)[1]] == ["Juan dijo"]
+    # Una etiqueta unida con su valor (prueba geométrica) da su campo aunque esté en un párrafo de prosa; una
+    # lectura de recuadros conservada sin su línea no da campos.
+    from dataclasses import replace
+    unida = replace(linea("Nota: dijo que vendría", 0.16, (1, 1, 1)), valor_unido=True)
+    mas = [linea("y nadie volvió a verlo", 0.18, (1, 1, 1)), linea("en aquel pueblo del sur", 0.2, (1, 1, 1))]
+    assert [c["etiqueta"] for c in casillas_y_campos([*relato, *mas, unida], 1)[1]] == ["Nota"]
+    suelta = replace(linea("Piso: 3", 0.2, (1, 1, 3)), sin_su_linea=True)
+    lineas, campos = casillas_y_campos([suelta], 1)
+    assert campos == [] and lineas[0].texto == "Piso: 3"

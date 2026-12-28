@@ -3090,7 +3090,8 @@ class TopesRelectura:
 #: cubren al menos esta fracción de su caja (sumando, sobre la página). Provisional, sin medir.
 RELECTURA_EQUIVALENTE_MIN = 0.5
 #: Versión de la elección entre lectura original y relectura (entra en la clave de la relectura guardada): v2, la
-#: relectura no gana una zona si deja sin equivalente una línea con letras de la original.
+#: relectura no gana una zona si deja sin equivalente una línea con una palabra de la original. Cuando el veto cambia
+#: la elección (`vetada` en la zona), la versión entra también en la del texto (`documentos._versiones_texto`).
 ELECCION_RELECTURA = "eleccion-v2"
 
 
@@ -3098,12 +3099,21 @@ def _clave_relectura(topes: "TopesRelectura") -> str:
     return f"{ELECCION_RELECTURA}|{topes!r}"
 
 
-def _sin_equivalente(vieja: Sequence[LineaOcr], otra: Sequence[LineaOcr]) -> int:
+#: Una palabra: al menos tres letras seguidas. Solo una línea con una palabra veta la relectura (una mancha con una
+#: letra suelta, «a», «l |», no).
+_PALABRA_QUE_PROTEGE = re.compile(r"[^\W\d_]{3,}")
+
+
+def _sin_equivalente(vieja: Sequence[LineaOcr], otra: Sequence[LineaOcr]) -> tuple[int, int]:
     """Líneas con letras de `vieja` (la lectura original de una zona) que ninguna línea con letras de `otra` (la
-    relectura) cubre en `RELECTURA_EQUIVALENTE_MIN` de su caja: texto que la relectura perdería."""
+    relectura) cubre en `RELECTURA_EQUIVALENTE_MIN` de su caja: texto que la relectura perdería. Devuelve
+    `(las que vetan, las demás)`: veta la que tiene una palabra (`_PALABRA_QUE_PROTEGE`), sin mirar su confianza (la
+    línea que se protege puede ser poco fiable); las demás (una letra suelta, una mancha) solo se cuentan."""
     cajas = [y.caja for y in otra if any(c.isalpha() for c in y.texto)]
-    return sum(1 for x in vieja if any(c.isalpha() for c in x.texto)
-               and sum(_solape(x.caja, c) for c in cajas) < RELECTURA_EQUIVALENTE_MIN)
+    perdidas = [x for x in vieja if any(c.isalpha() for c in x.texto)
+                and sum(_solape(x.caja, c) for c in cajas) < RELECTURA_EQUIVALENTE_MIN]
+    vetan = sum(1 for x in perdidas if _PALABRA_QUE_PROTEGE.search(x.texto))
+    return vetan, len(perdidas) - vetan
 
 
 def _media(lineas: Sequence[LineaOcr]) -> tuple[float | None, int]:
@@ -3197,13 +3207,19 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
             otra = [x for x in nueva.lineas if x.parrafo[0] == j] if nueva.diagnostico is None else []
             (mv, pv), (mo, po) = _media(vieja), _media(otra)
             # Ni pierde una línea con letras de la original (sin equivalente por solape de cajas).
-            sin_equivalente = _sin_equivalente(vieja, otra)
-            gana = (mo is not None and (mv is None or mo >= mv + topes.mejora_minima)
-                    and po >= topes.palabras_minimas * pv and not sin_equivalente)
-            fila["zonas"].append({"region": i, "confianza_original": mv, "palabras_original": pv,
-                                  "confianza_relectura": mo, "palabras_relectura": po,
-                                  "lineas_sin_equivalente": sin_equivalente,
-                                  "elegida": "relectura" if gana else "original"})
+            sin_equivalente, sin_equivalente_sin_veto = _sin_equivalente(vieja, otra)
+            habria_ganado = (mo is not None and (mv is None or mo >= mv + topes.mejora_minima)
+                             and po >= topes.palabras_minimas * pv)
+            gana = habria_ganado and not sin_equivalente
+            zona = {"region": i, "confianza_original": mv, "palabras_original": pv,
+                    "confianza_relectura": mo, "palabras_relectura": po,
+                    "lineas_sin_equivalente": sin_equivalente,
+                    "lineas_sin_equivalente_sin_veto": sin_equivalente_sin_veto,
+                    "elegida": "relectura" if gana else "original"}
+            if habria_ganado and not gana:
+                # El veto cambió la elección: el texto es otro que con la elección anterior (`_versiones_texto`).
+                zona["vetada"] = True
+            fila["zonas"].append(zona)
             lineas += _con_lectura(otra, f"relectura@{dpi}ppp", i) if gana else vieja
             # Los contadores de formularios, los de la lectura elegida en esa zona.
             nuevas = nueva.contadores_zona
