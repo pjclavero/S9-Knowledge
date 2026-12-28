@@ -7,14 +7,14 @@ import pytest
 
 from consultar import diferencias, en_bytes, ids_de
 from escritor_fabrica import decision
-from mundo import (ANA, LECTORES, OBRA, P1_, PARTES, PASAJE, PASAJE_CORTO, R, T, V, Accesos, Lote, Mundo, Seleccion, corregir, derive_id,
-                   elemento, servicio)
-from ocultaciones import COMPRA, cuaderno, espera_a_medias, ocultar_pasaje, sin_nombre, vaiven
+from mundo import (ANA, CAMPANA, LECTORES, OBRA, P1, P1_, PARTES, PASAJE, PASAJE_CORTO, R, T, V, Accesos, Destinatario, Lote, Mundo, Seleccion, corregir,
+                   derive_id, elemento, revelacion, servicio)
+from ocultaciones import COMPRA, cuaderno, espera_a_medias, ocultar_pasaje, reservado_por_una_frase, sin_nombre, vaiven
 from podar import podar
 from puesto import Puesto
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.quien import DE_CONTROL
-from s9k_web import ServicioLectura, ServicioOrdenes, textos
+from s9k_web import NoEncontrado, ServicioLectura, ServicioOrdenes, SinPermiso, textos
 from s9k_web.acceso import resolver
 from s9k_web.consultas import a_json
 from s9k_web.instantanea import Instantaneas
@@ -61,8 +61,23 @@ def a_medias():
     return w
 
 
+@pytest.fixture(scope="module")
+def sin_documento():
+    """Citas a la vista de documentos que nadie más ve: la misma frase en dos, otra en otro, y una revelada a Ana cuyo fragmento se cerró antes."""
+    w = Mundo()
+    for doc, texto in (("abrojo", "Vio Ana el pozo"), ("brezo", "Ana vio el pozo"), ("cardo", "Ana vio el pozo")):
+        reservado_por_una_frase(w, doc, texto, "pozo")
+    l = Lote("diente", ambito=P1, nivel="partida", sesion=1, doc="diente")
+    l.afirma(l.referir(ANA), "teme", "al pozo", cita := l.frase("Ana teme al pozo"), clave="teme-pozo")
+    w.lote(l)
+    corregir(w, "cambiar_visibilidad", [w.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"]], {"nivel": "secreto"}, "nadie lee ese pasaje")
+    w.ok(w.esc.apply_revelation(revelacion(P1, [elemento("evidencia", cita)], Destinatario(tipo="personaje", id=ANA), 1)))
+    assert servicio(w.almacen).abrir(V, *LECTORES["ana"][:2])._p.ve_registro(M.EVIDENCIA, cita)                # si no, no se prueba nada
+    return w
+
+
 @pytest.mark.parametrize("nombre", LECTORES)
-@pytest.mark.parametrize("mundo", ["completo", "ocultado", "a_medias"])
+@pytest.mark.parametrize("mundo", ["completo", "ocultado", "a_medias", "sin_documento"])
 def test_quitar_del_almacen_lo_que_no_ve_no_cambia_nada(request, mundo, nombre):
     completo = request.getfixturevalue(mundo)
     usuario, sel, _ = LECTORES[nombre]
@@ -90,6 +105,33 @@ def test_una_pieza_no_delata_que_espera_otra_que_no_se_ve(a_medias, nombre):
         v, = [v for v in q._p.fragmentos(doc, P1_) if textos.cita(COMPRA) in {c.texto_es for c in v.citas}]
         assert bool(q.esperas()) is espera and v.fragmento.por_decidir is espera
         assert espera or not any(x.por_decidir for v in q._p.fragmentos(doc, P1_) for x in (v.fragmento, *v.citas, *v.afirmaciones))
+
+
+@pytest.mark.parametrize("en_la_partida, sel, como", [(True, Seleccion(ambito_id=P1_), "jugador sin personaje"), (False, Seleccion(), "miembro sin partida")])
+def test_a_quien_se_le_retira_lo_que_tenia_le_contesta_como_si_nunca_lo_hubiera_tenido(tmp_path, en_la_partida, sel, como):
+    """Dirigía la partida, y ya no; o ni siquiera es ya de ella. Lo mismo que a quien nunca la dirigió, y que si lo que leía no existiera."""
+    w = Puesto(tmp_path, Mundo())
+    d, nueva = w["directora"], w.crear("nueva")
+    w.accesos.fijar_acceso(w.raiz, V, nueva, True, "m")
+    for x in (CAMPANA.ambito_id, P1_) if en_la_partida else ():
+        w.accesos.fijar_pertenencia(w.raiz, V, nueva, x, True, "m")
+    w.accesos.fijar_tope(w.raiz, V, nueva, P1_, 6, "m")
+    abre = lambda quien, almacen=w.mundo.almacen: ServicioLectura(almacen, w.directorio, w.directorio.ver_como, reloj=lambda: T).abrir(  # noqa: E731
+        V, quien, sel)
+    assert derive_id("clm", V, "traicion") in w.abrir("directora", ambito_id=P1_)._p.afirmaciones          # si no, no se prueba nada
+    w.accesos.fijar_permisos(w.raiz, V, d, P1_, [], "ya no dirige")
+    if not en_la_partida:
+        for x in (P1_, CAMPANA.ambito_id):
+            w.accesos.fijar_pertenencia(w.raiz, V, d, x, False, "ya no juega")
+    fuga = diferencias(abre(d), abre(nueva), w.mundo.almacen)
+    assert not fuga, fuga
+    fuga = diferencias(abre(d), abre(d, Mundo(sin=LECTORES[como][2], pasaje=PASAJE_CORTO).almacen), w.mundo.almacen)
+    assert not fuga, fuga
+    with pytest.raises((NoEncontrado, SinPermiso)):            # ni mirando como otro
+        w.abrir("directora", ambito_id=P1_, ver_como=ANA)
+    if not en_la_partida:
+        with pytest.raises(NoEncontrado):
+            w.abrir("directora", ambito_id=P1_)
 
 
 def cuenta(doc, nivel, palabras, cuando, por="motor"):

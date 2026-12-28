@@ -224,6 +224,7 @@ def registrar(app: FastAPI, web: Web) -> None:
         texto, actual, volver = como_se_lee(request, b, e)
         propios = {k: request.query_params.get(k) for k in ("sub", "documento") if request.query_params.get(k)}
         return web.pagina(request, "clasificar.html", estado, boveda=b, e=e, texto=texto, actual=actual, volver=volver, propios=propios,
+                          sin_clasificar=e.tipo == T.documento and b.q.documento(e.id).documento.sin_clasificar,
                           ruta=f"/clasificar/{e.tipo.value}/{e.id}", propuesta=con_lo_elegido(proponer(b, e, nivel), f, avisa) if nivel else None,
                           historial=b.q.historial(e), errores=errores or [], motivo=motivo)
 
@@ -313,7 +314,8 @@ def registrar(app: FastAPI, web: Web) -> None:
     def avisos(request: Request, vault_id: str) -> Response:
         b = Boveda(web, request, vault_id)
         b.exigir_clasificar()
-        return web.pagina(request, "avisos.html", boveda=b, avisos=[a for a in b.q.avisos() if a.clase != "por_decidir"], esperas=b.q.esperas())
+        return web.pagina(request, "avisos.html", boveda=b, avisos=[a for a in b.q.avisos() if a.clase != "por_decidir"], esperas=b.q.esperas(),
+                          sin_clasificar=b.q.sin_clasificar())
 
     def el_aviso(b: Boveda, aviso_id: str) -> AvisoView:
         b.exigir_clasificar()

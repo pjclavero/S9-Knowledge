@@ -12,8 +12,9 @@ from s9k_contrato.comun import AmbitoRef, NivelVisibilidad as N
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import Destinatario
 from s9k_integracion.escritor import EscritorCanonico, modelo as M, registrar_ambito
-from s9k_integracion.escritor.contexto import NoAplicable, sustituir_ids
-from test_escritor import corregir, esc, jugador, nodo, nodos, publicar  # noqa: F401
+from s9k_integracion.escritor.contexto import NoAplicable, ref_de, sustituir_ids
+from s9k_integracion.escritor.lectura import la_cerro_alguien
+from test_escritor import corregir, esc, jugador, leer, nodo, nodos, publicar  # noqa: F401
 from test_escritor_reingesta import (  # noqa: F401
     CUERVO, DORA, EN_1204, OPERACIONES, clasificador, en_palabras, foto, lote_cuervo, lote_dora, mundo, poblar, reingerir, vistas)
 
@@ -451,6 +452,19 @@ def test_otra_partida_no_pierde_lo_suyo_al_reclasificar_un_documento_de_la_boved
     assert not inf.afectadas and not inf.entidades_sin_nombre and sin_citas_ajenas(mundo)
     estable(mundo, k)
     estable(mundo, en(l, P1))
+
+
+@pytest.mark.parametrize("cual", ["el que se queda", "el que se va"])
+def test_el_nombre_que_se_queda_no_guarda_como_de_su_fuente_lo_que_cerro_una_persona(mundo, cual):  # noqa: F811
+    """Alguien cierra uno de los documentos. Si se guardara, bajar después el nombre parecería devolverlo a su fuente, y la regla podría concederlo."""
+    l, k, b, _ = _de_la_boveda(mundo, "Ana vive en Puerto Gris")
+    corregir(mundo, "cambiar_visibilidad", [(k if cual == "el que se queda" else l).doc], {"nivel": "personaje"})
+    mover(mundo, l, P1)
+    n, = nodos(mundo, M.NOMBRE, titular_id=b, ambito_id=P2.ambito_id, estado="vigente")
+    assert n["nivel"] == "personaje" and [a.split("|")[1] for a in n["aportes"]] == ["partida"]
+    corregir(mundo, "cambiar_visibilidad", [b], {"nivel": "grupo", "ambito_id": P2.ambito_id, "elementos": [
+        ref_de(n).model_dump(mode="json")]}, n="baja")
+    assert leer(mundo, lambda x: la_cerro_alguien(x, x.nodo(M.NOMBRE, n["id"])))
 
 
 def test_lo_que_otra_partida_pierde_se_enumera_antes_de_ejecutar(mundo):  # noqa: F811

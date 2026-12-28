@@ -216,6 +216,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("accesos", "raíz", "/administracion/accesos/{persona_id}"),
         Pagina("accesos-ninguno", "raíz", "/administracion/accesos/{persona_id}", ids={"persona_id": w["ajena"]}),
         Pagina("acceso-ambito", "raíz", "/administracion/accesos/{persona_id}/{vault_id}/{ambito_id}"),
+        Pagina("sin-nadie", "administradora", "/administracion/sin-nadie/{vault_id}/{ambito_id}", ids={"ambito_id": R}),
         Pagina("excepcional", "administradora", "/administracion/excepcional/{vault_id}/{ambito_id}"),
     ]
 

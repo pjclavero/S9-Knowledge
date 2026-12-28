@@ -1,6 +1,9 @@
 """Documentos que cambian de versión y cosas que una persona oculta después de publicadas."""
 from __future__ import annotations
 
+import html
+import re
+
 from escritor_fabrica import decision
 from mundo import ANA, BRUNO, EVA, P1, P1_, PUERTO, R, V, Destinatario, Lote, corregir, derive_id, elemento, ent, revelacion
 from s9k_integracion.escritor import modelo as M
@@ -12,6 +15,16 @@ RETOCADO = "Nora escondió la llave de plata bajo el altar viejo de la ermita"
 COMPRA = "Nora compra pan en la plaza vieja"
 DAMA, BAILE = ent("la Dama Gris"), ent("el baile")
 BUSCA, FUE = "Ana busca a la Dama Gris por los tejados", "El baile de la Dama Gris fue en Puerto"
+
+
+def oculto(n: int = 417) -> str:
+    """Una marca para lo que no se debe ver: no puede salir en ningún texto de la interfaz, así que encontrarla es una fuga."""
+    return f"ZQX-OCULTO-{n}"
+
+
+def ocultos_en(texto: str) -> list[str]:
+    """Las marcas que salen en una página o en una respuesta, también si cambian las mayúsculas o los guiones."""
+    return re.findall(r"zqx\W*oculto\W*[0-9]+", html.unescape(texto), re.IGNORECASE)
 
 
 def cuaderno(w, rev, *mas, frases=None):
@@ -128,7 +141,10 @@ def identidad_copiada(m, orden: str, datos: dict) -> tuple[str, str]:
     return next(r["id"] for r in suyas() if r["id"] != junta), gala
 
 
-def siendo_uno(m, evento: bool) -> tuple[str, str, str]:
+EN_1204 = {"precision": "exacta", "calendar": "de Puerto", "start": "1204", "original_text": "1204"}
+
+
+def siendo_uno(m, evento: bool, fecha: dict = EN_1204) -> tuple[str, str, str]:
     """Dos acontecimientos con su fecha, o dos entidades, de P1 y cada uno en su documento, que se funden. (el que queda, el otro, la fusión)"""
     ids, nombres = [], ("la fiesta", "la verbena") if evento else ("Olga", "Olaya")
     for n in nombres:
@@ -136,8 +152,7 @@ def siendo_uno(m, evento: bool) -> tuple[str, str, str]:
         x = l.frase(f"En 1204 se habló de {n}")
         ids.append(l.entidad(n, x, is_event=evento))
         if evento:
-            l.eventos.append({"event_id": ids[-1], "evidence_ids": [x], "decision": decision(),
-                              "time": {"precision": "exacta", "calendar": "de Puerto", "start": "1204", "original_text": "1204"}})
+            l.eventos.append({"event_id": ids[-1], "evidence_ids": [x], "decision": decision(), "time": fecha})
         m.lote(l)
     return *ids, corregir(m, "fusionar", [ids[1]], {"superviviente": ids[0], "revela_identidad": True}, f"{nombres[1]} es {nombres[0]}")
 
@@ -146,12 +161,12 @@ def fecha_de(m, evento: str) -> str:
     return next(r["id"] for (e, _, _), r in m.almacen.nodos.items() if e == M.EVENTO and r.get("detalle_de") == evento)
 
 
-def cerrado_siendo_uno(m, que: str) -> tuple[str, str, str]:
+def cerrado_siendo_uno(m, que: str, fecha: dict = EN_1204, nivel: str = "secreto") -> tuple[str, str, str]:
     """`que`: evento, fecha, entidad o retirada. Se decide nombrando a uno y se separan. (lo que nadie nombró, lo nombrado, la orden)"""
-    una, otra, fusion = siendo_uno(m, que in ("evento", "fecha"))
+    una, otra, fusion = siendo_uno(m, que in ("evento", "fecha"), fecha)
     nombrada, copia = (fecha_de(m, una), fecha_de(m, otra)) if que == "fecha" else (una, otra)
     donde = {"ambito_id": P1_, "elementos": [{"tipo": "evento", "id": nombrada}]} if que in ("evento", "fecha") else {}
-    op, datos = ("retractar", {}) if que == "retirada" else ("cambiar_visibilidad", {"nivel": "secreto", **donde})
+    op, datos = ("retractar", {}) if que == "retirada" else ("cambiar_visibilidad", {"nivel": nivel, **donde})
     orden = corregir(m, op, [nombrada], datos, f"cosa de dos: {que}")
     corregir(m, "deshacer", [otra], motivo=f"no eran lo mismo: {que}", undo_of=fusion)
     return copia, nombrada, orden
@@ -178,7 +193,8 @@ def hecho_copiado(m, orden: str, datos: dict, nivel="partida") -> tuple[str, str
     m.lote(l)
     for n, quien in suyos.items():
         l = Lote(f"llave-{n}", ambito=P1, nivel=nivel, doc=f"llave-{n}")
-        l.afirma(l.referir(quien), "guarda", "la llave del patio", l.frase(f"{n} guarda la llave del patio"))
+        l.ruta = f"{oculto()}-{n}.txt"
+        l.afirma(l.referir(quien), "guarda", oculto(), l.frase(f"{n} guarda {oculto()}"))
         m.lote(l)
     hechos = lambda: {r["sujeto_id"]: r["id"] for (e, _, _), r in m.almacen.nodos.items()  # noqa: E731
                       if e == M.AFIRMACION and r["sujeto_id"] in suyos.values() and r["estado"] != "unida"}
@@ -221,6 +237,15 @@ def contado_que_espera(m) -> tuple[str, str]:
     r = revelacion(P1, [elemento("afirmacion", hecho)], Destinatario(tipo="personaje", id=ANA), 3)
     m.ok(m.esc.apply_revelation(r))
     return hecho, r.revelacion_id
+
+
+def reservado_por_una_frase(m, doc: str, texto: str, clave: str) -> tuple[str, str]:
+    """Un documento secreto entero por una frase suya, con otra a la vista: que Ana vio el pozo. Nadie lo cerró. Da el documento y la cita."""
+    l = Lote(doc, doc=doc)
+    l.frase(f"Nadie más sabe lo del {doc}", nivel="secreto", citada=False)
+    l.afirma(l.referir(ANA), "vio", "el pozo", cita := l.frase(texto), clave=clave)
+    m.lote(l)
+    return l.doc, cita
 
 
 def confesion(m) -> tuple[str, str, str]:

@@ -14,6 +14,7 @@ import pytest
 import s9k_contrato.web as contrato_web
 from http_cliente import Navegador, a_la_vista, montar
 from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, TREGUA, V, Lote, Mundo, derive_id, ent
+from ocultaciones import reservado_por_una_frase
 from puesto import CLAVE, Puesto
 from s9k_contrato import comun, conocimiento, ejecucion, publicacion
 from s9k_web.http import etiquetas
@@ -164,6 +165,28 @@ def test_lo_oculto_y_lo_inexistente_dan_la_misma_respuesta_en_todas_las_rutas(ap
     assert una == otra and una.estado == 404
 
 
+def test_con_la_sesion_abierta_y_el_acceso_retirado_todo_contesta_como_si_la_boveda_no_existiera(app, w):
+    d = dentro(app, "directora")
+    direcciones = [r for r in rutas(app, "GET") if r.startswith("/bovedas/{vault_id}")]
+    assert d.ver(f"/bovedas/{V}?ambito={P1_}").estado == 200
+    w.accesos.fijar_acceso(w.raiz, V, w["directora"], False, "ya no dirige")
+    for ruta in direcciones:
+        for cola in ("", f"?ambito={P1_}"):
+            una, otra = (d.ver(con(ruta, w, vault_id=v) + cola) for v in (V, IDS["vault_id"][2]))
+            assert una == otra and una.estado == 404, ruta + cola
+
+
+#: Lo que otras pruebas buscan donde no debe salir, y no es una marca (`ocultaciones.oculto`).
+PALABRAS_OCULTAS = ("Pelusa", "Dama Gris", "Rita", "Marta", "Sombra", "escamotea", "custodia", "abrojo", "el Molino", "asesino", "cosa mía", "riada", "zqx")
+
+
+def test_lo_que_se_busca_como_oculto_no_lo_dice_ningun_texto_de_la_interfaz():
+    """Si lo dijera, esas pruebas darían por fuga un texto fijo."""
+    fuentes = {p.name: p.read_text(encoding="utf-8").casefold() for p in HTTP.parent.rglob("*") if p.suffix in (".py", ".html", ".js")}
+    assert "textos.py" in fuentes and "base.html" in fuentes
+    assert [(f, x) for f, t in fuentes.items() for x in PALABRAS_OCULTAS if re.search(rf"\b{x.casefold()}\b", t)] == []
+
+
 def test_la_ficha_ensena_relaciones_matices_y_citas_segun_quien_mira(app, w):
     ficha = f"/bovedas/{V}/entidades/{ANA}"
     general, jugador = (a_la_vista(dentro(app, n).ver(ficha).texto) for n in ("general", "jugador"))
@@ -220,6 +243,25 @@ def test_cronologia_cita_y_documento_solo_con_lo_que_se_ve(app, w):
     d = f"{b}/documentos/{derive_id('doc', V, 'cronica')}"
     ve, no_ve = (a_la_vista(dentro(app, q).ver(d).texto) for q in ("general", "jugador"))
     assert "Ana teme al mar" in ve and "Ana teme al mar" not in no_ve and "Ana vive en Puerto" in no_ve
+
+
+def test_una_cita_sin_documento_se_ensena_sola(tmp_path):
+    """Quien no ve el documento lee la frase: sin pie, sin enlace y sin que se distinga «en la fuente» de otra que dice lo mismo."""
+    mundo = Mundo()
+    doc, cita = reservado_por_una_frase(mundo, "abrojo", "Vio Ana el pozo", "pozo")
+    w = Puesto(tmp_path, mundo)
+    app, b = montar(w), f"/bovedas/{V}"
+    ve, no_ve = (dentro(app, q).ver(f"{b}/afirmaciones/{derive_id('clm', V, 'pozo')}").texto for q in ("general", "jugador"))
+    assert "Vio Ana el pozo" in ve and "Vio Ana el pozo" in no_ve and "<figcaption>" in ve and f"/cita/{cita}" in ve
+    assert "<figcaption>" not in no_ve and f"/cita/{cita}" not in no_ve and doc not in no_ve and "abrojo" not in no_ve
+    assert dentro(app, "jugador").ver(f"{b}/cita/{cita}").estado == 404
+    l = Lote("pregón", doc="pregón")                           # lo mismo, en otro que sí ve: una cita y no dos
+    l.afirma(l.referir(ANA), "vio", "el pozo", l.frase("Vio Ana el pozo"), clave="pozo")
+    mundo.lote(l)
+    w.lectura.publicado(V)
+    ve, no_ve = (dentro(app, q).ver(f"{b}/afirmaciones/{derive_id('clm', V, 'pozo')}").texto for q in ("general", "jugador"))
+    assert (ve.count("Vio Ana el pozo</blockquote>"), no_ve.count("Vio Ana el pozo</blockquote>")) == (2, 1)
+    assert 'Citas <span class="cuenta">(2)' in ve and 'Citas <span class="cuenta">(1)' in no_ve and "abrojo" not in no_ve
 
 
 # ------------------------------------------------------------- textos

@@ -10,13 +10,14 @@ import pytest
 from escritor_fabrica import decision
 
 from http_cliente import a_la_vista, campos, montar
-from mundo import ANA, EVA, P1, P1_, R, V, Lote, Mundo, corregir, derive_id, ent
+from mundo import ANA, EVA, P1, P1_, R, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento, ent, revelacion
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, hecho_copiado, identidad_copiada
-from ocultaciones import cerrado_siendo_uno, contado, contado_que_espera, ocultar_pasaje, siendo_uno
+from ocultaciones import cerrado_siendo_uno, contado, contado_que_espera, ocultar_pasaje, oculto, ocultos_en, siendo_uno
 from puesto import CASI, Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
 from s9k_web.proyeccion import Proyeccion
+from s9k_web import textos
 from test_http_lectura import dentro
 from test_ordenes import perder
 
@@ -82,6 +83,9 @@ def test_cerrar_un_documento_ensena_lo_que_se_cierra_con_el(w):
     app = montar(w)
     g, j, ruta = dentro(app, "general"), dentro(app, "jugador"), f"/clasificar/documento/{l.doc}"
     mapa = f"{B}/afirmaciones/{derive_id('clm', V, 'posada-mapa')}"
+    p = g.ver(f"{B}{ruta}?nivel=general").texto                # el que ya tiene: confirmarlo también es cerrarlo
+    assert textos.CONFIRMA_DOCUMENTO in html.unescape(p) and "no queda más reservado" not in p
+    assert g.enviar(B + ruta, {**campos(p, ruta), "motivo": "m", "vista": ""}).estado == 409
     p = g.ver(f"{B}{ruta}?nivel=secreto").texto
     datos = {**campos(p, ruta), "motivo": "m"}
     assert "También se cierra" in p and "Ana esconde un mapa en la posada" in p
@@ -129,7 +133,27 @@ def test_lo_que_espera_se_decide_por_documento_o_por_fragmento(w):
     datos |= {k: "partida" for k in datos if k.startswith("pieza-")} | {"motivo": "tampoco"}
     assert d.enviar(f"{B}{uno}{DE_P1}", {**datos, "pieza-0": "pendiente_clasificacion"}).estado == 400 and RETOCADO not in visto()
     assert d.enviar(f"{B}{uno}{DE_P1}", datos).estado == 200 and RETOCADO in visto() and SECRETO not in visto()
-    assert "No hay nada que decidir" in d.ver(f"{B}/avisos{DE_P1}").texto
+    assert "Documentos con algo en espera" not in d.ver(f"{B}/avisos{DE_P1}").texto
+
+
+def test_las_pantallas_dicen_que_falta_clasificar_un_documento_y_quien_deja_de_leer_algo(w):
+    app, doc = montar(w), derive_id("doc", V, "cartas")
+    d = dentro(app, "directora")
+    suyo = f"/clasificar/documento/{doc}"
+    p = d.ver(f"{B}/avisos{DE_P1}").texto
+    assert suyo in p and textos.SIN_CLASIFICAR in p
+    for ruta in (suyo, f"/documentos/{doc}"):
+        assert textos.SIN_CLASIFICAR in d.ver(f"{B}{ruta}{DE_P1}").texto
+    cita, = (r["id"] for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.EVIDENCIA and r["cita"] == "Bruno conoce la verdad")
+    p = d.ver(f"{B}/clasificar/evidencia/{cita}{DE_P1}&documento={doc}&nivel=partida").texto
+    assert "Seguiría sin leerse" in p and "Falta abrir: documento" in p and textos.LO_QUE_VES in p
+    w.mundo.ok(w.mundo.esc.apply_revelation(revelacion(P1, [elemento("entidad", EVA)], Destinatario(tipo="personaje", id=ANA), 2)))
+    w.lectura.publicado(V)
+    p = d.ver(f"{B}/clasificar/entidad/{EVA}{DE_P1}&nivel=denegado").texto
+    assert "Dejaría de leerse lo que se había revelado" in p and "Con ella dejarían de leerse también sus nombres" in p and textos.LO_QUE_VES in p
+    # Conste siempre: que solo saliera a veces diría que hay otra cita.
+    for nivel in ("partida", "secreto", "denegado"):
+        assert textos.LO_QUE_VES in d.ver(f"{B}/clasificar/afirmacion/{derive_id('clm', V, 'traicion')}{DE_P1}&nivel={nivel}").texto
 
 
 def test_lo_que_se_abre_y_no_se_vera_se_ensena_antes_de_confirmar(w):
@@ -141,7 +165,7 @@ def test_lo_que_se_abre_y_no_se_vera_se_ensena_antes_de_confirmar(w):
     enlace = html.unescape(re.search(rf'href="([^"]*{suya}[^"]*)"', p)[1])
     assert no_se_ve in p and "Eva confiesa que apagó el faro" in d.ver(enlace).texto
     fragmentos = html.unescape(re.search(rf'href="([^"]*/documentos/{doc}/fragmentos[^"]*)"', p)[1])       # quizá los cierren ellos
-    assert "su fragmento y su documento" in p and "Eva confiesa que apagó el faro" in d.ver(fragmentos).texto
+    assert "abre también su fragmento y, si alguien lo cerró, su documento" in p and "Eva confiesa que apagó el faro" in d.ver(fragmentos).texto
     assert no_se_ve not in d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
     datos = {**campos(p, ruta), "motivo": "m"}
     assert d.enviar(f"{B}{ruta}{DE_P1}", {**datos, "vista": ""}).estado == 409 and publicado(w) == antes
@@ -192,10 +216,10 @@ def test_dos_fuentes_que_no_coinciden_se_ensenan_cada_una_con_su_cita_y_se_da_po
 def orden_a_ciegas(w) -> str:
     """La posta, con una cita más reservada dentro. La directora se queda solo con «clasificar»: puede cerrar el documento, y esa cita no la ve."""
     l = Lote("posta", ambito=P1, nivel="general", doc="posta")
-    a, b = l.frase("Nilo lleva cartas a la posta"), l.frase("Nilo espía para el gremio", nivel="referencia")
+    a, b = l.frase("Nilo lleva cartas a la posta"), l.frase(f"Nilo espía para {oculto()}", nivel="referencia")
     nilo = l.entidad("Nilo", a)
     l.afirma(nilo, "lleva", "cartas", a, clave="cartas")
-    l.afirma(nilo, "espia_para", "el gremio", b, clave="espia")
+    l.afirma(nilo, "espia_para", oculto(), b, clave="espia")
     w.mundo.lote(l)
     corregir(w.mundo, "cambiar_visibilidad", [l.doc], {"nivel": "general"}, "lo abre otra persona")
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, ["clasificar"], "prueba")
@@ -216,19 +240,19 @@ def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_qui
     deshacer = f"/correcciones/{suya.correction_id}/deshacer"
     assert (suya.op, suya.motivo_es) == ("cambiar_visibilidad", None) and suyas.count(deshacer) == 1
     assert a_la_vista(j.ver(f"{B}/correcciones{DE_P1}").texto) == de_quien_juega and "/deshacer" not in j.ver(f"{B}/correcciones{DE_P1}").texto
-    for x in (p, hecho.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
-        assert not any(y in x for y in ("gremio", "quien la dio", "que no ves"))
     a = next(a for a in w.abrir("general", ambito_id=P1_).avisos() if a.clase == "sin_verlo")
     aviso = f"/avisos/{a.aviso_id}"
+    for x in (p, hecho.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
+        assert (ocultos_en(x), a.aviso_id in x, a.ocultacion_es in html.unescape(x)) == ([], False, False)
     assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
     lista, p = g.ver(f"{B}/avisos{DE_P1}").texto, g.ver(f"{B}{aviso}{DE_P1}").texto
     assert aviso in lista and "Antes de la orden, «Referencia»; después, «Pendiente de clasificar»" in lista
-    assert "el gremio" in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
+    assert ocultos_en(p) and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
     antes, datos = w.mundo.almacen.escrituras, {**campos(p, aviso), "motivo": "está bien así"}
     assert g.enviar(f"{B}{aviso}{DE_P1}", {**datos, "motivo": " "}).estado == 400 and w.mundo.almacen.escrituras == antes
     assert g.enviar(f"{B}{aviso}{DE_P1}", datos).estado == 303 and g.ver(f"{B}{aviso}{DE_P1}").estado == 404
     p = d.ver(f"{B}{deshacer}{DE_P1}").texto
-    assert "de directora," in p and "es de la partida" not in p and "gremio" not in p
+    assert "de directora," in p and "es de la partida" not in p and not ocultos_en(p)
     nivel = lambda: w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["nivel"]  # noqa: E731
     assert nivel() == "partida"
     assert d.enviar(f"{B}{deshacer}{DE_P1}", {**campos(p, deshacer), "motivo": "me equivoqué"}).estado == 303 and nivel() == "general"
@@ -288,7 +312,7 @@ def test_el_aviso_de_lo_que_se_cerro_siendo_uno_dice_que_es_y_lleva_a_su_orden_y
 def test_antes_de_cerrar_o_retirar_lo_que_puede_estar_unido_se_dice_que_vale_para_los_dos(w):
     fiesta, _, _ = siendo_uno(w.mundo, True)
     w.lectura.publicado(V)
-    d, solo, los_dos = dentro(montar(w), "directora"), "Cambia solo este elemento", "lo que decidas vale para los dos"
+    d, solo, los_dos = dentro(montar(w), "directora"), "Cambia solo este elemento", textos.SI_ESTA_UNIDO
     leer = lambda r: " ".join(a_la_vista(r.texto).split())  # noqa: E731
     clasificar = f"/clasificar/evento/{fiesta}"
     r = d.ver(f"{B}{clasificar}{DE_P1}&nivel=secreto")
@@ -303,6 +327,19 @@ def test_antes_de_cerrar_o_retirar_lo_que_puede_estar_unido_se_dice_que_vale_par
         assert "retirarlo vale para los dos" in leer(d.ver(f"{B}/corregir/{x}{DE_P1}&que=retirar"))
     otro = leer(d.ver(f"{B}/clasificar/afirmacion/{rumor}{DE_P1}&nivel=secreto"))
     assert los_dos in otro and solo not in otro and "su lugar y su fecha" not in otro
+
+
+@pytest.mark.parametrize("union", ["la ve", "no la ve", "ninguna"])
+def test_que_lo_que_se_cierra_puede_estar_unido_a_otra_cosa_se_dice_igual_lo_este_o_no(w, union):
+    suya, otra, _ = siendo_uno(w.mundo, False) if union != "ninguna" else (EVA, None, None)
+    if union == "no la ve":
+        corregir(w.mundo, "cambiar_visibilidad", [derive_id("doc", V, "Olaya")], {"nivel": "denegado"}, "que no se lea")
+    w.lectura.publicado(V)
+    vale = w.ordenes.que_abre(w["directora"], V, P1_, elemento("entidad", suya), "secreto").vale_tambien
+    assert [x.elemento.id for x in vale] == ([otra] if union == "la ve" else [])                          # si no, no se prueba nada
+    d = dentro(montar(w), "directora")
+    for nivel in ("partida", "secreto", "denegado"):
+        assert d.ver(f"{B}/clasificar/entidad/{suya}{DE_P1}&nivel={nivel}").texto.count(textos.SI_ESTA_UNIDO) == 1
 
 
 @pytest.mark.parametrize("orden, datos", [("retractar", {}), ("cambiar_visibilidad", {"nivel": "secreto"})])
@@ -453,7 +490,7 @@ def test_a_quien_sigue_revelado_se_ensena_antes_de_cerrar_y_despues_con_el_enlac
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, CASI, "m")
     p = d.ver(f"{B}{ruta}{DE_P1}&nivel=secreto").texto
     leido = " ".join(a_la_vista(p).split())
-    assert "Seguiría revelado a Ana" in leido and "Si alguien lo unió a otro" in leido and "Cambia solo" not in leido
+    assert "Seguiría revelado a Ana" in leido and textos.SI_ESTA_UNIDO in leido and "Cambia solo" not in leido
     enlace = html.unescape(re.search(r'href="([^"]*una=[^"]*)"', p)[1])
     una = d.ver(enlace).texto
     assert f"/revelaciones/{rev}/anular" in una and una.count("Anularla") == 1
@@ -515,5 +552,6 @@ def test_el_aviso_de_un_hecho_que_quedo_denegado_no_dice_que_es_ni_ofrece_cambia
     a, = (x for x in w.abrir("directora", ambito_id=P1_).avisos() if x.clase == "cierre_copiado")
     aviso = f"/avisos/{a.aviso_id}"
     p = d.ver(f"{B}{aviso}{DE_P1}").texto
-    assert "«denegado»" in p and "llave" not in p and f"/clasificar/afirmacion/{copia}" not in p and "/avisos/" in d.ver(f"{B}/avisos{DE_P1}").texto
+    assert ocultos_en(w.mundo.almacen.nodos[(M.AFIRMACION, V, copia)]["contenido"])                       # si no, no se prueba nada
+    assert "«denegado»" in p and not ocultos_en(p) and f"/clasificar/afirmacion/{copia}" not in p and "/avisos/" in d.ver(f"{B}/avisos{DE_P1}").texto
     assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303

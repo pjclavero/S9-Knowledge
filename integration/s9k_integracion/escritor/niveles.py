@@ -44,7 +44,7 @@ from s9k_contrato.conocimiento import Claim
 from s9k_contrato.publicacion import OrigenClasificacion
 
 from . import modelo as M
-from .contexto import ESCRITOR, Contexto, claves_de, los_que_cierran, mas_permisivo, sin_los_de_dentro, volcar
+from .contexto import ESCRITOR, Contexto, claves_de, dicho_por_su_fuente, los_que_cierran, mas_permisivo, sin_los_de_dentro, volcar
 from .estado import Borrador, Registro
 from .fundidas import cierres
 from .ocultacion import expreso, libre
@@ -170,6 +170,66 @@ def se_apoya(b: Borrador, r: Registro) -> bool:
     return bool(sus_apoyos(b, r) if es_afirmacion(r) else r.get("aportes"))
 
 
+def lo_que_la_dice(b: Borrador, r: Registro) -> list[tuple[tuple[str, ...], N | None]]:
+    """Con qué citas la dice cada fuente, y qué la restringe a ella además de sus citas; siga en pie o no. Sin lo que se quedó aparte. De lo que
+    no lleva apoyos, cada una de sus citas."""
+    if es_afirmacion(r):
+        def aparte(i: str) -> bool:
+            while (q := b.nodo(M.AFIRMACION, i)) is not None and q["id"] != r["id"] and q["estado"] == "unida":
+                if q.get("union_aparte"):
+                    return True
+                i = q["unida_a"]
+            return False
+        aportes = [x for a in sus_apoyos(b, r) if not aparte(a["afirmacion_origen_id"])
+                   for x in a.get("aportes") or [aporte(a["evidencias_conjuntas"], None, ())]]
+    elif r.get("aportes") or r.get("entidades"):
+        aportes = [x for q, camino in con_las_suyas(b, r) if not _aparte(camino) for x in q.get("aportes") or []]
+    else:
+        return [((i,), None) for i in r.get("evidencias") or []]
+    return [(tuple(ids), propio) for ids, propio, _ in map(partes, aportes)]
+
+
+def _como_llego(e: Registro | None) -> N | None:
+    """El nivel que dio su fuente a esa cita, y el de su región. None: no se sabe cuál es."""
+    if e is None:
+        return None
+    suyo = dicho_por_su_fuente(e)
+    return combinar_restrictivo(suyo, N(e["nivel_propio"])) if suyo and e.get("nivel_propio") and not e["nivel_humano"] else suyo
+
+
+def nivel_de_origen(b: Borrador, r: Registro) -> N | None:
+    """El que le dio la fuente que menos la cierra: el de sus citas al llegar y lo que propuso el motor, sin nada de lo que decidió una persona
+    de ella, de sus citas ni de su documento. None: no consta (la puso una persona, o falta algún dato)."""
+    motor = r.get("propio_de_su_fuente")
+    if motor is None and not r["nivel_humano"] and not se_apoya(b, r):
+        motor = r.get("nivel_propio")
+    niveles = []
+    for ids, propio in lo_que_la_dice(b, r):
+        de = [_como_llego(b.nodo(M.EVIDENCIA, i)) for i in ids]
+        if None in de:
+            return None
+        if de:                                               # sin citas: lo puso una persona
+            niveles.append(combinar_restrictivo(*de, *([propio] if propio else []), *([N(motor)] if motor else [])))      # type: ignore[arg-type]
+    return min(niveles, key=_ORDEN.index, default=None)
+
+
+def cierra_lo_de_su_fuente(b: Borrador, r: Registro, nivel: N) -> bool:
+    """¿Es cerrarla ponerle ese nivel, nombrándola? No, si es menos de lo que dijo la fuente que menos la cierra, ni si se le devuelve justo
+    ese. Si no consta cuál era, solo se sabe que no lo es si es menos que todos los que constan."""
+    if (fuente := nivel_de_origen(b, r)) is not None:
+        como = comparar_restriccion(nivel, fuente)
+        return como != "menor" and not (como == "igual" and nivel.value != r["nivel"])
+    citas = [e for ids, _ in lo_que_la_dice(b, r) for i in ids if (e := b.nodo(M.EVIDENCIA, i)) is not None]
+    constan = {n for x in citas or [r] for n in x.get("niveles_origen") or [x["nivel"]]}
+    return not all(comparar_restriccion(nivel, N(n)) == "menor" for n in constan)
+
+
+def sin_lo_que_cerraron(fuente: N | None, hoy: N) -> N:
+    """El nivel de su fuente, si consta y el de hoy es más cerrado (o no se comparan): lo que se guarda como suyo no puede ser lo que cerró
+    una persona, que puede dejar de valer."""
+    return fuente if fuente is not None and comparar_restriccion(fuente, hoy) != "mayor" else hoy
+
+
 def _niveles_de(cx: Contexto, dicha: str, encima: list[N], otras: list[Registro], citas: Mapping[str, N] | None,
                 caidos: bool) -> tuple[list[N], tuple[str, ...]] | None:
     """Todo lo que cierra ese apoyo, y lo que hay que abrir para abrirlo (`Apoyo.que_abrir`). None: le falta alguna cita."""
@@ -265,6 +325,16 @@ def se_dice_con(cx: Contexto, r: Registro) -> list[tuple[tuple[str, ...], N | No
     if se_apoya(cx.b, r):
         return [(a.citas, a.nivel) for a in apoyos_de(cx, r) if not a.aparte]
     return [((i,), None) for i in r.get("evidencias") or []]
+
+
+def como_lo_dijeron(cx: Contexto, r: Registro) -> dict[str, N]:
+    """Cita -> lo menos cerrado que se dice con ella, sin lo que una persona cerró después, de la pieza o de la cita: eso puede dejar de valer."""
+    citas = {i: e for ids, _ in se_dice_con(cx, r) for i in ids if (e := cx.b.nodo(M.EVIDENCIA, i)) is not None}
+    llego = {i: sin_lo_que_cerraron(_como_llego(e), N(e["nivel"])) for i, e in citas.items()}
+    if not se_apoya(cx.b, r):
+        return llego
+    dichas = [(a.citas, a.nivel) for a in apoyos_de(cx, _sin_lo_decidido(r), llego) if not a.aparte]
+    return {i: mas_permisivo(n for ids, n in dichas if i in ids) for i in llego if any(i in ids for ids, _ in dichas)}
 
 
 def apoyos_en_texto(cx: Contexto, etiqueta: str, r: Registro) -> list[str]:
@@ -506,7 +576,11 @@ def apoyos_vistos(b: Borrador, r: Registro, alcanza: Callable[[Registro], bool],
     def llega(a: Apoyo) -> bool:
         return lo_abre(a) or (expreso(r) and not a.aparte and abre(r.get("nivel_abierto"), a.que_abrir)) or alcanza({
             **r, "nivel": a.nivel.value, "niveles_origen": list(a.origenes), DE_UN_APOYO: "" if a.aparte else ",".join(a.que_abrir)})
-    vistos = [a for a in apoyos_de(de_lectura(b), _sin_lo_decidido(r), citas, caidos=caidos) if all(map(ve_cita, a.citas)) and llega(a)]
+    todos = apoyos_de(de_lectura(b), _sin_lo_decidido(r), citas, caidos=caidos)
+    es = [e for i in sorted({i for a in todos for i in a.citas}) if (e := b.nodo(M.EVIDENCIA, i)) is not None]
+    b.precargar(M.FRAGMENTO, {e["chunk_id"] for e in es})    # de una vez: hacen falta para ver cada cita (`citas`)
+    b.precargar(M.DOCUMENTO, {e["document_id"] for e in es})
+    vistos = [a for a in todos if all(map(ve_cita, a.citas)) and llega(a)]
     return vistos if base is None or not libre(r) else [_con_lo_decidido(base, a, lo_abre(a)) for a in vistos]
 
 

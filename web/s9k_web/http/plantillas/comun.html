@@ -50,7 +50,7 @@
 {% for e in evidencias %}
 <figure class="cita">
   <blockquote>{{ e.quote }}</blockquote>
-  <figcaption><cite>{{ e.document_title }}</cite>{% if e.page is not none %}, página {{ e.page }}{% endif %} <span class="ruta">{{ e.vault_path }}</span>{% if boveda %} <a href="{{ boveda.enlace("/cita/" ~ e.evidence_id) }}">Abrir en su documento</a>{% endif %}</figcaption>
+  {% if e.document_title %}<figcaption><cite>{{ e.document_title }}</cite>{% if e.page is not none %}, página {{ e.page }}{% endif %} <span class="ruta">{{ e.vault_path }}</span>{% if boveda %} <a href="{{ boveda.enlace("/cita/" ~ e.evidence_id) }}">Abrir en su documento</a>{% endif %}</figcaption>{% endif %}
 </figure>
 {% endfor %}
 {% endmacro %}
@@ -173,7 +173,7 @@
 <p>Sin ninguna cita a la vista, algo solo lo ve quien ya lo tenga revelado.</p>
 <ul>{% for x in xs %}
   <li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi>
-  {% if x.citas %}<p>Para que se vea tiene que verse {{ "esta cita" if x.citas|length == 1 else "alguna de estas citas" }}{% if x.citas|selectattr("document_id")|list %}: ábrela y, si están más cerrados que ella, abre también su fragmento y su documento{% endif %}. O revélalo a quien deba saberlo.</p>
+  {% if x.citas %}<p>Para que se vea tiene que verse {{ "esta cita" if x.citas|length == 1 else "alguna de estas citas" }}{% if x.citas|selectattr("document_id")|list %}: ábrela y abre también su fragmento y, si alguien lo cerró, su documento{% endif %}. O revélalo a quien deba saberlo.</p>
   <ul>{% for c in x.citas %}<li><bdi>{{ c.texto_es }}</bdi>{% if c.document_id %} <a href="{% if c.decidible %}{{ boveda.enlace("/clasificar/evidencia/" ~ c.evidence_id, documento=c.document_id, ambito=c.ambito_id) }}{% else %}{{ boveda.enlace("/cita/" ~ c.evidence_id) }}{% endif %}">{{ "Cambiar quién puede verla" if c.decidible else "Ver la cita" }}</a>{% if c.decidible %} · <a href="{{ boveda.enlace("/documentos/" ~ c.document_id ~ "/fragmentos", ambito=c.ambito_id) }}">Su documento y sus fragmentos</a>{% endif %}{% endif %}</li>{% endfor %}</ul>
   {% elif x.denegada_por %}<p>Lo que lo sostiene está «denegado»: así no lo lee nadie, tampoco si se revela. Mira qué cambiaría deshacer {{ "la orden que lo cerró" if x.denegada_por|length == 1 else "las órdenes que lo cerraron" }}:</p>
   <ul>{% for o in x.denegada_por %}<li><a href="{{ boveda.enlace("/correcciones/" ~ o.correction_id ~ "/deshacer") }}">{{ o.op_es }}</a>, {{ o.author }}, {{ o.created_at|fecha }}</li>{% endfor %}</ul>
@@ -192,6 +192,43 @@
   <ul>{% for y in x.quienes %}<li>{{ "Sigue" if hecho else "Seguiría" }} revelado a <bdi>{{ y.quien_es }}</bdi>{% if not y.revelaciones %}; esta orden no se lo quita{% endif %}.{% for r in y.revelaciones %} <a href="{{ boveda.enlace("/revelaciones", ambito=r.ambito_id, una=r.revelacion_id) }}">Anular la revelación</a> ({{ r.texto_es }}).{% endfor %}</li>{% endfor %}</ul></li>
 {% endfor %}</ul>
 {% endif %}
+{% endmacro %}
+
+{# Lo que alguien leía porque se le reveló. Que se le vuelve a cerrar no se nota en ningún otro sitio. #}
+{% macro dejan_de_leer(xs, hecho=False) %}
+{% if xs %}
+<h3>{{ "Deja de leerse lo que se había revelado" if hecho else "Dejaría de leerse lo que se había revelado" }} <span class="cuenta">({{ xs|length }})</span></h3>
+<p>Esta orden lo vuelve a cerrar. Para que se vuelva a leer, hay que revelarlo otra vez; lo «denegado», ni así.</p>
+<ul>{% for x in xs %}<li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi>. {{ "Lo leía" if hecho else "Ahora lo lee" }}{{ "n" if x.quienes|length > 1 }} <bdi>{{ x.quienes|join(", ") }}</bdi>.{% if x.con_todo_lo_suyo %} Con ella {{ "dejan" if hecho else "dejarían" }} de leerse también sus nombres y los hechos que hablan de ella.{% endif %}</li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{# Las citas que se abren o se revelan y no se leerán. Solo llega lo que falta de lo que ve quien ordena. #}
+{% macro siguen_sin_verse(xs, hecho=False) %}
+{% if xs %}
+<h3>{{ "Sigue sin leerse" if hecho else "Seguiría sin leerse" }} <span class="cuenta">({{ xs|length }})</span></h3>
+<p>Está dentro de algo sin clasificar o «denegado», y así no lo lee nadie que juegue, tampoco si se le revela. Lo que esté sin clasificar hay que clasificarlo.</p>
+<ul>{% for x in xs %}<li><bdi>{{ x.texto_es }}</bdi>. Falta abrir: {% for y in x.falta %}{{ y.elemento.tipo|es|lower }} <bdi>{{ y.texto_es }}</bdi>{% if not loop.last %}, {% endif %}{% endfor %}.</li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{# Las otras a las que alcanza lo que se decide de una, porque son o fueron la misma. Solo llegan las que ve quien ordena. #}
+{% macro vale_tambien(xs, hecho=False) %}
+{% if xs %}
+<h3>{{ "Vale también para" if hecho else "Valdría también para" }} <span class="cuenta">({{ xs|length }})</span></h3>
+<ul>{% for x in xs %}<li>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi>. {{ {
+  "cierra": "Hoy son lo mismo: se cierra también, y seguirá así aunque se separen.",
+  "retira": "Hoy son lo mismo: se retira también, y seguirá así aunque se separen.",
+  "deja_de_cerrar": "Se había cerrado por ser lo mismo: deja de estarlo también.",
+  "sigue_cerrada": "Se cerró cuando eran lo mismo y ya se separaron: sigue cerrada, y para abrirla hay que cambiarla aparte."}[x.que] }}</li>{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{# Lo que una orden deja dicho de otros: a quién le sigue o le deja de llegar, y a qué más alcanza. #}
+{% macro para_otros(boveda, v, hecho=False) %}
+{{ siguen_revelados(boveda, v.siguen_revelados, hecho) }}
+{% if v.dejan_de_leer is defined %}{{ dejan_de_leer(v.dejan_de_leer, hecho) }}{% endif +%}
+{% if v.siguen_sin_verse is defined %}{{ siguen_sin_verse(v.siguen_sin_verse, hecho) }}{{ vale_tambien(v.vale_tambien, hecho) }}{% endif %}
 {% endmacro %}
 
 {% macro cierre(boveda, a) %}
@@ -246,7 +283,7 @@
 <h3>{{ "También se ha cerrado" if hecho else "También se cerraría" }}, porque hoy son lo mismo</h3>
 <ul>{% for x in xs %}<li>{{ x.texto_es }}</li>{% endfor %}</ul>
 {% endif %}
-{% if not hecho %}<p class="ayuda">{% if retira %}Si alguien lo unió a otro, retirarlo vale para los dos: aunque después se separen, los dos siguen retirados, y sale un aviso. Deshacerlo recupera los dos.{% else %}Si alguien lo unió a otro, lo que decidas vale para los dos: aunque después se separen, los dos siguen así, y sale un aviso. Cambiarlo otra vez antes de separarlos vale también para los dos; después, solo para el que se nombre.{% endif %} Si está unido a algo que no puedes ver, aquí no se dice.</p>{% endif +%}
+{% if retira %}<p class="ayuda">Si alguien lo unió a otro, retirarlo vale para los dos: aunque después se separen, los dos siguen retirados, y sale un aviso. Deshacerlo recupera los dos. Si está unido a algo que no puedes ver, aquí no se dice.</p>{% endif +%}
 {% endmacro %}
 
 {# Segundo paso: lo que cambia y, con el motivo, la orden. #}
@@ -256,8 +293,8 @@
 {% if ayuda_nivel.get(p.nivel) %}<p class="error">{{ ayuda_nivel[p.nivel] }}</p>{% endif %}
 {% if p.cierre %}
   {% if p.cierre.aviso_es %}<p>{{ p.cierre.aviso_es }}</p>{% endif %}
-  {% if p.cierre.huella and not p.cierre.cerradas %}<p>No se cierra nada más de lo que ves.</p>{% endif %}
-  {% if not p.cierre.huella %}<p>El documento no queda más reservado que ahora. Lo que contiene conserva su propio nivel.</p>{% endif %}
+  {% if p.cierre.huella and not p.cierre.cerradas %}<p>{% if p.cierre.confirma %}De lo que ves, nada cambia de nivel.{% else %}No se cierra nada más de lo que ves.{% endif %}</p>{% endif %}
+  {% if not p.cierre.huella %}<p>El documento no queda más reservado que ahora. Lo que ves en él conserva su propio nivel.</p>{% endif %}
   {{ cierre(boveda, p.cierre) }}
 {% elif p.lectura %}
   {{ titulos(p.lectura.titulos) }}
@@ -284,7 +321,10 @@
 {% set no_se_ve = p.avisa or p.abre or p.descripcion %}
 {% if no_se_ve %}{{ sin_cita(boveda, no_se_ve.sin_cita) }}{% endif %}
 {% set se_lee = no_se_ve or p.cierre %}
-{% if se_lee %}{{ siguen_revelados(boveda, se_lee.siguen_revelados) }}{% endif %}
+{% if se_lee %}{{ para_otros(boveda, se_lee) }}{% endif %}
+<p class="ayuda">{{ LO_QUE_VES }}</p>
+{# Con un nombre se deciden también los hechos en que se lee. #}
+{% if p.lectura or p.tipo in ("entidad", "evento", "afirmacion") %}<p class="ayuda">{{ SI_ESTA_UNIDO }}</p>{% endif +%}
 <form method="post" action="{{ accion }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {% if p.avisa %}<input type="hidden" name="sin_cita" value="{{ p.avisa.huella }}">{% endif +%}
@@ -333,7 +373,8 @@
 {{ grupo("Cambia su contenido o sus citas" if hecho else "Cambiaría su contenido o sus citas", v.cambian) }}
 {{ grupo("Queda por decidir" if hecho else "Quedaría por decidir", v.esperan) }}
 {{ sin_cita(boveda, v.sin_cita, hecho) }}
-{{ siguen_revelados(boveda, v.siguen_revelados, hecho) }}
+{{ para_otros(boveda, v, hecho) }}
+<p class="ayuda">{{ LO_QUE_VES }}</p>
 {{ sustituidas(v.sustituidas) }}
 {% if v.arrastra is defined and v.arrastra %}
 <h3>Deja de verse con ella <span class="cuenta">({{ v.arrastra|length }})</span></h3>
@@ -380,6 +421,12 @@
 {% if v.ya_revelado %}<p>Ya está revelado: no hay nada que confirmar.</p>
 {% else %}
 <ul>{% for x in v.llega %}<li><bdi>{{ x.nombre }}</bdi>{{ ": lo juega " ~ x.personas[0] if x.personas|length == 1 else ": lo juegan " ~ x.personas|join(", ") if x.personas else ", sin nadie que lo juegue" }}</li>{% endfor %}</ul>
+{% if v.reveladas_aunque_cerrado %}
+<h3>Se abre aunque alguien lo cerró <span class="cuenta">({{ v.reveladas_aunque_cerrado|length }})</span></h3>
+<p>Solo a quien llega: para los demás, lo cerrado sigue igual.</p>
+<ul>{% for x in v.reveladas_aunque_cerrado %}<li><bdi>{{ x.texto_es }}</bdi>. Cerrado: {% for y in x.cerrados %}{{ y.elemento.tipo|es|lower }} <bdi>{{ y.texto_es }}</bdi>{% if not loop.last %}, {% endif %}{% endfor %}.</li>{% endfor %}</ul>
+{% endif %}
+{{ siguen_sin_verse(v.siguen_sin_verse) }}
 <p class="ayuda">{{ v.aviso_es }} Se puede anular después.</p>
 {% endif %}
 {% endmacro %}

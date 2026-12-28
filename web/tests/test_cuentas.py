@@ -13,6 +13,7 @@ import pytest
 
 from consultar import en_bytes, ids_de
 from mundo import ANA, BRUNO, CAMPANA, EVA, LECTORES, P1_, P2_, R, SOMBRA, V, Lote, Mundo, derive_id, elemento, servicio
+from ocultaciones import oculto, ocultos_en
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.web import Permiso
 from s9k_web import Autenticacion, Base, NoEncontrado, PeticionInvalida, SinPermiso, contrasenas, primer_administrador, textos
@@ -371,10 +372,10 @@ def test_las_ordenes_sobre_accesos_y_cuentas_dicen_por_que(w):
                 f(malo)
     assert len(w.registro()) == antes
     for accion, f in ordenes.items():
-        f(f" por {accion} ")
+        f(f" por {accion} {oculto()} ")
         x = w.registro()[-1]
-        assert (x["accion"], json.loads(x["detalle"])["motivo"]) == (accion, f"por {accion}")
-    assert "por vincular" not in str(a.registro(w.raiz, V, P1_))                   # administrar no abre contenido, y el motivo puede contarlo
+        assert (x["accion"], json.loads(x["detalle"])["motivo"]) == (accion, f"por {accion} {oculto()}")
+    assert not ocultos_en(str(a.registro(w.raiz, V, P1_)))                   # administrar no abre contenido, y el motivo puede contarlo
     c.canjear_codigo("jugador", c.restablecer_contrasena(w.raiz, j, "m").codigo, "otra clave falsa larga", "x")
     c.cambiar_contrasena(j, "otra clave falsa larga", CLAVE, "x")                  # la propia, sin motivo
     assert "motivo" not in w.registro()[-1]["detalle"]
@@ -554,14 +555,14 @@ def test_el_acceso_excepcional_lee_su_ambito_y_nada_mas(w):
 
 
 def test_el_acceso_excepcional_a_una_partida_no_da_nada_de_su_campana(tmp_path):
-    w, texto = Puesto(tmp_path, Mundo()), "Ana escribe a la corte"
+    w, texto = Puesto(tmp_path, Mundo()), f"Ana escribe a {oculto()}"
     l = Lote("campana", ambito=CAMPANA, nivel="campana", doc="campana")
-    l.afirma(l.referir(ANA), "escribe", "a la corte", l.frase(texto), clave="de-campana")
+    l.afirma(l.referir(ANA), "escribe", oculto(), l.frase(texto), clave="de-campana")
     w.mundo.lote(l)
     w.accesos.abrir_excepcional(w.raiz, V, P1_, "m", 60, CLAVE, "x")
     assert texto in w.abrir("jugador", ambito_id=P1_).exportar().decode()
     v = w.abrir(w.raiz, ambito_id=P1_, excepcional=True)
-    assert texto not in v.exportar().decode() and "a la corte" not in v.exportar().decode() and clm("traicion") in v._p.afirmaciones
+    assert not ocultos_en(v.exportar().decode()) and clm("traicion") in v._p.afirmaciones
 
 
 def test_el_acceso_excepcional_se_acaba(w):

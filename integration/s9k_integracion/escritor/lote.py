@@ -51,6 +51,7 @@ from s9k_contrato.validacion import es_1_2, fusion_revela_equivalencia, pendient
 from s9k_contrato.web import ids_referidos
 
 from . import equivalencias, fundidas, modelo as M, resolucion
+from .citas import cerrado_por_alguien
 from .contexto import (
     ESCRITOR,
     Contexto,
@@ -79,7 +80,7 @@ from .identidad import (
 )
 from .lectura import sostenida
 from .niveles import apoyos_de, aporte, asentar, dicho, sumar, sumar_a
-from .ocultacion import Herencia, Seguimiento, SinOcultos, expreso, heredado, libre, huella_de, huella_de_cita, texto_de
+from .ocultacion import Herencia, Seguimiento, SinOcultos, expreso, heredado, libre, huella_de, huella_de_cita, restringe, texto_de
 from .repaso import Repaso, marcar_ocultos
 from .resolucion import id_elemento, referidos_de
 from .revelaciones import evaluar_propuesta, hay_concesiones
@@ -259,8 +260,8 @@ class PlanificadorLote:
         region = self._de_su_region(e)
         h = self._herencia_cita(e) if r is None else None
         f = self.b.nodo(M.FRAGMENTO, e.chunk_id)
-        # Idéntica y a la vista en la versión anterior: sigue a la vista aunque el resto de su fragmento quede restringido
-        # por lo que se ocultó entonces. No si una persona ocultó ESTE fragmento.
+        # Idéntica y a la vista en la versión anterior: conserva su nivel aunque su fragmento quede restringido por lo que se ocultó
+        # entonces. No se lee hasta que se abra él (`citas`), y entonces no hay que decidir también sobre ella.
         aparte = (h.ya_visible if h is not None else bool(r.get("ya_visible"))) and (f is None or heredado(f))
         niveles = [self._nivel_declarado(e.chunk_id) if aparte else self._nivel_fragmento(e.chunk_id),
                    *([region] if region else []), *(h.niveles if h is not None else [N(r["nivel"])])]
@@ -333,6 +334,7 @@ class PlanificadorLote:
         self._afirmaciones()
         self._eventos()
         self._contradicciones()
+        self._avisar_de_lo_que_se_tapa()
         self._reemplazar_versiones()
         self._confirmar_fragmentos()
         self._propuestas()
@@ -582,7 +584,7 @@ class PlanificadorLote:
             if (texto := texto_de(ch)) is not None:
                 self.b.crear(M.TEXTO, cid, document_id=ch.document_id, **texto)
             if h:
-                self.b.cambiar(M.FRAGMENTO, cid, **h.marcas())
+                self.b.cambiar(M.FRAGMENTO, cid, **h.marcas(), **self.cx.cierre(M.FRAGMENTO))
             if h.con_aviso:
                 self.cx.por_decidir(cid)
         else:
@@ -663,7 +665,7 @@ class PlanificadorLote:
                     inicio=e.char_start, fin=e.char_end, pagina=e.page, region_id=e.region_id,
                     caja=volcar(e.bbox) if e.bbox else None, anclada=e.anchor_verified, privacidad=privacidad.value,
                     nivel_declarado=self._declarado_aparte(e.chunk_id, nivel))
-                self.b.cambiar(M.EVIDENCIA, ident, **(h.marcas() if h else {"ya_visible": h.ya_visible or None}))
+                self.b.cambiar(M.EVIDENCIA, ident, **({**h.marcas(), **self.cx.cierre(M.EVIDENCIA)} if h else {"ya_visible": h.ya_visible or None}))
                 self.citas_nuevas.add(ident)
             antes = self.b.nodo(M.EVIDENCIA, ident)["nivel"]
             if region is not None and not expreso(r := self.b.nodo(M.EVIDENCIA, ident)):
@@ -677,6 +679,29 @@ class PlanificadorLote:
                     self.b.nodo(M.EVIDENCIA, ident).get("privacidad"), privacidad).value)
             res.append(ident)
         return sorted(set(res))
+
+    def _avisar_de_lo_que_se_tapa(self) -> None:
+        """Una cita que se leía llega ahora en un fragmento cerrado por lo que alguien ocultó: deja de leerse sin que nadie la ocultara, y solo
+        vuelve si alguien lo abre. También si es lo ocultado, letra a letra: por eso solo, nadie tendría que mirarlo (`ocultacion`). No
+        hace falta avisar si se sigue leyendo en otro fragmento de esta versión."""
+        for i in sorted(self.citas_nuevas):
+            e = self.b.nodo(M.EVIDENCIA, i)
+            f = self.b.nodo(M.FRAGMENTO, e["chunk_id"])                                                # type: ignore[index]
+            if not heredado(f) or (s := self._seguimiento(f["id"])) is None or f["id"] in (            # type: ignore[index,arg-type]
+                    esperan := self.cx.en_espera_de(e["document_id"])):                                # type: ignore[index]
+                continue
+            declarado = self._nivel_declarado(e["chunk_id"])                                           # type: ignore[index]
+
+            def abierta(x: dict, declarado: N = declarado) -> bool:
+                return not restringe(N(x["nivel"]), declarado)
+
+            def se_lee(x: dict) -> bool:
+                return abierta(x) and not cerrado_por_alguien(self.b.nodo(M.FRAGMENTO, x["chunk_id"]))  # type: ignore[arg-type]
+            ahora = [x for x in self.b.buscar(M.EVIDENCIA, "cita_huella", [huella_de_cita(e["document_id"], e["cita"])])   # type: ignore[index]
+                     if self.b.nodo(M.FRAGMENTO, x["chunk_id"]).get("revision_documento") == s.revision]     # type: ignore[union-attr]
+            antes = s.ultimas(e["cita"])                                                               # type: ignore[index]
+            if any(se_lee(x) or (abierta(x) and x["chunk_id"] in esperan) for x in antes) and not any(map(se_lee, ahora)):
+                self.cx.por_decidir(f["id"])                                                           # type: ignore[index]
 
     # ------------------------------------------------------------- entidades, nombres y descripciones
     def _entidades(self) -> None:
@@ -1183,7 +1208,7 @@ class PlanificadorLote:
             if self.b.nodo(M.CONTRADICCION, ident) is not None:      # la de antes de una corrección, ya con otras afirmaciones
                 ident = derive_id("ctr", self.cx.vault, clase, *ids, str(self.cx.revision + 1))
             self.b.crear(M.CONTRADICCION, ident, clase=clase, nota_es=ct.note_es, afirmaciones=ids, ambito_id=self.ambito_id,
-                         lote_id=self.lote.batch_id, afirmaciones_lote=[de[i] for i in ids], evidencias=sorted(suyas),
+                         lote_id=self.lote.batch_id, evidencias=sorted(suyas),
                          dicho_por=[dicho((self.aporte_de[de[i]] for i in ids), ct.note_es)])
 
     # ------------------------------------------------------------- versiones documentales

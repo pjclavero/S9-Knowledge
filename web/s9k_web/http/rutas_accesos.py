@@ -3,6 +3,8 @@
 Cada orden la comprueba `AdministracionAccesos`, que también impide concederse algo a uno mismo."""
 from __future__ import annotations
 
+import contextlib
+
 from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import Response
@@ -24,6 +26,9 @@ ACCESOS = "/administracion/accesos/{persona_id}"
 AMBITO = ACCESOS + "/{vault_id}/{ambito_id}"
 EXCEPCIONAL = "/administracion/excepcional/{vault_id}/{ambito_id}"
 AMBITOS = "/administracion/ambitos/{vault_id}/{ambito_id}"
+SIN_NADIE = "/administracion/sin-nadie/{vault_id}/{ambito_id}"
+#: Lo que nombra el aviso del servicio: con esto se decide lo pendiente.
+PARA_DECIDIR = (Permiso.clasificar, Permiso.dirigir, Permiso.ver_secreto, Permiso.ver_futuro)
 DURACIONES = {1800: "Media hora", 3600: "1 hora", 7200: "2 horas", EXCEPCIONAL_S: "4 horas"}
 
 
@@ -88,8 +93,36 @@ def registrar(app: FastAPI, web: Web) -> None:
     def personas(request: Request, vault_id: str) -> Response:
         b = Boveda(web, request, vault_id)
         yo = b.exigir_ordenes()
+        gestiona = administra(yo, vault_id, b.activo)         # a quien solo dirige no se le dice nada de esto
         return web.pagina(request, "personas.html", boveda=b, yo=yo, miembros=b.accesos().miembros(yo, vault_id, b.activo),
+                          mira_sin_nadie=gestiona, sin_nadie=bool(gestiona and b.accesos().avisos_sin_nadie(yo, vault_id, b.activo)),
                           excepcionales=b.accesos().excepcionales(yo, vault_id, b.activo))
+
+    # ------------------------------------------------------------- lo que no ve nadie
+    @app.get(SIN_NADIE, response_model=None)
+    def sin_nadie(request: Request, vault_id: str, ambito_id: str) -> Response:
+        """Cuánto hay pendiente que no ve nadie en ese ámbito y en los que cuelgan de él, y a quién darle el permiso. De qué es, no se dice."""
+        yo = web.exigir_persona(request)
+        try:
+            a.exigir(yo, vault_id, ambito_id, GESTION)        # a quien dirige otra partida, lo mismo que si no existiera
+            xs, personas = a.avisos_sin_nadie(yo, vault_id, ambito_id), a.miembros(yo, vault_id, ambito_id)
+        except NoEncontrado:                                  # aún no se ha publicado nada en ella: a quien administra el sistema, que no hay nada
+            if not (ambito_id == ambito_raiz(vault_id) and web.administra(yo) and vault_id in web.todas()):
+                raise
+            xs, personas = [], []
+        # Los nombres de los ámbitos los da la administración de accesos, por cualquiera que entre en la bóveda.
+        nombres: dict[str, str] = {}
+        for p in personas:
+            with contextlib.suppress(NoDisponible):           # mira en todas las bóvedas de esa persona: si otra no contesta, la página vale igual
+                nombres = {x.ambito.ambito_id: x.ambito.nombre for v in a.accesos_de(yo, p["persona_id"]) if v.vault_id == vault_id for x in v.ambitos}
+            if nombres:
+                break
+        try:                                                  # quien administra puede no entrar en ese ámbito: sin enlace a él
+            entra = ambito_id in {x.ambito_id for x in web.s.lectura.abrir(vault_id, yo).ambitos()}
+        except (NoEncontrado, NoDisponible):
+            entra = False
+        return web.pagina(request, "sin_nadie.html", vault_id=vault_id, ambito_id=ambito_id, nombres=nombres, hacen_falta=PARA_DECIDIR, yo=yo,
+                          suyos=[(x, a.miembros(yo, vault_id, x.ambito_id)) for x in xs], entra=entra)
 
     # ------------------------------------------------------------- una persona en un ámbito
     def en_ambito(request: Request, persona_id: str, vault_id: str, ambito_id: str, estado: int = 200, errores: list[str] | None = None) -> Response:

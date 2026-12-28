@@ -46,7 +46,7 @@ _TEXTOS: dict[type[StrEnum], dict[str, str]] = {
         "comunicacion_ambigua": "El texto no deja claro que se haya comunicado.",
         "evidencia_insuficiente": "La cita no basta para sostenerlo.",
         "nivel_no_admisible": "Contiene algo que solo puede revelar una persona.",
-        "cierre_incompleto": "Falta algo que los destinatarios necesitan ver para entenderlo.",
+        "cierre_incompleto": "Los destinatarios no verían algo que hace falta para entenderlo, o alguien había cerrado la cita. Si deben saberlo, revélalo tú.",
         "elemento_no_publicado": "Algún elemento no está publicado.",
         "sin_destinatarios": "No hay nadie a quien revelárselo."},
 }
@@ -59,7 +59,8 @@ OCULTACION_DUDOSA = ("En esta versión se ha retocado o borrado algo que alguien
                      "oculto hasta que lo decidas.")
 TEXTO_NUEVO_ESPERA = ("Hay texto nuevo en un documento en el que falta algo que alguien ocultó: podría ser eso mismo con otras palabras. Queda "
                       "oculto hasta que lo decidas; puedes hacerlo de una vez.")
-DICE_OCULTADO = "Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Solo se abren uno a uno, después de mirarlos."
+DICE_OCULTADO = ("Hay pasajes que dicen algo de lo que alguien ocultó, entero o en parte. Mientras, no se lee nada de ellos, tampoco lo que ya se "
+                 "leía: la cita de una versión anterior, si nadie la ocultó, sigue donde estaba. Solo se abren uno a uno, después de mirarlos.")
 SIGUEN_OCULTOS = "Lo que dice algo de lo que alguien ocultó sigue oculto: ábrelo uno a uno."
 ORDEN_SIN_VERLO = ("Una orden ha cambiado también esto, que quien la dio no ve, y no se le ha dicho. Míralo: si está bien así, da el aviso por "
                    "visto; si no, corrígelo o deshaz la orden.")
@@ -80,10 +81,13 @@ SIGUE_RETIRADA_SIENDO_UNA = ("Se retiró con una orden que no la nombraba: valí
 SIGUE_RETIRADO_SIENDO_UNO = ("Se retiró con una orden que no lo nombraba: valía también para él cuando se dio, y sigue retirado. Deshacer aquella "
                              "orden lo recupera. Si está bien, da el aviso por visto.")
 COPIA_NO_RECUPERABLE = "Lo que habías marcado ya no se puede recuperar así. Mira otra vez lo que hay."
-SIN_NADIE = ("Hay avisos pendientes que no le salen a nadie. Para verlos hace falta una persona del ámbito que clasifique, dirija y vea lo "
-             "secreto y lo futuro: concede el permiso que falte a la persona adecuada (queda en el registro) y que decida ella.")
-SIN_NADIE_DENEGADO = "Alguno está en el nivel «denegado»: ningún permiso lo abre, así que nadie puede decidirlo ni deshacerlo desde la web."
-SIN_NADIE_CONCESION = "Alguno no lo abre ningún permiso, así que nadie puede decidirlo desde la web."
+SIN_NADIE = "Hay avisos pendientes que no le salen a nadie."
+SIN_NADIE_DOCUMENTOS = "Hay documentos sin clasificar que no ve nadie: hasta que se clasifiquen, quien juega no lee ninguna de sus citas."
+SIN_NADIE_CONCEDER = ("Para decidirlo hace falta una persona del ámbito que clasifique, dirija y vea lo secreto y lo futuro: concede lo que falte a la "
+                      "persona adecuada (queda en el registro) y que decida ella.")
+#: Siempre, haya o no algo así: si saliera solo cuando lo hay, diría a quien administra que hay algo de una persona.
+SIN_NADIE_CERRADO = ("Puede haber cosas que no abra ningún permiso, por estar en el nivel «denegado» o ser de una sola persona: esas no se pueden "
+                     "decidir desde la web concediendo permisos. Esto se dice siempre, las haya o no.")
 #: Siempre la misma, haya o no algo que no salga: así no engaña y no delata nada.
 VER_COMO = "Estás viendo la bóveda como otro. Puede haber cosas que ve y tú no: aquí no salen, y no se dice si las hay."
 EXCEPCIONAL = ("Estás usando un acceso excepcional: es de solo lectura, caduca y cada consulta queda en el registro. Enseña lo de este ámbito y "
@@ -114,9 +118,20 @@ LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo av
                    "trabajo que se interrumpió no continúa solo: hay que reanudarlo aparte.")
 
 
-CIERRE_DOCUMENTO = ("Al hacer más reservado un documento se cierran también sus fragmentos, sus citas y lo que solo se apoya en él. Lo que tiene "
-                    "además otra fuente se queda con el nivel de esa. La lista enseña lo que ves tú: puede haber más.")
-REVELADO_SIGUE = "Lo ya revelado sigue concedido a quien se le reveló hasta que se revoque."
+_LISTA_DEL_CIERRE = "La lista enseña lo que ves tú: puede haber más."
+CIERRE_DOCUMENTO = ("Lo que un documento tenga más abierto que su nuevo nivel se cierra con él: sus fragmentos, sus citas y lo que solo se apoya en "
+                    f"ellas. Lo que tiene además otra fuente se queda con el nivel de esa. {_LISTA_DEL_CIERRE}")
+CONFIRMA_DOCUMENTO = ("Confirmar el nivel que ya tiene un documento también es cerrarlo: desde entonces, quien no pueda verlo no lee sus citas, tampoco "
+                      f"las que hoy lee sin que se le diga de dónde son, ni lo que solo se apoya en ellas. {_LISTA_DEL_CIERRE}")
+#: Siempre, donde salga o pueda salir la lista de quién deja de leer algo: si constara solo a veces, diría que hay algo que no sale.
+LO_QUE_VES = ("Aquí sale solo lo que ves tú. Puede haber más, y algo que se apoya en lo que cierras puede seguir leyéndose por otra cita que no ves.")
+#: Siempre que se confirma la visibilidad de una entidad, un hecho o un acontecimiento, sin mirar si está unido a otro.
+SI_ESTA_UNIDO = ("Si esto está unido a otra cosa, cerrarlo vale también para ella aunque luego se separen; abrirlo o devolverlo al nivel de su fuente, no. "
+                 "Para cerrar las dos en el nivel que ya tiene, repite la orden.")
+REVELADO_SIGUE = ("Lo que una persona reveló sigue concedido hasta que se revoque. Se cierran, y hay que revelarlas otra vez, las citas de este "
+                  "documento y lo que concedió la regla automática de las sesiones y solo se apoya en ellas.")
+SIN_CLASIFICAR = ("Está sin clasificar: hasta que se clasifique, quien juega no leerá ninguna de sus citas, ni siquiera reveladas, ni lo que solo se "
+                  "apoya en ellas, salvo que alguien se lo revele. Dejarlo en «Secreto» lo cierra entero: después, sus citas se leen solo si se revelan.")
 NOTAS_AJENAS = "Las notas personales de otras personas no se ven aquí: puede haberlas. No se pierden; cada una sigue viendo las suyas."
 FUSION_APARTE = "No se fundirían las entidades que se indican: quien ve solo una sabría que es la otra. Quedaría dicho que son la misma, y lo " \
     "vería solo quien dirige o ya lo sabe por alguna fuente. Para fundirlas de todos modos hay que confirmar aparte que se revela."

@@ -7,6 +7,7 @@
 <p class="tipo">{{ e.tipo|es }}{% if boveda.nombre_ambito(boveda.activo) %} · {{ boveda.nombre_ambito(boveda.activo) }}{% endif %}</p>
 <p class="dicho"><bdi>{{ texto }}</bdi></p>
 {% if actual %}<p>Ahora: {{ m.nivel(actual) }}</p>{% endif %}
+{% if sin_clasificar %}<p class="advertencia">{{ SIN_CLASIFICAR }}</p>{% endif +%}
 {{ m.errores_de(errores) }}
 {{ m.que_cambiaria(boveda, ruta, propios, propuesta.nivel.value if propuesta else "") }}
 {% if propuesta %}{{ m.confirmar(boveda, boveda.enlace(ruta, **propios), csrf, propuesta, motivo) }}{% endif %}

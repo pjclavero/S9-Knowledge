@@ -9,9 +9,13 @@ from datetime import timedelta
 import pytest
 
 from http_cliente import a_la_vista, campos, montar
-from mundo import P1_, T, V, Mundo, derive_id
-from puesto import CLAVE, Puesto
+from mundo import P1_, R, T, V, Mundo, derive_id
+from ocultaciones import COMPRA, cuaderno, ocultar_pasaje, oculto, ocultos_en
+from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
+from s9k_integracion.escritor import modelo as M
+from s9k_web import AdministracionAccesos, textos
+from s9k_web.errores import NoDisponible, SinPermiso
 from s9k_web.http import etiquetas
 from test_http_lectura import dentro
 
@@ -91,11 +95,11 @@ def test_el_consumo_de_una_boveda_no_dice_que_llamadas_son_suyas(w):
 def test_un_documento_se_cancela_y_se_vuelve_a_procesar(w):
     app = montar(w)
     g, j = dentro(app, "general"), dentro(app, "jugador")
-    w.fichero("nuevo.txt")
+    w.fichero(f"{oculto()}.txt")
     w.pasadas()
     p = g.ver(f"{B}/procesamiento").texto
     trabajo = re.search("/procesamiento/trabajos/[^\"?]+", p)[0]
-    assert "nuevo.txt" in p and "Pendiente" in a_la_vista(p)
+    assert ocultos_en(p) and "Pendiente" in a_la_vista(p)
     assert g.enviar(B + trabajo, {**campos(p, trabajo), "que": "cancelar"}).estado == 400                    # sin motivo
     datos = {**campos(p, trabajo), "que": "cancelar", "motivo": "m"}
     assert j.enviar(B + trabajo, {**datos, "csrf": j.csrf()}).estado == 403 and w.cola.trabajos()[0]["estado"] == "pendiente"
@@ -105,7 +109,7 @@ def test_un_documento_se_cancela_y_se_vuelve_a_procesar(w):
     doc = re.search("/procesamiento/documentos/[^\"?]+", p)[0]
     r = g.enviar(B + doc, {**campos(p, doc), "que": "procesar", "motivo": "m"})
     assert r.cabecera("location").endswith("aviso=cola_encolado") and "Pendiente" in a_la_vista(g.ver(f"{B}/procesamiento").texto)
-    assert "nuevo.txt" not in j.ver(f"{B}/procesamiento").texto and "/procesamiento" not in j.ver(B).texto
+    assert not ocultos_en(j.ver(f"{B}/procesamiento").texto) and "/procesamiento" not in j.ver(B).texto
 
 
 def test_pausar_es_de_quien_gestiona_la_boveda_y_lo_de_todas_del_sistema(w):
@@ -118,9 +122,9 @@ def test_pausar_es_de_quien_gestiona_la_boveda_y_lo_de_todas_del_sistema(w):
     assert "La bóveda entera" not in d.ver(f"{ruta}?ambito={P1_}").texto and d.enviar(ruta, {**datos, "csrf": d.csrf()}).estado in (403, 404)
     assert a.enviar(ruta, datos).estado == 303 and w.cola.en_pausa(V) and "mudanza" in a.ver(ruta).texto
     assert a.enviar(COLA, datos).estado == 403
-    t = {"csrf": raiz.csrf(), "motivo": "corte"}
+    t = {"csrf": raiz.csrf(), "motivo": f"corte {oculto()}"}
     assert raiz.enviar(COLA, {**t, "que": "pausar"}).estado == 303 and "Toda la cola" in raiz.ver(COLA).texto
-    assert "corte" not in a.ver(ruta).texto                    # la de toda la cola, sin quién ni por qué
+    assert not ocultos_en(a.ver(ruta).texto)                    # la de toda la cola, sin quién ni por qué
     assert a.enviar(ruta, {**datos, "que": "quitar_pausa"}).estado == 303 and w.cola.en_pausa(V)
     assert raiz.enviar(COLA, {**t, "que": "quitar_pausa"}).estado == 303 and not w.cola.en_pausa(V)
     assert raiz.enviar(COLA, {**t, "que": "procesar"}).estado == 400 and raiz.enviar(COLA, {**t, "que": "procesar", "boveda": V}).estado == 303
@@ -150,6 +154,63 @@ def test_el_registro_dice_quien_y_que_pero_no_sobre_que(w):
     p = a.ver(f"{B}/registro").texto
     assert "Fijar permisos" in p and w["general"] not in p
     assert j.ver(f"{B}/registro").estado == 403 and a.ver("/administracion/registro").estado == 403
+
+
+def test_lo_que_no_ve_nadie_lo_sabe_quien_administra_y_a_quien_dar_permiso(w, monkeypatch):
+    """Cuánto hay y qué conceder. De qué es, nada; y a quien no administra el ámbito, ni que lo hay."""
+    cuaderno(w.mundo, 1)                                       # sin esto, en la partida no hay ningún aviso, solo documentos
+    ocultar_pasaje(w.mundo)
+    cuaderno(w.mundo, 2, COMPRA)
+    w.accesos.fijar_permisos(w.raiz, V, w["general"], R, sorted({*CASI} - {"dirigir", "clasificar"}), "m")
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, ["dirigir"], "m")
+    xs = w.accesos.avisos_sin_nadie(w["administradora"], V, R)
+    de_p1, = [x for x in xs if x.ambito_id == P1_]
+    assert 0 not in (de_p1.avisos, de_p1.documentos, de_p1.con_permisos)
+    app, pagina, hay = montar(w), f"/administracion/sin-nadie/{V}/{R}", "Hay algo pendiente que no ve nadie"
+    raiz, a, d, j = (dentro(app, n) for n in ("raíz", "administradora", "directora", "jugador"))
+
+    def ve(n, ruta: str) -> str:
+        r = n.ver(ruta)
+        assert (ruta, r.estado) == (ruta, 200)
+        return r.texto
+
+    def faltan(texto: str, *partes: str) -> list[str]:
+        return [x for x in partes if x not in texto]
+
+    def sobran(texto: str, *partes: str) -> list[str]:
+        return [x for x in partes if x in texto]
+    de_nodos = [(i, r) for (e, _, i), r in w.mundo.almacen.nodos.items() if e in (M.AFIRMACION, M.AVISO, M.DOCUMENTO, M.ENTIDAD, M.EVIDENCIA)]
+    de_que_es = {t for _, r in de_nodos if r.get("ambito_id") == P1_ for t in (r.get("titulo"), r.get("ruta"), r.get("cita")) if t}
+    for n in (a, raiz):                                        # la segunda no entra en la bóveda
+        p = ve(n, pagina)
+        leido = " ".join(a_la_vista(p).split())
+        assert faltan(leido, "Partida 1", *(x.aviso_es for x in xs), textos.SIN_NADIE_CERRADO) == []
+        assert faltan(leido, "Clasificar", "Dirigir", "Ver lo secreto", "Ver lo futuro", "pertenecer a ella") == []
+        assert faltan(p, f'href="/administracion/accesos/{w["directora"]}/{V}/{P1_}"') == []
+        assert sobran(p, *(i for i, _ in de_nodos)) == [] and sobran(leido, V, R, P1_, *de_que_es) == []
+    assert faltan(ve(a, f"{B}/personas"), hay, f'href="{pagina}"') == []
+    assert sobran(ve(d, f"{B}/personas?ambito={P1_}"), "no ve nadie") == []                  # solo dirige
+    assert [n.ver(f"/administracion/sin-nadie/{V}/{P1_}").estado for n in (d, j)] == [403, 403]
+    d2 = dentro(app, "directora2")                             # quien dirige otra partida, lo mismo que si esta no existiera
+    una, otra = (d2.ver(f"/administracion/sin-nadie/{V}/{x}") for x in (P1_, derive_id("amb", V, "no existe")))
+    assert una == otra and una.estado == 404
+    with pytest.raises(SinPermiso):                            # no solo la página, que además pide los accesos de cada persona
+        w.accesos.avisos_sin_nadie(w["directora"], V, P1_)
+
+    def parada(*_):
+        raise NoDisponible
+    with monkeypatch.context() as m:                           # otra bóveda no contesta: sin los nombres, la página vale igual
+        m.setattr(AdministracionAccesos, "accesos_de", parada)
+        p = ve(a, pagina)
+        assert (faltan(p, "Un ámbito de la bóveda"), sobran(p, "Partida 1")) == ([], [])
+    with monkeypatch.context() as m:                           # la portada lleva a cada bóveda sin mirar en ninguna
+        m.setattr(AdministracionAccesos, "avisos_sin_nadie", parada)
+        assert faltan(ve(raiz, "/administracion/cuentas"), f'href="{pagina}"') == []
+    cerrado = [x.model_copy(update={"con_permisos": 0}) for x in xs]
+    monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", lambda *_: cerrado)
+    assert sobran(ve(a, pagina), "/administracion/accesos/", "Qué permiso conceder") == []
+    monkeypatch.setattr(AdministracionAccesos, "avisos_sin_nadie", lambda *_: [])
+    assert (faltan(ve(a, pagina), "No hay nada pendiente"), sobran(ve(a, f"{B}/personas"), hay)) == ([], [])
 
 
 def test_un_proveedor_externo_exige_su_limite_y_cada_permiso_por_separado(w):

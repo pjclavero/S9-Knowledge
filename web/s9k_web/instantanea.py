@@ -94,6 +94,9 @@ class Instantanea:
         return self._rutas.get(ruta, [])
 
     # ------------------------------------------------ lecturas de `Borrador`
+    def listar(self, etiqueta: str) -> list[Registro]:
+        return self.todos(etiqueta)
+
     def precargar(self, etiqueta: str, ids: Iterable[str]) -> None:
         """Todo está ya cargado."""
 

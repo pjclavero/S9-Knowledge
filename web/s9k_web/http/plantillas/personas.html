@@ -3,6 +3,7 @@
 {% block contenido %}
 <h1>Personas</h1>
 <p>Quien accede a la bóveda y lo que tiene en {{ boveda.nombre_ambito(boveda.activo) or "este ámbito" }}. Para ver otro ámbito, elígelo arriba.</p>
+{% if sin_nadie %}<p class="advertencia" role="note">Hay algo pendiente que no ve nadie. <a href="/administracion/sin-nadie/{{ boveda.id }}/{{ boveda.activo }}">Ver qué hace falta</a></p>{% endif %}
 <div class="tabla"><table>
   <caption>{{ miembros|length }} {{ "persona" if miembros|length == 1 else "personas" }}</caption>
   <thead><tr><th scope="col">Nombre</th><th scope="col">Pertenece</th><th scope="col">Permisos</th><th scope="col">Última sesión que ve</th><th scope="col">Personajes</th><th scope="col">Órdenes</th></tr></thead>
@@ -21,6 +22,7 @@
 </table></div>
 <p>Solo salen las que ya tienen acceso a la bóveda: ese lo da quien administra el sistema.</p>
 {% if administra or boveda.tiene(ADMINISTRAR) %}<p><a href="/administracion/ambitos/{{ boveda.id }}/{{ boveda.activo }}">Crear una campaña, una partida u otro ámbito aquí dentro</a></p>{% endif %}
+{% if mira_sin_nadie and not sin_nadie %}<p><a href="/administracion/sin-nadie/{{ boveda.id }}/{{ boveda.activo }}">Lo que no ve nadie en este ámbito</a></p>{% endif %}
 <h2>Acceso excepcional</h2>
 <p>{% if excepcionales %}Hay {{ excepcionales|length }} en vigor en este ámbito.{% else %}No hay ninguno en vigor en este ámbito.{% endif %} <a href="/administracion/excepcional/{{ boveda.id }}/{{ boveda.activo }}">Acceso excepcional a este ámbito</a></p>
 {% endblock %}

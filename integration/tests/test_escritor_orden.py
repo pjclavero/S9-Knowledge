@@ -66,6 +66,9 @@ def test_cada_lector_ve_la_equivalencia_por_la_fuente_que_ve(esc, forma, otra, n
     lotes = dicen(*fuentes, doc="junto") if forma == "en el mismo lote" else dicen(*(fuentes if forma == "en orden" else fuentes[::-1]))
     for l in lotes:
         publicar(esc, l)
+    if forma == "en el mismo lote":                          # sus partes no se comparan: hasta que alguien lo clasifique no se lee nada de él
+        assert nodo(esc, M.DOCUMENTO, lotes[0].doc)["nivel"] == "pendiente_clasificacion"
+        corregir(esc, "cambiar_visibilidad", [lotes[0].doc], {"nivel": "partida"}, n="clasifica")
     esperado = {q: sorted(frase[x] for x in xs) if xs else None for q, xs in esperado.items()}
     igual, = nodos(esc, M.EQUIVALENCIA)
     assert (ven(esc), igual["nivel"]) == (esperado, nivel)
@@ -1213,6 +1216,7 @@ def test_revelar_un_acontecimiento_abre_su_fecha_y_no_la_que_es_mas_secreta(esc)
     se_habla_de_ella(esc)
     celebran(esc, "una", "director", "1204")
     celebran(esc, "dos", "director", "1210", {**MOTOR, "nivel": "secreto"})
+    celebran(esc, "cita a la vista", "partida", "1214", {**MOTOR, "nivel": "secreto"})      # ve la cita, y no por eso la fecha
 
     def fechas():
         return [f for f, _ in leer(esc, lambda b: fiestas(b, jugador(b, P1, bruno, 99)))[0]]
@@ -1382,3 +1386,35 @@ def test_al_cerrar_una_entidad_y_su_acontecimiento_se_dice_a_quien_se_revelo_cad
     dicen = esc.alcance_de(cierra, lectores=quien_dirige_sin_secretos(esc)).siguen_revelados
     assert [dicen.get(f"{etiqueta} {FIESTA}") for etiqueta in (M.ENTIDAD, M.EVENTO)] == [[ana], [bruno]]
     assert esc.apply_correction(cierra, lectores=quien_dirige_sin_secretos(esc)).siguen_revelados == dicen
+
+
+def test_lo_que_alguien_habia_decidido_de_una_entidad_y_de_su_acontecimiento_se_dice_por_separado_y_solo_lo_que_se_ve(esc):  # noqa: F811
+    tres(esc)
+    l = celebran(esc, "una", "partida")
+    corregir(esc, "cambiar_visibilidad", [FIESTA], {"nivel": "partida"}, n="entidad")
+    suyo = {"ambito_id": P1.ambito_id, "elementos": [elemento("evento", FIESTA).model_dump(mode="json")]}
+    corregir(esc, "cambiar_visibilidad", [FIESTA], {"nivel": "futuro", **suyo}, n="acontecimiento")
+    cierra = orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"})
+    todo = quien_dirige_sin_secretos(esc, Permiso.dirigir, Permiso.clasificar, Permiso.ver_secreto, Permiso.ver_futuro)
+    dicen = [[x for x in esc.alcance_de(cierra, lectores=quien).decisiones_sustituidas if x.endswith(FIESTA)]
+             for quien in (quien_dirige_sin_secretos(esc, *LECTORES["secretos"]), todo)]
+    assert dicen == [[f"{M.ENTIDAD} {FIESTA}"], sorted([f"{M.ENTIDAD} {FIESTA}", f"{M.EVENTO} {FIESTA}"])]
+
+
+def test_si_dos_acontecimientos_vuelven_a_ser_uno_no_hay_cierre_que_decidir_hasta_que_se_separen(esc):  # noqa: F811
+    tres(esc)
+    celebran(esc, "una", "partida")
+    celebran(esc, "otra", "partida", de="la verbena")
+
+    def pendientes():
+        return [a["registro_id"] for a in nodos(esc, M.AVISO, estado="pendiente") if a["clase"] == CIERRE_COPIADO]
+    cierra = {"ambito_id": P1.ambito_id, "elementos": [elemento("evento", VERBENA).model_dump(mode="json")]}
+    for n in ("1", "2"):
+        corregir(esc, "fusionar", [FIESTA], {"superviviente": VERBENA, "revela_identidad": True}, n=n)
+        assert pendientes() == []
+        if n == "1":
+            corregir(esc, "cambiar_visibilidad", [VERBENA], {"nivel": "secreto", **cierra}, n="cierra")
+        corregir(esc, "deshacer", [FIESTA], undo_of=derive_id("cor", V, "fusionar", n), n=f"separa{n}")
+        assert pendientes() == [FIESTA]
+    abre = orden("cambiar_visibilidad", [VERBENA], {"nivel": "partida", **cierra}, n="abre")
+    assert esc.alcance_de(abre).vale_tambien == {f"{M.EVENTO} {FIESTA}": "sigue_cerrada"}
