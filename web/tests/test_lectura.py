@@ -68,6 +68,34 @@ def test_la_pagina_del_original_exige_ver_lo_sin_clasificar_y_todos_los_fragment
     assert pagina("dirección general") is None
 
 
+@pytest.mark.parametrize("region, se_ve", [("denegado", False), ("usuario", False), ("secreto", True), (None, True)])
+def test_la_pagina_del_original_no_se_ensena_si_lleva_una_region_mas_reservada_que_no_se_puede_ver(region, se_ve):
+    """No la cita nadie: su fragmento y sus citas se leen igual, y en la imagen saldría."""
+    m, l = Mundo(), Lote("hoja", doc="hoja")
+    una = l.frase("Ana tiene un plano del puerto")
+    l.afirma(l.referir(ANA), "tiene", "un plano", una, clave="plano")
+    l.frases[0]["regiones"] = [{"region_id": derive_id("reg", V, "hoja"), "extracted_text": "Al dorso", "origin": "ocr", "visibilidad": region}]
+    m.lote(l)
+    m.almacen.nodos[(M.EVIDENCIA, V, una)]["pagina"] = 3
+    q = abrir(m, "dirección general")
+    assert q._p.ve_registro(M.FRAGMENTO, l.frases[0]["id"]) and q._p.documento_de(una) == l.doc          # si no, no se prueba nada
+    assert (q.pagina_de_la_cita(una) is not None) == se_ve
+
+
+def test_la_pagina_del_original_se_sigue_viendo_cuando_alguien_clasifica_el_documento():
+    m, l = Mundo(), Lote("hoja", nivel="pendiente_clasificacion", doc="hoja")
+    una = l.frase("Ana tiene un plano del puerto")
+    l.afirma(l.referir(ANA), "tiene", "un plano", una, clave="plano")
+    m.lote(l)
+    m.almacen.nodos[(M.EVIDENCIA, V, una)]["pagina"] = 3
+    trozo = l.frases[0]["id"]
+    assert abrir(m, "dirección general").pagina_de_la_cita(una) is not None
+    corregir(m, "cambiar_visibilidad", [l.doc, trozo, una], {"nivel": "general"}, "que lo lean todos")
+    f = m.almacen.nodos[(M.FRAGMENTO, V, trozo)]
+    assert (f["nivel"], f["nivel_contexto"]) == ("general", "pendiente_clasificacion")                 # si no, no se prueba nada
+    assert abrir(m, "dirección general").pagina_de_la_cita(una) is not None
+
+
 # ----------------------------------------------------------------- contexto del lector
 AJENO, NADIE = derive_id("amb", V, "no-existe"), derive_id("ent", V, "nadie")
 
