@@ -440,7 +440,7 @@ class Consultas:
 
     def pagina_de_la_cita(self, evidence_id: str) -> PaginaOriginal | None:
         """Para enseñarla sobre el original. Solo a quien puede ver esa página con todo lo que haya en ella; a los demás, `None`, sin decir por
-        qué: que falte no distingue algo oculto de un documento sin páginas."""
+        qué: la página enseña el mismo texto falte por lo que falte."""
         self.cita(evidence_id)
         return self._p.pagina_de(evidence_id)
 

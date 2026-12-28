@@ -15,7 +15,7 @@
   <dd>{% if s.ultima_pasada is none %}Ninguna todavía.{% else %}{{ s.ultima_pasada|instante }}{% if not s.avisos %}, sin avisos.{% endif %}{% endif %}
   {% if s.avisos %}<ul>{% for x in s.avisos %}<li>{% if x.ruta %}<span class="ruta">{{ x.ruta }}</span>: {% endif %}{{ x.motivo|legible }}</li>{% endfor %}</ul>{% endif %}</dd>
   <dt>Carpeta de las bóvedas</dt>
-  <dd>{% if s.carpetas is none %}Sin acceso desde este servidor.{% elif s.carpetas %}Se puede leer.{% else %}<span class="marca-matiz">No se puede leer</span> No está montada o el servidor de ficheros no contesta.{% endif %}</dd>
+  <dd>{% if s.carpetas is none %}Sin acceso desde este servidor.{% elif s.carpetas == "se_lee" %}Se puede leer.{% elif s.carpetas == "vacia" %}<span class="marca-matiz">Está vacía</span> No hay en ella ninguna bóveda. Si debería haberlas, no está montada.{% else %}<span class="marca-matiz">No se puede leer</span> No está montada o el servidor de ficheros no contesta.{% endif %}</dd>
   <dt>Base de lo publicado</dt>
   <dd>{% if s.publicado %}Contesta.{% else %}<span class="marca-matiz">No contesta</span> No se puede consultar ni publicar nada hasta que vuelva.{% endif %}</dd>
   <dt>Modelos de IA en la red propia</dt>

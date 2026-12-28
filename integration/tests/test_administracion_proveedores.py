@@ -170,8 +170,11 @@ def test_se_sabe_si_contesta_cada_ollama_activado_sin_anotar_nada_ni_preguntar_a
     preguntas, contesta = [], [{"ok": True}, {"error": "no responde"}]
     monkeypatch.setattr(adm, "_probar_ollama", lambda cfg, url: preguntas.append(cfg.provider_id) or contesta.pop(0))
     antes = adm.auditoria()
-    assert [adm.modelos_locales() for _ in range(2)] == [[{"proveedor_id": "loc", "modelo": "modelo-l", "contesta": ok, "error": e}]
-                                                         for ok, e in ((True, None), (False, "no responde"))]
+    assert adm.modelos_locales() == [{"proveedor_id": "loc", "modelo": "modelo-l"}] and preguntas == []
+    assert [adm.modelo_contesta("loc") for _ in range(2)] == [{"contesta": ok, "error": e} for ok, e in ((True, None), (False, "no responde"))]
+    for otro in ("ext", "apagado", "no-existe"):
+        with pytest.raises(ConfiguracionInvalida):
+            adm.modelo_contesta(otro)
     assert preguntas == ["loc", "loc"] and adm.auditoria() == antes
 
 

@@ -501,7 +501,7 @@ class SaludView(Modelo):
     leyendo: int | None = Field(description="Trabajos en marcha.")
     ultima_pasada: float | None
     avisos: list[OmitidoView] = Field(description="Lo que la última pasada no pudo mirar; `ruta`, la bóveda, o vacía si es todo.")
-    carpetas: bool | None = Field(description="Se puede leer la carpeta de las bóvedas.")
+    carpetas: Literal["se_lee", "vacia", "no_se_lee"] | None = Field(description="La carpeta de las bóvedas. Vacía: no hay ninguna bóveda en ella.")
     publicado: bool = Field(description="Contesta la base de lo publicado.")
     modelos: list[ModeloSaludView]
 

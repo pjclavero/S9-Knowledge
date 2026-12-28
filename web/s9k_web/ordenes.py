@@ -17,6 +17,7 @@ import sqlite3
 import uuid
 from dataclasses import replace
 from datetime import date, datetime, timezone
+from functools import partial
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from pydantic import ValidationError
@@ -76,6 +77,7 @@ from .errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, Ambito
                       VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
 from .proyeccion import DE_LO_QUE_PASO, NO_COINCIDEN, Proyeccion, es_deshacible, vista_ambito
+from .salud import Sondas
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIGNAR_DIRECCION,
@@ -85,7 +87,8 @@ from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIG
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DejaDeLeerView, DesaparecidoView, DeshacerView, ElementoVisible,
                      FragmentoView, GrupoView, IgualView,
-                     CierreDescripcionView, IncidenciaView, LlegaView, RegistrarView, ReveladoAView, RevelarView, SesionView, SigueReveladoView, SigueSinVerseView,
+                     CierreDescripcionView, IncidenciaView, LlegaView, ModeloSaludView,
+                     RegistrarView, ReveladoAView, RevelarView, SesionView, SigueReveladoView, SigueSinVerseView,
                      NombreLegibleView, OmitidoView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaSinCitaView, PiezaView, ProcesarView,
                      ProgresoBovedaView,
                      ProgresoDocumentoView, RegresoView, SaludView, TrabajoView, ValeTambienView)
@@ -308,7 +311,7 @@ class ServicioOrdenes(DesdeUnaVista):
                  reloj: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self._lectura, self._escritor, self._b, self._reloj = lectura, escritor, base, reloj
         self._trabajos, self._proveedores, self._origenes, self._cuentas = trabajos, proveedores, origenes, Autenticacion(base)
-        self._accesos = AdministracionAccesos(base, lectura)
+        self._accesos, self._sondas = AdministracionAccesos(base, lectura), Sondas()
 
     # ------------------------------------------------------------- camino común
     def _autorizar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso | frozenset[Permiso]) -> _Contexto:
@@ -1499,11 +1502,18 @@ class ServicioOrdenes(DesdeUnaVista):
 
     @del_sistema
     def salud(self, persona_id: str) -> SaludView:
-        """Si funciona cada parte, para quien administra el sistema. Pregunta a los modelos locales qué tienen, sin cargar ninguno."""
+        """Si funciona cada parte, para quien administra el sistema. Pregunta a los modelos locales qué tienen, sin cargar ninguno. La que no
+        contesta a tiempo cuenta como que no contesta."""
         self._cuentas.exigir_sistema(persona_id)
-        nada = {"worker_vivo": None, "ultima_senal": None, "leyendo": None, "ultima_pasada": None, "carpetas": None, "avisos": []}
-        return SaludView(**(nada if self._trabajos is None else self._trabajos.salud()), publicado=self._lectura.contesta(),
-                         modelos=[] if self._proveedores is None else self._proveedores.modelos_locales())
+        nada = {"worker_vivo": None, "ultima_senal": None, "leyendo": None, "ultima_pasada": None, "avisos": []}
+        ps = [] if self._proveedores is None else self._proveedores.modelos_locales()
+        tarde = {"contesta": False, "error": "No ha contestado a tiempo."}
+        r = self._sondas.preguntar({
+            "publicado": self._lectura.contesta, **({"carpetas": self._trabajos.carpetas} if self._trabajos is not None else {}),
+            **{f"modelo {x['proveedor_id']}": partial(self._proveedores.modelo_contesta, x["proveedor_id"]) for x in ps}})
+        return SaludView(**(nada if self._trabajos is None else self._trabajos.salud()), publicado=bool(r["publicado"]),
+                         carpetas=(r["carpetas"] or "no_se_lee") if "carpetas" in r else None,
+                         modelos=[ModeloSaludView(**x, **(r[f"modelo {x['proveedor_id']}"] or tarde)) for x in ps])
 
     def _de_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, accion: str, motivo: str, estados,
                     hacer: Callable[[_Contexto, TrabajoView], Any]) -> None:

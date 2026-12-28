@@ -46,10 +46,11 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Protocol
+from typing import BinaryIO, Callable, Iterable, Iterator, Protocol
 
 from s9k_contrato.ids import VAULT_ID_PATTERN, derive_id
 
@@ -541,22 +542,38 @@ class LectorBovedas:
         with self._con() as c:
             return [dict(f) for f in c.execute("SELECT ruta, motivo FROM omitidos WHERE vault_id=? ORDER BY motivo, ruta", (vault_id,))]
 
-    def fichero_leido(self, vault_id: str, ruta: str, source_hash: str) -> Path | None:
-        """El fichero, si sigue siendo el que se leyó con ese contenido; `None` si ya no está o ha cambiado. No vuelve a calcular su hash:
-        compara tamaño y fecha con los del inventario."""
+    def leido(self, vault_id: str, ruta: str, source_hash: str) -> dict | None:
+        """Su entrada del inventario, si lo último que se leyó de él fue ese contenido. No mira el disco."""
         d = self.documentos(vault_id).get(ruta)
-        if d is None or d["estado"] != "vigente" or d["source_hash"] != source_hash:
-            return None
+        return d if d is not None and d["estado"] == "vigente" and d["source_hash"] == source_hash else None
+
+    def copiar_leido(self, vault_id: str, ruta: str, source_hash: str, destino: BinaryIO, maximo: int) -> bool:
+        """Copia el fichero si sigue siendo el que se leyó con ese contenido. Se abre UNA vez, sin seguir enlaces en ningún tramo, y se
+        comprueba lo que se ha abierto (tamaño y fecha, los del inventario), antes y después de copiarlo. No vuelve a calcular su hash."""
+        d, directorio = self.leido(vault_id, ruta, source_hash), self.bovedas()[0].get(vault_id)
+        tramos = ruta.split("/")
+        if d is None or directorio is None or d["tamano"] > maximo or {"", ".", ".."} & set(tramos):
+            return False
+
+        def el_mismo(fd: int) -> bool:
+            st = os.fstat(fd)
+            return stat.S_ISREG(st.st_mode) and (st.st_size, st.st_mtime_ns) == (d["tamano"], d["mtime_ns"])
+        fd = os.open(self.raiz, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            directorio = self.bovedas()[0].get(vault_id)
-            if directorio is None:
-                return None
-            p = (self.raiz / directorio / ruta).resolve()
-            st = p.stat()
-        except OSError:
-            return None
-        mismo = self.raiz / directorio in p.parents and (st.st_size, st.st_mtime_ns) == (d["tamano"], d["mtime_ns"])
-        return p if mismo else None
+            for i, tramo in enumerate([directorio, *tramos]):
+                ultimo = i == len(tramos)
+                siguiente = os.open(tramo, os.O_RDONLY | os.O_NOFOLLOW | (os.O_NONBLOCK if ultimo else os.O_DIRECTORY), dir_fd=fd)
+                os.close(fd)
+                fd = siguiente
+            if not el_mismo(fd):
+                return False
+            quedan = d["tamano"]
+            while quedan and (trozo := os.read(fd, min(quedan, 1 << 20))):
+                destino.write(trozo)
+                quedan -= len(trozo)
+            return not quedan and el_mismo(fd)
+        finally:
+            os.close(fd)
 
     def hash_en_disco(self, vault_id: str, ruta: str) -> str | None:
         """El del fichero que hay ahora en esa ruta de la bóveda; `None` si no está o no se puede leer."""

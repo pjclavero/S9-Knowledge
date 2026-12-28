@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import timedelta
 
 import pytest
@@ -14,7 +15,7 @@ from ocultaciones import COMPRA, cuaderno, ocultar_pasaje, oculto, ocultos_en
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
 from s9k_integracion.escritor import modelo as M
-from s9k_web import AdministracionAccesos, textos
+from s9k_web import AdministracionAccesos, salud, textos
 from s9k_web.errores import NoDisponible, SinPermiso
 from s9k_web.http import etiquetas
 from test_http_lectura import dentro
@@ -85,14 +86,36 @@ def test_el_estado_dice_que_se_ha_parado_y_desde_cuando(w, monkeypatch):
     w.cola.reclamar("prueba")                                 # mientras lee uno largo no hay pasadas
     assert "En marcha." in lee() and "leyendo 1 documento" in lee()
     w.origen.parent.rename(w.origen.parent.with_name("sin-montar"))
+    w.origen.parent.mkdir()                                   # como queda el punto de montaje cuando no hay nada montado
+    assert "Está vacía" in lee() and "Se puede leer." not in lee()
+    w.origen.parent.rmdir()
     w.lector.pasada()
     assert "No se puede leer" in lee() and "La carpeta de las bóvedas no contesta" in lee()
 
     def caido(*_):
         raise RuntimeError("no hay conexión con nada")
     monkeypatch.setattr(w.mundo.almacen, "leer_con", caido)
-    monkeypatch.setattr(w.proveedores, "modelos_locales", lambda: [{"proveedor_id": "casa", "modelo": "m", "contesta": False, "error": "no responde"}])
+    monkeypatch.setattr(w.proveedores, "modelos_locales", lambda: [{"proveedor_id": "casa", "modelo": "m"}])
+    monkeypatch.setattr(w.proveedores, "modelo_contesta", lambda _: {"contesta": False, "error": "no responde"})
     assert "No contesta No se puede consultar" in lee() and "casa (m): No contesta no responde" in lee() and "con nada" not in lee()
+
+
+def test_una_parte_que_se_queda_colgada_no_hace_esperar_a_las_demas(w, monkeypatch):
+    raiz, suelta, veces = dentro(montar(w), "raíz"), threading.Event(), []
+
+    def colgado(*_):
+        veces.append(1)
+        suelta.wait(30)
+    monkeypatch.setattr(salud, "PLAZO_S", 0.2)
+    monkeypatch.setattr(w.proveedores, "modelos_locales", lambda: [{"proveedor_id": x, "modelo": "m"} for x in ("casa", "otra")])
+    monkeypatch.setattr(w.proveedores, "modelo_contesta", lambda x: colgado() if x == "casa" else {"contesta": True, "error": None})
+    try:
+        for _ in range(3):
+            p = " ".join(a_la_vista(raiz.ver("/administracion/estado").texto).split())
+            assert "casa (m): No contesta No ha contestado a tiempo." in p and "otra (m): contesta." in p and "Se puede leer." in p
+        assert len(veces) == 1                                # recargar la página no deja más preguntas esperando
+    finally:
+        suelta.set()
 
 
 def test_la_pagina_que_se_actualiza_sola_no_alarga_la_sesion(w):
