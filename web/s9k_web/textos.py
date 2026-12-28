@@ -123,6 +123,9 @@ CIERRE_DOCUMENTO = ("Lo que un documento tenga más abierto que su nuevo nivel s
                     f"ellas. Lo que tiene además otra fuente se queda con el nivel de esa. {_LISTA_DEL_CIERRE}")
 CONFIRMA_DOCUMENTO = ("Confirmar el nivel que ya tiene un documento también es cerrarlo: desde entonces, quien no pueda verlo no lee sus citas, tampoco "
                       f"las que hoy lee sin que se le diga de dónde son, ni lo que solo se apoya en ellas. {_LISTA_DEL_CIERRE}")
+#: Siempre que se propone, tenga o no el documento alguna parte así: si constara solo a veces, diría que la hay.
+DE_SECRETO_A_DIRECCION = ("Al pasarlo de «Secreto» a «Dirección», lo que su fuente ya diera como público puede seguir a la vista: para cerrarlo todo, "
+                          "confírmalo en «Secreto».")
 #: Siempre, donde salga o pueda salir la lista de quién deja de leer algo: si constara solo a veces, diría que hay algo que no sale.
 LO_QUE_VES = ("Aquí sale solo lo que ves tú. Puede haber más, y algo que se apoya en lo que cierras puede seguir leyéndose por otra cita que no ves.")
 #: Siempre que se confirma la visibilidad de una entidad, un hecho o un acontecimiento, sin mirar si está unido a otro.
