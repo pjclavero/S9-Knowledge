@@ -122,7 +122,7 @@ Cada ficha tiene: requisitos (IDs de `CONTRATO.md`), responsable, dependencias, 
 - **Archivos:** `deploy/`.
 - **Entregables:** instalación con el instalador oficial, que funciona en cualquier Linux compatible sin depender del VMID; registro del commit instalado, la salud de los servicios, el worker, el proveedor y la conectividad; conexión a Nextcloud y proveedores de IA configurados desde la web. Con la instalación verificada, cambio del destino de S9-Knowledge en el proxy de VM104 a VM110.
 - **Autorización expresa del propietario antes de la instalación definitiva y antes de cambiar el proxy.** Antes de B08 se resuelve la excepción de SD-06 o se pide decisión expresa.
-- **Pruebas:** verificación del instalador, salud de los servicios, login autenticado por la URL externa (sin guardar credenciales).
+- **Pruebas:** verificación del instalador, salud de los servicios, Neo4j sin envío de estadísticas de uso (REQ-18, `ARQUITECTURA.md`), login autenticado por la URL externa (sin guardar credenciales).
 - **Criterios:** instalado el mismo SHA candidato; servicios ajenos, router y Nextcloud intactos; sin backups automáticos.
 - **Estado:** no iniciado. **Commit/PR:** —. **Revisión:** —.
 
