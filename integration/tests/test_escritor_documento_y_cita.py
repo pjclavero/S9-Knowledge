@@ -116,6 +116,21 @@ def test_rebajar_un_documento_secreto_no_vuelve_a_cerrar_la_parte_que_alguien_ha
     assert lee(w, cita)[0]
 
 
+def test_cerrar_un_documento_con_el_nivel_que_ya_tenia_cierra_tambien_la_parte_que_alguien_habia_abierto():
+    """Manda la orden más reciente. Su fuente la daba tan cerrada como él: que era más abierta solo se sabe porque se vuelve a cerrar todo."""
+    w = _escritor_en_memoria()
+    tres(w)
+    l = Lote("uno", ambito=P1, nivel="secreto", doc="uno")
+    cita = l.frase("Dora guarda la llave")
+    hecho = l.afirma(l.referir(DORA), "guarda", "la llave", cita)
+    publicar(w, l)
+    da(w, orden("cambiar_visibilidad", [l.frases[0]["id"], cita, hecho], {"nivel": "partida"}, n="abre"))
+    assert lee(w, cita)[0]
+    da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, n="cierra"))
+    assert nodo(w, M.FRAGMENTO, l.frases[0]["id"])["nivel"] == nodo(w, M.EVIDENCIA, cita)["nivel"] == "secreto"
+    assert not lee(w, cita)[0] and not leer(w, lambda b: ver_afirmacion(b, hecho, jugador(b, P1, None, 99))).visible
+
+
 def test_abrir_una_cita_no_basta_si_alguien_cerro_su_documento():
     """Ni para quien juega, ni para quien dirige sin ver secretos, ni para el motor."""
     w = _escritor_en_memoria()
