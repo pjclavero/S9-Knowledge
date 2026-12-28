@@ -45,6 +45,29 @@ def frases(q, entidad=None):
     return [a.frase for a in q._afirmaciones(entidad)]
 
 
+def test_la_pagina_del_original_exige_ver_lo_sin_clasificar_y_todos_los_fragmentos_del_documento():
+    """En su imagen sale todo. Las dos condiciones, por separado: a quien le falta una ve igual la cita y su documento."""
+    m, l = Mundo(), Lote("hoja", doc="hoja")
+    una, otra = l.frase("Ana tiene un plano del puerto"), l.frase("El plano está roto")
+    l.afirma(l.referir(ANA), "tiene", "un plano", una, clave="plano")
+    l.afirma(ANA, "guarda", "un plano roto", otra, clave="roto")
+    m.lote(l)
+    m.almacen.nodos[(M.EVIDENCIA, V, una)]["pagina"] = 3
+
+    def pagina(lector):
+        q = abrir(m, lector)
+        assert q.cita(una).cita.evidence_id == una and q._p.documento_de(una) == l.doc                 # si no, no se prueba nada
+        x = q.pagina_de_la_cita(una)
+        return x and (x.ruta, x.pagina)
+    trozos = [m.almacen.nodos[(M.EVIDENCIA, V, i)]["chunk_id"] for i in (una, otra)]
+    assert all(abrir(m, "ana")._p.ve_registro(M.FRAGMENTO, i) for i in trozos)                         # los ve todos, y no lo sin clasificar
+    assert (pagina("dirección general"), pagina("ana")) == ((l.ruta, 3), None)
+    corregir(m, "cambiar_visibilidad", [trozos[1]], {"nivel": "denegado"}, "esto no lo lee nadie")
+    q = abrir(m, "dirección general")._p
+    assert q.sin_clasificar_visible(V, R) and not q.ve_registro(M.FRAGMENTO, trozos[1])                # ve lo sin clasificar, y no ese
+    assert pagina("dirección general") is None
+
+
 # ----------------------------------------------------------------- contexto del lector
 AJENO, NADIE = derive_id("amb", V, "no-existe"), derive_id("ent", V, "nadie")
 
