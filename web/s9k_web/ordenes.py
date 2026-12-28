@@ -72,7 +72,8 @@ from .base import Base, motivo_valido
 from .directorio import GESTION, AdministracionAccesos
 from .errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
-                      FaltanPiezas, HayMasPorDecidir, NadaQueProcesar, NoDisponible, NoEncontrado, NoSePuedeCorregir, NoSePuedeSubir, OrdenNoAplicable, OtraParada, PeticionInvalida,
+                      FaltanPiezas, HayMasPorDecidir, NadaQueProcesar,
+                      NoDisponible, NoEncontrado, NoSePuedeCorregir, NoSePuedeSubir, OrdenNoAplicable, OtraParada, PeticionInvalida,
                       PudoSustituirse, RegresoCambiado, RevelacionNoAdmitida, SiguenRevelados, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia,
                       VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
@@ -1644,8 +1645,8 @@ class ServicioOrdenes(DesdeUnaVista):
             return True
         try:
             return vault_id in t.lector.bovedas()[0]
-        except OSError:                                       # el montaje no contesta: no se sabe
-            raise NoDisponible from None
+        except OSError as e:                                  # el montaje no contesta: no se sabe
+            raise NoDisponible from e
 
     @de_una_boveda
     def procesar_boveda(self, persona_id: str, vault_id: str, motivo: str) -> None:
