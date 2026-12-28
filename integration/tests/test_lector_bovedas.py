@@ -415,3 +415,26 @@ def test_un_desplazado_que_reaparece_en_otra_ruta_recupera_su_trabajo(arbol):
     assert [(x.ruta, x.ruta_anterior, x.document_id) for x in r] == [("c.md", "notas/a.md", a.document_id)]
     j = cola.trabajo(a.job_id)
     assert (j["estado"], j["ruta"]) == ("pendiente", "c.md") and b.document_id != a.document_id
+
+
+def test_inodos_de_64_bits_de_un_montaje_de_red(arbol, monkeypatch):
+    """Un montaje de red (FUSE) da inodos de 64 bits sin signo, que no caben tal cual en SQLite: se dan de alta igual, sin
+    volver a leerse en cada pasada, y un inodo distinto se nota."""
+    from types import SimpleNamespace
+    raiz, cola, lector = arbol
+    de_verdad, inodo = lector._ficheros, [2**64 - 5]
+
+    def con_inodo(base, rel, malos):
+        for ruta, st in de_verdad(base, rel, malos):
+            yield ruta, SimpleNamespace(st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=inodo[0])
+
+    monkeypatch.setattr(lector, "_ficheros", con_inodo)
+    lector.pasada()
+    assert sorted(s.ruta for s in lector.pasada() if s.tipo == "alta") == ["b.txt", "notas/a.md"]
+    leidos = []
+    monkeypatch.setattr(lector, "_hash", lambda p, _h=lector._hash: leidos.append(p.name) or _h(p))
+    lector.pasada()
+    assert leidos == []
+    inodo[0] = 2**63 + 1
+    lector.pasada()
+    assert sorted(leidos) == ["a.md", "b.txt"]

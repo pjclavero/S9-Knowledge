@@ -160,6 +160,12 @@ def visible(nombre: str) -> str:
 DESPLAZADO = "\x00"
 
 
+def _inodo(st: os.stat_result) -> int:
+    """El inodo, con signo. Un montaje de red puede dar números de 64 bits sin signo y SQLite solo guarda con signo: se
+    guarda y se compara la misma cuenta, sin perder ningún bit."""
+    return st.st_ino - (1 << 64) if st.st_ino >= 1 << 63 else st.st_ino
+
+
 def excluido(nombre: str) -> bool:
     return nombre.startswith(".") or bool(_TEMPORAL.search(nombre))
 
@@ -351,7 +357,7 @@ class LectorBovedas:
             # Sin cambios: mismo tamaño, mtime e inodo (un renombrado en cadena conserva mtime y puede conservar el
             # tamaño; el inodo de la ruta cambia).
             if p is not None and (p["estado"] == "vigente" or p["regreso_hash"]) and \
-                    (p["tamano"], p["mtime_ns"], p["inodo"]) == (st.st_size, st.st_mtime_ns, st.st_ino):
+                    (p["tamano"], p["mtime_ns"], p["inodo"]) == (st.st_size, st.st_mtime_ns, _inodo(st)):
                 continue
             if observados.get(ruta) != (st.st_size, st.st_mtime_ns) or ahora - st.st_mtime_ns / 1e9 < self.estable_s:
                 continue                                                   # a medio copiar o recién tocado
@@ -405,7 +411,7 @@ class LectorBovedas:
             anterior = previos[o]["ruta_anterior"] if o.startswith(DESPLAZADO) else o     # la ruta real
             c.execute("UPDATE documentos SET ruta=?, ruta_anterior=?, tamano=?, mtime_ns=?, inodo=?, actualizado=?,"
                       " estado='vigente' WHERE vault_id=? AND document_id=?",
-                      (r, anterior, st.st_size, st.st_mtime_ns, st.st_ino, ahora, vault_id, doc))
+                      (r, anterior, st.st_size, st.st_mtime_ns, _inodo(st), ahora, vault_id, doc))
             if self.cola is not None:
                 self.cola.actualizar_ruta(vault_id, doc, r, h, previos[o]["revision"])
             sucesos.append(Suceso("renombrado", vault_id, r, h, ruta_anterior=anterior, document_id=doc,
@@ -417,7 +423,7 @@ class LectorBovedas:
             p = c.execute("SELECT * FROM documentos WHERE vault_id=? AND ruta=?", (vault_id, ruta)).fetchone()
             if p is not None and p["source_hash"] == h and p["estado"] != "baja":
                 c.execute("UPDATE documentos SET tamano=?, mtime_ns=?, inodo=?, actualizado=?, estado='vigente'"
-                          " WHERE vault_id=? AND ruta=?", (st.st_size, st.st_mtime_ns, st.st_ino, ahora, vault_id, ruta))
+                          " WHERE vault_id=? AND ruta=?", (st.st_size, st.st_mtime_ns, _inodo(st), ahora, vault_id, ruta))
                 if p["estado"] != "vigente":
                     sucesos.append(Suceso("reaparecido", vault_id, ruta, h, document_id=p["document_id"],
                                           revision=p["revision"]))
@@ -425,7 +431,7 @@ class LectorBovedas:
             if p is not None and p["estado"] == "baja":                    # la dio una persona: ni se repone ni se procesa
                 c.execute("UPDATE documentos SET tamano=?, mtime_ns=?, inodo=?, regreso_hash=?, regreso_pendiente=CASE WHEN"
                           " regreso_hash=? THEN regreso_pendiente ELSE 1 END, actualizado=? WHERE vault_id=? AND ruta=?",
-                          (st.st_size, st.st_mtime_ns, st.st_ino, h, h, ahora, vault_id, ruta))
+                          (st.st_size, st.st_mtime_ns, _inodo(st), h, h, ahora, vault_id, ruta))
                 if p["regreso_hash"] != h:
                     sucesos.append(Suceso("regreso", vault_id, ruta, h, document_id=p["document_id"], revision=p["revision"],
                                           motivo="mismo_contenido" if h == p["source_hash"] else "otro_contenido"))
@@ -434,12 +440,12 @@ class LectorBovedas:
                 tipo, doc, revision = "alta", self._id_nuevo(c, vault_id, ruta, h), 1
                 c.execute("INSERT INTO documentos (vault_id, directorio, ruta, source_hash, tamano, mtime_ns, estado,"
                           " actualizado, document_id, revision, inodo) VALUES (?,?,?,?,?,?,'vigente',?,?,?,?)",
-                          (vault_id, directorio, ruta, h, st.st_size, st.st_mtime_ns, ahora, doc, revision, st.st_ino))
+                          (vault_id, directorio, ruta, h, st.st_size, st.st_mtime_ns, ahora, doc, revision, _inodo(st)))
             else:
                 tipo, doc, revision = "cambio", p["document_id"], int(p["revision"]) + 1     # mismo id, revisión nueva
                 c.execute("UPDATE documentos SET source_hash=?, tamano=?, mtime_ns=?, inodo=?, estado='vigente',"
                           " actualizado=?, revision=? WHERE vault_id=? AND ruta=?",
-                          (h, st.st_size, st.st_mtime_ns, st.st_ino, ahora, revision, vault_id, ruta))
+                          (h, st.st_size, st.st_mtime_ns, _inodo(st), ahora, revision, vault_id, ruta))
             job = (self.cola.encolar(vault_id, directorio, ruta, h, document_id=doc, revision=revision)
                    if self.cola is not None else None)
             sucesos.append(Suceso(tipo, vault_id, ruta, h, job_id=job, document_id=doc, revision=revision))
