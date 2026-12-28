@@ -244,7 +244,8 @@ if [[ $SUSTITUIR == si ]]; then
   done
 fi
 for s in ingesta web; do
-  if systemctl is-active --quiet "s9-knowledge-$s"; then systemctl stop "s9-knowledge-$s"; fi      # la ingesta termina antes el trabajo en curso: puede tardar
+  # La ingesta termina antes el trabajo en curso: puede tardar. «activating»: espera a que systemd la relance (con una parada en pie, cada minuto).
+  case $(systemctl is-active "s9-knowledge-$s" || true) in active | activating) systemctl stop "s9-knowledge-$s" ;; esac
 done
 atras() {      # todavía no se ha cambiado nada de lo instalado: lo que hubiera vuelve a arrancar
   for s in ingesta web; do if [[ -e /etc/systemd/system/s9-knowledge-$s.service ]]; then systemctl start "s9-knowledge-$s" || true; fi; done

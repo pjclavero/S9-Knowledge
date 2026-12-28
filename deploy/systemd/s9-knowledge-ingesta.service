@@ -20,8 +20,8 @@ KillMode=mixed
 TimeoutStopSec=900
 Restart=on-failure
 RestartSec=60
-# 7: parada de emergencia. No se relanza sola: decide una persona, en la web.
-RestartPreventExitStatus=7
+# También con el 7 (parada de emergencia): con la parada en pie cada arranque revisa las carpetas y vuelve a salir sin leer nada. En cuanto
+# alguien la levanta en la web, el siguiente ya trabaja, sin tocar el servidor.
 
 MemoryHigh=@INGESTA_MEMORIA_ALTA@
 MemoryMax=@INGESTA_MEMORIA_MAX@

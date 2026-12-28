@@ -22,6 +22,8 @@ for s in web ingesta; do
     bien "servicio $s: activo, $(systemctl show -p NRestarts --value "$u") reinicios"
     # Un proceso anterior al último cambio de versión sigue con la vieja.
     [[ $(date -d "$(systemctl show -p ExecMainStartTimestamp --value "$u")" +%s 2>/dev/null || echo 0) -ge $(stat -c %Y "$ACTUAL" 2>/dev/null || echo 0) ]] || mal "servicio $s: arrancó antes de instalar esta versión; reinícialo"
+  elif [[ $s == ingesta && $(systemctl show -p ExecMainStatus --value "$u" 2>/dev/null) == 7 ]]; then
+    mal "servicio $s: detenida por una parada de emergencia, no está rota: se levanta en la web («Procesamiento») y vuelve sola en un minuto o dos"
   else
     mal "servicio $s: ${estado:-desconocido} (journalctl -u $u)"
   fi

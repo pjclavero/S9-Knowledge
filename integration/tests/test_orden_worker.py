@@ -7,7 +7,8 @@ import time
 
 import pytest
 
-from s9k_integracion import orden_worker, recursos
+from s9k_integracion import orden_worker, recursos, vigilancia
+from s9k_integracion.cola import Cola
 from s9k_integracion.errores import DependenciaSistemaAusente
 from s9k_integracion.escritor import EscritorCanonico
 from s9k_integracion.escritor.neo4j_almacen import AlmacenNeo4j
@@ -69,6 +70,21 @@ def test_parada_de_emergencia_sale_con_7_y_queda_pendiente_de_decision(cfg, tmp_
     _main(tmp_path, cfg, capsys=capsys)
     rc, r = _main(tmp_path, cfg, capsys=capsys)
     assert rc == 7 and r["pendientes_de_decision"]["trabajos"] == 1 and "guarda_emergencia" in r["parada"]
+
+
+def test_con_la_parada_en_pie_cada_arranque_sale_sin_preguntar_a_la_guarda_ni_tocar_la_cola(cfg, tmp_path, capsys, monkeypatch):
+    """systemd lo arranca cada minuto también tras un 7: no puede leer nada, añadir otra parada ni gastar intentos."""
+    _main(tmp_path, {**cfg, "motor": "test_orden_worker:MotorParada"}, capsys=capsys)
+    assert _main(tmp_path, {**cfg, "motor": "test_orden_worker:MotorParada"}, capsys=capsys)[0] == 7
+    cola = Cola(tmp_path / "estado" / "cola.db")
+    otro = cola.encolar("boveda-a", "Boveda", "otro.txt", "sha256:" + "0" * 64)     # y hay algo que podría reclamar
+    antes, usos = (cola.paradas(), cola.trabajos()), []
+    monkeypatch.setenv(vigilancia.VARIABLE_GUARDA, "true")
+    monkeypatch.setattr(vigilancia, "consultar_guarda", lambda *a, **k: usos.append(1) or {"configurada": True, "permitido": True, "motivo": ""})
+    for _ in range(2):
+        recursos.reiniciar_proceso()
+        assert _main(tmp_path, cfg, "--continuo", capsys=capsys)[0] == 7
+    assert (cola.paradas(), cola.trabajos()) == antes and len(antes[0]) == 1 and usos == [] and cola.trabajo(otro)["iniciado"] is None
 
 
 class PuertoDelWorker(PuertoGrabador):

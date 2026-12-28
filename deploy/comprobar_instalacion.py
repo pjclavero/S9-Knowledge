@@ -209,7 +209,8 @@ def main() -> int:
             from s9k_integracion.cola import Cola
             ruta = Path(cfg["estado"]) / "cola.db"
             assert ruta.exists(), "todavía no se ha creado (¿ha arrancado la ingesta?)"
-            assert Cola(ruta).parada() is None, "detenida por una parada de emergencia: se decide en la web"
+            assert Cola(ruta).parada() is None, ("detenida por una parada de emergencia, no está rota: se levanta en la web («Procesamiento») y la ingesta "
+                                                "vuelve sola en un minuto o dos")
             return "sin paradas"
 
         @mira("web")

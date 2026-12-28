@@ -113,11 +113,11 @@ AVISOS_DE_CUENTA = {
 DESHACE_ABRE = "Al deshacerla, vuelve a estar más a la vista lo que se indica, también lo que llegó después."
 DESHACE_CIERRA = "Al deshacerla, queda más reservado lo que se indica, también lo que llegó después."
 DESHACE_ESPERA = "Lo que no se puede saber queda oculto, a la espera de que alguien lo decida."
-#: Con una parada, el proceso termina con un código que systemd no relanza (`deploy/systemd/s9-knowledge-ingesta.service`).
-ARRANCAR_INGESTA = "hay que volver a arrancar en el servidor el servicio «s9-knowledge-ingesta», que no arranca solo"
-LEVANTAR_PARADA = ("La ingesta se detuvo por una emergencia y ningún trabajo avanza. Al levantar la parada, los documentos pendientes de TODAS "
-                   f"las bóvedas pueden volver a procesarse, pero no basta con eso: después {ARRANCAR_INGESTA}. Hazlo solo si la causa está "
-                   "resuelta. El trabajo que se interrumpió no continúa solo: hay que reanudarlo aparte.")
+#: Con una parada, el proceso termina, y systemd lo arranca cada minuto (`deploy/systemd/s9-knowledge-ingesta.service`).
+VUELVE_SOLA = "la ingesta vuelve sola en un minuto o dos"
+LEVANTAR_PARADA = (f"La ingesta se detuvo por una emergencia y ningún trabajo avanza. Al levantar la parada, {VUELVE_SOLA} y procesa los "
+                   "documentos pendientes de TODAS las bóvedas. Hazlo solo si la causa está resuelta. El trabajo que se interrumpió no "
+                   "continúa solo: hay que reanudarlo aparte.")
 
 
 _LISTA_DEL_CIERRE = "La lista enseña lo que ves tú: puede haber más."

@@ -120,15 +120,17 @@ class Trabajos:
         return [OmitidoView(ruta=x.ruta, motivo=x.motivo) for x in self.lector.bovedas()[1]]
 
     def salud(self) -> dict[str, Any]:
-        """Del worker. Mientras lee un documento largo no hay pasadas: entonces cuenta su latido. Con una parada se cierra y el sistema no lo
-        relanza, así que sus señales de antes de levantarla no dicen que siga; tampoco si alguien lo arranca con ella en pie, que se cierra otra vez."""
-        parada, levantada = self.cola.parada(), max((x["momento"] for x in self.cola.registro_decisiones() if x["accion"] == "levantar_parada"),
-                                                    default=None)
-        pasada, marcha = self.lector.ultima_pasada(), self.cola.trabajos(estado=JobState.ejecutando)
-        senal = max([*([pasada["acabada"]] if pasada else []), *(t["latido"] for t in marcha if t["latido"] is not None)], default=None)
-        ha_vuelto = levantada is None or (senal is not None and senal > levantada)
-        return {"ultima_senal": senal, "detenido": "parada" if parada is not None else None if ha_vuelto else "sin_arrancar",
-                "worker_vivo": senal is not None and parada is None and ha_vuelto and self.cola.reloj() - senal <= self._silencio_s,
+        """Del worker. Mientras lee un documento largo no hay pasadas: entonces cuenta su latido. Con una parada en pie sigue dando señales, porque
+        el sistema lo arranca cada minuto y vuelve a salir: eso no es estar en marcha. Al levantarla, lo está cuando da una señal posterior."""
+        paradas, pasada, marcha = self.cola.paradas(), self.lector.ultima_pasada(), self.cola.trabajos(estado=JobState.ejecutando)
+        senal = max([*([pasada["acabada"]] if pasada else []), *(t["latido"] for t in marcha if t["latido"] is not None),
+                     *(x["momento"] for x in paradas)], default=None)       # la parada la puso él: también es una señal
+        levantada = max((x["momento"] for x in self.cola.registro_decisiones() if x["accion"] == "levantar_parada"), default=None)
+
+        def hace_poco(momento: float | None) -> bool:
+            return momento is not None and self.cola.reloj() - momento <= self._silencio_s
+        volviendo = hace_poco(levantada) and (senal is None or senal <= levantada)
+        return {"ultima_senal": senal, "worker_vivo": hace_poco(senal), "detenido": "parada" if paradas else "volviendo" if volviendo else None,
                 "leyendo": len(marcha), "ultima_pasada": pasada["acabada"] if pasada else None,
                 "avisos": [OmitidoView(ruta=x["vault_id"], motivo=x["motivo"]) for x in pasada["avisos"]] if pasada else []}
 

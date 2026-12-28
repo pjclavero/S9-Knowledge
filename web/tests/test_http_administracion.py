@@ -105,22 +105,32 @@ def test_el_estado_dice_que_se_ha_parado_y_desde_cuando(w, monkeypatch):
     assert "No contesta No se puede consultar" in lee() and "casa (m): No contesta no responde" in lee() and "con nada" not in lee()
 
 
-def test_tras_una_parada_no_esta_en_marcha_hasta_que_se_levanta_y_vuelve_a_arrancar(w):
+def test_tras_una_parada_no_esta_en_marcha_hasta_que_se_levanta_y_da_senales(w):
     raiz = dentro(montar(w), "raíz")
     lee = lambda: " ".join(a_la_vista(raiz.ver("/administracion/estado").texto).split())  # noqa: E731
+
+    def hace_una_hora() -> None:
+        with w.lector._con() as c:
+            c.execute("UPDATE ultima_pasada SET acabada = acabada - 3600")
     w.pasadas()
     assert "En marcha." in lee()
-    w.cola.detener(None, "w", "guarda_emergencia: prueba")    # el proceso termina: su última señal es de ahora mismo
+    hace_una_hora()                                           # la parada llega leyendo uno largo: sin pasadas recientes
+    w.cola.detener(None, "w", "guarda_emergencia: prueba")
     for _ in range(2):
-        assert "En marcha." not in lee() and "Detenido" in lee() and textos.ARRANCAR_INGESTA in lee()
-        w.pasadas()                                           # lo arrancan sin levantarla: da una pasada y se cierra otra vez
+        assert "En marcha." not in lee() and "Detenido" in lee() and textos.VUELVE_SOLA in lee()
+        w.pasadas()                                           # el sistema lo arranca: da una pasada y vuelve a salir
     p = raiz.ver(COLA).texto
-    assert textos.ARRANCAR_INGESTA in a_la_vista(p)
+    assert textos.VUELVE_SOLA in a_la_vista(p)
     r = raiz.enviar(COLA, {**campos(p, COLA), "que": "levantar", "motivo": "revisado"})
-    assert r.estado == 303 and textos.ARRANCAR_INGESTA in a_la_vista(raiz.ver(r.cabecera("location")).texto)
-    assert "En marcha." not in lee() and "La parada ya se ha levantado" in lee()
+    assert r.estado == 303 and textos.VUELVE_SOLA in a_la_vista(raiz.ver(r.cabecera("location")).texto)
+    assert "En marcha." not in lee() and "Volviendo" in lee()
     w.pasadas()
     assert "En marcha." in lee()
+    w.cola.detener(None, "w", "guarda_emergencia: prueba")
+    hace_una_hora()
+    with w.cola._con() as c:
+        c.execute("UPDATE paradas SET momento = momento - 3600")
+    assert "Detenido" in lee() and "ponerlo en marcha en el servidor" in lee() and textos.VUELVE_SOLA not in lee()
 
 
 def test_una_parte_que_se_queda_colgada_no_hace_esperar_a_las_demas(w, monkeypatch):
