@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -151,6 +152,8 @@ class Ajustes:
 class Web:
     def __init__(self, servicios: Servicios, ajustes: Ajustes) -> None:
         self.s, self.ajustes = servicios, ajustes
+        #: Un documento cada vez, desde antes de recibirlo hasta que está enviado: cada uno ocupa sitio en el disco y un hilo.
+        self.subida = threading.BoundedSemaphore(1)
         # `autoescape` siempre: los textos vienen de documentos. Una variable que falte es un fallo, no un hueco en blanco.
         self.entorno = Environment(loader=FileSystemLoader(AQUI / "plantillas"), autoescape=True, undefined=StrictUndefined,
                                    trim_blocks=True, lstrip_blocks=True, auto_reload=False)

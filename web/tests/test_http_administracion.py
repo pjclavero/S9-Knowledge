@@ -2,24 +2,27 @@
 pruebas; aquí, que las pantallas las cumplen, que no enseñan de más y que una credencial escrita no vuelve a salir."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
+from starlette.requests import Request
 
 from http_cliente import ORIGEN, a_la_vista, campos, montar
 from mundo import P1_, R, T, V, Mundo, derive_id
 from ocultaciones import COMPRA, cuaderno, ocultar_pasaje, oculto, ocultos_en
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
-from s9k_integracion.errores import SubidaRechazada, SubidaSinConfirmar
+from s9k_integracion.errores import SubidaPudoSustituir, SubidaRechazada, SubidaSinConfirmar
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.origenes import AdministracionOrigenes
 from s9k_web import AdministracionAccesos, salud, textos
-from s9k_web.errores import NoDisponible, SinPermiso
-from s9k_web.http import aplicacion, etiquetas
+from s9k_web.errores import DemasiadoLento, NoDisponible, SinPermiso
+from s9k_web.http import aplicacion, etiquetas, rutas_cola, sesion
 from test_http_lectura import dentro
 
 B = f"/bovedas/{V}"
@@ -375,6 +378,40 @@ def test_subir_un_documento_es_de_quien_dirige_la_boveda_y_solo_donde_se_admite(
     assert r.estado == 409 and "no se sobrescribe" in r.texto and "nube:" not in r.texto
     r = falla(SubidaRechazada("nube: HTTP 418"))
     assert r.estado == 409 and "418" not in r.texto
-    assert falla(SubidaSinConfirmar("nube: se cortó")).estado == 503 and w.registro()[-1]["resultado"] == "sin_confirmar"
+    for e, dice in ((SubidaSinConfirmar("nube: se cortó"), "No se sabe si"), (SubidaPudoSustituir("nube: HTTP 204"), "restaurar la anterior")):
+        r = falla(e)
+        assert r.estado == 503 and dice in r.texto and w.registro()[-1]["resultado"] == "sin_confirmar"
+    sin_origen = {"content-type": "multipart/form-data; boundary=corte"}
+    assert g.pedir("POST", ruta, b"--corte--\r\n", sin_origen).estado == 403
     monkeypatch.setattr(aplicacion, "MAX_SUBIDA", 10)
     assert con_fichero(g, ruta, datos, texto=b"x" * 70_000).estado == 413
+
+
+def test_se_sube_un_documento_cada_vez_y_solo_si_queda_sitio(w, monkeypatch):
+    w.ordenes.origenes(w.raiz, "alta", nombre="nube", url_webdav="https://nube.prueba/dav", usuario="lector", motivo="m")
+    w.ordenes.origenes(w.raiz, "admitir_subidas", "nube", True, motivo="m")
+    app, ruta, llegan, entretanto = montar(w), f"{B}/procesamiento/subir", [], []
+    g, otra = dentro(app, "general"), dentro(app, "general")
+    datos = {"csrf": g.csrf(), "motivo": "m"}
+
+    def subir(self, *datos):
+        llegan.append(datos)
+        if len(llegan) == 1:                                   # sin token ni motivo: si se leyera el cuerpo, se rechazaría por eso
+            entretanto.append(con_fichero(otra, ruta, {}).estado)
+    monkeypatch.setattr(AdministracionOrigenes, "subir", subir)
+    assert con_fichero(g, ruta, datos).estado == 303 and entretanto == [503] and len(llegan) == 1
+    assert con_fichero(otra, ruta, {}).estado == 403           # ya ha acabado; y rechazada, también suelta el sitio
+    assert con_fichero(g, ruta, datos).estado == 303 and len(llegan) == 2
+    monkeypatch.setattr(rutas_cola.shutil, "disk_usage", lambda _: SimpleNamespace(free=rutas_cola.MAX_SUBIDA + rutas_cola.SITIO_LIBRE - 1))
+    r = con_fichero(g, ruta, {})
+    assert r.estado == 409 and "no queda sitio" in r.texto and len(llegan) == 2
+
+
+def test_un_fichero_que_no_acaba_de_llegar_se_corta(monkeypatch):
+    async def recibir():
+        await asyncio.sleep(30)
+    monkeypatch.setattr(sesion, "PLAZO_RECIBIR_S", 0.05)
+    peticion = Request({"type": "http", "method": "POST", "path": "/x", "query_string": b"",
+                        "headers": [(b"content-type", b"multipart/form-data; boundary=corte"), (b"origin", ORIGEN.encode())]}, recibir)
+    with pytest.raises(DemasiadoLento):
+        asyncio.run(sesion.leer_formulario(peticion, frozenset({ORIGEN}), 10))

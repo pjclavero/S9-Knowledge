@@ -116,6 +116,12 @@ class SubidaSinConfirmar(ErrorIntegracion):
     codigo = "subida_sin_confirmar"
 
 
+class SubidaPudoSustituir(SubidaSinConfirmar):
+    """El servidor contesta como cuando guarda encima de lo que ya había: no hizo caso de `If-None-Match`."""
+
+    codigo = "pudo_sustituir"
+
+
 class CosteAgotado(ErrorIntegracion):
     """La petición superaría el tope de gasto declarado para el proveedor externo: no se envía."""
 

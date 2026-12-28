@@ -4,6 +4,8 @@ Cada persona ve solo los trabajos de los documentos que podría leer enteros: lo
 from __future__ import annotations
 
 import re
+import shutil
+import tempfile
 from typing import Any
 
 from fastapi import FastAPI
@@ -28,12 +30,16 @@ DE_TRABAJO = {"reanudar": ("reanudar_trabajo", "trabajo_reanudado"), "descartar"
 REGISTRO_CORTO, REGISTRO_LARGO = 100, 500
 #: La única que recibe un fichero.
 SUBIDAS = re.compile("/bovedas/([^/]+)/procesamiento/subir")
+#: Lo que tiene que quedar en el disco después de recibirlo: en el mismo está la base de cuentas.
+SITIO_LIBRE = 2**30
 
 
 def exigir_subidas(web: Web, request: Request, vault_id: str) -> None:
-    """Quien no podría subir nada no llega a enviarlo."""
+    """Quien no podría subir nada no llega a enviarlo, y si no cabe aquí tampoco."""
     if not Boveda(web, request, vault_id).de_la_cola("admite_subidas", vault_id):
         raise NoSePuedeSubir("sin_conexion")
+    if shutil.disk_usage(tempfile.gettempdir()).free < MAX_SUBIDA + SITIO_LIBRE:
+        raise NoSePuedeSubir("sin_sitio")
 
 
 def registrar(app: FastAPI, web: Web) -> None:

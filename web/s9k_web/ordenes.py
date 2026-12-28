@@ -48,7 +48,7 @@ from s9k_contrato.publicacion import (
 from s9k_contrato.web import ContextoLector, Permiso
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
-from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro, SubidaRechazada, SubidaSinConfirmar
+from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro, SubidaPudoSustituir, SubidaRechazada, SubidaSinConfirmar
 from s9k_integracion.escritor import EscritorCanonico, catalogo, fuentes, modelo as M
 from s9k_integracion.escritor.alcance import (A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, abiertas_sin_cita, con_todo_lo_suyo, dejan_de_leer, denegado_por,
                                               planificar_correccion, siguen_revelados, siguen_sin_verse, vale_tambien)
@@ -73,7 +73,7 @@ from .directorio import GESTION, AdministracionAccesos
 from .errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
                       FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, NoSePuedeSubir, OrdenNoAplicable, OtraParada, PeticionInvalida,
-                      RegresoCambiado, RevelacionNoAdmitida, SiguenRevelados, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia,
+                      PudoSustituirse, RegresoCambiado, RevelacionNoAdmitida, SiguenRevelados, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia,
                       VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
 from .proyeccion import DE_LO_QUE_PASO, NO_COINCIDEN, Proyeccion, es_deshacible, vista_ambito
@@ -371,6 +371,9 @@ class ServicioOrdenes(DesdeUnaVista):
             cerrar("rechazada", codigos=getattr(e, "codigos", []),
                    **({"aplicadas": len(e.aplicadas), "pendientes": len(e.pendientes), "sin_confirmar": len(e.sin_confirmar)}
                       if isinstance(e, AplicadaEnParte) else {}))
+            raise
+        except SinConfirmar as e:
+            cerrar("sin_confirmar", codigos=[type(e).__name__])
             raise
         except ErrorLectura as e:
             if cx is not None and cx.solicitada:
@@ -1657,7 +1660,8 @@ class ServicioOrdenes(DesdeUnaVista):
     @de_una_boveda
     def subir_documento(self, persona_id: str, vault_id: str, nombre: str, fichero: BinaryIO, tamano: int, motivo: str) -> None:
         """Lo añade a la carpeta de la bóveda en Nextcloud, sin sobrescribir nada. Entra como cualquier otro: lo encuentra el lector y queda sin
-        clasificar. Quien dirige la bóveda entera, y solo por una conexión que las admita. El nombre no va al registro."""
+        clasificar. Quien dirige la bóveda entera, y solo por una conexión que las admita. El nombre no va al registro.
+        LÍMITE: si ya hay algo con ese nombre se le dice, aunque en la web no lo vea; sin decirlo no sabría qué cambiar."""
         motivo, raiz = motivo_valido(motivo), ambito_raiz(vault_id)
         with self._orden(persona_id, vault_id, raiz, Permiso.dirigir, "subir_documento", None, motivo=motivo) as cx:
             if self._origenes is None:
@@ -1667,6 +1671,8 @@ class ServicioOrdenes(DesdeUnaVista):
                 self._origenes.subir(persona_id, vault_id, nombre, fichero, tamano)
             except SubidaRechazada as e:
                 raise NoSePuedeSubir(e.codigo) from None
+            except SubidaPudoSustituir:
+                raise PudoSustituirse from None
             except SubidaSinConfirmar:                        # `_orden` lo anota y lo dice así
                 raise
             except ErrorIntegracion as e:                      # antes de enviar nada

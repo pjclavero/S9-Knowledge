@@ -134,7 +134,7 @@ real se hace en B08.
 | `auditoria(limite=100) -> list[dict]` | cambios y pruebas, el más reciente primero, sin secretos |
 | `admitir_subidas(actor, nombre, admite)` | Si por esa conexión se pueden añadir documentos. Apagado al darla de alta |
 | `admite_subidas()` | Si alguna las admite, sin conectar con nadie |
-| `subir(actor, vault_id, nombre, fichero, tamano)` | Añade el documento por la única conexión que las admita y tenga esa bóveda. `SubidaRechazada` (con su código): no se ha subido. `SubidaSinConfirmar`: no se sabe |
+| `subir(actor, vault_id, nombre, fichero, tamano)` | Añade el documento por la única conexión que las admita y tenga esa bóveda. `SubidaRechazada` (con su código): no se ha subido. `SubidaSinConfirmar`: no se sabe; si es `SubidaPudoSustituir`, el servidor contestó como si hubiera guardado encima de otro. Si alguna conexión que las admite no se puede mirar, no sube por ninguna. Límite: con un servidor que no haga caso de `If-None-Match`, algo que aparezca con ese nombre entre el listado previo y el envío se sustituiría |
 
 ## Incidencias y métricas (`cola.Cola`, `control_worker.ControlWorker`)
 

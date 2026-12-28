@@ -4,6 +4,7 @@ El token CSRF se deriva del valor de la sesión (HMAC): no hay nada más que gua
 valer. Antes de entrar se deriva de una cookie previa, que solo sirve para eso."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -16,7 +17,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import Request
 from starlette.responses import Response
 
-from ..errores import ErrorLectura, PeticionInvalida, SesionNoValida
+from ..errores import DemasiadoLento, ErrorLectura, PeticionInvalida, SesionNoValida
 
 #: `__Host-`: el navegador solo la acepta con Secure, sin dominio y para todo el sitio; ningún subdominio puede ponerla.
 COOKIE, COOKIE_PREVIA = "__Host-s9k_sesion", "__Host-s9k_previa"
@@ -25,6 +26,8 @@ ENTRAR, CODIGO = "/entrar", "/codigo"
 #: Las que se usan sin haber entrado.
 SIN_ENTRAR = (ENTRAR, CODIGO)
 CUERPO_MAXIMO, CAMPOS_MAXIMOS = 64 * 1024, 200
+#: En total, para recibir un fichero.
+PLAZO_RECIBIR_S = 600.0
 
 Red = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -91,6 +94,8 @@ async def leer_formulario(request: Request, origenes: frozenset[str], fichero_ma
     tipo = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if tipo != "application/x-www-form-urlencoded" and not (fichero_maximo and tipo == "multipart/form-data"):
         raise PeticionInvalida
+    if fichero_maximo and origen is None:                     # la única que escribe fuera: aquí la cabecera no puede faltar
+        raise FormularioCaducado
     f = await (_campos(request) if tipo != "multipart/form-data" else _con_fichero(request, fichero_maximo))
     try:
         _exigir_nuestro(request, f)
@@ -122,7 +127,10 @@ async def _con_fichero(request: Request, maximo: int) -> Formulario:
                 raise DemasiadoGrande
             yield trozo
     try:
-        datos = await MultiPartParser(request.headers, trozos(), max_files=1, max_fields=CAMPOS_MAXIMOS, max_part_size=CUERPO_MAXIMO).parse()
+        async with asyncio.timeout(PLAZO_RECIBIR_S):
+            datos = await MultiPartParser(request.headers, trozos(), max_files=1, max_fields=CAMPOS_MAXIMOS, max_part_size=CUERPO_MAXIMO).parse()
+    except TimeoutError:
+        raise DemasiadoLento from None
     except MultiPartException:
         raise PeticionInvalida from None
     pares = datos.multi_items()

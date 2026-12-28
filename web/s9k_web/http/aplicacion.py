@@ -15,7 +15,7 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ..errores import ErrorLectura, NoEncontrado, PeticionInvalida, SesionNoValida
+from ..errores import ErrorLectura, NoEncontrado, PeticionInvalida, SesionNoValida, SubidaEnMarcha
 from . import (rutas_acceso, rutas_accesos, rutas_boveda, rutas_bovedas, rutas_cola, rutas_conexiones, rutas_correccion, rutas_cuentas, rutas_direccion,
                rutas_grafo, rutas_ordenes, rutas_partida, rutas_proveedores)
 from .nucleo import AQUI, Ajustes, Servicios, Web, ir
@@ -25,6 +25,8 @@ from .sesion import ENTRAR, leer_formulario
 _log = logging.getLogger("s9k_web.http")
 ESTATICOS = "/estaticos"
 LECTURA = ("GET", "HEAD")
+#: Lo que hay que soltar cuando la petición termina, acabe como acabe.
+AL_ACABAR = "s9k_al_acabar"
 #: Nada en línea y nada de fuera. `same-origin` y no `no-referrer`: con este, el navegador manda «Origin: null» en los formularios.
 CABECERAS = {
     "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
@@ -51,6 +53,7 @@ class Proteccion:
             await self.app(scope, receive, send)
             return
         empezada = False
+        scope[AL_ACABAR] = al_acabar = []
 
         async def enviar(m: Message) -> None:
             nonlocal empezada
@@ -69,6 +72,9 @@ class Proteccion:
             if empezada:
                 raise ConnectionAbortedError("respuesta a medias") from None
             await self.web.html("error.html", 500, mensaje=ErrorLectura.mensaje_es)(scope, receive, enviar)
+        finally:
+            for f in al_acabar:
+                f()
 
 
 def _direccion(request: Request) -> str:
@@ -88,6 +94,9 @@ def crear_aplicacion(servicios: Servicios, ajustes: Ajustes) -> FastAPI:
             if sube and request.headers.get("content-type", "").lower().startswith("multipart/"):
                 # Antes de recibir el fichero: puede ser grande, y no es para cualquiera.
                 await run_in_threadpool(exigir_subidas, web, request, sube[1])
+                if not web.subida.acquire(blocking=False):
+                    raise SubidaEnMarcha
+                request.scope[AL_ACABAR].append(web.subida.release)
             request.state.formulario = await leer_formulario(request, ajustes.origenes, MAX_SUBIDA if sube else 0)
 
     app = FastAPI(

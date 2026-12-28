@@ -39,16 +39,18 @@ import http.client
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from enum import StrEnum
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, Iterable, Mapping, Protocol
+from typing import Any, BinaryIO, Callable, Iterable, Mapping, Protocol
 from urllib.parse import quote, unquote, urlsplit
 
 from s9k_contrato.ids import sha256_de
@@ -56,7 +58,7 @@ from s9k_contrato.ids import sha256_de
 from .bovedas import Boveda, detectar_bovedas, documentos_de
 from . import http_seguro
 from .credenciales import AlmacenCredenciales, validar_credencial
-from .errores import ConfiguracionInvalida, CredencialNoDisponible, ErrorIntegracion, OrigenNoDisponible, SubidaRechazada, SubidaSinConfirmar
+from .errores import ConfiguracionInvalida, CredencialNoDisponible, ErrorIntegracion, OrigenNoDisponible, SubidaPudoSustituir, SubidaRechazada, SubidaSinConfirmar
 from .externos import validar_url_base
 from .fragmentacion import id_documento
 from .seguridad import buscar_secretos
@@ -261,8 +263,8 @@ _NOMBRE_CONEXION = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 #: Lo único que hace el cliente: listar una carpeta y añadir un fichero que no esté. Nada que mueva, borre o cree carpetas.
 METODOS_WEBDAV = frozenset({"PROPFIND", "PUT"})
 MAX_SUBIDA = 200 * 1024 * 1024
-#: El servidor puede tardar en contestar después de recibirlo entero.
-PLAZO_SUBIDA_S = 120.0
+#: De cada espera (el servidor puede tardar en contestar después de recibirlo entero) y del envío completo.
+PLAZO_SUBIDA_S, PLAZO_ENVIO_S = 120.0, 600.0
 _CUERPO_PROPFIND = (b'<?xml version="1.0" encoding="utf-8"?>'
                     b'<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>')
 MAX_RESPUESTA_WEBDAV = 4 * 1024 * 1024
@@ -293,9 +295,14 @@ class ClienteWebDAV:
 
     def subir(self, carpeta: str, nombre: str, fichero: BinaryIO, tamano: int) -> None:
         """Un fichero nuevo en esa carpeta, que ya tiene que existir. Dos cierres para no pisar nada: se mira antes, y se pide al
-        servidor que lo rechace si ya está (`If-None-Match: *`)."""
-        if any(_igualado(n) == _igualado(nombre) for n, _ in self._contenido(carpeta)):
+        servidor que lo rechace si ya está (`If-None-Match: *`). LÍMITE: con un servidor que no haga caso de esa cabecera, algo que
+        aparezca con ese nombre entre lo uno y lo otro se sustituiría; se sabe por su respuesta, y se dice (`SubidaPudoSustituir`).
+        Pasado `PLAZO_ENVIO_S` se deja de esperar; el envío se corta en cuanto quien llama cierra el fichero."""
+        if any(_igualado(n) == _igualado(nombre) for n, _ in self._contenido(carpeta, con_la_propia=True)):
             raise SubidaRechazada("ya hay algo con ese nombre", codigo="ya_existe")
+        _en_plazo(lambda: self._enviar(carpeta, nombre, fichero, tamano), PLAZO_ENVIO_S)
+
+    def _enviar(self, carpeta: str, nombre: str, fichero: BinaryIO, tamano: int) -> None:
         metodo = "PUT"
         assert metodo in METODOS_WEBDAV
         req = urllib.request.Request(self._url(carpeta) + quote(nombre, safe=""), data=fichero, method=metodo, headers={
@@ -318,11 +325,14 @@ class ClienteWebDAV:
             if getattr(getattr(exc, "reason", exc), "s9k_sin_conexion", False):
                 raise SubidaRechazada("no se pudo conectar") from None
             raise SubidaSinConfirmar(f"la conexión se cortó ({type(exc).__name__})") from None
+        if estado in (200, 204):
+            raise SubidaPudoSustituir(f"el servidor respondió HTTP {estado}")
         if estado != 201:                                      # «creado» es la única respuesta que lo confirma
             raise SubidaSinConfirmar(f"el servidor respondió HTTP {estado}")
 
-    def _contenido(self, relativa: str) -> list[tuple[str, bool]]:
-        """(nombre, si es una carpeta) de lo que hay dentro."""
+    def _contenido(self, relativa: str, *, con_la_propia: bool = False) -> list[tuple[str, bool]]:
+        """(nombre, si es una carpeta) de lo que hay dentro. `con_la_propia`: solo vale si la respuesta trae también la carpeta que se
+        pidió; sin ella no se sabe si lo que falta no está o es que se ha contestado de otra."""
         metodo = "PROPFIND"
         assert metodo in METODOS_WEBDAV
         url = self._url(relativa)
@@ -341,9 +351,12 @@ class ClienteWebDAV:
             raise
         except (OSError, ValueError) as exc:
             raise OrigenNoDisponible(f"{self.conexion.nombre}: no se pudo conectar ({type(exc).__name__})") from None
-        return self._leido(crudo, urlsplit(url).path)
+        dentro, propia = self._leido(crudo, urlsplit(url).path)
+        if con_la_propia and not propia:
+            raise SubidaRechazada("el servidor no contestó de la carpeta pedida", codigo="respuesta_no_valida")
+        return dentro
 
-    def _leido(self, crudo: bytes, propia: str) -> list[tuple[str, bool]]:
+    def _leido(self, crudo: bytes, propia: str) -> tuple[list[tuple[str, bool]], bool]:
         if b"<!DOCTYPE" in crudo.upper() or b"<!ENTITY" in crudo.upper():
             raise OrigenNoDisponible(f"{self.conexion.nombre}: respuesta WebDAV con declaraciones no admitidas",
                                      codigo="respuesta_no_valida")
@@ -352,15 +365,37 @@ class ClienteWebDAV:
         except ET.ParseError:
             raise OrigenNoDisponible(f"{self.conexion.nombre}: respuesta WebDAV ilegible",
                                      codigo="respuesta_no_valida") from None
-        propia = unquote(propia).rstrip("/")
-        out = []
+        nfc = lambda x: unicodedata.normalize("NFC", x)  # noqa: E731  (los acentos pueden volver escritos de otra forma)
+        propia, sale, out = nfc(unquote(propia).rstrip("/")), False, []
         for r in raiz.iter("{DAV:}response"):
             href = r.findtext("{DAV:}href") or ""
             ruta = unquote(urlsplit(href).path).rstrip("/")
             padre, _, nombre = ruta.rpartition("/")
-            if ruta != propia and padre == propia and nombre:
+            sale = sale or nfc(ruta) == propia
+            if nfc(ruta) != propia and nfc(padre) == propia and nombre:
                 out.append((nombre, r.find(".//{DAV:}resourcetype/{DAV:}collection") is not None))
-        return out
+        return out, sale
+
+
+def _en_plazo(hacer: Callable[[], None], plazo_s: float) -> None:
+    """`hacer` en otro hilo, para no esperarlo más de `plazo_s` en total: los plazos de la red son de cada operación."""
+    hecho: Future[None] = Future()
+
+    def hilo() -> None:
+        try:
+            hacer()
+        except BaseException as exc:
+            hecho.set_exception(exc)
+        else:
+            hecho.set_result(None)
+    try:
+        threading.Thread(target=hilo, name="s9k-subida", daemon=True).start()
+    except RuntimeError:
+        raise SubidaRechazada("no caben más hilos") from None
+    try:
+        hecho.result(timeout=plazo_s)
+    except TimeoutError:
+        raise SubidaSinConfirmar("no acabó a tiempo") from None
 
 
 def _igualado(nombre: str) -> str:
@@ -583,19 +618,17 @@ class AdministracionOrigenes:
         nombre = nombre_de_subida(nombre)
         if not 0 < tamano <= MAX_SUBIDA:
             raise SubidaRechazada("está vacío" if tamano <= 0 else "es demasiado grande", codigo="vacio" if tamano <= 0 else "demasiado_grande")
-        donde, fallo = [], None
+        donde = []
         for n in sorted(n for n, f in self._leer().items() if f.get("admite_subidas") is True):
             try:
                 cliente = self._cliente(n)
                 carpeta = self._bovedas_en(cliente)[0].get(vault_id)
-            except ErrorIntegracion as exc:
-                fallo = exc
-                continue
+            except ErrorIntegracion:                           # podría ser esta la suya, o tenerla también: no se elige otra a ciegas
+                raise SubidaRechazada("no se ha podido mirar en todas las conexiones que las admiten", codigo="sin_mirar") from None
             if carpeta is not None:
                 donde.append((n, cliente, carpeta))
         if not donde:
-            raise SubidaRechazada("no se pudo mirar en el servidor", codigo="origen_no_disponible") if fallo else \
-                SubidaRechazada("ninguna conexión que las admita tiene esa bóveda", codigo="sin_conexion")
+            raise SubidaRechazada("ninguna conexión que las admita tiene esa bóveda", codigo="sin_conexion")
         if len(donde) > 1:                                     # dos cuentas con una carpeta que se llama igual: no se adivina
             raise SubidaRechazada("la tiene más de una conexión", codigo="varias_conexiones")
         n, cliente, carpeta = donde[0]
