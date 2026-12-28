@@ -60,5 +60,5 @@ Ningún acceso implica credenciales en el repositorio. Las credenciales se entre
 | Material de calibración | Como `SourceChunk` entregados por B | Completo | Completo |
 | Material reservado, gold y emparejamientos de diciembre | **Ninguno** | Custodia | Lectura para auditar |
 | VM105 (instalación anterior y Neo4j de producción) | Ninguno | Ninguno; en B10, retirada de los restos exclusivos de S9-Knowledge con autorización. *Hasta el 19-12-2026: lectura hasta B08 y escritura con autorización en B08 y B10* | Ninguno sin autorización |
-| Nextcloud (NextS9) | Ninguno | Lectura con el usuario de servicio (rclone en solo lectura, sin `--allow-other`, montado en VM110) | Ninguno |
+| Nextcloud (NextS9) | Ninguno | Lectura con el usuario de servicio (rclone en solo lectura, sin `--allow-other`, montado en VM110). Escritura: solo crear ficheros nuevos al subirlos desde la web (DO-18) | Ninguno |
 | Router, VM104 e hipervisor | Ninguno | Ninguno; en B08, cambio del destino de S9-Knowledge en el proxy de VM104 con autorización | Ninguno |
