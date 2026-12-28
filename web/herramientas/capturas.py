@@ -103,6 +103,9 @@ def poblar(w: Puesto) -> None:
         l.afirma(l.referir(BRUNO), "pierde", f"un remo ({x})", l.frase(f"Bruno pierde un remo ({x})"), clave=f"retirar-{x}")
     m.lote(l)
     w.lectura.publicado(V)
+    for f in ("planos/muelle.dwg", "voces/taberna.mp3"):      # no se leen: salen aparte
+        w.fichero(f)
+    (w.origen.parent / "sin-preparar").mkdir()
     con_la_cola_en_marcha(w)
 
 
@@ -212,6 +215,8 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("conexiones", "raíz", "/administracion/conexiones"), Pagina("conexion", "raíz", "/administracion/conexiones/{conexion}"),
         Pagina("administrar-bovedas", "raíz", "/administracion/bovedas"),
         Pagina("publicar-boveda", "raíz", "/administracion/bovedas/{vault_id}/publica"),
+        Pagina("nombre-boveda", "raíz", "/administracion/bovedas/{vault_id}/nombre"),
+        Pagina("preparar-boveda", "raíz", "/administracion/bovedas/{vault_id}/nombre", ids={"vault_id": "sin-preparar"}),
         Pagina("cuentas", "raíz", "/administracion/cuentas"), Pagina("cuenta-ajena", "raíz", "/administracion/cuentas/{persona_id}"),
         Pagina("accesos", "raíz", "/administracion/accesos/{persona_id}"),
         Pagina("accesos-ninguno", "raíz", "/administracion/accesos/{persona_id}", ids={"persona_id": w["ajena"]}),

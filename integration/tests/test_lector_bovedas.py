@@ -367,6 +367,11 @@ def test_una_entrada_ilegible_no_aborta_la_boveda_ni_las_demas(arbol):
     tipos = {(x.tipo, x.vault_id, x.ruta, x.motivo) for x in s}
     assert ("omitido", V1, "cerrada", "carpeta_ilegible") in tipos
     assert ("omitido", V1, "mal\ufffd.md", "nombre_no_utf8") in tipos
+    dichos = [(x["motivo"], x["ruta"]) for x in lector.omitidos(V1)]
+    assert dichos == [("carpeta_ilegible", "cerrada"), ("formato_no_soportado", "foto.xyz"), ("nombre_no_utf8", "mal\ufffd.md")]
+    (base / "foto.xyz").unlink()
+    lector.pasada()                                          # lo que ya se puede leer o ya no está deja de constar
+    assert [x["ruta"] for x in lector.omitidos(V1)] == ["mal\ufffd.md"] and not lector.omitidos(vault_id_de("Segunda"))
     assert ("alta", V1, "b.txt", None) in tipos and ("alta", vault_id_de("Segunda"), "s.md", None) in tipos
 
 

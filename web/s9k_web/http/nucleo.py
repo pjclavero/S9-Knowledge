@@ -1,7 +1,6 @@
 """Lo común de todas las rutas: servicios, ajustes, plantillas y quién pide."""
 from __future__ import annotations
 
-import contextlib
 import ipaddress
 import re
 import time
@@ -48,6 +47,8 @@ AVISOS = {
     "tope_cambiado": "Última sesión cambiada. Vale desde ahora.",
     "excepcional_cerrado": "Acceso excepcional cerrado.",
     "aviso_visto": "Aviso dado por visto. Lo publicado sigue igual.",
+    "boveda_preparada": "Preparada. Ya puedes crear campañas y dar acceso y permisos en ella, aunque todavía no se haya leído ningún documento.",
+    "boveda_con_otro_nombre": "Nombre cambiado.",
     "boveda_publicada": "La bóveda es pública desde ahora. Se ha avisado a quienes dirigen algo en ella.",
     "personaje_cambiado": "Personaje cambiado. Vale desde ahora.",
     "sesion_registrada": "Sesión guardada.",
@@ -200,15 +201,9 @@ class Web:
             raise ListaNoDisponible from None
 
     def nombres_de_bovedas(self, yo: str, cuales: set[str]) -> dict[str, str]:
-        """Cómo se llama cada una, para quien administra el sistema: lo dice la administración de accesos, por las cuentas que entran en ella.
-        De la que aún no tiene nada publicado, o no tiene a nadie, su identificador; también si dos se llaman igual."""
-        res: dict[str, str] = {}
-        for c in self.s.cuentas.cuentas(yo):
-            if cuales <= {*res}:
-                break
-            with contextlib.suppress(NoDisponible):           # la página vale igual con los identificadores
-                for v in self.accesos().accesos_de(yo, c["persona_id"]):
-                    res |= {v.vault_id: x.ambito.nombre for x in v.ambitos if x.ambito.ambito_id == ambito_raiz(v.vault_id)}
+        """Cómo se llama cada una, para quien administra el sistema. De la que aún no está preparada, su identificador; si dos se llaman
+        igual, las dos cosas."""
+        res = {v: n for v, n in self.accesos().nombres_de_bovedas(yo, cuales).items() if n}
         nombres = [res.get(v) for v in cuales]
         return {v: f"{res[v]} ({v})" if v in res and nombres.count(res[v]) > 1 else res.get(v, v) for v in cuales}
 

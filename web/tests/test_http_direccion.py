@@ -13,7 +13,7 @@ from http_cliente import Navegador, a_la_vista, campos, montar
 from mundo import ANA, BRUNO, EVA, P1_, P2_, R, V, Destinatario, Lote, Mundo, corregir, derive_id
 from ocultaciones import dos_nombres, oculto, ocultos_en
 from puesto import CLAVE, Puesto
-from s9k_contrato.ids import sesion_id
+from s9k_contrato.ids import ambito_raiz, sesion_id
 from s9k_integracion.escritor import modelo as M
 from s9k_web import textos
 from s9k_web.acceso import Seleccion
@@ -132,6 +132,31 @@ def test_publicar_una_boveda_y_dejar_de_publicarla(w):
     datos = {**campos(raiz.ver(ruta).texto, ruta), "motivo": "fue un error"}
     assert "clave" not in datos and raiz.enviar(ruta, datos).estado == 303 and not abierta()
     assert raiz.ver("/administracion/bovedas/no-existe/publica").estado == 404
+
+
+def test_una_boveda_recien_puesta_se_prepara_se_reparte_y_se_ve_leer_sin_nada_publicado(w):
+    """El recorrido entero de la primera vez, por las páginas."""
+    nueva, app = "boveda-nueva", montar(w)
+    w.fichero(f"../{nueva}/uno.md")
+    w.fichero(f"../{nueva}/plano.dwg")
+    w.pasadas()
+    raiz, x, panel = dentro(app, "raíz"), dentro(app, "ajena"), "/administracion/bovedas"
+    ruta, amb = f"{panel}/{nueva}/nombre", ambito_raiz(nueva)
+    assert raiz.enviar(f"/administracion/accesos/{w['ajena']}", {"csrf": raiz.csrf(), "cambio": "dar", "vault_id": nueva, "motivo": "la dirigirá"}).estado == 303
+    for p in (panel, "/administracion/cola", f"/administracion/ambitos/{nueva}/{amb}", f"/administracion/accesos/{w['ajena']}"):
+        assert f'href="{ruta}"' in raiz.ver(p).texto, p
+    assert x.ver(f"/bovedas/{nueva}").estado == 404 and x.ver(ruta).estado == 403 and raiz.ver(f"{panel}/no-existe/nombre").estado == 404
+    datos = {**campos(raiz.ver(ruta).texto, ruta), "nombre": "Las Marismas", "motivo": "primera ingesta"}
+    for cambio, estado in (({"nombre": " "}, 400), ({"motivo": " "}, 400), ({"csrf": "0" * 64}, 403)):
+        assert raiz.enviar(ruta, {**datos, **cambio}).estado == estado, cambio
+    assert x.enviar(ruta, {**datos, "csrf": x.csrf()}).estado == 403 and x.ver(f"/bovedas/{nueva}").estado == 404
+    assert raiz.enviar(ruta, datos).cabecera("location") == f"{panel}?aviso=boveda_preparada"
+    assert "Las Marismas" in raiz.ver(panel).texto and f'href="{ruta}"' not in raiz.ver("/administracion/cola").texto
+    suyo = f"/administracion/accesos/{w['ajena']}/{nueva}/{amb}"
+    assert raiz.enviar(suyo, {"csrf": raiz.csrf(), "que": "permisos", "permiso": "dirigir", "motivo": "la dirige"}).estado == 303
+    p = " ".join(a_la_vista(x.ver(f"/bovedas/{nueva}/procesamiento").texto).split())
+    assert "uno.md" in p and "Pendiente" in p and "Formato no soportado" in p and "plano.dwg" in p
+    assert raiz.enviar(ruta, {**datos, "nombre": "El Delta"}).cabecera("location") == f"{panel}?aviso=boveda_con_otro_nombre"
 
 
 def test_solo_donde_se_juega_se_habla_de_sesiones_y_personajes(w):
