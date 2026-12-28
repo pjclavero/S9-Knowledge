@@ -812,6 +812,7 @@ class Worker:
         from .comprobacion import NUM_CTX, contexto_de_ambito, ejecutar
         from .documentos import leer_fuente
         from .fragmentacion import fragmentar
+        from .idioma import detectar_idioma
 
         job, vault = t["job_id"], t["vault_id"]
         revision = int(t.get("revision") or 1)
@@ -850,6 +851,7 @@ class Worker:
             return fragmentar(doc, vault_id=vault, vault_path=t["ruta"], source_hash=t["source_hash"],
                               document_revision=revision, run_id=derive_id("run", vault, job), job_id=job,
                               config_snapshot_id=config_id("worker", version),
+                              language=detectar_idioma(doc.texto),      # el análisis carga el modelo de ese idioma
                               max_caracteres=self.max_caracteres, document_id=t["document_id"],
                               ambito=ambito, visibilidad_documental=nivel)
         document_id = t["document_id"] or derive_id("doc", vault, t["ruta"])
