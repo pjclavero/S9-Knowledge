@@ -9,11 +9,16 @@ Configuración (JSON, por fichero; nunca secretos, que viven en el almacén cifr
     {"raiz": "/montaje/bovedas", "estado": "/var/lib/…/ingesta", "evaluacion": "no-es-evaluacion",
      "motor": "s9k_engine:crear_motor", "proveedores": "/…/proveedores", "escritor_opciones": {},
      "worker_id": "worker-1", "estable_s": 120, "espera_s": 60, "plazo_s": 7200, "latido_s": 30,
-     "huerfanos_s": 300, "max_bytes": 536870912, "max_caracteres": 4000}
+     "huerfanos_s": 300, "max_bytes": 536870912, "max_caracteres": 1200}
 
 Opcionales con el valor medido con er9 por defecto: `max_caracteres` 1200, `max_caracteres_ventana` 1200,
 `max_salida_tokens` 3072 y `lote_fragmentos` 1 (cada lote cubre ventanas completas y se publica al terminar);
-`retener_intermedios_s`, `caducidad_intermedios_s` y `limpieza_cada_s`, la retención de los intermedios. El worker NO
+`retener_intermedios_s`, `caducidad_intermedios_s` y `limpieza_cada_s`, la retención de los intermedios.
+`espera_analisis_max_s` (1800): tope de la espera del turno de Stanza; después, el trabajo se aplaza con el motivo
+del coordinador. Se rechazan al arrancar (código 2): `max_caracteres` o `max_caracteres_ventana` mayores que la
+ventana de la reserva de Stanza; con coordinador, un proveedor de Ollama que el coordinador no vería (otra URL que
+`S9K_OLLAMA_URL`, otro modelo que `S9K_MODELOS_PRODUCTO`) o con `keep_alive` negativo; y el motor por defecto sin
+`S9K_STANZA_DIR`. El worker NO
 se lanza bajo `recursos ejecutar`: con `S9K_RECURSOS_DIR` toma él sus reservas por fase (Stanza en un proceso hijo con
 `stanza_coref`; el modelo con `fase_llm`), y nunca las dos a la vez.
 
@@ -40,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import signal
 import sys
@@ -56,7 +62,7 @@ SALIDA_OK, SALIDA_INCOMPLETA, SALIDA_CONFIG, SALIDA_DEPENDENCIA, SALIDA_PARADA =
 CAMPOS = {"raiz", "estado", "evaluacion", "motor", "proveedores", "worker_id", "estable_s", "espera_s",
           "plazo_s", "latido_s", "huerfanos_s", "max_bytes", "max_caracteres", "escritor_opciones",
           "lote_fragmentos", "max_caracteres_ventana", "max_salida_tokens", "retener_intermedios_s",
-          "caducidad_intermedios_s", "limpieza_cada_s"}
+          "caducidad_intermedios_s", "limpieza_cada_s", "espera_analisis_max_s"}
 OBLIGATORIOS = {"raiz", "estado", "evaluacion"}
 _SECRETO = re.compile(r"(clave|secret|token|passw|contrase|api[_-]?key|credencial|bearer|auth)", re.IGNORECASE)
 INCOMPLETOS = {"parcial", "fallido"}
@@ -77,7 +83,9 @@ def leer_config(ruta: Path) -> dict[str, Any]:
         raise ConfiguracionInvalida(f"configuración ilegible: {type(exc).__name__}") from None
     if not isinstance(cfg, dict):
         raise ConfiguracionInvalida("la configuración debe ser un objeto JSON")
-    secretas = [k for k in _claves(cfg) if _SECRETO.search(k)]
+    # `max_salida_tokens` es un tope: solo pasa como número y en su sitio; con ese nombre, un texto sigue siendo sospechoso.
+    resto = {k: v for k, v in cfg.items() if not (k == "max_salida_tokens" and type(v) is int)}
+    secretas = [k for k in _claves(resto) if _SECRETO.search(k)]
     if secretas:   # se nombra la clave, nunca el valor
         raise ConfiguracionInvalida(f"la configuración no admite secretos ({', '.join(secretas)}): "
                                     "van al almacén cifrado de credenciales")
@@ -95,6 +103,9 @@ def leer_config(ruta: Path) -> dict[str, Any]:
             r = Path(cfg[campo]).resolve()
             if r == raiz or raiz in r.parents:
                 raise ConfiguracionInvalida(f"{campo}: no puede vivir dentro de las bóvedas (solo lectura)")
+    from .worker import MAX_CARACTERES_MEDIDO, VENTANA_MEDIDA, comprobar_ventana
+    comprobar_ventana(int(cfg.get("max_caracteres", MAX_CARACTERES_MEDIDO)),
+                      int(cfg.get("max_caracteres_ventana", VENTANA_MEDIDA)))
     if not raiz.is_dir():
         raise ConfiguracionInvalida("raiz: no es un directorio montado")
     return cfg
@@ -144,13 +155,18 @@ def _construir(cfg: dict[str, Any], escritor: Any):
     ventana = int(cfg.get("max_caracteres_ventana", VENTANA_MEDIDA))
     # Perezoso y SIN Stanza: el worker es la fase LLM; el análisis de Stanza va en su proceso hijo.
     fabrica = lambda: cargar_motor_llm(motor, ventana)  # noqa: E731
+    if motor == MOTOR_POR_DEFECTO and not os.environ.get("S9K_STANZA_DIR"):
+        raise ConfiguracionInvalida("S9K_STANZA_DIR no está definida: el análisis lingüístico no tendría Stanza")
     kw = {k: float(cfg[k]) for k in ("plazo_s", "latido_s", "huerfanos_s", "retener_intermedios_s",
-                                     "caducidad_intermedios_s", "limpieza_cada_s") if k in cfg}
+                                     "caducidad_intermedios_s", "limpieza_cada_s", "espera_analisis_max_s")
+          if k in cfg}
     kw.update({k: int(cfg[k]) for k in ("max_bytes", "max_caracteres", "lote_fragmentos", "max_caracteres_ventana",
                                         "max_salida_tokens") if k in cfg})
     worker = Worker(cola=cola, raiz=Path(cfg["raiz"]), escritor=escritor, crear_lookup=crear_lookup,
                     evaluacion=cfg["evaluacion"], fabrica_motor=fabrica, motor_spec=motor, administracion=administracion,
                     worker_id=str(cfg.get("worker_id", "worker")), dir_reanudacion=estado / "reanudacion-ocr", **kw)
+    if administracion is not None:
+        worker.conjunto()       # al arrancar: el coordinador tiene que ver el modelo del producto (si no, código 2)
     return lector, worker
 
 
