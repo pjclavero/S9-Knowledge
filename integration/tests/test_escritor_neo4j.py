@@ -13,7 +13,7 @@ from escritor_almacen_neo4j import abrir_puerto, almacen_neo4j
 from escritor_fabrica import CAMPANA, P1, RAIZ, V, Lote, Reloj, ent
 from s9k_contrato.ids import derive_id
 from s9k_contrato.publicacion import ESPACIO_CANONICO, RESERVADOS_GRAPHITI
-from s9k_integracion.escritor import EscritorCanonico, migrar_claves, modelo as M, reclasificar_ambito
+from s9k_integracion.escritor import EscritorCanonico, migrar_claves, modelo as M, preparar_esquema, reclasificar_ambito
 from s9k_integracion.escritor.estado import Borrador, Enlace, Plan, _enlaces
 from s9k_integracion.escritor.lectura import cadena_del_catalogo
 from s9k_integracion.escritor.neo4j_almacen import (
@@ -159,6 +159,44 @@ def test_migracion_repetible_y_detecta_lo_que_falta():
     finally:                                                 # el esquema es el de toda la sesión: se deja completo
         if nombre not in _presentes(puerto):
             puerto.escribir(lambda ej: ej(f"DROP CONSTRAINT {nombre} IF EXISTS", {}))
+        migrar(puerto)
+
+
+@pytest.mark.parametrize("hay", ["nada", "lo de otros"])
+def test_la_orden_prepara_el_esquema_sin_tocar_lo_de_otros(real, monkeypatch, capsys, hay):
+    """De punta a punta por su `main`: en un servidor vacío, y en uno con nodos y esquema ajenos, también con el id de esta bóveda."""
+    puerto, nombre = real.puerto, "s9kafirmacion_clave_logica_unico"
+    monkeypatch.setenv("S9K_NEO4J_URL", os.environ["S9K_NEO4J_PRUEBAS_URL"])
+    monkeypatch.delenv("S9K_NEO4J_CLAVE_FICHERO", raising=False)
+
+    def orden():
+        return preparar_esquema.main([]), json.loads(capsys.readouterr().out)
+
+    def ajeno():
+        return puerto.leer(lambda ej: [*ej("MATCH (n:Ajena) RETURN properties(n) AS p, COUNT { (n)--() } AS r ORDER BY n.id", {}),
+                                       *ej("SHOW CONSTRAINTS YIELD name, labelsOrTypes, properties WHERE name = 'ajena_unica' "
+                                           "RETURN name, labelsOrTypes, properties", {})])
+    try:
+        for n in definiciones_esquema():
+            puerto.escribir(lambda ej, n=n: ej(f"DROP {'CONSTRAINT' if n.endswith('_unico') else 'INDEX'} {n} IF EXISTS", {}))
+        if hay == "lo de otros":
+            puerto.escribir(lambda ej: ej("CREATE CONSTRAINT ajena_unica FOR (n:Ajena) REQUIRE n.id IS UNIQUE", {}))
+            puerto.escribir(lambda ej: ej("CREATE (:Ajena {id: $v, vault_id: $v})-[:AJENA]->(:Ajena {id: 'x', vault_id: $v})", {"v": V}))
+        antes = ajeno()
+        assert len(antes) == (3 if hay == "lo de otros" else 0)
+        assert orden() == (0, {"creado": sorted(definiciones_esquema())})
+        assert orden() == (0, {"creado": []})
+        l = Lote()
+        l.entidad("Ana", l.frase("Ana acecha"))
+        assert EscritorCanonico(AlmacenNeo4j(puerto), Reloj()).publish(*l.lote()).state == "publicado"
+        assert ajeno() == antes
+        puerto.escribir(lambda ej: ej(f"DROP CONSTRAINT {nombre}", {}))
+        puerto.escribir(lambda ej: ej(f"CREATE CONSTRAINT {nombre} FOR (n:Ajena) REQUIRE n.otra IS UNIQUE", {}))
+        rc, dicho = orden()
+        assert rc == 1 and dicho["error"] == "esquema_incompleto" and nombre in dicho["mensaje"] and ajeno() == antes
+    finally:                                                 # el esquema es el de toda la sesión: se deja completo
+        for n in ("ajena_unica", nombre):
+            puerto.escribir(lambda ej, n=n: ej(f"DROP CONSTRAINT {n} IF EXISTS", {}))
         migrar(puerto)
 
 

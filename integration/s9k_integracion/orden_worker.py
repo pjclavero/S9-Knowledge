@@ -105,6 +105,8 @@ def construir(cfg: dict[str, Any], escritor: Any = None):
     después de tener el escritor, se cierra antes de propagar el error."""
     escritor = escritor if escritor is not None else _escritor_b06(cfg.get("escritor_opciones", {}))
     try:
+        if callable(getattr(escritor, "exigir_esquema", None)):
+            escritor.exigir_esquema()                        # antes de leer nada ni llamar al modelo
         return _construir(cfg, escritor)
     except BaseException:
         if callable(getattr(escritor, "cerrar", None)):
