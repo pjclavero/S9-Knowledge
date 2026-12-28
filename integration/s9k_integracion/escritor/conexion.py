@@ -79,9 +79,9 @@ def crear_escritor(*, base: str | None = None) -> EscritorCanonico:
     return EscritorCanonico(AlmacenNeo4j(PuertoNeo4j(driver, base)))
 
 
-def con_escritor(trabajo: Callable[[EscritorCanonico], int]) -> int:
+def con_escritor(trabajo: Callable[[EscritorCanonico], int], *, base: str | None = None) -> int:
     try:
-        escritor = crear_escritor()
+        escritor = crear_escritor(base=base)
     except ConfiguracionInvalida as e:
         raise SystemExit(str(e)) from None
     try:

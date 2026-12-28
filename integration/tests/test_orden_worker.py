@@ -9,8 +9,11 @@ import pytest
 
 from s9k_integracion import orden_worker, recursos
 from s9k_integracion.errores import DependenciaSistemaAusente
+from s9k_integracion.escritor import EscritorCanonico
+from s9k_integracion.escritor.neo4j_almacen import AlmacenNeo4j
 
 from test_cola_worker import TEXTO, EscritorDoble, MotorDoble
+from test_escritor_neo4j import PuertoGrabador
 
 VIEJO = time.time() - 3600
 
@@ -66,6 +69,37 @@ def test_parada_de_emergencia_sale_con_7_y_queda_pendiente_de_decision(cfg, tmp_
     _main(tmp_path, cfg, capsys=capsys)
     rc, r = _main(tmp_path, cfg, capsys=capsys)
     assert rc == 7 and r["pendientes_de_decision"]["trabajos"] == 1 and "guarda_emergencia" in r["parada"]
+
+
+class PuertoDelWorker(PuertoGrabador):
+    def __init__(self, esquema=True, falla=None):
+        super().__init__(esquema)
+        self.falla, self.cerrado = falla, False
+
+    def leer(self, trabajo):
+        if self.falla is not None:
+            raise self.falla
+        return trabajo(self._ejecutar)
+
+    def cerrar(self):
+        self.cerrado = True
+
+
+@pytest.mark.parametrize("puerto, dice", [
+    (PuertoDelWorker(esquema=False), "s9k_integracion.escritor.preparar_esquema"),
+    (PuertoDelWorker(falla=PermissionError("bolt://direccion-privada")), "PermissionError")])
+def test_sin_poder_publicar_no_se_empieza(cfg, tmp_path, capsys, puerto, dice):
+    """Sale con 2 antes de leer documentos o de cargar el motor, y sin repetir lo que diga el controlador."""
+    cfg["motor"] = "no_existe:motor"
+    rc, r = _main(tmp_path, cfg, capsys=capsys, escritor=EscritorCanonico(AlmacenNeo4j(puerto)))
+    assert rc == 2 and dice in r["error"] and "privada" not in r["error"]
+    assert puerto.cerrado and not (tmp_path / "estado").exists() and all(q.startswith("SHOW") for q, _ in puerto.sentencias)
+
+
+def test_con_el_esquema_completo_o_el_servidor_caido_si_se_empieza():
+    """Caído, aún no se sabe: los trabajos esperan, como siempre, y se comprueba al publicar."""
+    for puerto in (PuertoDelWorker(), PuertoDelWorker(falla=ConnectionError())):
+        EscritorCanonico(AlmacenNeo4j(puerto)).exigir_esquema()
 
 
 @pytest.mark.parametrize("cambio", [

@@ -58,6 +58,7 @@ from s9k_contrato.motor import EngineContext, EngineSettings
 from .administracion_proveedores import NO_ES_EVALUACION
 from .cola import Cola
 from .errores import ConfiguracionInvalida, ErrorIntegracion, OrigenNoDisponible, ParadaFinal, es_pasajero
+from .errores import EsquemaIncompleto
 from .politica import EVALUACIONES
 from .uso import con_uso
 
@@ -615,6 +616,9 @@ class Worker:
                         if getattr(self.escritor, "admite_vigente", False) and None not in vigente:
                             extra["vigente"] = vigente
                         recibo = self.escritor.publish(batch, {c.chunk_id: c for c in lote}, **extra)
+                    except EsquemaIncompleto as exc:         # tampoco se publicaría ningún otro: no se gasta más inferencia
+                        raise ParadaFinal("esquema_incompleto: a Neo4j le faltan restricciones o índices del escritor "
+                                          "(python -m s9k_integracion.escritor.preparar_esquema)") from exc
                     except Exception as exc:  # noqa: BLE001
                         if es_pasajero(exc):             # lo confirmado se queda; el resto, más tarde
                             return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible", avisos)

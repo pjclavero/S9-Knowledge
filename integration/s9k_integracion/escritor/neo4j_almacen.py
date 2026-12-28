@@ -17,6 +17,7 @@ import re
 from collections import defaultdict
 from typing import Any, Callable, Protocol, Sequence, TypeVar
 
+from ..errores import EsquemaIncompleto
 from . import modelo as M
 from .estado import Enlace, Plan, Registro
 
@@ -27,10 +28,6 @@ Ejecutar = Callable[[str, dict[str, Any]], list[dict[str, Any]]]
 VERSION_ESQUEMA = 1
 TIPOS_RELACION = frozenset(t for refs in M.REFERENCIAS.values() for t, _ in refs.values())
 _IDENT = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
-
-
-class EsquemaIncompleto(RuntimeError):
-    """Faltan restricciones o índices: sin ellos no hay garantía de unicidad y no se escribe."""
 
 
 class EscrituraIncoherente(RuntimeError):
@@ -132,7 +129,7 @@ def comprobar_esquema(puerto: PuertoSesion) -> None:
     faltan = sorted(set(sentencias_esquema()) - _presentes(puerto))
     if faltan:
         raise EsquemaIncompleto(f"faltan en el servidor, o tienen otra definición: {', '.join(faltan)}. "
-                                "Ejecuta la migración antes de publicar.")
+                                "Antes de publicar: python -m s9k_integracion.escritor.preparar_esquema")
 
 
 def migrar(puerto: PuertoSesion) -> list[str]:
@@ -233,6 +230,12 @@ class AlmacenNeo4j:
 
     def cerrar(self) -> None:
         self._puerto.cerrar()                                # type: ignore[attr-defined]
+
+    def comprobar_esquema(self) -> None:
+        comprobar_esquema(self._puerto)
+
+    def preparar_esquema(self) -> list[str]:
+        return migrar(self._puerto)
 
     def en_transaccion(self, vault_id: str, trabajo: Callable[[_Transaccion], T]) -> T:
         if not self._comprobado:

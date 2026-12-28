@@ -17,7 +17,7 @@ from s9k_integracion import recursos
 from s9k_integracion.administracion_proveedores import NO_ES_EVALUACION
 from s9k_integracion.errores import ConfiguracionInvalida
 from s9k_integracion.cola import Cola, ParadasSinVer
-from s9k_integracion.errores import ParadaFinal
+from s9k_integracion.errores import EsquemaIncompleto, ParadaFinal
 from s9k_integracion.worker import SALIDA_PARADA, Worker, hash_fichero
 
 TEXTO = ("Ana vive en Roma con su hermano.\n\nEl hermano de Ana trabaja en el puerto.\n\n"
@@ -282,6 +282,18 @@ def test_sin_ningun_texto_legible_el_trabajo_falla(entorno, monkeypatch):
     p = cola.progreso(job)
     assert p.state == JobState.fallido and p.issues[0].code == "sin_texto_legible" and motor.llamadas == []
     assert len([i for i in p.issues if i.code == "pagina_sin_texto"]) == 5
+
+
+def test_sin_esquema_en_neo4j_se_detiene_la_cola_y_no_se_gasta_mas_inferencia(entorno):
+    raiz, cola, job, _, doc = entorno
+    (doc.parent / "b.txt").write_text(TEXTO + "\n\nY vuelven.", encoding="utf-8")
+    otro = cola.encolar("boveda-a", "BovedaA", "notas/b.txt", hash_fichero(doc.parent / "b.txt"))
+    motor, esc = MotorDoble(), EscritorDoble(falla=EsquemaIncompleto("faltan en el servidor"))
+    assert _worker(raiz, cola, motor, esc).ejecutar(espera_s=0) == SALIDA_PARADA
+    assert (len(motor.llamadas), esc.llamadas) == (1, 1)
+    t = cola.trabajo(job)
+    assert t["estado"] == "parcial" and t["requiere_decision"] == 1 and cola.trabajo(otro)["estado"] == "pendiente"
+    assert "preparar_esquema" in cola.parada()["motivo"] and cola.reclamar("otro") is None
 
 
 def test_parada_durante_la_lectura_cierra_el_trabajo_y_detiene_la_cola(entorno, monkeypatch):

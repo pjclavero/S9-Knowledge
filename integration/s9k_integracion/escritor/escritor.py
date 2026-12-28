@@ -28,6 +28,7 @@ from s9k_contrato.publicacion import (
 )
 from s9k_contrato.web import ContextoLector
 
+from ..errores import ConfiguracionInvalida, EsquemaIncompleto, es_pasajero
 from . import alcance, catalogo, fuentes, modelo as M, reclasificacion, repaso, resolucion
 from .alcance import CLAVE_DUPLICADA, puede_nombrarse
 from .contexto import Contexto, NoAplicable, ambito_ref
@@ -281,6 +282,22 @@ class EscritorCanonico:
         cerrar = getattr(self._almacen, "cerrar", None)
         if cerrar is not None:
             cerrar()
+
+    # ------------------------------------------------------------- esquema
+    def preparar_esquema(self) -> list[str]:
+        """Crea lo que falte de sus restricciones e índices y devuelve los nombres. `EsquemaIncompleto` si algo choca."""
+        return self._almacen.preparar_esquema()              # type: ignore[attr-defined]
+
+    def exigir_esquema(self) -> None:
+        """Para quien va a trabajar mucho antes de publicar: `ConfiguracionInvalida` si no se podría. Con el servidor caído no se
+        sabe: no dice nada, y se comprueba al publicar."""
+        try:
+            self._almacen.comprobar_esquema()                # type: ignore[attr-defined]
+        except EsquemaIncompleto as e:
+            raise ConfiguracionInvalida(f"el esquema de Neo4j no está completo: {e}") from None
+        except Exception as e:  # noqa: BLE001
+            if not es_pasajero(e):                           # sin su mensaje: puede llevar la dirección del servidor
+                raise ConfiguracionInvalida(f"no se puede comprobar el esquema de Neo4j: {type(e).__name__}") from None
 
     # ------------------------------------------------------------- mantenimiento
     def migrar_claves(self, vault_id: str, autor: str, motivo: str, *, simular: bool = True,
