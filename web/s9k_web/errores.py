@@ -263,7 +263,7 @@ class NoSePuedeSubir(OrdenNoAplicable):
     }
 
     def __init__(self, codigo: str) -> None:
-        super().__init__(codigo)
+        super().__init__()
         self.codigos = [codigo]
         self.mensaje_es = "No se ha subido. " + self.MOTIVOS.get(codigo, "El servidor de los documentos no ha respondido o no lo admite.")
 

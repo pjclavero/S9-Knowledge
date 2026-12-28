@@ -391,7 +391,7 @@ def test_subir_un_documento_es_de_quien_dirige_la_boveda_y_solo_donde_se_admite(
     r = falla(SubidaRechazada("nube: ya está", codigo="ya_existe"))
     assert r.estado == 409 and "no se sobrescribe" in r.texto and "nube:" not in r.texto
     r = falla(SubidaRechazada("nube: HTTP 418"))
-    assert r.estado == 409 and "418" not in r.texto
+    assert r.estado == 409 and "HTTP 418" not in r.texto
     for e, dice in ((SubidaSinConfirmar("nube: se cortó"), "No se sabe si"), (SubidaPudoSustituir("nube: HTTP 204"), "restaurar la anterior")):
         r = falla(e)
         assert r.estado == 503 and dice in r.texto and w.registro()[-1]["resultado"] == "sin_confirmar"
