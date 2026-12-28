@@ -131,9 +131,10 @@ def motivos_de_rechazo(b: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | No
 
 class PlanificadorLote:
     def __init__(self, cx: Contexto, lote: KnowledgeBatch, chunks: Mapping[str, SourceChunk] | None,
-                 version: Iterable[SourceChunk] = ()) -> None:
-        """`version`: todos los fragmentos de la versión del documento, si se tienen; solo se mira su texto."""
-        self.cx, self.b, self.lote = cx, cx.b, lote
+                 version: Iterable[SourceChunk] = (), *, sin_texto: bool = False) -> None:
+        """`version`: todos los fragmentos de la versión del documento, si se tienen; solo se mira su texto. `sin_texto`: es un lote
+        guardado, y sus fragmentos no lo llevan (`reclasificacion.guardar_lote`)."""
+        self.cx, self.b, self.lote, self.sin_texto = cx, cx.b, lote, sin_texto
         self.chunks, self.version = dict(chunks or {}), list(version)
         self._seguimientos: dict[tuple[str, int, str], Seguimiento] = {}
         self._herencias: dict[str, Herencia] = {}             # fragmento o cita del lote -> lo que hereda
@@ -376,7 +377,8 @@ class PlanificadorLote:
     def _contra_fragmentos(self) -> list[Rejection]:
         """Un fragmento publicado no cambia de texto: con el mismo id y otro texto (otra lectura del mismo original), lo citado se
         comprobaría contra uno y se enseñaría como del otro. Se comparan sus palabras, también las de sus regiones, y, en la misma versión,
-        su sitio. De los que se publicaron sin fragmentos (1.1.0) no consta el texto."""
+        su sitio. De los que se publicaron sin fragmentos (1.1.0) no consta el texto. De un lote guardado, que ya se comparó al llegar, solo
+        el sitio."""
         ids = {*self.chunks, *(e.chunk_id for e in self.lote.evidences)}
         self.b.precargar(M.FRAGMENTO, ids)
         r = []
@@ -387,7 +389,7 @@ class PlanificadorLote:
             if ch is None:
                 r.append(Rejection(object_id=i, code=FRAGMENTO_DISTINTO, message_es=(
                     "El lote cita un fragmento ya publicado y no lo trae: no se puede comprobar que su texto sea el mismo.")))
-            elif huella_de(ch) != f.get("texto_huella") or (
+            elif (not self.sin_texto and huella_de(ch) != f.get("texto_huella")) or (
                     ch.document_revision == f.get("revision_documento") and (ch.char_start, ch.char_end) != (f["inicio"], f["fin"])):
                 r.append(Rejection(object_id=i, code=FRAGMENTO_DISTINTO, message_es=(
                     "El fragmento ya está publicado con otro texto o en otro sitio del documento: no se publica nada de este lote.")))
