@@ -242,6 +242,19 @@ def test_o_cada_perspectiva_conserva_su_conocimiento():
     assert ve(est_u, sin) and not ve(est_u, cx) and not ve(est_u, ctx(usuario=U2))
 
 
+def test_1_2_1_quien_dirige_ve_lo_de_grupos_y_personajes_de_su_partida_y_nada_mas():
+    dirige = ctx(permisos={P1: {"dirigir"}})
+    for nivel in ("grupo", "personaje"):
+        assert ve(estado(nivel, P1), dirige)                                      # sin concesión
+        assert not ve(estado(nivel, P2), dirige) and not ve(estado(nivel, R), dirige)   # otra partida; la bóveda
+        assert not ve(estado(nivel, P1), ctx(permisos={P1: {"administrar", "ver_secreto", "ver_futuro", "clasificar",
+                                                            "ver_referencia"}}))
+        assert not ve(estado(nivel, P1), ctx(personaje=ent("x"), permisos={P1: {"dirigir"}}))   # «Ver como»
+    assert not ve(estado("usuario", P1), dirige) and not ve(estado("denegado", P1), dirige)
+    arriba = {C: {"dirigir"}}                                                       # dirigir la campaña no basta
+    assert ve(estado("grupo", P1), ctx(permisos=arriba)) and not ve(estado("grupo", P1), ctx(permisos=arriba, pertenencias=[C]))
+
+
 # --------------------------------------------------------------- denegado, cuarentena, anónimo, bóveda pública
 def test_denegado_absoluto_tambien_con_administrar_y_concesion():
     e = elem("vetado")

@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.2.0",
+  "schema_version": "1.2.1",
   "vault_id": "boveda-ejemplo",
   "document_id": "doc:boveda-ejemplo:07994f6912f568d2db0d777ebe3c89a7",
   "source_hash": "sha256:ff5120497831429ad11c4b27ba2697926756853b3aa54ed1a20dc4b23922627d",

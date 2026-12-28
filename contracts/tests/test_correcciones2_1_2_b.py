@@ -110,19 +110,25 @@ def test_m7_sin_niveles_de_origen_solo_con_todos_los_permisos():
 
 
 # --------------------------------------------------------------- N3: siempre existe quien clasifica
-@pytest.mark.parametrize("origen", [["director", "grupo"], ["secreto", "personaje"], ["usuario", "partida"],
-                                    ["futuro", "usuario"], ["referencia", "grupo"]])
+@pytest.mark.parametrize("origen", [["director", "grupo"], ["secreto", "personaje"], ["referencia", "grupo"]])
 def test_n3_el_director_con_todos_los_permisos_clasifica_cualquier_mezcla(origen):
     e = con_campos(estado(None, P1, elem("mezcla")), niveles_origen=origen)
     assert ve(e, ctx(P1, permisos={P1: TODOS}))
-    assert not ve(e, ctx(P1, permisos={P1: {"clasificar"}})) or origen == ["usuario", "partida"]
+    assert not ve(e, ctx(P1, permisos={P1: TODOS - {"dirigir"}}))
+
+
+@pytest.mark.parametrize("origen", [["usuario", "partida"], ["futuro", "usuario"]])
+def test_1_2_1_una_nota_privada_no_se_ve_para_clasificarla(origen):
+    """DO-17: antes la veía quien clasifica. Queda sin clasificar, cerrada, y se avisa de que no la decide nadie."""
+    e = con_campos(estado(None, P1, elem("nota")), niveles_origen=origen)
+    assert not ve(e, ctx(P1, permisos={P1: TODOS | {"administrar"}}))
 
 
 def test_n3_los_niveles_por_permiso_y_pertenencia_se_siguen_exigiendo():
     e = con_campos(estado(None, P1, elem("mezcla")), niveles_origen=["secreto", "personaje"])
     assert not ve(e, ctx(P1, permisos={P1: {"clasificar", "dirigir"}}))
-    up = con_campos(estado(None, P1, elem("mezcla-up")), niveles_origen=["usuario", "partida"])
-    assert ve(up, ctx(P1, permisos={P1: {"clasificar"}}))                          # quien juega la partida
+    pa = con_campos(estado(None, P1, elem("mezcla-pa")), niveles_origen=["general", "partida"])
+    assert ve(pa, ctx(P1, permisos={P1: {"clasificar"}}))                          # quien juega la partida
     fu = con_campos(estado(None, P1, elem("mezcla-fu")), niveles_origen=["futuro", "grupo"])
     assert not ve(fu, ctx(P1, permisos={P1: {"clasificar", "dirigir", "ver_secreto"}}))
     assert ve(fu, ctx(P1, permisos={P1: {"clasificar", "dirigir", "ver_futuro"}}))

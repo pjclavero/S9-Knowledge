@@ -387,7 +387,8 @@ def _concesion_valida(c: Concesion, e: EstadoElemento, ctx: ContextoLector, cade
 
 #: Permisos que abren contenido (administrar nunca lo abre; clasificar solo abre la cuarentena).
 PERMISOS_DE_CONTENIDO = frozenset({Permiso.ver_referencia, Permiso.dirigir, Permiso.ver_secreto, Permiso.ver_futuro})
-#: Niveles que solo se ven por concesión: ningún permiso los abre.
+#: Niveles de un destinatario concreto. Un lector sin `dirigir` solo los ve por concesión; quien dirige ve los de grupo
+#: y personaje de su ámbito, y nunca los de usuario.
 NIVELES_SOLO_POR_CONCESION = frozenset({NivelVisibilidad.grupo, NivelVisibilidad.personaje, NivelVisibilidad.usuario})
 
 
@@ -401,7 +402,10 @@ def _por_nivel(nivel: NivelVisibilidad, permisos: set[Permiso], ctx: ContextoLec
         N.director: Permiso.dirigir in permisos,
         N.secreto: {Permiso.dirigir, Permiso.ver_secreto} <= permisos,
         N.futuro: {Permiso.dirigir, Permiso.ver_futuro} <= permisos,
-    }.get(nivel, False)                                          # grupo, personaje, usuario: solo por concesión
+        # DO-17 (1.2.1): quien dirige ve lo de los grupos y personajes de su ámbito, se haya revelado o no.
+        N.grupo: Permiso.dirigir in permisos,
+        N.personaje: Permiso.dirigir in permisos,
+    }.get(nivel, False)                                          # usuario (notas privadas): solo por concesión
 
 
 def decidir_visibilidad(estado: EstadoElemento, ctx: ContextoLector) -> DecisionVisibilidad:
@@ -433,16 +437,15 @@ def decidir_visibilidad(estado: EstadoElemento, ctx: ContextoLector) -> Decision
         if Permiso.clasificar not in permisos or publico:
             return _no("pendiente_clasificacion")
         # M7: sin niveles de origen conocidos, solo clasifica quien tiene TODOS los permisos de contenido
-        # (olvidarlos cierra, no abre). N3: con ellos, se exige ver cada nivel que depende de permisos o de
-        # pertenencia; los que solo se abren por concesión (grupo, personaje, usuario) no se exigen, para que
-        # siempre exista un rol capaz de clasificar.
+        # (olvidarlos cierra, no abre). N3: con ellos, se exige ver cada nivel de origen. Desde 1.2.1 los de grupo y
+        # personaje los ve quien dirige; uno de usuario es una nota privada y no lo ve nadie para clasificarlo (DO-17).
         origen = estado.niveles_origen
         if not origen or any(n in (N.pendiente_clasificacion, N.denegado) for n in origen):
             if not PERMISOS_DE_CONTENIDO <= permisos:
                 return _no("clasificar_sin_todos_los_permisos")
         else:
             for n in origen:
-                if n not in NIVELES_SOLO_POR_CONCESION and not _por_nivel(n, permisos, ctx, hasta):
+                if not _por_nivel(n, permisos, ctx, hasta):
                     return _no("clasificar_sin_ver_un_nivel_de_origen")
         return DecisionVisibilidad(visible=True, motivo="clasificar")
     if publico:                                                  # anónimo o bóveda pública: nada más
@@ -525,7 +528,10 @@ def mostrar_afirmacion(afirmacion: EstadoElemento, sujeto: EstadoElemento, objet
     if citas:
         return DecisionVisibilidad(visible=True, motivo="con_cita", evidencias_visibles=citas,
                                    revelada_desde_sesion=d.revelada_desde_sesion)
-    if d.motivo == "concesion":
+    # Cuenta la concesión, no el motivo: quien dirige puede tenerla y ver la afirmación también por su nivel.
+    validas = [c for c in afirmacion.concesiones if _concesion_valida(c, afirmacion, ctx, ctx.cadena())]
+    if validas:
+        desde = [c.desde_sesion_orden for c in validas if c.desde_sesion_orden is not None]
         return DecisionVisibilidad(visible=True, motivo="revelada_sin_cita", sin_cita=True,
-                                   revelada_desde_sesion=d.revelada_desde_sesion)
+                                   revelada_desde_sesion=min(desde) if desde else None)
     return _no("sin_evidencia_visible")

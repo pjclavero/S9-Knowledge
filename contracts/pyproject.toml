@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "s9k-contrato"
-version = "1.2.0"
+version = "1.2.1"
 description = "Contrato técnico común de S9-Knowledge (SourceChunk, KnowledgeBatch, interfaces)"
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2.7,<3"]
