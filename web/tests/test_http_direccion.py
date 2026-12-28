@@ -2,6 +2,7 @@
 aquí, que las pantallas la anuncian, la conservan y no dejan dar órdenes con ella."""
 from __future__ import annotations
 
+import html
 import re
 from urllib.parse import quote
 
@@ -10,9 +11,10 @@ import pytest
 from escritor_fabrica import elemento, revelacion
 from http_cliente import Navegador, a_la_vista, campos, montar
 from mundo import ANA, BRUNO, EVA, P1_, P2_, R, V, Destinatario, Lote, Mundo, corregir, derive_id
-from ocultaciones import dos_nombres
+from ocultaciones import dos_nombres, oculto, ocultos_en
 from puesto import CLAVE, Puesto
 from s9k_contrato.ids import sesion_id
+from s9k_integracion.escritor import modelo as M
 from s9k_web import textos
 from s9k_web.acceso import Seleccion
 from s9k_web.errores import RevelacionNoAdmitida, SoloLectura, SoloVistaPrevia, VistaCambiada
@@ -427,19 +429,24 @@ def test_repetir_una_revelacion_que_no_lo_abrio_todo_dice_solo_lo_del_nucleo(w):
 
 
 def test_a_quien_retira_no_se_le_menciona_lo_que_no_ve(w):
-    l = Lote("nota", ambito=P1, nivel="usuario", sesion=1, doc="nota")
-    l.afirma(l.referir(EVA), "teme", "a los gatos", l.frase("Eva teme a los gatos"), clave="nota")
-    w.mundo.lote(l)
-    corregir(w.mundo, "cambiar_visibilidad", [derive_id("clm", V, "deseo")], {"nivel": "denegado"}, "que no lo lea nadie")
+    """Una nota de otra persona sobre Eva y un hecho suyo que alguien denegó. Se buscan marcas, y no palabras que pueda decir la página."""
+    for doc, nivel, marca in (("nota", "usuario", oculto(417)), ("apunte", "partida", oculto(418))):
+        l = Lote(doc, ambito=P1, nivel=nivel, sesion=1, doc=doc)
+        l.afirma(l.referir(EVA), "teme_a", marca, l.frase(f"Eva teme a {marca}"), clave=doc)
+        w.mundo.lote(l)
     w.lectura.publicado(V)
     d, ruta = dentro(montar(w), "directora"), f"{B}/corregir/entidad/{EVA}{DE_P1}"
+    assert {*ocultos_en(d.ver(clm("apunte") + DE_P1).texto)} == {oculto(418)}                              # si no, no se prueba nada
+    corregir(w.mundo, "cambiar_visibilidad", [derive_id("clm", V, "apunte")], {"nivel": "denegado"}, f"que no lo lea nadie: {oculto(419)}")
+    w.lectura.publicado(V)
     p = d.ver(f"{ruta}&que=retirar").texto
     r = d.enviar(ruta, {**campos(p, "/corregir/"), "motivo": "era de otra partida"})
     suyas = d.ver(f"{B}/correcciones{DE_P1}").texto
     assert r.estado == 200 and "Retirada. Consta en" in r.texto and suyas.count("era de otra partida") == 1
+    avisos = [i for (e, _, i), x in w.mundo.almacen.nodos.items() if e == M.AVISO and x["clase"] == "sin_verlo"]
+    assert avisos                                              # el escritor ha dejado dicho que tocó algo que ella no ve
     for x in (p, r.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
-        x = x.replace(textos.LO_QUE_VES, "")                   # sale siempre, haya o no algo que no ve
-        assert [y for y in ("a los gatos", "querría", "desea a", "quien la dio", "que no ves") if y in x] == []
+        assert (ocultos_en(x), [i for i in avisos if i in x], textos.ORDEN_SIN_VERLO in html.unescape(x)) == ([], [], False)
 
 
 def test_unir_dos_entidades_solo_se_puede_mirar(w):

@@ -412,6 +412,8 @@ MUTACIONES = [
      "True if e == M.EVENTO else"),
     ("O217", "una entidad retirada, sin decir cuál", P, "x[1] not in self.entidades and (suyos := self._los_suyos(r)):", "False and (suyos := []):"),
     ("O218", "una entidad que ya es parte de otra, como un aviso que no le sale a nadie", P, 'r["estado"] not in (ANULADA, "fusionada", "unida")', 'r["estado"] not in (ANULADA, "unida")'),
+    ("O219", "un acontecimiento que vuelve a estar unido, como un aviso que no le sale a nadie", P, 'c.orden == a["correccion_id"] and sigue_aparte(b, r, c)',
+     'c.orden == a["correccion_id"]'),
     ("O220", "dos fechas que no coinciden, a quien no alcanza la sesión de una", P,
      'if a["clase"] == NO_COINCIDEN and not all(', 'if False and not all('),
     ("O221", "el lugar o la fecha de un acontecimiento, además de él, entre lo que se cierra", P, "(i == de(i) or de(i) not in otros) and", "True and"),
@@ -534,6 +536,8 @@ MUTACIONES = [
      "<h2>{{ x.ambito_id }}</h2>"),
     ("H5", "en las personas no se dice que hay algo que no ve nadie", "http/rutas_accesos.py", "sin_nadie=bool(gestiona and ", "sin_nadie=bool(False and "),
     ("H6", "se propone conceder un permiso que no abriría nada", "http/plantillas/sin_nadie.html", "{% if x.con_permisos %}", "{% if true %}"),
+    ("H7", "a quien dirige otra partida, que esta existe, en lo que no ve nadie", "http/rutas_accesos.py",
+     "            a.exigir(yo, vault_id, ambito_id, GESTION)        # a quien dirige otra partida", "            pass        # a quien dirige otra partida"),
 ]
 
 
