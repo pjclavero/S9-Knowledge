@@ -239,5 +239,5 @@ def registrar(app: FastAPI, web: Web) -> None:
         except OrdenNoAplicable as e:
             return de_todas(request, yo, e.estado, [e.mensaje_es])
         except NoEncontrado:
-            return de_todas(request, yo, NoEncontrado.estado, ["Esa bóveda no existe o no tiene ningún documento."])
+            return de_todas(request, yo, NoEncontrado.estado, ["Esa bóveda no existe o ya no está su carpeta."])
         return ir(COLA, aviso=aviso)

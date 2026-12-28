@@ -185,6 +185,20 @@ def test_pausar_es_de_quien_gestiona_la_boveda_y_lo_de_todas_del_sistema(w):
     assert raiz.enviar(COLA, {**t, "que": "procesar"}).estado == 400 and raiz.enviar(COLA, {**t, "que": "procesar", "boveda": V}).estado == 303
 
 
+def test_se_puede_pausar_cualquier_boveda_de_la_lista_aunque_no_se_haya_mirado(w):
+    raiz, nueva = dentro(montar(w), "raíz"), "boveda-nueva"
+    (w.origen.parent / nueva).mkdir()
+    t = {"csrf": raiz.csrf(), "motivo": "m", "boveda": nueva}
+    assert f'<option value="{nueva}">' in raiz.ver(COLA).texto and w.lector.documentos(nueva) == {}
+    r = raiz.enviar(COLA, {**t, "que": "procesar"})
+    assert r.estado == 409 and "todavía no se ha mirado su carpeta" in r.texto and w.registro()[-1]["resultado"] == "rechazada"
+    assert raiz.enviar(COLA, {**t, "que": "pausar"}).estado == 303 and w.cola.en_pausa(nueva) and not w.cola.en_pausa(V)
+    (w.origen.parent / nueva).rmdir()                          # sin su carpeta, la pausa se puede quitar igual
+    assert raiz.enviar(COLA, {**t, "que": "quitar_pausa"}).estado == 303 and not w.cola.en_pausa(nueva)
+    for que in ("pausar", "procesar"):
+        assert raiz.enviar(COLA, {**t, "que": que}).estado == 404
+
+
 def test_una_parada_se_levanta_tras_ver_todas_y_lo_que_no_se_sabe_no_es_cero(w):
     raiz = dentro(montar(w), "raíz")
     assert "sin dato: ninguno ha terminado" in raiz.ver(COLA).texto

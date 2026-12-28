@@ -535,6 +535,7 @@ MUTACIONES = [
     ("B88", "la página entera, a quien no ve lo sin clasificar", P, "self._ve(M.DOCUMENTO, documento_id) and self.sin_clasificar_visible(self._b.vault_id, d[\"ambito_id\"]) and all(",
      "self._ve(M.DOCUMENTO, documento_id) and all("),
     ("B89", "la página entera, con un fragmento que no ve", P, "self._por_su_nivel(e, r) for e in (M.FRAGMENTO, M.EVIDENCIA)", "True for e in (M.FRAGMENTO, M.EVIDENCIA)"),
+    ("H14", "no se puede pausar una bóveda que aún no se ha mirado", O, "return vault_id in t.lector.bovedas()[0]", "return False"),
     ("H11", "dos subidas a la vez", "http/aplicacion.py", "if not web.subida.acquire(blocking=False):", "if web.subida.acquire(blocking=False) is None:"),
     ("H12", "se recibe un fichero aunque no quede sitio", "http/rutas_cola.py", ".free < MAX_SUBIDA + SITIO_LIBRE:", ".free < 0:"),
     ("H13", "se sube sin decir de qué página sale", "http/sesion.py", "if fichero_maximo and origen is None:", "if False:"),
