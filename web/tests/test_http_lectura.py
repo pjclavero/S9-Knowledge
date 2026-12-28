@@ -165,6 +165,28 @@ def test_lo_oculto_y_lo_inexistente_dan_la_misma_respuesta_en_todas_las_rutas(ap
     assert una == otra and una.estado == 404
 
 
+def test_con_la_sesion_abierta_y_el_acceso_retirado_todo_contesta_como_si_la_boveda_no_existiera(app, w):
+    d = dentro(app, "directora")
+    direcciones = [r for r in rutas(app, "GET") if r.startswith("/bovedas/{vault_id}")]
+    assert d.ver(f"/bovedas/{V}?ambito={P1_}").estado == 200
+    w.accesos.fijar_acceso(w.raiz, V, w["directora"], False, "ya no dirige")
+    for ruta in direcciones:
+        for cola in ("", f"?ambito={P1_}"):
+            una, otra = (d.ver(con(ruta, w, vault_id=v) + cola) for v in (V, IDS["vault_id"][2]))
+            assert una == otra and una.estado == 404, ruta + cola
+
+
+#: Lo que otras pruebas buscan donde no debe salir, y no es una marca (`ocultaciones.oculto`).
+PALABRAS_OCULTAS = ("Pelusa", "Dama Gris", "Rita", "Marta", "Sombra", "escamotea", "custodia", "abrojo", "el Molino", "asesino", "cosa mía", "riada", "zqx")
+
+
+def test_lo_que_se_busca_como_oculto_no_lo_dice_ningun_texto_de_la_interfaz():
+    """Si lo dijera, esas pruebas darían por fuga un texto fijo."""
+    fuentes = {p.name: p.read_text(encoding="utf-8").casefold() for p in HTTP.parent.rglob("*") if p.suffix in (".py", ".html", ".js")}
+    assert "textos.py" in fuentes and "base.html" in fuentes
+    assert [(f, x) for f, t in fuentes.items() for x in PALABRAS_OCULTAS if re.search(rf"\b{x.casefold()}\b", t)] == []
+
+
 def test_la_ficha_ensena_relaciones_matices_y_citas_segun_quien_mira(app, w):
     ficha = f"/bovedas/{V}/entidades/{ANA}"
     general, jugador = (a_la_vista(dentro(app, n).ver(ficha).texto) for n in ("general", "jugador"))

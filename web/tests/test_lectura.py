@@ -14,7 +14,7 @@ import pytest
 from consultar import diferencias, en_bytes, ids_de
 from mundo import (ANA, BRUNO, CAMPANA, CUERVO, EVA, LECTORES, OBRA, P1, P1_, P2_, PASAJE, PUERTO, R, SOMBRA, T, TODOS, TREGUA, V, Accesos, Lote,
                    Mundo, Seleccion, corregir, grupo, derive_id, elemento, revelacion, servicio, usr, Destinatario)
-from ocultaciones import BAILE, BUSCA, COMPRA, DAMA, FUE, cuaderno, ocultar_pasaje, reservado_por_una_frase, sin_nombre, vaiven
+from ocultaciones import BAILE, BUSCA, COMPRA, DAMA, FUE, cuaderno, ocultar_pasaje, oculto, ocultos_en, reservado_por_una_frase, sin_nombre, vaiven
 from s9k_contrato.web import DimensionTemporal
 from s9k_integracion.escritor import modelo as M
 from s9k_integracion.escritor.lectura import documento_de_la_cita, visible
@@ -206,14 +206,16 @@ def test_lo_que_dice_a_la_vista_un_documento_que_no_ve_mantiene_vigente_lo_que_l
     diga de dónde es, y el hecho sigue vigente por ella. Si alguien cierra el cuaderno, no notaría que está."""
     w = Mundo()
     l = Lote("cuaderno", doc="cuaderno")
+    l.ruta = f"{oculto()}.txt"
     l.frase("Bruno lo sabe todo", nivel="secreto", citada=False)
     l.afirma(l.referir(ANA), "guarda", "la llave", cita := l.frase("Ana guarda aún la llave"))
     w.lote(l)
+    assert ocultos_en(abrir(w, "dirección general").exportar().decode())                                 # si no, no se prueba nada
 
     def lee():
         q = abrir(w, "ana")
         x = q.afirmacion(clm("guarda-1"))
-        assert not q._p.ve_registro(M.DOCUMENTO, l.doc) and b"cuaderno" not in q.exportar()
+        assert not q._p.ve_registro(M.DOCUMENTO, l.doc) and not ocultos_en(q.exportar().decode())
         return x.state, [(c.quote, bool(c.document_title)) for c in x.evidences]
     assert lee() == ("vigente", [("Ana guarda la llave", True), ("Ana guarda aún la llave", False)])
     corregir(w, "cambiar_visibilidad", [l.doc], {"nivel": "secreto"}, "el cuaderno no lo lee nadie")

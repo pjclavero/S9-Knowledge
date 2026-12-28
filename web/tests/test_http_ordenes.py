@@ -12,7 +12,7 @@ from escritor_fabrica import decision
 from http_cliente import a_la_vista, campos, montar
 from mundo import ANA, EVA, P1, P1_, R, V, Destinatario, Lote, Mundo, corregir, derive_id, elemento, ent, revelacion
 from ocultaciones import COMPRA, DAMA, RETOCADO, SECRETO, abierta_de_una_nota, confesion, cuaderno, dama, enlaces_iguales, hecho_copiado, identidad_copiada
-from ocultaciones import cerrado_siendo_uno, contado, contado_que_espera, ocultar_pasaje, siendo_uno
+from ocultaciones import cerrado_siendo_uno, contado, contado_que_espera, ocultar_pasaje, oculto, ocultos_en, siendo_uno
 from puesto import CASI, Puesto
 from s9k_contrato.comun import subclave_texto
 from s9k_integracion.escritor import modelo as M
@@ -216,10 +216,10 @@ def test_dos_fuentes_que_no_coinciden_se_ensenan_cada_una_con_su_cita_y_se_da_po
 def orden_a_ciegas(w) -> str:
     """La posta, con una cita más reservada dentro. La directora se queda solo con «clasificar»: puede cerrar el documento, y esa cita no la ve."""
     l = Lote("posta", ambito=P1, nivel="general", doc="posta")
-    a, b = l.frase("Nilo lleva cartas a la posta"), l.frase("Nilo espía para el gremio", nivel="referencia")
+    a, b = l.frase("Nilo lleva cartas a la posta"), l.frase(f"Nilo espía para {oculto()}", nivel="referencia")
     nilo = l.entidad("Nilo", a)
     l.afirma(nilo, "lleva", "cartas", a, clave="cartas")
-    l.afirma(nilo, "espia_para", "el gremio", b, clave="espia")
+    l.afirma(nilo, "espia_para", oculto(), b, clave="espia")
     w.mundo.lote(l)
     corregir(w.mundo, "cambiar_visibilidad", [l.doc], {"nivel": "general"}, "lo abre otra persona")
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, ["clasificar"], "prueba")
@@ -240,20 +240,19 @@ def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_qui
     deshacer = f"/correcciones/{suya.correction_id}/deshacer"
     assert (suya.op, suya.motivo_es) == ("cambiar_visibilidad", None) and suyas.count(deshacer) == 1
     assert a_la_vista(j.ver(f"{B}/correcciones{DE_P1}").texto) == de_quien_juega and "/deshacer" not in j.ver(f"{B}/correcciones{DE_P1}").texto
-    for x in (p, hecho.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
-        x = x.replace(textos.LO_QUE_VES, "")                   # sale siempre, haya o no algo que no ve
-        assert [y for y in ("gremio", "quien la dio", "que no ves") if y in x] == []
     a = next(a for a in w.abrir("general", ambito_id=P1_).avisos() if a.clase == "sin_verlo")
     aviso = f"/avisos/{a.aviso_id}"
+    for x in (p, hecho.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
+        assert (ocultos_en(x), a.aviso_id in x, a.ocultacion_es in html.unescape(x)) == ([], False, False)
     assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
     lista, p = g.ver(f"{B}/avisos{DE_P1}").texto, g.ver(f"{B}{aviso}{DE_P1}").texto
     assert aviso in lista and "Antes de la orden, «Referencia»; después, «Pendiente de clasificar»" in lista
-    assert "el gremio" in p and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
+    assert ocultos_en(p) and a.ocultacion_es in p and "fuente nueva" not in p and 'name="nivel"' not in p
     antes, datos = w.mundo.almacen.escrituras, {**campos(p, aviso), "motivo": "está bien así"}
     assert g.enviar(f"{B}{aviso}{DE_P1}", {**datos, "motivo": " "}).estado == 400 and w.mundo.almacen.escrituras == antes
     assert g.enviar(f"{B}{aviso}{DE_P1}", datos).estado == 303 and g.ver(f"{B}{aviso}{DE_P1}").estado == 404
     p = d.ver(f"{B}{deshacer}{DE_P1}").texto
-    assert "de directora," in p and "es de la partida" not in p and "gremio" not in p
+    assert "de directora," in p and "es de la partida" not in p and not ocultos_en(p)
     nivel = lambda: w.mundo.almacen.nodos[(M.DOCUMENTO, V, doc)]["nivel"]  # noqa: E731
     assert nivel() == "partida"
     assert d.enviar(f"{B}{deshacer}{DE_P1}", {**campos(p, deshacer), "motivo": "me equivoqué"}).estado == 303 and nivel() == "general"
@@ -553,5 +552,6 @@ def test_el_aviso_de_un_hecho_que_quedo_denegado_no_dice_que_es_ni_ofrece_cambia
     a, = (x for x in w.abrir("directora", ambito_id=P1_).avisos() if x.clase == "cierre_copiado")
     aviso = f"/avisos/{a.aviso_id}"
     p = d.ver(f"{B}{aviso}{DE_P1}").texto
-    assert "«denegado»" in p and "llave" not in p and f"/clasificar/afirmacion/{copia}" not in p and "/avisos/" in d.ver(f"{B}/avisos{DE_P1}").texto
+    assert ocultos_en(w.mundo.almacen.nodos[(M.AFIRMACION, V, copia)]["contenido"])                       # si no, no se prueba nada
+    assert "«denegado»" in p and not ocultos_en(p) and f"/clasificar/afirmacion/{copia}" not in p and "/avisos/" in d.ver(f"{B}/avisos{DE_P1}").texto
     assert d.enviar(f"{B}{aviso}{DE_P1}", {**campos(p, aviso), "motivo": "está bien así"}).estado == 303

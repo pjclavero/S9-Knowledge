@@ -61,7 +61,7 @@ from s9k_integracion.escritor.alcance import A_ALGUIEN, DE_FORMA_DIRECTA, Alcanc
 from s9k_integracion.escritor.apoyos import apoyado_en
 from s9k_integracion.escritor.citas import cita_a_la_vista
 from s9k_integracion.escritor.contexto import CIERRE_COPIADO, ETIQUETA_DE, POR_DECIDIR, SIN_VERLO, ambito_ref, clave_elemento, ref_de
-from s9k_integracion.escritor.fundidas import cierres, con_los_unidos
+from s9k_integracion.escritor.fundidas import cierres, con_los_unidos, sigue_aparte
 from s9k_integracion.escritor.identidad import orden_apoyo
 from s9k_integracion.escritor.lectura import (
     abierta_por,
@@ -213,11 +213,11 @@ def avisos_vivos(b: Instantanea) -> list[Registro]:
         return not citas or any(e is not None and e["estado"] in _PUBLICADO for e in citas)
 
     def sigue(a: Registro) -> bool:
-        """De algo que se quedó retirado también hay que decidir: si se recupera. De lo que hoy es parte de otra cosa, nada; si es de aquello
-        por lo que se cerró, el aviso ya lo ha resuelto el escritor (`fundidas.vuelven_a_ser_una`)."""
+        """De algo que se quedó retirado también hay que decidir: si se recupera. De lo que hoy es parte de otra cosa, nada: tampoco si ha
+        vuelto a ser uno con aquello por lo que se cerró. El escritor resuelve el aviso al unirlos, pero deshacer algo anterior lo devuelve."""
         if a["clase"] == CIERRE_COPIADO:
             return any(r["estado"] not in (ANULADA, "fusionada", "unida") and (e != M.EVENTO or any(
-                c.orden == a["correccion_id"] for c in cierres(b, r)))
+                c.orden == a["correccion_id"] and sigue_aparte(b, r, c) for c in cierres(b, r)))
                 for e, i in _afectadas(a) if (r := b.nodo(e, i)) is not None)
         return bool(registros_del_elemento(b, ref_de(a))) and all(r["estado"] in _PUBLICADO for r in _los_dos(b, a))
     return [a for a in b.todos(M.AVISO) if a["estado"] == "pendiente" and a["clase"] != SIN_VERLO and sigue(a) and queda(a)]

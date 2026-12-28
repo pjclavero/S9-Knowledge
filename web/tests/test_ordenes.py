@@ -15,7 +15,7 @@ from mundo import (ANA, BRUNO, CAMPANA, EVA, OBRA, P1, P1_, P2, P2_, PUERTO, R, 
                    revelacion)
 from ocultaciones import BUSCA, CANTA, COMPRA, DAMA, FUE, RETOCADO, SECRETO, abierta_de_una_nota, confesion, contado, cuaderno, dama, dos_nombres
 from ocultaciones import EN_1204, cerrado_siendo_uno, contado_que_espera, enlaces_iguales, fecha_de, hecho_copiado
-from ocultaciones import identidad_copiada, ocultar_pasaje, reservado_por_una_frase, siendo_uno
+from ocultaciones import identidad_copiada, ocultar_pasaje, oculto, ocultos_en, reservado_por_una_frase, siendo_uno
 from puesto import C_, CASI, CLAVE, Puesto
 from s9k_contrato.comun import ElementoRef
 from s9k_contrato.ids import sesion_id
@@ -805,10 +805,10 @@ def test_confirmar_el_nivel_de_un_documento_tambien_lo_cierra_y_se_dice_antes(w)
     assert not o.que_cierra(d, V, P1_, doc, "partida").huella and not o.que_cierra(d, V, P1_, doc, "partida").confirma
 
 
-@pytest.mark.parametrize("nivel", ["referencia", "director"])
-def test_abrir_un_documento_solo_en_parte_cierra_lo_que_tenia_mas_abierto_y_se_dice_antes(w, nivel):
-    """El documento es secreto por una frase suya, con otra a la vista. Pasarlo a `nivel` lo abre, y cierra la que ya se leía. «Referencia» y
-    «secreto» no se comparan; «director» es menos cerrado."""
+def test_abrir_un_documento_solo_en_parte_cierra_lo_que_tenia_mas_abierto_y_se_dice_antes(w):
+    """El documento es secreto por una frase suya, con otra a la vista. Pasarlo a «referencia», que no se compara con «secreto», lo abre, y
+    cierra la que ya se leía."""
+    nivel = "referencia"
     o, g, (doc, cita) = w.ordenes, w["general"], reservado_por_una_frase(w.mundo, "abrojo", "Ana vio el pozo", "pozo")
     antes, suyo = w.lectura.publicado(V).revision, elemento("documento", doc)
     la_lee = lambda: w.abrir("jugador", ambito_id=P1_)._p.ve_registro(M.EVIDENCIA, cita)  # noqa: E731
@@ -820,6 +820,30 @@ def test_abrir_un_documento_solo_en_parte_cierra_lo_que_tenia_mas_abierto_y_se_d
     assert w.lectura.publicado(V).revision == antes and la_lee()
     assert o.clasificar(g, V, R, suyo, nivel, "m", vista=v.huella).cerradas == v.cerradas and not la_lee()
     assert not o.que_cierra(g, V, R, doc, "general").huella                              # del todo, no cierra nada
+
+
+def test_abrir_un_documento_con_un_nivel_menos_cerrado_solo_cierra_lo_que_alguien_habia_abierto_dentro(w):
+    """Si es secreto porque lo dice su fuente, pasarlo a «director» lo abre sin más: lo que ya se leía de él se sigue leyendo. Si lo cerró alguien, sigue
+    más cerrado que lo que dio su fuente, y lo que se había abierto dentro vuelve a cerrarse: se dice antes."""
+    o, g, (doc, cita) = w.ordenes, w["general"], reservado_por_una_frase(w.mundo, "abrojo", "Ana vio el pozo", "pozo")
+    w.lectura.publicado(V)
+    nivel_de = lambda: w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["nivel"]  # noqa: E731
+    v = o.que_cierra(g, V, R, doc, "director")
+    assert (v.huella, v.aviso_es, v.cerradas, nivel_de()) == (None, None, [], "general")
+    o.clasificar(g, V, R, elemento("documento", doc), "director", "m")
+    assert nivel_de() == "general" and w.abrir("jugador", ambito_id=P1_)._p.ve_registro(M.EVIDENCIA, cita)
+    l = Lote("bando", doc="bando")
+    l.afirma(l.referir(ANA), "vio", "la noria", cita := l.frase("Ana vio la noria"), clave="noria")
+    w.mundo.lote(l)
+    pone(w, l.doc, "secreto", "el bando no lo lee nadie")
+    for i in (w.mundo.almacen.nodos[(M.EVIDENCIA, V, cita)]["chunk_id"], cita):
+        pone(w, i, "general", f"esto sí: {i}")
+    w.lectura.publicado(V)
+    v = o.que_cierra(g, V, R, l.doc, "director")
+    assert not v.confirma and textos.CIERRE_DOCUMENTO in v.aviso_es
+    assert (cita, "general", "director") in {(x.elemento.id, x.nivel_actual.value, x.nivel_nuevo.value) for x in v.cerradas}
+    assert error(lambda: o.clasificar(g, V, R, elemento("documento", l.doc), "director", "m", vista=""))[0] is CierreSinVer and nivel_de() == "general"
+    assert o.clasificar(g, V, R, elemento("documento", l.doc), "director", "m", vista=v.huella).cerradas == v.cerradas and nivel_de() == "director"
 
 
 def test_si_cambia_algo_de_un_documento_mientras_se_abre_solo_en_parte_hay_que_volver_a_mirar(w, monkeypatch):
@@ -1272,15 +1296,15 @@ def test_una_nota_personal_no_cambia_lo_que_responde_retirar_ni_fusionar(w, dice
 
 def test_la_nota_sobre_algo_retirado_no_se_pierde(w):
     n, autor = Lote("nota", ambito=P1, nivel="usuario", sesion=1, doc="nota"), usuario_de(V, w["jugador"])
-    n.afirma(n.referir(EVA), "ha_visto", "un fantasma", n.frase("Eva ha visto un fantasma"), clave="nota")
+    n.afirma(n.referir(EVA), "ha_visto", oculto(), n.frase(f"Eva ha visto {oculto()}"), clave="nota")
     w.mundo.lote(n)
     w.mundo.ok(w.mundo.esc.apply_revelation(revelacion(P1, [af("nota")], Destinatario(tipo="usuario", id=autor), 1)))
     lee = lambda q: w.abrir(q, ambito_id=P1_)  # noqa: E731
     assert ve(w, "jugador", "nota", ambito_id=P1_) and not lee("jugador").notas_sueltas()
     corregir(w.mundo, "retractar", [EVA], motivo="se retira")
     x, = lee("jugador").notas_sueltas()
-    assert x.claim_id == clm("nota") and "Eva" in x.texto_es and "un fantasma" in x.texto_es and not ve(w, "jugador", "nota", ambito_id=P1_)
-    assert not lee("directora").notas_sueltas() and "fantasma" not in lee("directora").exportar().decode()
+    assert x.claim_id == clm("nota") and "Eva" in x.texto_es and ocultos_en(x.texto_es) and not ve(w, "jugador", "nota", ambito_id=P1_)
+    assert not lee("directora").notas_sueltas() and not ocultos_en(lee("directora").exportar().decode())
     y, = (y for y in lee("directora").correcciones() if y.op == "retractar")
     w.ordenes.deshacer(w["directora"], V, P1_, y.correction_id, "m", huella=w.ordenes.que_deshace(w["directora"], V, P1_, y.correction_id).huella)
     assert ve(w, "jugador", "nota", ambito_id=P1_) and not lee("jugador").notas_sueltas()
@@ -1480,7 +1504,7 @@ def test_quien_retira_algo_lo_sigue_encontrando_en_correcciones(w, nota):
     o, d, rumor = w.ordenes, w["directora"], clm("rumor")
     if nota:                                                                                     # otra persona dice lo mismo en una nota suya
         l = Lote("nota", ambito=P1, nivel="usuario", sesion=1, doc="nota")
-        l.afirma(l.referir(BRUNO), "roba", "el grano", l.frase("Bruno robó el grano, creo"), modality="hecho",
+        l.afirma(l.referir(BRUNO), "roba", "el grano", l.frase(f"Bruno robó el grano, {oculto()}"), modality="hecho",
                  attribution={"kind": "rumor", "stance": "rumorea"})
         w.mundo.lote(l)
     ve_de = lambda q, amb=P1_: [(x.op, x.reason_es, x.undone) for x in w.abrir(q, ambito_id=amb).auditoria() if x.author == "directora"]  # noqa: E731
@@ -1488,7 +1512,7 @@ def test_quien_retira_algo_lo_sigue_encontrando_en_correcciones(w, nota):
               lambda **kw: o.retirar(d, V, P1_, rumor, "era de otra partida", **kw)):
         f(huella=f().huella)
     assert sorted(ve_de("directora")) == [("editar", "se leyó mal", False), ("retractar", "era de otra partida", False)]
-    assert not ve(w, "directora", "rumor", ambito_id=P1_) and "creo" not in w.abrir("directora", ambito_id=P1_).exportar().decode()
+    assert not ve(w, "directora", "rumor", ambito_id=P1_) and not ocultos_en(w.abrir("directora", ambito_id=P1_).exportar().decode())
     assert ve_de("jugador") == [] and ve_de("directora2", P2_) == []
     x = next(x.correction_id for x in w.abrir("directora", ambito_id=P1_).auditoria() if x.op == "retractar")
     w.accesos.fijar_permisos(w.raiz, V, d, P1_, sorted({*CASI} - {"dirigir"}), "m")                # ser quien la dio no basta
@@ -1875,7 +1899,8 @@ def en_la_sesion(n: int) -> dict:
 
 def test_lo_que_se_cerro_siendo_uno_no_se_avisa_a_quien_no_alcanza_la_sesion_en_que_fue(w):
     """La cita la lee, y la fecha no le sale en ningún sitio: es una sesión posterior a su tope."""
-    copia, _, _ = cerrado_siendo_uno(w.mundo, "fecha", en_la_sesion(9))
+    copia, _, _ = cerrado_siendo_uno(w.mundo, "fecha", en_la_sesion(9), "referencia")                      # lo secreto, solo quien dirige
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir"}), "m")        # y a quien dirige no la para ningún tope
     assert not copiados(w, "directora")
     w.accesos.fijar_tope(w.raiz, V, w["directora"], P1_, 9, "m")
     assert [a.elemento.id for a in copiados(w, "directora")] == [copia]
@@ -1890,6 +1915,7 @@ def test_que_dos_fechas_no_coinciden_no_se_dice_a_quien_no_alcanza_la_sesion_de_
     w.lectura.publicado(V)
     aviso, = (r for (e, _, _), r in w.mundo.almacen.nodos.items() if e == M.AVISO and r["clase"] == "contradiccion")
     dichas = [json.loads(w.mundo.almacen.nodos[(M.EVENTO, V, i)]["tiempo"])["session_order"] for i in aviso["registros"]]
+    w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir"}), "m")        # a quien dirige no la para ningún tope
     assert dichas == [None, 9]                                                               # el aviso es de la primera, que sí alcanza
     suyos = lambda: [a.aviso_id for a in w.abrir("directora", ambito_id=P1_).avisos() if a.clase == "contradiccion"]  # noqa: E731
     assert suyos() == []
@@ -1917,6 +1943,24 @@ def test_si_vuelven_a_ser_uno_no_queda_un_aviso_que_no_le_sale_a_nadie(w, que):
     copia, nombrada, _ = cerrado_siendo_uno(w.mundo, que)
     assert copiados(w, "directora")
     corregir(w.mundo, "fusionar", [copia], {"superviviente": nombrada, "revela_identidad": True}, "pues sí lo eran")
+    assert not copiados(w, "directora") and cuantos() == antes
+
+
+def test_si_un_aviso_vuelve_cuando_ya_son_uno_otra_vez_no_se_cuenta_como_que_no_lo_ve_nadie(w):
+    """Se separan, alguien decide del que no se nombró y se vuelven a unir. Deshacer esa decisión devuelve el aviso a como estaba."""
+    cuantos = lambda: sum(x.avisos for x in w.accesos.avisos_sin_nadie(w["administradora"], V, R) if x.ambito_id == P1_)  # noqa: E731
+    w.lectura.publicado(V)
+    antes = cuantos()
+    copia, nombrada, _ = cerrado_siendo_uno(w.mundo, "evento")
+    pendientes = lambda: [i for (e, _, i), r in w.mundo.almacen.nodos.items()  # noqa: E731
+                          if e == M.AVISO and (r["clase"], r["estado"]) == ("cierre_copiado", "pendiente")]
+    suyo = pendientes()
+    assert len(suyo) == 1 and copiados(w, "directora")
+    decide = corregir(w.mundo, "cambiar_visibilidad", [copia], {"nivel": "partida", "ambito_id": P1_, "elementos": [{"tipo": "evento", "id": copia}]}, "este sí")
+    assert not pendientes()
+    corregir(w.mundo, "fusionar", [copia], {"superviviente": nombrada, "revela_identidad": True}, "pues sí lo eran")
+    corregir(w.mundo, "deshacer", [copia], motivo="mejor no", undo_of=decide)
+    assert pendientes() == suyo                                                                            # si no, no se prueba nada
     assert not copiados(w, "directora") and cuantos() == antes
 
 
@@ -2091,7 +2135,7 @@ def test_un_hecho_que_sigue_igual_por_lo_que_se_decidio_de_otro_le_sale_en_un_av
     ident = lambda a: (a.elemento.id, a.copiado_es, a.retirada, a.ordenes)  # noqa: E731
     suyos = lambda quien: copiados(w, quien)  # noqa: E731
     a, = suyos("directora")
-    assert ident(a) == (copia, "hecho", orden == "retractar", [cierre]) and "la llave del patio" in a.texto_es and not suyos("jugador")
+    assert ident(a) == (copia, "hecho", orden == "retractar", [cierre]) and ocultos_en(a.texto_es) and not suyos("jugador")
     w.accesos.fijar_permisos(w.raiz, V, w["directora"], P1_, sorted({*CASI} - {"dirigir", "ver_secreto"}), "m")
     lo_ve = nivel == "partida" and orden == "retractar"
     assert [ident(x) for x in suyos("directora")] == ([(copia, "hecho", True, [])] if lo_ve else [])
@@ -2106,7 +2150,7 @@ def test_un_hecho_que_quedo_denegado_por_lo_que_se_decidio_de_otro_se_avisa_sin_
     suyos = lambda q: [a for a in w.abrir(q, ambito_id=P1_).avisos() if a.clase == "cierre_copiado"]  # noqa: E731
     a, = suyos("directora")
     assert (a.elemento.id, a.copiado_es, a.denegada, a.retirada, a.texto_es) == (copia, "hecho", True, False, textos.DENEGADO)
-    assert "llave" not in a.model_dump_json() and not suyos("jugador")
+    assert not ocultos_en(a.model_dump_json()) and not suyos("jugador")
     w.ordenes.resolver_aviso(w["directora"], V, P1_, a.aviso_id, None, "está bien así")
     assert not suyos("directora")
 
@@ -2577,10 +2621,10 @@ def test_al_escritor_se_le_dice_siempre_que_ve_quien_ordena(w, monkeypatch):
 def test_lo_que_una_orden_hace_a_algo_que_no_ve_se_le_dice_a_quien_lo_ve_y_no_a_quien_la_da(w):
     o, d, g = w.ordenes, w["directora"], w["general"]
     l = Lote("posta", ambito=P1, nivel="general", doc="posta")
-    a, b = l.frase("Nilo lleva cartas a la posta"), l.frase("Nilo espía para el gremio", nivel="referencia")
+    a, b = l.frase("Nilo lleva cartas a la posta"), l.frase(f"Nilo espía para {oculto()}", nivel="referencia")
     nilo = l.entidad("Nilo", a)
     l.afirma(nilo, "lleva", "cartas", a, clave="cartas")
-    l.afirma(nilo, "espia_para", "el gremio", b, clave="espia")
+    l.afirma(nilo, "espia_para", oculto(), b, clave="espia")
     w.mundo.lote(l)
     pone(w, l.doc, "general", "lo abre otra persona")                              # dentro sigue reservado lo suyo
     w.accesos.fijar_permisos(w.raiz, V, d, P1_, ["clasificar"], "m")
@@ -2589,12 +2633,12 @@ def test_lo_que_una_orden_hace_a_algo_que_no_ve_se_le_dice_a_quien_lo_ve_y_no_a_
     hecho = o.clasificar(d, V, P1_, doc, "partida", "m", vista=cierre.huella)
     assert w.mundo.almacen.nodos[(M.AFIRMACION, V, clm("espia"))]["nivel"] == "pendiente_clasificacion"
     q = w.abrir("directora", ambito_id=P1_)
-    assert not any("gremio" in x for x in (cierre.model_dump_json(), hecho.model_dump_json(), q.exportar().decode())) and not q.avisos()
+    assert not any(ocultos_en(x) for x in (cierre.model_dump_json(), hecho.model_dump_json(), q.exportar().decode())) and not q.avisos()
     assert [x.op for x in q.correcciones() if x.author == "directora"] == ["cambiar_visibilidad"]      # que faltara se lo diría
     suyos = lambda: [x for x in w.abrir("general", ambito_id=P1_).avisos() if x.clase == "sin_verlo"]  # noqa: E731
     a, = suyos()
     assert (a.ambito_id, a.nivel_publicado, a.nivel_fuente, a.ocultacion_es) == (P1_, "referencia", "pendiente_clasificacion", textos.ORDEN_SIN_VERLO)
-    assert clm("espia") in {x.elemento.id for x in a.afectados} and any("gremio" in x.texto_es for x in a.afectados)
+    assert clm("espia") in {x.elemento.id for x in a.afectados} and any(ocultos_en(x.texto_es) for x in a.afectados)
     assert error(o.resolver_aviso, d, V, P1_, a.aviso_id, None, "m")[0] is NoEncontrado
     assert error(o.resolver_aviso, g, V, P1_, a.aviso_id, "partida", "m")[0] is PeticionInvalida and suyos()
     o.resolver_aviso(g, V, P1_, a.aviso_id, None, "está bien así")

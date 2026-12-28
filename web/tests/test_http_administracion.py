@@ -10,7 +10,7 @@ import pytest
 
 from http_cliente import a_la_vista, campos, montar
 from mundo import P1_, R, T, V, Mundo, derive_id
-from ocultaciones import COMPRA, cuaderno, ocultar_pasaje
+from ocultaciones import COMPRA, cuaderno, ocultar_pasaje, oculto, ocultos_en
 from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
 from s9k_integracion.escritor import modelo as M
@@ -95,11 +95,11 @@ def test_el_consumo_de_una_boveda_no_dice_que_llamadas_son_suyas(w):
 def test_un_documento_se_cancela_y_se_vuelve_a_procesar(w):
     app = montar(w)
     g, j = dentro(app, "general"), dentro(app, "jugador")
-    w.fichero("nuevo.txt")
+    w.fichero(f"{oculto()}.txt")
     w.pasadas()
     p = g.ver(f"{B}/procesamiento").texto
     trabajo = re.search("/procesamiento/trabajos/[^\"?]+", p)[0]
-    assert "nuevo.txt" in p and "Pendiente" in a_la_vista(p)
+    assert ocultos_en(p) and "Pendiente" in a_la_vista(p)
     assert g.enviar(B + trabajo, {**campos(p, trabajo), "que": "cancelar"}).estado == 400                    # sin motivo
     datos = {**campos(p, trabajo), "que": "cancelar", "motivo": "m"}
     assert j.enviar(B + trabajo, {**datos, "csrf": j.csrf()}).estado == 403 and w.cola.trabajos()[0]["estado"] == "pendiente"
@@ -109,7 +109,7 @@ def test_un_documento_se_cancela_y_se_vuelve_a_procesar(w):
     doc = re.search("/procesamiento/documentos/[^\"?]+", p)[0]
     r = g.enviar(B + doc, {**campos(p, doc), "que": "procesar", "motivo": "m"})
     assert r.cabecera("location").endswith("aviso=cola_encolado") and "Pendiente" in a_la_vista(g.ver(f"{B}/procesamiento").texto)
-    assert "nuevo.txt" not in j.ver(f"{B}/procesamiento").texto and "/procesamiento" not in j.ver(B).texto
+    assert not ocultos_en(j.ver(f"{B}/procesamiento").texto) and "/procesamiento" not in j.ver(B).texto
 
 
 def test_pausar_es_de_quien_gestiona_la_boveda_y_lo_de_todas_del_sistema(w):
@@ -122,9 +122,9 @@ def test_pausar_es_de_quien_gestiona_la_boveda_y_lo_de_todas_del_sistema(w):
     assert "La bóveda entera" not in d.ver(f"{ruta}?ambito={P1_}").texto and d.enviar(ruta, {**datos, "csrf": d.csrf()}).estado in (403, 404)
     assert a.enviar(ruta, datos).estado == 303 and w.cola.en_pausa(V) and "mudanza" in a.ver(ruta).texto
     assert a.enviar(COLA, datos).estado == 403
-    t = {"csrf": raiz.csrf(), "motivo": "corte"}
+    t = {"csrf": raiz.csrf(), "motivo": f"corte {oculto()}"}
     assert raiz.enviar(COLA, {**t, "que": "pausar"}).estado == 303 and "Toda la cola" in raiz.ver(COLA).texto
-    assert "corte" not in a.ver(ruta).texto                    # la de toda la cola, sin quién ni por qué
+    assert not ocultos_en(a.ver(ruta).texto)                    # la de toda la cola, sin quién ni por qué
     assert a.enviar(ruta, {**datos, "que": "quitar_pausa"}).estado == 303 and w.cola.en_pausa(V)
     assert raiz.enviar(COLA, {**t, "que": "quitar_pausa"}).estado == 303 and not w.cola.en_pausa(V)
     assert raiz.enviar(COLA, {**t, "que": "procesar"}).estado == 400 and raiz.enviar(COLA, {**t, "que": "procesar", "boveda": V}).estado == 303
@@ -191,6 +191,9 @@ def test_lo_que_no_ve_nadie_lo_sabe_quien_administra_y_a_quien_dar_permiso(w, mo
     assert faltan(ve(a, f"{B}/personas"), hay, f'href="{pagina}"') == []
     assert sobran(ve(d, f"{B}/personas?ambito={P1_}"), "no ve nadie") == []                  # solo dirige
     assert [n.ver(f"/administracion/sin-nadie/{V}/{P1_}").estado for n in (d, j)] == [403, 403]
+    d2 = dentro(app, "directora2")                             # quien dirige otra partida, lo mismo que si esta no existiera
+    una, otra = (d2.ver(f"/administracion/sin-nadie/{V}/{x}") for x in (P1_, derive_id("amb", V, "no existe")))
+    assert una == otra and una.estado == 404
     with pytest.raises(SinPermiso):                            # no solo la página, que además pide los accesos de cada persona
         w.accesos.avisos_sin_nadie(w["directora"], V, P1_)
 

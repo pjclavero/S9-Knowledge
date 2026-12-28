@@ -723,8 +723,8 @@ class ServicioOrdenes(DesdeUnaVista):
 
     def _al_cerrar(self, cx: _Contexto, document_id: str, n: NivelVisibilidad) -> AlcanceView | None:
         """Qué cerraría dejar el documento en `n`, según el propio escritor y sin escribir nada. Con el mismo nivel (`confirma`)
-        también se cierra: pasa a tenerlo cerrado una persona, y no solo su fuente (`citas.encima_de`). Con uno menos reservado se cierra lo que
-        tuviera aún más abierto: None, si de lo que ve quien ordena no se cierra nada."""
+        también se cierra: pasa a tenerlo cerrado una persona, y no solo su fuente (`citas.encima_de`). Con uno menos reservado solo se cierra algo si
+        aún lo es más que lo que dio su fuente: lo que alguien había abierto dentro de él. None, si de lo que ve quien ordena no se cierra nada."""
         como = comparar_restriccion(n, NivelVisibilidad(cx.b.nodo(M.DOCUMENTO, document_id)["nivel"]))
         with _sin_detalles():
             a = self._alcance_de(cx, CorrectionOp.cambiar_visibilidad, [document_id], {"nivel": n.value})
