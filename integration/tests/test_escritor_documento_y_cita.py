@@ -74,6 +74,48 @@ def test_lo_que_dice_una_parte_publica_se_lee_sin_decir_de_que_documento_es_salv
     assert lee(w, publica) == (True, None)
 
 
+@pytest.mark.parametrize("en_dos_lotes", [False, True])
+@pytest.mark.parametrize("primero", ["secreto", "partida"])
+def test_reservar_un_documento_a_quien_dirige_cierra_tambien_su_parte_publica_llegue_en_el_orden_que_llegue(primero, en_dos_lotes):
+    w = _escritor_en_memoria()
+    tres(w)
+    niveles = [primero, "partida" if primero == "secreto" else "secreto"]
+    for n in ((0, 1) if en_dos_lotes else (None,)):
+        l = Lote(f"lote {n}", ambito=P1, nivel=primero, doc="uno")
+        citas = {x: l.frase(f"Dora guarda lo {x}", nivel=x, citada=n in (None, i)) for i, x in enumerate(niveles)}
+        for i, x in enumerate(niveles):
+            if n in (None, i):
+                l.afirma(l.referir(DORA), "guarda", f"lo {x}", citas[x])
+        lote, chunks = l.lote(validar=False)
+        if n is not None:                                    # de los dos fragmentos, en cada lote solo uno
+            suyo = l.frases[n]["id"]
+            lote = lote.model_copy(update={"chunk_ids_processed": [suyo],
+                                           "metrics": lote.metrics.model_copy(update={"chunks_received": 1, "chunks_processed": 1})})
+            chunks = {suyo: chunks[suyo]}
+        assert w.publish(lote, chunks).state == "publicado"
+    publica = citas["partida"]
+    hecho, = (r["id"] for r in nodos(w, M.AFIRMACION, predicado_codigo="guarda") if "lo partida" in r["contenido"])
+
+    def se_leen():
+        return lee(w, publica)[0], leer(w, lambda b: ver_afirmacion(b, hecho, jugador(b, P1, None, 99))).visible
+    assert se_leen() == (True, True)
+    da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "director"}))
+    assert se_leen() == (False, False)
+
+
+def test_rebajar_un_documento_secreto_no_vuelve_a_cerrar_la_parte_que_alguien_habia_abierto():
+    w = _escritor_en_memoria()
+    tres(w)
+    l = Lote("uno", ambito=P1, nivel="secreto", doc="uno")
+    cita = l.frase("Dora guarda la llave")
+    l.afirma(l.referir(DORA), "guarda", "la llave", cita)
+    publicar(w, l)
+    da(w, orden("cambiar_visibilidad", [l.frases[0]["id"], cita], {"nivel": "partida"}, n="abre"))
+    assert lee(w, cita)[0]
+    da(w, orden("cambiar_visibilidad", [l.doc], {"nivel": "director"}, n="rebaja"))
+    assert lee(w, cita)[0]
+
+
 def test_abrir_una_cita_no_basta_si_alguien_cerro_su_documento():
     """Ni para quien juega, ni para quien dirige sin ver secretos, ni para el motor."""
     w = _escritor_en_memoria()
