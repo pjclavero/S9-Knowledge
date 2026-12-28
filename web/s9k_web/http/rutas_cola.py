@@ -16,7 +16,7 @@ from ..errores import NoEncontrado, OrdenNoAplicable, PeticionInvalida, SiguenRe
 from .nucleo import LIMITE, Boveda, Web, entero, falta_motivo, formulario, ir, periodo
 
 BASE = "/bovedas/{vault_id}"
-COLA, REGISTRO = "/administracion/cola", "/administracion/registro"
+COLA, REGISTRO, SALUD = "/administracion/cola", "/administracion/registro", "/administracion/estado"
 #: Lo que se puede hacer según cómo está. Lo vuelve a comprobar cada orden.
 ACABADOS_A_MEDIAS = (JobState.parcial.value, JobState.fallido.value)
 SIN_ACABAR = (JobState.pendiente.value, JobState.ejecutando.value)
@@ -167,6 +167,15 @@ def registrar(app: FastAPI, web: Web) -> None:
         yo = web.exigir_persona(request)
         web.s.cuentas.exigir_sistema(yo)
         return yo
+
+    @app.get(SALUD, response_model=None)
+    def salud(request: Request) -> Response:
+        yo, o = quien(request), web.ordenes_del_panel()
+        try:
+            paradas, pausas = o.paradas(yo), [p for p in o.pausas(yo) if p.vault_id is None]
+        except OrdenNoAplicable:                              # este servidor no tiene cola
+            paradas, pausas = None, []
+        return web.pagina(request, "salud.html", s=o.salud(yo), paradas=paradas, pausas=pausas)
 
     @app.get(COLA, response_model=None)
     def cola(request: Request) -> Response:

@@ -56,7 +56,8 @@ def construir(env: Mapping[str, str]) -> tuple[FastAPI, Callable[[], None]]:
         app = crear_aplicacion(Servicios(
             cuentas=Autenticacion(base), lectura=lectura, accesos=AdministracionAccesos(base, lectura),
             ordenes=ServicioOrdenes(lectura, escritor, base, proveedores=proveedores,
-                                    trabajos=Trabajos(cola, lector, escritor, proveedores.historial if proveedores is not None else None),
+                                    trabajos=Trabajos(cola, lector, escritor, proveedores.historial if proveedores is not None else None,
+                                                      float(cfg.get("espera_s", 60))),
                                     origenes=AdministracionOrigenes(conexiones) if conexiones else None),
             bovedas_de=directorio.bovedas_de, bovedas=lambda: lector.bovedas()[0], personajes_de=personajes_de(directorio)), ajustes)
     except BaseException:

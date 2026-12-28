@@ -111,6 +111,18 @@ def test_cambio_renombrado_y_desaparicion_por_hash(arbol):
     assert _pasada_sin_escribir(raiz, lector)[0] == []                 # se señala una vez
 
 
+def test_queda_dicho_cuando_acabo_la_ultima_pasada_y_que_no_pudo_mirar(arbol):
+    raiz, _, lector = arbol
+    assert lector.ultima_pasada() is None
+    lector.reloj = lambda: VIEJO + 1000
+    lector.pasada()
+    assert lector.ultima_pasada() == {"acabada": VIEJO + 1000, "avisos": []}
+    raiz.rename(raiz.with_name("sin-montar"))
+    lector.pasada()
+    raiz.with_name("sin-montar").rename(raiz)
+    assert lector.ultima_pasada()["avisos"] == [{"vault_id": "", "motivo": "raiz_no_disponible"}]
+
+
 def test_el_inventario_no_puede_vivir_en_el_origen(tmp_path):
     with pytest.raises(ValueError):
         LectorBovedas(tmp_path, tmp_path / "Bov" / "inv.db")

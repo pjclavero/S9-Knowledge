@@ -88,7 +88,7 @@ from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, Dej
                      CierreDescripcionView, IncidenciaView, LlegaView, RegistrarView, ReveladoAView, RevelarView, SesionView, SigueReveladoView, SigueSinVerseView,
                      NombreLegibleView, OmitidoView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaSinCitaView, PiezaView, ProcesarView,
                      ProgresoBovedaView,
-                     ProgresoDocumentoView, RegresoView, TrabajoView, ValeTambienView)
+                     ProgresoDocumentoView, RegresoView, SaludView, TrabajoView, ValeTambienView)
 
 _CON_AMBITO = frozenset({T.nombre, T.alias, T.descripcion, T.evento})
 _NOMBRES = frozenset({T.nombre, T.alias})
@@ -1496,6 +1496,14 @@ class ServicioOrdenes(DesdeUnaVista):
         """Las carpetas que no pueden ser una bóveda, y por qué. Lanza `OSError` si el montaje no contesta."""
         self._cuentas.exigir_sistema(persona_id)
         return self._con_trabajos().carpetas_omitidas()
+
+    @del_sistema
+    def salud(self, persona_id: str) -> SaludView:
+        """Si funciona cada parte, para quien administra el sistema. Pregunta a los modelos locales qué tienen, sin cargar ninguno."""
+        self._cuentas.exigir_sistema(persona_id)
+        nada = {"worker_vivo": None, "ultima_senal": None, "leyendo": None, "ultima_pasada": None, "carpetas": None, "avisos": []}
+        return SaludView(**(nada if self._trabajos is None else self._trabajos.salud()), publicado=self._lectura.contesta(),
+                         modelos=[] if self._proveedores is None else self._proveedores.modelos_locales())
 
     def _de_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, accion: str, motivo: str, estados,
                     hacer: Callable[[_Contexto, TrabajoView], Any]) -> None:

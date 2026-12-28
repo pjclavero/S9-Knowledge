@@ -477,6 +477,26 @@ class ParadaView(Modelo):
     desde: float
 
 
+class ModeloSaludView(Modelo):
+    proveedor_id: str
+    modelo: str
+    contesta: bool
+    error: str | None = None
+
+
+class SaludView(Modelo):
+    """Si funciona cada parte de la instalación, sin nada de ninguna bóveda. Lo que no se sabe va a `None`."""
+
+    worker_vivo: bool | None = Field(description="Ha dado señales hace poco: una pasada, o el latido de lo que está leyendo.")
+    ultima_senal: float | None
+    leyendo: int | None = Field(description="Trabajos en marcha.")
+    ultima_pasada: float | None
+    avisos: list[OmitidoView] = Field(description="Lo que la última pasada no pudo mirar; `ruta`, la bóveda, o vacía si es todo.")
+    carpetas: bool | None = Field(description="Se puede leer la carpeta de las bóvedas.")
+    publicado: bool = Field(description="Contesta la base de lo publicado.")
+    modelos: list[ModeloSaludView]
+
+
 class ParadasView(Modelo):
     """La cola entera está detenida: todas las paradas en pie, de la más antigua a la más reciente. Solo para quien administra el sistema."""
 

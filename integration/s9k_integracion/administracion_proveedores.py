@@ -610,6 +610,16 @@ class AdministracionProveedores:
                               coste_eur=r["coste_eur"], pared_s=0.0)
         return r
 
+    def modelos_locales(self) -> list[dict[str, Any]]:
+        """Si contesta cada Ollama activado y tiene su modelo. No carga ninguno, no anota nada y no pregunta a los externos."""
+        res = []
+        for pid, f in sorted(self._leer()["proveedores"].items()):
+            cfg = self._cfg(f)
+            if cfg.enabled and cfg.local and cfg.kind == ProviderKind.ollama:
+                r = self._probar_ollama(cfg, f["base_url"])
+                res.append({"proveedor_id": pid, "modelo": cfg.model, "contesta": bool(r.get("ok")), "error": r.get("error")})
+        return res
+
     # ------------------------------------------------------------------ historial de uso
     def uso(self, **filtros: Any) -> list[dict[str, Any]]:
         """Últimas llamadas (`HistorialUso.consultar`: vault_id, proveedor_id, quien, desde, hasta, limite)."""

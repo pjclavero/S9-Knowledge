@@ -7,7 +7,7 @@ Los servicios de `s9k_web/` deciden permisos y datos y no dependen de ningún ma
 | `ServicioLectura.abrir(vault, persona, Seleccion)` | Devuelve `Consultas`: solo lo que ese lector ve. No escribe |
 | `Autenticacion` | Iniciar y cerrar sesión, `persona_de(valor)` (con `pasiva`, sin alargar la sesión), cuentas, códigos de un solo uso y avisos de cuenta |
 | `DirectorioPersistente`, `AdministracionAccesos` | Accesos, permisos por ámbito, pertenencias, personajes, vínculos y topes; accesos excepcionales; registro |
-| `ServicioOrdenes` | Clasificar, avisos, revelar, revocar, propuestas, preparar una bóveda, registrar campañas y partidas, documentos de otro ámbito, fragmentos (con sus citas y afirmaciones a la vez), editar, retirar, fusionar, deshacer correcciones, cola (procesar, progreso, pausas, incidencias y métricas), parada de emergencia, desaparecidos, ficheros que no se pueden leer, proveedores y conexiones con Nextcloud |
+| `ServicioOrdenes` | Clasificar, avisos, revelar, revocar, propuestas, preparar una bóveda, registrar campañas y partidas, documentos de otro ámbito, fragmentos (con sus citas y afirmaciones a la vez), editar, retirar, fusionar, deshacer correcciones, cola (procesar, progreso, pausas, incidencias y métricas), parada de emergencia, desaparecidos, ficheros que no se pueden leer, estado de cada parte del sistema, proveedores y conexiones con Nextcloud |
 
 - El contexto del lector se calcula en el servidor; del cliente solo se aceptan selecciones (`acceso.py`).
 - `proyeccion.py` es el único módulo que ve lo oculto y decide con `decidir_visibilidad` y `mostrar_afirmacion` (contrato). `consultas.py` cuenta, ordena, pagina, puntúa y exporta solo lo que la proyección deja pasar.

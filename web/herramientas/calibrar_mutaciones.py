@@ -532,6 +532,7 @@ MUTACIONES = [
     ("K1", "proyección de otro lector", K, "return b.vault_id, b.revision, f\"{ctx.model_dump_json()}{variante}\"", "return b.vault_id, b.revision, ctx.usuario_id or ''"),
     ("K2", "proyección de otra revisión", K, "            if par is None or par[0] is not b:\n                return None", "            if par is None:\n                return None"),
     ("I3", "registros de otra bóveda", I, 'if any(r.get("vault_id") != vault_id for r in rs):', "if False:"),
+    ("H8", "un worker parado, como en marcha", J, "self.cola.reloj() - senal <= self._silencio_s", "True"),
     ("H1", "la portada de la administración no lleva a lo que no ve nadie", "http/plantillas/cuentas.html", "{% if bovedas %}", "{% if false %}"),
     ("H2", "a quien solo dirige se le trata como a quien administra, en las personas", "http/rutas_accesos.py",
      "gestiona = administra(yo, vault_id, b.activo) ", "gestiona = True "),

@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -92,6 +93,11 @@ CREATE TABLE IF NOT EXISTS omitidos (
     ruta TEXT NOT NULL,
     motivo TEXT NOT NULL,
     PRIMARY KEY (vault_id, ruta, motivo)
+);
+CREATE TABLE IF NOT EXISTS ultima_pasada (
+    uno INTEGER PRIMARY KEY CHECK (uno = 1),
+    acabada REAL NOT NULL,
+    avisos_json TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS documentos_id ON documentos (vault_id, document_id);
 CREATE TABLE IF NOT EXISTS observados (
@@ -266,6 +272,20 @@ class LectorBovedas:
 
     # ------------------------------------------------------------------ pasada
     def pasada(self) -> list[Suceso]:
+        """Una pasada, que deja dicho cuándo acabó y con qué avisos (`ultima_pasada`)."""
+        sucesos = self._pasada()
+        avisos = [{"vault_id": s.vault_id, "motivo": s.motivo} for s in sucesos if s.tipo == "aviso"]
+        with self._con() as c:
+            c.execute("INSERT OR REPLACE INTO ultima_pasada VALUES (1,?,?)", (self.reloj(), json.dumps(avisos)))
+        return sucesos
+
+    def ultima_pasada(self) -> dict | None:
+        """`acabada` (segundos desde 1970) y `avisos` (`vault_id` y `motivo`); `None` si aún no ha habido ninguna."""
+        with self._con() as c:
+            f = c.execute("SELECT acabada, avisos_json FROM ultima_pasada").fetchone()
+        return None if f is None else {"acabada": f["acabada"], "avisos": json.loads(f["avisos_json"])}
+
+    def _pasada(self) -> list[Suceso]:
         ahora = self.reloj()
         try:
             bovedas, sucesos = self.bovedas()

@@ -161,6 +161,19 @@ def test_en_evaluacion_solo_con_autorizacion_para_esa(adm, ollama, monkeypatch):
     assert not adm.politica("H1").permite(U, cfg) and ollama.peticiones == []
 
 
+def test_se_sabe_si_contesta_cada_ollama_activado_sin_anotar_nada_ni_preguntar_a_los_externos(adm, ollama, monkeypatch):
+    _listo(adm, ollama.url)
+    _local(adm, ollama.url)
+    _local(adm, ollama.url, "apagado")
+    adm.activar(YO, "apagado", False)
+    preguntas, contesta = [], [{"ok": True}, {"error": "no responde"}]
+    monkeypatch.setattr(adm, "_probar_ollama", lambda cfg, url: preguntas.append(cfg.provider_id) or contesta.pop(0))
+    antes = adm.auditoria()
+    assert [adm.modelos_locales() for _ in range(2)] == [[{"proveedor_id": "loc", "modelo": "modelo-l", "contesta": ok, "error": e}]
+                                                         for ok, e in ((True, None), (False, "no responde"))]
+    assert preguntas == ["loc", "loc"] and adm.auditoria() == antes
+
+
 def test_prueba_de_conexion_a_peticion_y_con_coste_declarado(adm, ollama):
     _externo(adm, ollama.url)
     adm.guardar_credencial(YO, "ext", CLAVE)
