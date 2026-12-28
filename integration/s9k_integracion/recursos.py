@@ -49,7 +49,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
-from .errores import ParadaFinal, RecursosInsuficientes
+from .errores import ErrorIntegracion, ParadaFinal, RecursosInsuficientes
 
 
 @dataclass(frozen=True)
@@ -534,6 +534,14 @@ RESIDENTES = frozenset({"llm", "stanza", "embeddings"})
 #: Pausa total máxima por denegación ordinaria de la guarda, por proceso; después, parada definitiva.
 PAUSA_GUARDA_MAX_S = 20 * 60.0
 
+
+class GuardaEnEspera(ErrorIntegracion):
+    """La guarda deniega (denegación ordinaria: memoria, swap…) más allá de `PAUSA_GUARDA_MAX_S`. Es espera del
+    entorno, no fallo del documento ni emergencia: quien la recibe aplaza sin gastar reintentos."""
+
+    codigo = "guarda_en_espera"
+    pasajero = True
+
 _CERROJO_CARGA = threading.RLock()
 _PROCESO: dict[str, Any] = {"parada": None, "pausa_s": 0.0, "propias": {}, "usos": {}, "registradas": {}}
 _COORDINADOR: dict[str, Coordinador | None] = {"c": None}
@@ -624,7 +632,7 @@ def guarda_acotada(que: str, *, vigente: bool = False, intervalo_s: float | None
     Permite o no está configurada: sigue. Emergencia: parada definitiva inmediata. Ambigua (o tiempo agotado):
     una sola espera y, si persiste, parada. Cualquier otra denegación (p. ej. presión de memoria o de la swap
     del hipervisor) es ordinaria: pausa, nueva consulta y, si la pausa acumulada del proceso supera
-    `PAUSA_GUARDA_MAX_S`, parada. `vigente`: vale una respuesta reciente (consultas por página del OCR)."""
+    `PAUSA_GUARDA_MAX_S`, `GuardaEnEspera` (se aplaza; no es parada). `vigente`: vale una respuesta reciente (consultas por página del OCR)."""
     from . import vigilancia as vig
     orden = os.environ.get(vig.VARIABLE_GUARDA)
     ambigua_previa, pausa = False, 0.0
@@ -644,7 +652,7 @@ def guarda_acotada(que: str, *, vigente: bool = False, intervalo_s: float | None
         ambigua_previa = clase == "ambigua"
         intervalo = vig.PAUSA_S if intervalo_s is None else intervalo_s
         if _PROCESO["pausa_s"] + intervalo > PAUSA_GUARDA_MAX_S:
-            raise ParadaFinal(f"guarda_denegada_mas_de_{PAUSA_GUARDA_MAX_S / 60:.0f}_min: {r['motivo']} "
+            raise GuardaEnEspera(f"guarda_denegada_mas_de_{PAUSA_GUARDA_MAX_S / 60:.0f}_min: {r['motivo']} "
                               f"(antes de {que})")
         _aviso(f"recursos: {que}: pausa por la guarda ({r['motivo']}, {clase})")
         (dormir or time.sleep)(intervalo)
