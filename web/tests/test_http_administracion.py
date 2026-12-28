@@ -15,7 +15,7 @@ from puesto import CASI, CLAVE, Puesto
 from s9k_contrato.ejecucion import JobState
 from s9k_integracion.escritor import modelo as M
 from s9k_web import AdministracionAccesos, textos
-from s9k_web.errores import NoDisponible
+from s9k_web.errores import NoDisponible, SinPermiso
 from s9k_web.http import etiquetas
 from test_http_lectura import dentro
 
@@ -191,6 +191,8 @@ def test_lo_que_no_ve_nadie_lo_sabe_quien_administra_y_a_quien_dar_permiso(w, mo
     assert faltan(ve(a, f"{B}/personas"), hay, f'href="{pagina}"') == []
     assert sobran(ve(d, f"{B}/personas?ambito={P1_}"), "no ve nadie") == []                  # solo dirige
     assert [n.ver(f"/administracion/sin-nadie/{V}/{P1_}").estado for n in (d, j)] == [403, 403]
+    with pytest.raises(SinPermiso):                            # no solo la página, que además pide los accesos de cada persona
+        w.accesos.avisos_sin_nadie(w["directora"], V, P1_)
 
     def parada(*_):
         raise NoDisponible

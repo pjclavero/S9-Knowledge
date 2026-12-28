@@ -61,8 +61,7 @@ def sin_lo_ajeno(b: Instantanea, leida: Instantanea, mira: ContextoLector, otro:
         return por_nivel[k]
 
     def ajeno(etiqueta: str, r: dict) -> bool:
-        if etiqueta == M.EVIDENCIA:                          # de una cita no basta su nivel: cuentan su fragmento y quien cerró su documento
-            return not suya.muestra(M.EVIDENCIA, b.nodo(M.EVIDENCIA, r["id"])) and visible(leida, M.EVIDENCIA, r["id"], otro)
+        # Una cita que quien mira no lee por su fragmento o su documento no hace falta quitarla: se quitan ellos, y sin ellos `otro` tampoco.
         claves = [x["elemento_clave"] for x in (r, su_acontecimiento(leida, r)) if x is not None]     # con un evento se abren su lugar y su fecha
         if any(abierta_por(leida, c, r) for k in claves for c in concedidas.get(k, ())):
             # Un hecho que es parte de otro se lee por `ver_afirmacion`; una nota propia sobre algo retirado, solo por su nivel.

@@ -104,6 +104,7 @@ def registrar(app: FastAPI, web: Web) -> None:
         """Cuánto hay pendiente que no ve nadie en ese ámbito y en los que cuelgan de él, y a quién darle el permiso. De qué es, no se dice."""
         yo = web.exigir_persona(request)
         try:
+            a.exigir(yo, vault_id, ambito_id, GESTION)        # a quien dirige otra partida, lo mismo que si no existiera
             xs, personas = a.avisos_sin_nadie(yo, vault_id, ambito_id), a.miembros(yo, vault_id, ambito_id)
         except NoEncontrado:                                  # aún no se ha publicado nada en ella: a quien administra el sistema, que no hay nada
             if not (ambito_id == ambito_raiz(vault_id) and web.administra(yo) and vault_id in web.todas()):

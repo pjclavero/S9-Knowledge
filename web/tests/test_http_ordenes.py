@@ -241,7 +241,8 @@ def test_lo_que_una_orden_cambio_sin_verlo_se_da_por_visto_y_no_se_le_dice_a_qui
     assert (suya.op, suya.motivo_es) == ("cambiar_visibilidad", None) and suyas.count(deshacer) == 1
     assert a_la_vista(j.ver(f"{B}/correcciones{DE_P1}").texto) == de_quien_juega and "/deshacer" not in j.ver(f"{B}/correcciones{DE_P1}").texto
     for x in (p, hecho.texto, suyas, d.ver(f"{B}/avisos{DE_P1}").texto):
-        assert not any(y in x for y in ("gremio", "quien la dio", "que no ves"))
+        x = x.replace(textos.LO_QUE_VES, "")                   # sale siempre, haya o no algo que no ve
+        assert [y for y in ("gremio", "quien la dio", "que no ves") if y in x] == []
     a = next(a for a in w.abrir("general", ambito_id=P1_).avisos() if a.clase == "sin_verlo")
     aviso = f"/avisos/{a.aviso_id}"
     assert d.ver(f"{B}{aviso}{DE_P1}").estado == 404
