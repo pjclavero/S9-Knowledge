@@ -27,6 +27,7 @@ Para cualquier Linux con systemd y Python 3.11 o posterior. El producto no depen
 - Parar la ingesta espera a que termine el trabajo en curso, 15 minutos como mucho; lo que quede se retoma al arrancar.
 - Si la ingesta sale con el código 7 (parada de emergencia), no se relanza sola: se decide en la web y después `systemctl start s9-knowledge-ingesta`.
 - Si falta memoria, el sistema mata primero el análisis con Stanza; la ingesta sigue y aplaza ese trabajo. Lo ya analizado se conserva.
-- La guarda de IA se ejecuta con el usuario del servicio y sin poder ganar privilegios: no puede usar `sudo`.
+- La guarda de IA se ejecuta con el usuario del servicio y sin poder ganar privilegios: no puede usar `sudo`. Sale con 0 si se puede usar la IA; si no, con otro número y una línea `DENEGADO motivos=…`. La comprobación falla si no se puede ejecutar o no contesta así; que deniegue es solo un aviso.
+- **Límite conocido:** un proveedor local compatible con OpenAI genera sin consultar la guarda en cada petición y sin reservar memoria, y Stanza puede coincidir con su modelo. La comprobación avisa si hay alguno activo. Con Ollama no pasa.
 - El instalador no ejecuta ninguna migración ni limpieza de versiones anteriores sobre Neo4j. Solo crea índices y restricciones.
 - Desinstalar: `systemctl disable --now s9-knowledge-web s9-knowledge-ingesta`. Los datos se quedan donde están.
