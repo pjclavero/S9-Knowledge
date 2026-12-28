@@ -71,7 +71,7 @@ AVISOS = {
     "ya_pausada": "Ya estaba en pausa.",
     "sin_pausa": "Pausa quitada.",
     "no_pausada": "Esa pausa no estaba puesta.",
-    "parada_levantada": "Paradas levantadas: la cola vuelve a trabajar.",
+    "parada_levantada": f"Paradas levantadas: {textos.VUELVE_SOLA}.",
     "trabajo_reanudado": "Sigue desde donde se quedó: lo que falta está en la cola.",
     "trabajo_descartado": "No se continuará. Lo que ya se publicó sigue publicado.",
     "trabajo_cancelado": "Cancelación pedida. Lo que estaba en marcha para al acabar el fragmento que está leyendo.",
@@ -163,7 +163,7 @@ class Web:
         self.entorno.globals.update(matices=etiquetas.matices, anonima=etiquetas.anonima, niega=etiquetas.niega, gemelas=etiquetas.gemelas, reservado=etiquetas.reservado, PERIODOS=PERIODOS,
                                     SIN_NOMBRE=textos.SIN_NOMBRE, SIN_CLASIFICAR=textos.SIN_CLASIFICAR, SIN_IMAGEN=textos.SIN_IMAGEN,
                                     VER_LO_SIN_CLASIFICAR=textos.VER_LO_SIN_CLASIFICAR, LO_QUE_VES=textos.LO_QUE_VES,
-                                    DE_SECRETO_A_DIRECCION=textos.DE_SECRETO_A_DIRECCION, SI_ESTA_UNIDO=textos.SI_ESTA_UNIDO,
+                                    ABRIR_A_DIRECCION=textos.ABRIR_A_DIRECCION, VUELVE_SOLA=textos.VUELVE_SOLA, SI_ESTA_UNIDO=textos.SI_ESTA_UNIDO,
                                     NIVELES=etiquetas.NIVELES, subclave=subclave_texto,
                                     PERMISOS=tuple(Permiso), ADMINISTRAR=Permiso.administrar, CONCEDER_DIRIGIR=textos.CONCEDER_DIRIGIR, ayuda_nivel=etiquetas.AYUDA_NIVEL)
 

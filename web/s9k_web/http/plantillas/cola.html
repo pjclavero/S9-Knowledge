@@ -24,7 +24,7 @@
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {% for p in paradas.paradas %}<input type="hidden" name="parada" value="{{ p.n }}">{% endfor +%}
   {{ m.motivo("motivo-parada") }}
-  <button name="que" value="levantar">Que vuelva a trabajar</button>
+  <button name="que" value="levantar">Levantar la parada</button>
 </form>
 {% endif %}
 <section>

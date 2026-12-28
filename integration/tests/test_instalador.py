@@ -95,6 +95,12 @@ def test_una_guarda_rota_no_se_toma_por_una_que_deniega(tmp_path, guion, dice, f
         assert re.search(dice, comprobar_instalacion.estado_guarda(str(g), 10))
 
 
+def test_tras_una_parada_la_ingesta_se_arranca_sola():
+    """La web lo promete: quien levanta la parada no tiene que tocar el servidor."""
+    u = (DEPLOY / "systemd" / "s9-knowledge-ingesta.service").read_text(encoding="utf-8")
+    assert "\nRestart=on-failure\n" in u and "\nRestartPreventExitStatus" not in u
+
+
 def test_sin_memoria_cae_antes_el_hijo_que_quien_lo_lanza():
     r = subprocess.run(["cat", "/proc/self/oom_score_adj"], preexec_fn=_morir_con_el_padre, capture_output=True, text=True, timeout=10)
     assert r.stdout.strip() == "1000" and Path("/proc/self/oom_score_adj").read_text().strip() != "1000"

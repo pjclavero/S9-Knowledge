@@ -96,8 +96,8 @@ def _guarda(tmp_path, monkeypatch, salida, rc=1):
 
 def test_guarda_emergencia_ambigua_y_ordinaria(ollama, unica, tmp_path, monkeypatch):
     ollama.ps = _ps()
-    _guarda(tmp_path, monkeypatch, "DENEGADO motivos=prodguard,bloqueo_manual")
-    with pytest.raises(ParadaFinal, match="guarda_emergencia"):
+    _guarda(tmp_path, monkeypatch, "DENEGADO motivos=bloqueo_manual,memoria_vm102 medido=2026-12-28T04:00:36+0100 duracion_s=6")
+    with pytest.raises(ParadaFinal, match=r"^guarda_emergencia: guarda_denegada: salida 1 \(bloqueo_manual,memoria_vm102\) \(antes de "):
         _pedir(ollama.url)
     assert unica == [] and ollama.peticiones == []
     with pytest.raises(ParadaFinal, match="parada_definitiva_previa"):   # la parada es para todo el proceso

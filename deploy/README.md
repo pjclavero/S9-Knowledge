@@ -25,7 +25,7 @@ Para cualquier Linux con systemd y Python 3.11 o posterior. El producto no depen
 - `orden.sh` lanza cualquier orden del producto con el usuario y el entorno del servicio, p. ej. `orden.sh s9k_integracion.recursos estado`.
 - Los modelos no se descargan: tienen que estar en las carpetas que se indican y los tiene que poder leer el usuario `s9knowledge`.
 - Parar la ingesta espera a que termine el trabajo en curso, 15 minutos como mucho; lo que quede se retoma al arrancar.
-- Si la ingesta sale con el código 7 (parada de emergencia), no se relanza sola: se decide en la web y después `systemctl start s9-knowledge-ingesta`.
+- Si la ingesta sale con el código 7, la detiene una parada de emergencia: no está rota. Se levanta en la web («Procesamiento») y vuelve sola en un minuto o dos. Mientras tanto systemd la arranca cada minuto y vuelve a salir, sin leer nada ni usar la IA.
 - Si falta memoria, el sistema mata primero el análisis con Stanza; la ingesta sigue y aplaza ese trabajo. Lo ya analizado se conserva.
 - La guarda de IA se ejecuta con el usuario del servicio y sin poder ganar privilegios: no puede usar `sudo`. Sale con 0 si se puede usar la IA; si no, con otro número y una línea `DENEGADO motivos=…`. La comprobación falla si no se puede ejecutar o no contesta así; que deniegue es solo un aviso.
 - **Límite conocido:** un proveedor local compatible con OpenAI genera sin consultar la guarda en cada petición y sin reservar memoria, y Stanza puede coincidir con su modelo. La comprobación avisa si hay alguno activo. Con Ollama no pasa.

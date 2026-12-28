@@ -27,6 +27,7 @@ VERDE = {"psi_memoria_some": 0.0, "psi_io_full": 0.0, "robo_cpu_pct": 0.0}
     ("true", True, "guarda_permite"),
     ("false", False, "guarda_denegada: salida 1"),
     ("false || true", False, "guarda_denegada: salida 1"),       # sin shell: «||» no se interpreta
+    ("sh -c \"echo 'DENEGADO motivos=bloqueo_manual/ruta medido=1'; exit 1\"", False, "guarda_denegada: salida 1"),   # solo se citan códigos
     ("/no/existe/guarda", False, "guarda_no_ejecutable: FileNotFoundError"),
     ("'sin cerrar", False, "guarda_no_ejecutable: ValueError"),
     ("sleep 5", False, "guarda_tiempo_agotado"),

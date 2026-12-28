@@ -186,8 +186,9 @@ def consultar_guarda(orden: str | None, plazo_s: float | None = None) -> dict[st
         return {"configurada": True, "permitido": False, "motivo": f"guarda_no_ejecutable: {type(exc).__name__}",
                 "clase": "denegada"}
     if rc != 0:
-        # La salida de la guarda no se registra; solo se clasifica con los patrones configurados.
-        return {"configurada": True, "permitido": False, "motivo": f"guarda_denegada: salida {rc}",
+        # La salida de la guarda no se registra: se clasifica con los patrones configurados y solo se citan sus códigos.
+        m = re.search(r"^DENEGADO motivos=([A-Za-z0-9_,]{1,200})(?=\s|$)", proc.stdout or "", re.M)
+        return {"configurada": True, "permitido": False, "motivo": f"guarda_denegada: salida {rc}" + (f" ({m[1]})" if m else ""),
                 "clase": clasificar_denegacion((proc.stdout or "") + "\n" + (proc.stderr or ""))}
     return {"configurada": True, "permitido": True, "motivo": "guarda_permite"}
 

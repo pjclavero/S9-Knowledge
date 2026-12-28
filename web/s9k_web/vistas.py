@@ -498,6 +498,8 @@ class SaludView(Modelo):
 
     worker_vivo: bool | None = Field(description="Ha dado señales hace poco: una pasada, o el latido de lo que está leyendo.")
     ultima_senal: float | None
+    detenido: Literal["parada", "volviendo"] | None = Field(default=None, description="Por una parada: en pie, o levantada hace poco y sin que "
+                                                            "haya vuelto a dar señales.")
     leyendo: int | None = Field(description="Trabajos en marcha.")
     ultima_pasada: float | None
     avisos: list[OmitidoView] = Field(description="Lo que la última pasada no pudo mirar; `ruta`, la bóveda, o vacía si es todo.")
