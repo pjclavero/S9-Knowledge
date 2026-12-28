@@ -344,12 +344,16 @@ def test_los_embeddings_de_la_instalacion_se_cargan_al_usarlos(adm, ollama, e5):
     assert len(e5) == 2
 
 
-def test_quien_elige_otros_embeddings_no_recibe_los_de_la_instalacion(adm, ollama, e5):
+def test_quien_elige_otros_embeddings_no_recibe_los_de_la_instalacion(adm, ollama, e5, tmp_path):
     _local(adm, ollama.url)
     adm.alta(YO, {"provider_id": "propios", "kind": "openai_compatible", "local": True, "capabilities": ["embeddings"],
                   "model": "modelo-e", "params": {"timeout_s": 5}}, base_url=ollama.url)
     adm.activar(YO, "propios", True)
     assert adm.construir(evaluacion=NO).embeddings.proveedor.provider_id == "propios"
+    # Los de la instalación ni se miran: que falten no impide trabajar con los que alguien eligió.
+    (tmp_path / "e5" / "modules.json").unlink()
+    assert adm.construir(evaluacion=NO).embeddings.proveedor.provider_id == "propios" and e5 == []
+    (tmp_path / "e5" / "modules.json").write_text("[]")
     adm.activar(YO, "propios", False)
     adm.alta(YO, {"provider_id": "st-local", "kind": "local_en_proceso", "local": True, "capabilities": ["embeddings"],
                   "model": "intfloat/multilingual-e5-small", "params": {}})

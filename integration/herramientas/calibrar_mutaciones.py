@@ -2667,7 +2667,7 @@ MUTACIONES = [
      '                cfgs.append(del_despliegue)\n                seleccion[Funcion.embeddings.value] = [del_despliegue.provider_id]',
      '                pass',
      'tests/test_administracion_proveedores.py::test_los_embeddings_de_la_instalacion_se_cargan_al_usarlos'),
-    ('EMB2', 'los de la instalación tapan los que eligió una persona', 'administracion_proveedores.py',
+    ('EMB2', 'los de la instalación se exigen aunque una persona eligiera otros', 'administracion_proveedores.py',
      '        if elegidos and all(',
      '        if False and all(',
      'tests/test_administracion_proveedores.py::test_quien_elige_otros_embeddings_no_recibe_los_de_la_instalacion'),
