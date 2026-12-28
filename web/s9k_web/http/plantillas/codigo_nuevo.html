@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block titulo %}{{ que }}{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<h1>{{ que }}</h1>
+<p>Entrega este código a <strong>{{ para }}</strong> por un medio seguro. Es la única vez que se enseña: si se pierde, hay que restablecer la contraseña.</p>
+<p class="codigo">{{ x.codigo }}</p>
+<p>Vale una sola vez, hasta el {{ x.caduca|instante }}. La persona pone su contraseña con él desde la página «Entrar».</p>
+<p class="ayuda">Que lo has generado queda en el registro, y la persona lo verá en los avisos de su cuenta.</p>
+<p class="acciones"><a href="/administracion/accesos/{{ x.persona_id }}">Darle acceso a una bóveda</a> <a href="/administracion/cuentas">Todas las cuentas</a></p>
+</div>
+{% endblock %}

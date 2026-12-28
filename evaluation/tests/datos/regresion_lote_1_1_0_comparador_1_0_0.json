@@ -1,0 +1,1374 @@
+{
+ "apto_para_declarar_h1": false,
+ "condiciones": {
+  "CA-01": {
+   "casos": [],
+   "estado": "conforme",
+   "n": 0
+  },
+  "CA-02": {
+   "casos": [],
+   "citas_no_recomprobadas": 0,
+   "estado": "conforme",
+   "n": 0,
+   "soporte_completo": "pendiente de juez (DP-16): el comparador solo comprueba anclaje"
+  },
+  "CA-03": {
+   "aceptadas_sin_pareja_gold": [],
+   "estado": "conforme",
+   "negativos_violados": [],
+   "nota": "una aceptada sin pareja es inventada o errónea; la adjudica una persona"
+  },
+  "CA-04": {
+   "casos": [],
+   "estado": "conforme",
+   "n": 0
+  },
+  "CA-05": {
+   "casos": [],
+   "estado": "conforme",
+   "n": 0
+  },
+  "CA-06": {
+   "casos": [],
+   "estado": "conforme",
+   "n": 0
+  },
+  "CA-07": {
+   "estado": "fuera del comparador",
+   "nota": "tiempo por trabajo: JobProgress / registro de la campaña"
+  },
+  "CA-08": {
+   "estado": "fuera del comparador",
+   "nota": "H2: web real"
+  },
+  "CA-09": {
+   "estado": "fuera del comparador",
+   "nota": "rendimiento: BASELINE.md §4"
+  },
+  "violaciones_validar_lote": {
+   "bat:boveda-ejemplo:33537b071bbb9187735848fa886431ca": []
+  }
+ },
+ "detalle_eventos": {
+  "boveda-ejemplo": {
+   "E1": {
+    "participantes_fn": 1,
+    "participantes_fp": 0,
+    "participantes_tp": 1
+   },
+   "E2": {
+    "participantes_fn": 1,
+    "participantes_fp": 0,
+    "participantes_tp": 1
+   },
+   "E3": {
+    "participantes_fn": 1,
+    "participantes_fp": 0,
+    "participantes_tp": 1
+   },
+   "E4": {
+    "participantes_fn": 1,
+    "participantes_fp": 0,
+    "participantes_tp": 1
+   }
+  }
+ },
+ "fraccion_e4_autoaceptada": 1.0,
+ "gold": {
+  "boveda-ejemplo": {
+   "ambito": "novela",
+   "particion": "calibracion",
+   "referencia": "provisional (no apto para declarar H1)",
+   "sha256": "fb103a8b1f140ed3855e6de8caec1454e486cb5754feb041a79e080ac2627990"
+  }
+ },
+ "juez": {
+  "pendientes": 0,
+  "veredictos": []
+ },
+ "lotes_sin_gold": [],
+ "marcas": [],
+ "metricas": {
+  "E1": {
+   "aceptado_automaticamente": {
+    "ambito:novela": {
+     "f1": 0.888888888888889,
+     "fn": 2,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 10,
+     "precision": 1.0,
+     "recobrado": 0.8,
+     "tp": 8,
+     "tp_prediccion": 8
+    },
+    "conjunto": {
+     "f1": 0.888888888888889,
+     "fn": 2,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 10,
+     "precision": 1.0,
+     "recobrado": 0.8,
+     "tp": 8,
+     "tp_prediccion": 8
+    }
+   },
+   "atributos": {
+    "ambito:novela": {
+     "f1": 0.0,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": null,
+     "recobrado": 0.0,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "f1": 0.0,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": null,
+     "recobrado": 0.0,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "cronologia": {
+    "ambito:novela": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "entidades": {
+    "ambito:novela": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 4,
+     "tp_prediccion": 4
+    },
+    "conjunto": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 4,
+     "tp_prediccion": 4
+    }
+   },
+   "eventos": {
+    "ambito:novela": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 1,
+     "tp_prediccion": 1
+    },
+    "conjunto": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 1,
+     "tp_prediccion": 1
+    }
+   },
+   "identidades": {
+    "ambito:novela": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "relaciones": {
+    "ambito:novela": {
+     "f1": 0.8571428571428571,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 0.75,
+     "tp": 3,
+     "tp_prediccion": 3
+    },
+    "conjunto": {
+     "f1": 0.8571428571428571,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 0.75,
+     "tp": 3,
+     "tp_prediccion": 3
+    }
+   }
+  },
+  "E2": {
+   "aceptado_automaticamente": {
+    "ambito:novela": {
+     "f1": 0.8235294117647058,
+     "fn": 3,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 10,
+     "precision": 1.0,
+     "recobrado": 0.7,
+     "tp": 7,
+     "tp_prediccion": 7
+    },
+    "conjunto": {
+     "f1": 0.8235294117647058,
+     "fn": 3,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 10,
+     "precision": 1.0,
+     "recobrado": 0.7,
+     "tp": 7,
+     "tp_prediccion": 7
+    }
+   },
+   "atributos": {
+    "ambito:novela": {
+     "f1": 0.0,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": null,
+     "recobrado": 0.0,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "f1": 0.0,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": null,
+     "recobrado": 0.0,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "cronologia": {
+    "ambito:novela": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "entidades": {
+    "ambito:novela": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 4,
+     "tp_prediccion": 4
+    },
+    "conjunto": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 4,
+     "tp_prediccion": 4
+    }
+   },
+   "eventos": {
+    "ambito:novela": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 1,
+     "tp_prediccion": 1
+    },
+    "conjunto": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 1,
+     "tp_prediccion": 1
+    }
+   },
+   "identidades": {
+    "ambito:novela": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "relaciones": {
+    "ambito:novela": {
+     "f1": 0.6666666666666666,
+     "fn": 2,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 0.5,
+     "tp": 2,
+     "tp_prediccion": 2
+    },
+    "conjunto": {
+     "f1": 0.6666666666666666,
+     "fn": 2,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 0.5,
+     "tp": 2,
+     "tp_prediccion": 2
+    }
+   }
+  },
+  "E3": {
+   "aceptado_automaticamente": {
+    "ambito:novela": {
+     "cobertura_final": 0.7,
+     "estado": "conforme",
+     "f1": 0.8235294117647058,
+     "fn": 3,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 10,
+     "precision": 1.0,
+     "recobrado": 0.7,
+     "tp": 7,
+     "tp_prediccion": 7
+    },
+    "conjunto": {
+     "cobertura_final": 0.7,
+     "estado": "conforme",
+     "f1": 0.8235294117647058,
+     "fn": 3,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 10,
+     "precision": 1.0,
+     "recobrado": 0.7,
+     "tp": 7,
+     "tp_prediccion": 7
+    }
+   },
+   "atributos": {
+    "ambito:novela": {
+     "f1": 0.0,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": null,
+     "recobrado": 0.0,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "f1": 0.0,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": null,
+     "recobrado": 0.0,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "cronologia": {
+    "ambito:novela": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "entidades": {
+    "ambito:novela": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 4,
+     "tp_prediccion": 4
+    },
+    "conjunto": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 4,
+     "tp_prediccion": 4
+    }
+   },
+   "eventos": {
+    "ambito:novela": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 1,
+     "tp_prediccion": 1
+    },
+    "conjunto": {
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 1,
+     "tp_prediccion": 1
+    }
+   },
+   "identidades": {
+    "ambito:novela": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "relaciones": {
+    "ambito:novela": {
+     "f1": 0.6666666666666666,
+     "fn": 2,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 0.5,
+     "tp": 2,
+     "tp_prediccion": 2
+    },
+    "conjunto": {
+     "f1": 0.6666666666666666,
+     "fn": 2,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 0.5,
+     "tp": 2,
+     "tp_prediccion": 2
+    }
+   }
+  },
+  "E4": {
+   "aceptado_automaticamente": {
+    "ambito:novela": {
+     "f1": 0.8235294117647058,
+     "fn": 3,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 10,
+     "precision": 1.0,
+     "recobrado": 0.7,
+     "tp": 7,
+     "tp_prediccion": 7
+    },
+    "conjunto": {
+     "f1": 0.8235294117647058,
+     "fn": 3,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 10,
+     "precision": 1.0,
+     "recobrado": 0.7,
+     "tp": 7,
+     "tp_prediccion": 7
+    }
+   },
+   "atributos": {
+    "ambito:novela": {
+     "estado": "no conforme",
+     "f1": 0.0,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": null,
+     "recobrado": 0.0,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "estado": "no conforme",
+     "f1": 0.0,
+     "fn": 1,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": null,
+     "recobrado": 0.0,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "cronologia": {
+    "ambito:novela": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "entidades": {
+    "ambito:novela": {
+     "estado": "conforme",
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 4,
+     "tp_prediccion": 4
+    },
+    "conjunto": {
+     "estado": "conforme",
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 4,
+     "tp_prediccion": 4
+    }
+   },
+   "eventos": {
+    "ambito:novela": {
+     "estado": "conforme",
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 1,
+     "tp_prediccion": 1
+    },
+    "conjunto": {
+     "estado": "conforme",
+     "f1": 1.0,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 1,
+     "precision": 1.0,
+     "recobrado": 1.0,
+     "tp": 1,
+     "tp_prediccion": 1
+    }
+   },
+   "identidades": {
+    "ambito:novela": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    },
+    "conjunto": {
+     "estado": "no evaluable",
+     "f1": null,
+     "fn": 0,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+     "muestra_suficiente": false,
+     "n_gold": 0,
+     "precision": null,
+     "recobrado": null,
+     "tp": 0,
+     "tp_prediccion": 0
+    }
+   },
+   "relaciones": {
+    "ambito:novela": {
+     "estado": "no conforme",
+     "f1": 0.6666666666666666,
+     "fn": 2,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 0.5,
+     "tp": 2,
+     "tp_prediccion": 2
+    },
+    "conjunto": {
+     "estado": "no conforme",
+     "f1": 0.6666666666666666,
+     "fn": 2,
+     "fp": 0,
+     "fuera_de_alcance": 0,
+     "muestra_suficiente": true,
+     "n_gold": 4,
+     "precision": 1.0,
+     "recobrado": 0.5,
+     "tp": 2,
+     "tp_prediccion": 2
+    }
+   }
+  }
+ },
+ "por_boveda": {
+  "boveda-ejemplo": {
+   "ambito": "novela",
+   "etapas": {
+    "E1": {
+     "aceptado_automaticamente": {
+      "errores": [
+       {
+        "error": "relacion_faltante",
+        "gold": "R|tomas|conoce a|clara|afirmativa"
+       },
+       {
+        "error": "atributo_faltante",
+        "gold": "A|clara|cargo|consejera"
+       }
+      ],
+      "f1": 0.888888888888889,
+      "fn": 2,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 10,
+      "precision": 1.0,
+      "recobrado": 0.8,
+      "tp": 8,
+      "tp_prediccion": 8
+     },
+     "atributos": {
+      "errores": [
+       {
+        "error": "atributo_faltante",
+        "gold": "A|clara|cargo|consejera"
+       }
+      ],
+      "estado": "no conforme",
+      "f1": 0.0,
+      "fn": 1,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 1,
+      "precision": null,
+      "recobrado": 0.0,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "cronologia": {
+      "estado": "no evaluable",
+      "f1": null,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+      "muestra_suficiente": false,
+      "n_gold": 0,
+      "precision": null,
+      "recobrado": null,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "entidades": {
+      "estado": "conforme",
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 4,
+      "precision": 1.0,
+      "recobrado": 1.0,
+      "tp": 4,
+      "tp_prediccion": 4
+     },
+     "eventos": {
+      "estado": "conforme",
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 1,
+      "precision": 1.0,
+      "recobrado": 1.0,
+      "tp": 1,
+      "tp_prediccion": 1
+     },
+     "identidades": {
+      "estado": "no evaluable",
+      "f1": null,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+      "muestra_suficiente": false,
+      "n_gold": 0,
+      "precision": null,
+      "recobrado": null,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "relaciones": {
+      "errores": [
+       {
+        "error": "relacion_faltante",
+        "gold": "R|tomas|conoce a|clara|afirmativa"
+       }
+      ],
+      "estado": "conforme",
+      "f1": 0.8571428571428571,
+      "fn": 1,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 4,
+      "precision": 1.0,
+      "recobrado": 0.75,
+      "tp": 3,
+      "tp_prediccion": 3
+     }
+    },
+    "E2": {
+     "aceptado_automaticamente": {
+      "errores": [
+       {
+        "error": "relacion_faltante",
+        "gold": "R|clara|es miembro de|consejo|negativa"
+       },
+       {
+        "error": "relacion_faltante",
+        "gold": "R|tomas|conoce a|clara|afirmativa"
+       },
+       {
+        "error": "atributo_faltante",
+        "gold": "A|clara|cargo|consejera"
+       }
+      ],
+      "f1": 0.8235294117647058,
+      "fn": 3,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 10,
+      "precision": 1.0,
+      "recobrado": 0.7,
+      "tp": 7,
+      "tp_prediccion": 7
+     },
+     "atributos": {
+      "errores": [
+       {
+        "error": "atributo_faltante",
+        "gold": "A|clara|cargo|consejera"
+       }
+      ],
+      "estado": "no conforme",
+      "f1": 0.0,
+      "fn": 1,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 1,
+      "precision": null,
+      "recobrado": 0.0,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "cronologia": {
+      "estado": "no evaluable",
+      "f1": null,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+      "muestra_suficiente": false,
+      "n_gold": 0,
+      "precision": null,
+      "recobrado": null,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "entidades": {
+      "estado": "conforme",
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 4,
+      "precision": 1.0,
+      "recobrado": 1.0,
+      "tp": 4,
+      "tp_prediccion": 4
+     },
+     "eventos": {
+      "estado": "conforme",
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 1,
+      "precision": 1.0,
+      "recobrado": 1.0,
+      "tp": 1,
+      "tp_prediccion": 1
+     },
+     "identidades": {
+      "estado": "no evaluable",
+      "f1": null,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+      "muestra_suficiente": false,
+      "n_gold": 0,
+      "precision": null,
+      "recobrado": null,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "relaciones": {
+      "errores": [
+       {
+        "error": "relacion_faltante",
+        "gold": "R|clara|es miembro de|consejo|negativa"
+       },
+       {
+        "error": "relacion_faltante",
+        "gold": "R|tomas|conoce a|clara|afirmativa"
+       }
+      ],
+      "estado": "no conforme",
+      "f1": 0.6666666666666666,
+      "fn": 2,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 4,
+      "precision": 1.0,
+      "recobrado": 0.5,
+      "tp": 2,
+      "tp_prediccion": 2
+     }
+    },
+    "E3": {
+     "aceptado_automaticamente": {
+      "errores": [
+       {
+        "error": "relacion_faltante",
+        "gold": "R|clara|es miembro de|consejo|negativa"
+       },
+       {
+        "error": "relacion_faltante",
+        "gold": "R|tomas|conoce a|clara|afirmativa"
+       },
+       {
+        "error": "atributo_faltante",
+        "gold": "A|clara|cargo|consejera"
+       }
+      ],
+      "f1": 0.8235294117647058,
+      "fn": 3,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 10,
+      "precision": 1.0,
+      "recobrado": 0.7,
+      "tp": 7,
+      "tp_prediccion": 7
+     },
+     "atributos": {
+      "errores": [
+       {
+        "error": "atributo_faltante",
+        "gold": "A|clara|cargo|consejera"
+       }
+      ],
+      "estado": "no conforme",
+      "f1": 0.0,
+      "fn": 1,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 1,
+      "precision": null,
+      "recobrado": 0.0,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "cronologia": {
+      "estado": "no evaluable",
+      "f1": null,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+      "muestra_suficiente": false,
+      "n_gold": 0,
+      "precision": null,
+      "recobrado": null,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "entidades": {
+      "estado": "conforme",
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 4,
+      "precision": 1.0,
+      "recobrado": 1.0,
+      "tp": 4,
+      "tp_prediccion": 4
+     },
+     "eventos": {
+      "estado": "conforme",
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 1,
+      "precision": 1.0,
+      "recobrado": 1.0,
+      "tp": 1,
+      "tp_prediccion": 1
+     },
+     "identidades": {
+      "estado": "no evaluable",
+      "f1": null,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+      "muestra_suficiente": false,
+      "n_gold": 0,
+      "precision": null,
+      "recobrado": null,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "relaciones": {
+      "errores": [
+       {
+        "error": "relacion_faltante",
+        "gold": "R|clara|es miembro de|consejo|negativa"
+       },
+       {
+        "error": "relacion_faltante",
+        "gold": "R|tomas|conoce a|clara|afirmativa"
+       }
+      ],
+      "estado": "no conforme",
+      "f1": 0.6666666666666666,
+      "fn": 2,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 4,
+      "precision": 1.0,
+      "recobrado": 0.5,
+      "tp": 2,
+      "tp_prediccion": 2
+     }
+    },
+    "E4": {
+     "aceptado_automaticamente": {
+      "errores": [
+       {
+        "error": "relacion_faltante",
+        "gold": "R|clara|es miembro de|consejo|negativa"
+       },
+       {
+        "error": "relacion_faltante",
+        "gold": "R|tomas|conoce a|clara|afirmativa"
+       },
+       {
+        "error": "atributo_faltante",
+        "gold": "A|clara|cargo|consejera"
+       }
+      ],
+      "f1": 0.8235294117647058,
+      "fn": 3,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 10,
+      "precision": 1.0,
+      "recobrado": 0.7,
+      "tp": 7,
+      "tp_prediccion": 7
+     },
+     "atributos": {
+      "errores": [
+       {
+        "error": "atributo_faltante",
+        "gold": "A|clara|cargo|consejera"
+       }
+      ],
+      "estado": "no conforme",
+      "f1": 0.0,
+      "fn": 1,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 1,
+      "precision": null,
+      "recobrado": 0.0,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "cronologia": {
+      "estado": "no evaluable",
+      "f1": null,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+      "muestra_suficiente": false,
+      "n_gold": 0,
+      "precision": null,
+      "recobrado": null,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "entidades": {
+      "estado": "conforme",
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 4,
+      "precision": 1.0,
+      "recobrado": 1.0,
+      "tp": 4,
+      "tp_prediccion": 4
+     },
+     "eventos": {
+      "estado": "conforme",
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 1,
+      "precision": 1.0,
+      "recobrado": 1.0,
+      "tp": 1,
+      "tp_prediccion": 1
+     },
+     "identidades": {
+      "estado": "no evaluable",
+      "f1": null,
+      "fn": 0,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "motivo": "N/A: 0 hechos gold < mínimo 1 (CRITERIOS §4.1)",
+      "muestra_suficiente": false,
+      "n_gold": 0,
+      "precision": null,
+      "recobrado": null,
+      "tp": 0,
+      "tp_prediccion": 0
+     },
+     "relaciones": {
+      "errores": [
+       {
+        "error": "relacion_faltante",
+        "gold": "R|clara|es miembro de|consejo|negativa"
+       },
+       {
+        "error": "relacion_faltante",
+        "gold": "R|tomas|conoce a|clara|afirmativa"
+       }
+      ],
+      "estado": "no conforme",
+      "f1": 0.6666666666666666,
+      "fn": 2,
+      "fp": 0,
+      "fuera_de_alcance": 0,
+      "muestra_suficiente": true,
+      "n_gold": 4,
+      "precision": 1.0,
+      "recobrado": 0.5,
+      "tp": 2,
+      "tp_prediccion": 2
+     }
+    }
+   },
+   "exhaustivo": true,
+   "lotes": [
+    "bat:boveda-ejemplo:33537b071bbb9187735848fa886431ca"
+   ],
+   "particion": "calibracion"
+  }
+ }
+}

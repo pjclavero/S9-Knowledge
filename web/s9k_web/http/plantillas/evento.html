@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ evento.label }} · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1><bdi>{{ evento.label }}</bdi></h1>
+<p class="tipo">Acontecimiento{% if boveda.nombre_ambito(evento.ambito_id) %} · {{ boveda.nombre_ambito(evento.ambito_id) }}{% endif %}</p>
+{{ m.datos_de_evento(boveda, evento) }}
+{% if boveda.puede_clasificar(evento.ambito_id) %}
+<p><a href="{{ boveda.enlace("/clasificar/evento/" ~ evento.event_id, ambito=evento.ambito_id) }}">Cambiar quién puede verlo</a></p>
+{% endif %}
+{{ m.dirigir(boveda, "evento", evento.event_id, None) }}
+{{ m.historial(boveda, historial) }}
+{% endblock %}

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Documentos · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Documentos</h1>
+{% if pagina.elementos %}
+<div class="tabla"><table>
+  <caption>{{ pagina.total }} {{ "documento publicado" if pagina.total == 1 else "documentos publicados" }} a tu vista</caption>
+  <thead><tr><th scope="col">Título</th><th scope="col">Fichero</th><th scope="col">Ámbito</th><th scope="col">Fragmentos que ves</th></tr></thead>
+  <tbody>
+  {% for d in pagina.elementos %}
+  <tr><th scope="row"><a href="{{ boveda.enlace("/documentos/" ~ d.document_id) }}"><bdi>{{ d.titulo }}</bdi></a></th><td data-titulo="Fichero" class="ruta">{{ d.ruta }}</td><td data-titulo="Ámbito">{{ boveda.nombre_ambito(d.ambito_id) or "" }}</td><td data-titulo="Fragmentos que ves">{{ d.fragmentos }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{{ m.paginas(pagina.total, pagina.desde, pagina.limite, boveda.enlace("/documentos", desde=[pagina.desde - pagina.limite, 0]|max), boveda.enlace("/documentos", desde=pagina.desde + pagina.limite)) }}
+{% else %}
+<p>No hay documentos publicados a tu vista en este ámbito.</p>
+{% endif %}
+
+{% if boveda.persona and not boveda.solo_lectura %}
+<p><a href="{{ boveda.enlace("/procesamiento") }}">Cómo va su procesamiento</a></p>
+{% endif %}
+{% endblock %}

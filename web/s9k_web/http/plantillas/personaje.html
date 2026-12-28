@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ f.preferred_label }} como personaje · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<p><a href="{{ boveda.enlace("/entidades/" ~ f.entity_id) }}">Su ficha</a></p>
+<h1><bdi>{{ f.preferred_label }}</bdi> en {{ boveda.nombre_ambito(boveda.activo) or "este ámbito" }}</h1>
+{{ m.errores_de(errores) }}
+{% set accion = boveda.enlace("/personajes/" ~ f.entity_id) %}
+{% if not registrado %}
+{% if boveda.en_partida() %}
+<p>Aquí no consta como personaje. Al registrarlo se puede decir quién lo juega y revelarle cosas.</p>
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="que" value="registrar">
+  {{ m.motivo("motivo") }}
+  <button>Registrarlo como personaje</button>
+</form>
+{% else %}
+<p>Un personaje es de una campaña o de una partida: elígela arriba para registrarlo en ella.</p>
+{% endif %}
+{% else %}
+<section>
+<h2>Quién lo juega</h2>
+{% for x in lo_juegan %}
+<div class="orden">
+  <p><strong>{{ x.nombre }}</strong></p>
+  <form method="post" action="{{ accion }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="que" value="desvincular">
+    <input type="hidden" name="persona_id" value="{{ x.persona_id }}">
+    {{ m.motivo("quitar-" ~ loop.index) }}
+    <button>Deja de jugarlo</button>
+  </form>
+</div>
+{% else %}
+<p>Nadie todavía.</p>
+{% endfor %}
+{% if otros %}
+<h3>Añadir a quien lo juega</h3>
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="que" value="vincular">
+  <label for="persona_id">Persona</label>
+  <select id="persona_id" name="persona_id" required>
+    <option value="">Elige quién</option>
+    {% for x in otros %}<option value="{{ x.persona_id }}">{{ x.nombre }}{% if not x.pertenece %} (no pertenece a este ámbito){% endif %}</option>{% endfor %}
+  </select>
+  {{ m.motivo("vincular-motivo") }}
+  <button>Lo juega</button>
+</form>
+{% endif %}
+<p class="ayuda">Quien lo juega ve, mirando con él, lo que se le haya revelado. Si deja de jugarlo, el personaje sigue sabiendo lo mismo.</p>
+</section>
+<section>
+<h2>Última sesión que alcanza</h2>
+<p>De lo que pasa en las sesiones ve hasta esa. Sin ninguna, nada.</p>
+{% set suya = (sesiones|selectattr("orden", "equalto", tope)|list + [none])|first %}
+<p>Ahora: <strong>{% if tope is none %}ninguna{% else %}{{ tope }}{% if suya %}: <bdi>{{ suya.titulo }}</bdi>{% endif %}{% endif %}</strong></p>
+{% if sesiones %}
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="que" value="tope">
+  <label for="tope">Desde ahora</label>
+  <select id="tope" name="tope" required>
+    <option value="">Elige una sesión</option>
+    <option value="ninguna">Ninguna: que no vea nada de ellas</option>
+    {% for s in sesiones %}<option value="{{ s.orden }}">{{ s.orden }}: {{ s.titulo }}</option>{% endfor %}
+  </select>
+  {{ m.motivo("tope-motivo") }}
+  <button>Cambiar la última sesión</button>
+</form>
+{% else %}<p>Todavía no hay ninguna sesión.</p>{% endif %}
+</section>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ "Cambiar una sesión" if ya else "Añadir una sesión" }} · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<p><a href="{{ boveda.enlace("/partida") }}"><bdi>{{ boveda.nombre_ambito(boveda.activo) or "Partida" }}</bdi></a></p>
+<h1>{% if ya %}Cambiar la sesión {{ ya.orden }}{% else %}Añadir una sesión{% endif %}</h1>
+{% if not boveda.en_partida() %}
+<p>Una sesión es de una campaña o de una partida: elígela arriba.</p>
+{% else %}
+{{ m.errores_de(errores) }}
+{% set accion = boveda.enlace("/partida/sesion") %}
+{% if v %}
+{% set campos = [("numero", puesto.numero), ("titulo", puesto.titulo), ("fecha", puesto.fecha), ("compartida", "si" if puesto.compartida else ""), ("cambia", "si" if ya else ""), ("version", puesto.version or "")] %}
+{% call m.confirmar_registro(accion, csrf, v, campos, puesto.participantes, puesto.motivo, "Cambiarla" if ya else "Añadirla") %}
+<dl>
+  <dt>Sesión</dt><dd>{{ puesto.numero }}: <bdi>{{ puesto.titulo }}</bdi></dd>
+  <dt>Se jugó</dt><dd>{{ puesto.fecha or "Sin fecha" }}</dd>
+  <dt>Participan</dt><dd>{% for i, n in quienes if i in puesto.participantes %}<bdi>{{ n }}</bdi>{% if not loop.last %}, {% endif %}{% else %}Nadie{% endfor %}</dd>
+  <dt>Compartida</dt><dd>{{ "Sí: la ve todo el que llegue a ella" if puesto.compartida else "No: solo quienes participan" }}</dd>
+</dl>
+{% endcall %}
+<h2>Corregir lo escrito</h2>
+{% endif %}
+{% if ahora %}
+<section aria-labelledby="ahora">
+<h2 id="ahora">Cómo está ahora</h2>
+<dl>
+  <dt>Sesión</dt><dd>{{ ahora.orden }}: <bdi>{{ ahora.titulo }}</bdi></dd>
+  <dt>Se jugó</dt><dd>{{ ahora.fecha_juego or "Sin fecha" }}</dd>
+  <dt>Participan</dt><dd>{% for n in ahora.participantes or () %}<bdi>{{ n }}</bdi>{% if not loop.last %}, {% endif %}{% else %}Nadie{% endfor %}</dd>
+  <dt>Compartida</dt><dd>{{ "Sí" if ahora.compartida else "No" }}</dd>
+</dl>
+{% if ya %}<p>Debajo sigue lo que habías escrito. Si lo confirmas, sustituye a lo de arriba.</p>
+{% else %}<p>Alguien la ha añadido entretanto. <a href="{{ boveda.enlace("/partida/sesion", numero=ahora.orden) }}">Cambiar esa</a>, o elige otro número.</p>{% endif %}
+</section>
+{% endif %}
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if puesto.version %}<input type="hidden" name="version" value="{{ puesto.version }}">{% endif +%}
+  {% if ya %}
+  <input type="hidden" name="cambia" value="si">
+  <input type="hidden" name="numero" value="{{ ya.orden }}">
+  {% else %}
+  <label for="numero">Número</label>
+  <input id="numero" name="numero" inputmode="numeric" maxlength="6" required value="{{ puesto.numero }}" aria-describedby="numero-ayuda">
+  <p id="numero-ayuda" class="ayuda">Da el orden de las sesiones y no se puede cambiar después. Solo lo ve quien dirige.</p>
+  {% endif %}
+  <label for="titulo">Título</label>
+  <input id="titulo" name="titulo" maxlength="200" required value="{{ puesto.titulo }}" autocomplete="off">
+  <label for="fecha">Cuándo se jugó (si se sabe)</label>
+  <input id="fecha" name="fecha" type="date" value="{{ puesto.fecha }}">
+  {% if quienes %}
+  <fieldset>
+    <legend>Quién participa</legend>
+    {% for i, n in quienes %}<p class="casilla"><input id="participa-{{ loop.index }}" type="checkbox" name="participante" value="{{ i }}"{% if i in puesto.participantes %} checked{% endif %}> <label for="participa-{{ loop.index }}"><bdi>{{ n }}</bdi></label></p>{% endfor %}
+  </fieldset>
+  {% else %}
+  <p>Todavía no hay personajes registrados aquí: se puede añadir ahora y decir después quién participó.</p>
+  {% endif %}
+  <p class="casilla"><input id="compartida" type="checkbox" name="compartida" value="si"{% if puesto.compartida %} checked{% endif %}> <label for="compartida">Compartida: la ve todo el que llegue a ella, haya participado o no</label></p>
+  {{ m.motivo("motivo", puesto.motivo) }}
+  <button>Ver qué cambia</button>
+</form>
+{% endif %}
+</div>
+{% endblock %}

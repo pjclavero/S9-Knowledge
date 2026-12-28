@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Revelar · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<p><a href="{{ boveda.enlace(volver) }}">Volver</a></p>
+<h1>Revelar a alguien</h1>
+<p class="tipo">{{ e.tipo|es }}</p>
+<p class="dicho"><bdi>{{ texto }}</bdi></p>
+{{ m.errores_de(errores) }}
+{% if not boveda.en_partida() %}
+<p>Se revela en una campaña o en una partida: elígela arriba y vuelve a esta página.</p>
+{% elif not (personajes or grupos or sesiones) %}
+<p>En {{ boveda.nombre_ambito(boveda.activo) }} todavía no hay a quién: registra antes un personaje desde su ficha.</p>
+{% else %}
+{% if not r %}
+<p>Lo verá quien elijas aunque su nivel no se lo permitiera. Para los demás no cambia nada, y se puede anular después.</p>
+<form method="get" action="{{ boveda.ruta ~ ruta }}">
+  {% for k, x in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor %}
+  {% for k, x in propios.items() %}<input type="hidden" name="{{ k }}" value="{{ x }}">{% endfor +%}
+  <label for="destinatario">A quién</label>
+  <select id="destinatario" name="destinatario" required>
+    <option value="">Elige a quién</option>
+    {% if personajes %}<optgroup label="Un personaje">{% for v in personajes %}<option value="{{ v.id }}"{% if elegido == v.id %} selected{% endif %}>{{ v.nombre }}</option>{% endfor %}</optgroup>{% endif +%}
+    {% if grupos and sesiones %}<optgroup label="Un grupo">{% for g in grupos %}<option value="{{ g.grupo_id }}"{% if elegido == g.grupo_id %} selected{% endif %}>{{ g.nombre }}</option>{% endfor %}</optgroup>{% endif +%}
+    {% if sesiones %}<optgroup label="Una sesión"><option value="{{ a_la_sesion }}"{% if elegido == a_la_sesion %} selected{% endif %}>Quienes participan en la sesión que elijas</option></optgroup>{% endif +%}
+  </select>
+  {% if sesiones %}
+  <label for="en">En qué sesión</label>
+  <select id="en" name="en" aria-describedby="en-ayuda">
+    <option value="">En ninguna en concreto (solo para un personaje)</option>
+    {% for s in sesiones %}<option value="{{ s.session_id }}"{% if en == s.session_id %} selected{% endif %}>{{ s.orden }}: {{ s.titulo }}</option>{% endfor %}
+  </select>
+  <p id="en-ayuda" class="ayuda">Quien no haya llegado a esa sesión no lo verá todavía.</p>
+  {% endif %}
+  <button>Ver a quién llega</button>
+</form>
+{% else %}
+<section aria-labelledby="llega">
+<h2 id="llega">A quién llega</h2>
+{{ m.a_quien_llega(r) }}
+{% if not r.ya_revelado %}
+<form method="post" action="{{ boveda.enlace(ruta, **propios) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="destinatario" value="{{ elegido }}">
+  <input type="hidden" name="en" value="{{ en }}">
+  <input type="hidden" name="huella" value="{{ r.huella }}">
+  {{ m.motivo("motivo", motivo) }}
+  <button>Revelar</button>
+</form>
+{% endif %}
+<p><a href="{{ boveda.enlace(ruta, **propios) }}">Elegir a otro</a></p>
+</section>
+{% endif %}
+{% endif %}
+</div>
+{% endblock %}

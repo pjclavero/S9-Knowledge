@@ -40,7 +40,7 @@ Conforme a v1 (preámbulo), los cambios aprobados por el propietario se incorpor
 | REQ-06 | Etiquetas, tipos y relaciones visibles en castellano; nombres propios y citas intactos; nunca «relacionado con» para ocultar un tipo desconocido. | v1 §1.1, §5.4 |
 | REQ-07 | Ninguna información inventada se acepta automáticamente. Solo lo sustentado se publica como hecho. | v1 §5.3, §8.3 |
 | REQ-08 | Aislamiento entre bóvedas: sin resolución ni deduplicación entre bóvedas, ni fugas. | v1 §5.4, §5.7 |
-| REQ-09 | Ingesta automática desde Nextcloud, en lectura, con el usuario de servicio y sin `--allow-other`. | v1 §3.6 |
+| REQ-09 | Ingesta automática desde Nextcloud, en lectura, con el usuario de servicio y sin `--allow-other`. La subida de documentos nuevos desde la web es aparte y no modifica los existentes (DO-18). | v1 §3.6; DO-18 |
 | REQ-10 | Escritura directa en Neo4j de lo suficientemente sustentado, mediante un único escritor idempotente y transaccional; mínima revisión humana previa. | v1 §1.1, §5.7 |
 | REQ-11 | Persistido **y** visible en el árbol y el grafo web de la bóveda correspondiente; un JSON sin grafo visible no es entrega. | v1 §1.1, §5.7 |
 | REQ-12 | Administración íntegra desde la web: estado, errores, bóvedas, modelos, reintento y reprocesado. | v1 §1.1, §5.7 |

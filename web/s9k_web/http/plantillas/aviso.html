@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Aviso · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+{% set ruta = "/avisos/" ~ a.aviso_id %}
+{% macro por_visto(que_pasa) %}
+<section>
+<h2>Darlo por visto</h2>
+<p>{{ que_pasa }}</p>
+<form method="post" action="{{ boveda.enlace(ruta) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {{ m.motivo("motivo", motivo) }}
+  <button>Dar por visto</button>
+</form>
+</section>
+{% endmacro %}
+<p><a href="{{ boveda.enlace("/avisos") }}">Avisos</a></p>
+{% if a.clase == "por_decidir" %}
+<h1>Decidir lo que espera en <bdi>{{ a.texto_es }}</bdi></h1>
+<p>{{ a.ocultacion_es }}</p>
+{{ m.errores_de(errores) }}
+<h2>Lo que espera <span class="cuenta">({{ a.elementos|length + a.uno_a_uno|length }})</span></h2>
+<ul class="afirmaciones">
+  {% for x, fragmento_id, suelto, dice in piezas %}
+  <li class="afirmacion">
+    <p>{{ x.elemento.tipo|es }}, ahora «{{ x.nivel|es }}»{% if suelto %} <span class="marca-matiz">Dice algo de lo que alguien ocultó</span>{% endif %}<br>{{ x.texto_es }}{% if x.elemento.tipo == "fragmento" and not dice %}, del que no hay ninguna cita a tu vista{% endif %}</p>
+    {% for t in dice %}<blockquote>{{ t }}</blockquote>{% endfor +%}
+    <p>{% if x.elemento.tipo == "evidencia" %}<a href="{{ boveda.enlace("/clasificar/evidencia/" ~ x.elemento.id, documento=documento_id) }}">Decidir solo esta cita</a>{% else %}<a href="{{ boveda.enlace("/documentos/" ~ documento_id ~ "/fragmentos/" ~ fragmento_id) }}">Decidir solo este fragmento</a>{% endif %}</p>
+  </li>
+  {% endfor %}
+</ul>
+<section>
+<h2>Decidirlo de una vez</h2>
+<p>El mismo nivel para todo lo de la lista.{% if a.uno_a_uno %} Lo que dice algo de lo ocultado solo se cierra así: para abrirlo, míralo y decídelo aparte.{% endif %}</p>
+{% if avisa %}{{ m.sin_cita(boveda, avisa.sin_cita) }}{{ m.para_otros(boveda, avisa) }}{% endif +%}
+<p class="ayuda">{{ LO_QUE_VES }}</p>
+<form method="post" action="{{ boveda.enlace(ruta) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="vista" value="{{ vista }}">
+  {% if avisa %}<input type="hidden" name="sin_cita" value="{{ avisa.huella }}">{% endif +%}
+  <label for="nivel">Quién podrá verlo</label>
+  {{ m.niveles("nivel", "nivel", elegido) }}
+  {{ m.motivo("motivo", motivo) }}
+  <button>Confirmar para todo lo de la lista</button>
+</form>
+</section>
+{% elif a.clase == "sin_verlo" %}
+<h1>{{ "Se cerró un hecho, y otro igual se sigue leyendo" if a.aparte else "Una orden cambió algo que quien la dio no ve" }}</h1>
+{% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
+<p>{{ a.ocultacion_es }}</p>
+<dl>
+  {% if a.aparte %}<dt>Nivel del que se sigue leyendo</dt><dd>{{ a.nivel_fuente|es }}</dd>{% else %}<dt>Nivel antes de la orden</dt><dd>{{ a.nivel_publicado|es }}</dd>
+  <dt>Nivel después</dt><dd>{{ a.nivel_fuente|es }}</dd>{% endif +%}
+</dl>
+<h2>{{ "Lo que se sigue leyendo" if a.aparte else "Lo que cambió" }} <span class="cuenta">({{ a.afectados|length }})</span></h2>
+<ul class="afirmaciones">
+  {% for x in a.afectados %}
+  <li class="afirmacion">
+    <p>{{ x.elemento.tipo|es }}: <bdi>{{ x.texto_es }}</bdi></p>
+    {% if x.elemento.id in paginas %}<p><a href="{{ boveda.enlace(paginas[x.elemento.id]) }}">Abrir</a></p>{% endif +%}
+  </li>
+  {% endfor %}
+</ul>
+<p>Las órdenes que se han dado, y cómo deshacerlas, están en <a href="{{ boveda.enlace("/correcciones") }}">Correcciones</a>.</p>
+{{ m.errores_de(errores) }}
+{{ por_visto("Todo se queda como está ahora y el aviso se cierra.") }}
+{% elif a.clase == "cierre_copiado" %}
+{% set publicada = not a.retirada and not a.denegada %}
+{% set ella = a.copiado_es not in ("acontecimiento", "lugar", "hecho") %}
+{% set como = ("retirad" if a.retirada else "cerrad") ~ ("a" if ella else "o") %}
+<h1>{{ "Una" if ella else "Un" }} {{ a.copiado_es }} quedó {{ como }} con una orden que no {{ "la" if ella else "lo" }} nombraba</h1>
+{% if boveda.nombre_ambito(a.ambito_id) %}<p class="tipo">{{ boveda.nombre_ambito(a.ambito_id) }}</p>{% endif +%}
+<p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
+<p>{% if a.denegada %}Ahora no {{ "la" if ella else "lo" }} lee nadie.{% elif publicada %}Sigue en las fichas de quien pueda ver lo que está «{{ a.nivel_fuente|es }}».{% else %}Ahora no está {{ "publicada" if ella else "publicado" }}: en las fichas no se dice.{% endif %}</p>
+<h2>Por qué</h2>
+<p>{{ a.ocultacion_es }}</p>
+<h2>Si no debería estar {{ como }}</h2>
+{% if por or publicada %}<ul>
+{% for x in por %}
+  <li>{% if a.copiado_es == "identidad" %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer", copia=a.elemento.id) }}">{{ "Recuperarla" if x.undone else "Deshacer la orden y recuperarla" }}</a>{% else %}<a href="{{ boveda.enlace("/correcciones/" ~ x.correction_id ~ "/deshacer") }}">Deshacer aquella orden</a>{% endif %}: {{ x.op_es }}, {{ x.author }}, {{ x.created_at|fecha }}{% if x.undone %}, ya deshecha{% endif %}.</li>
+{% endfor %}
+{% if publicada %}  <li><a href="{{ boveda.enlace("/clasificar/" ~ a.elemento.tipo.value ~ "/" ~ a.elemento.id) }}">Cambiar quién puede {{ "verla" if ella else "verlo" }}</a></li>{% endif +%}
+</ul>{% else %}<p>{% if a.denegada %}Lo que está «denegado» no se puede cambiar desde aquí.{% else %}{{ "La" if ella else "Lo" }} recupera quien pueda deshacer la orden por la que se quedó así.{% endif %}</p>{% endif +%}
+{{ m.errores_de(errores) }}
+{{ por_visto("Se queda como está ahora y el aviso se cierra.") }}
+{% elif a.clase == "contradiccion" %}
+<h1>Dos fuentes que no coinciden</h1>
+<p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>
+<p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
+<p>Están publicados los dos datos. Cada uno lo ve quien ve su fuente; quien ve solo una no sabe que hay otro.</p>
+<dl>
+{{ m.cuando_y_donde(boveda, a) }}
+</dl>
+{{ m.errores_de(errores) }}
+{{ por_visto("Los dos datos siguen como están y el aviso se cierra. Para que se vea uno solo, cambia antes quién puede ver el otro.") }}
+{% else %}
+<h1>Una fuente con otro nivel</h1>
+<p class="tipo">{{ a.elemento.tipo|es }}{% if boveda.nombre_ambito(a.ambito_id) %} · {{ boveda.nombre_ambito(a.ambito_id) }}{% endif %}</p>
+<p class="dicho"><bdi>{{ a.texto_es }}</bdi></p>
+{% if a.ocultacion_es %}<p>{{ a.ocultacion_es }}</p>{% endif %}
+<dl>
+  <dt>Nivel publicado</dt><dd>{{ a.nivel_publicado|es }}</dd>
+  <dt>Nivel de la fuente nueva</dt><dd>{{ a.nivel_fuente|es }}</dd>
+</dl>
+{% if a.evidences %}<h2>Lo que dice la fuente nueva</h2>{{ m.citas(a.evidences) }}{% endif %}
+{{ m.errores_de(errores) }}
+{% if decide_aqui %}
+{{ m.que_cambiaria(boveda, ruta, {}, propuesta.nivel.value if propuesta else "") }}
+{% if propuesta %}{{ m.confirmar(boveda, boveda.enlace(ruta), csrf, propuesta, motivo) }}{% endif %}
+{% else %}
+<p>Un fragmento se decide con sus citas y sus afirmaciones, en su documento.
+{% if documento_id %}<a href="{{ boveda.enlace("/documentos/" ~ documento_id ~ "/fragmentos/" ~ a.elemento.id) }}">Decidir el fragmento</a>{% else %}<a href="{{ boveda.enlace("/documentos") }}">Ir a los documentos</a>{% endif %}</p>
+{% endif %}
+{% endif %}
+{% endblock %}

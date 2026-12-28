@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block titulo %}{{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Árbol de conocimiento</h1>
+<form method="get" action="{{ boveda.enlace("/buscar") }}" class="en-linea" role="search">
+  {% for k, v in boveda.eleccion.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  <label for="q">Buscar en esta bóveda</label>
+  <input id="q" name="q" type="search" maxlength="500" required>
+  <button>Buscar</button>
+</form>
+<p>{{ boveda.resumen.entities }} {{ "entidad" if boveda.resumen.entities == 1 else "entidades" }}, {{ boveda.resumen.claims }} {{ "afirmación" if boveda.resumen.claims == 1 else "afirmaciones" }} y {{ boveda.resumen.documents }} {{ "documento" if boveda.resumen.documents == 1 else "documentos" }} a tu vista en {{ boveda.nombre_ambito(boveda.activo) or "este ámbito" }}.</p>
+{% if nodos %}
+<div class="arbol">
+{% for n in nodos %}
+<details{% if nodos|length == 1 %} open{% endif %}>
+  <summary>{{ n.label_es }} <span class="cuenta">({{ n.count }})</span></summary>
+  <ul>
+    {% for e in n.children[:limite] %}
+    <li><a href="{{ boveda.enlace("/entidades/" ~ e.entity_id) }}">{{ e.label_es }}</a> <span class="cuenta">{{ e.count }} {{ "afirmación" if e.count == 1 else "afirmaciones" }}</span></li>
+    {% endfor %}
+  </ul>
+  {% if n.children|length > limite %}<p><a href="{{ boveda.enlace(tipo=n.key) }}">Ver las {{ n.count }}</a></p>{% endif %}
+</details>
+{% endfor %}
+</div>
+{% else %}
+<p>No hay nada que puedas ver en este ámbito.</p>
+{% endif %}
+{% if boveda.q.notas_sueltas() %}
+<section>
+<h2>Notas tuyas sobre algo que se ha retirado</h2>
+<ul>{% for n in boveda.q.notas_sueltas() %}<li><bdi>{{ n.texto_es }}</bdi><br><span class="ayuda">{{ n.aviso_es }}</span></li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}

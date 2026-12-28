@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}{{ g.nombre if g else "Añadir un grupo" }} · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+{% macro opciones(xs, elegida) %}{% for k, t in xs %}<option value="{{ k }}"{% if k == elegida %} selected{% endif %}>{{ t }}</option>{% endfor %}{% endmacro %}
+<div class="estrecho">
+<p><a href="{{ boveda.enlace("/partida") }}"><bdi>{{ boveda.nombre_ambito(boveda.activo) or "Partida" }}</bdi></a></p>
+<h1>{% if g %}<bdi>{{ g.nombre }}</bdi>{% else %}Añadir un grupo{% endif %}</h1>
+{% if not boveda.en_partida() %}
+<p>Un grupo es de una campaña o de una partida: elígela arriba.</p>
+{% else %}
+{{ m.errores_de(errores) }}
+{% set accion = boveda.enlace("/partida/grupo") %}
+{% if not g %}
+<p>Un grupo reúne personajes para revelarles algo a la vez. Al crearlo no tiene a nadie y no abre nada.</p>
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="que" value="crear">
+  <label for="nombre">Nombre</label>
+  <input id="nombre" name="nombre" maxlength="200" required value="{{ puesto.nombre }}" autocomplete="off">
+  {{ m.motivo("motivo", puesto.motivo) }}
+  <button>Añadirlo</button>
+</form>
+{% else %}
+{% if v %}
+{% set nombres = dict(quienes) %}
+{% set suyo = (g.miembros|selectattr("personaje_id", "equalto", puesto.personaje)|map(attribute="nombre")|list + [none])|first %}
+{% call m.confirmar_registro(accion, csrf, v, [("que", "miembro"), ("grupo", g.grupo_id), ("personaje", puesto.personaje), ("desde", puesto.desde), ("hasta", puesto.hasta), ("version", puesto.version or "")], [], puesto.motivo, "Confirmarlo") %}
+<p><strong><bdi>{{ nombres.get(puesto.personaje) or suyo or SIN_NOMBRE }}</bdi></strong>, {% if puesto.desde == "0" %}desde el principio{% else %}desde la sesión {{ puesto.desde }}{% endif %}{% if puesto.hasta == sigue %}, y sigue en él{% else %} hasta antes de la {{ puesto.hasta }}{% endif %}.</p>
+{% endcall %}
+{% endif %}
+<section>
+<h2>Quién está <span class="cuenta">({{ g.miembros|length }})</span></h2>
+{% for x in g.miembros %}
+<p><strong><bdi>{{ x.nombre }}</bdi></strong>, {% if x.desde_sesion_orden == 0 %}desde el principio{% else %}desde la sesión {{ x.desde_sesion_orden }}{% endif %}{% if x.hasta_sesion_orden is not none %} hasta antes de la {{ x.hasta_sesion_orden }}{% endif %}</p>
+{% set n = loop.index %}
+{% set suya = abierto is not none and x == abierto %}
+{% set ahora = puesto.hasta if suya else sigue if x.hasta_sesion_orden is none else x.hasta_sesion_orden|string %}
+{% call m.orden(accion, csrf, "Cambiar hasta cuándo", [("miembro", "Ver qué cambia")], "motivo-" ~ n, {"grupo": g.grupo_id, "personaje": x.personaje_id, "desde": x.desde_sesion_orden, "version": (puesto.version if suya else none) or x.version}, suya, puesto.motivo if suya else "") %}
+<label for="hasta-{{ n }}">Hasta cuándo</label>
+<select id="hasta-{{ n }}" name="hasta" required>
+  <option value="{{ sigue }}"{% if ahora == sigue %} selected{% endif %}>Sigue en él</option>
+  {% if ahora != sigue and ahora not in hasta|map(attribute=0)|list %}<option value="{{ ahora }}" selected>Hasta antes de la {{ ahora }}</option>{% endif +%}
+  {{ opciones(hasta, ahora) }}
+</select>
+{% endcall %}
+{% else %}
+<p>Nadie todavía.</p>
+{% endfor %}
+</section>
+<section>
+<h2>Añadir a alguien</h2>
+{% if quienes %}
+<form method="post" action="{{ accion }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="que" value="miembro">
+  <input type="hidden" name="grupo" value="{{ g.grupo_id }}">
+  <input type="hidden" name="vistos" value="{{ vistos }}">
+  <label for="personaje">Personaje</label>
+  <select id="personaje" name="personaje" required>
+    <option value="">Elige quién</option>
+    {{ opciones(quienes, escrito.personaje) }}
+  </select>
+  <label for="desde">Desde cuándo</label>
+  <select id="desde" name="desde" required>
+    <option value="">Elige desde cuándo</option>
+    {{ opciones(desde, escrito.desde) }}
+  </select>
+  <label for="hasta">Hasta cuándo</label>
+  <select id="hasta" name="hasta" required>
+    <option value="{{ sigue }}">Sigue en él</option>
+    {{ opciones(hasta, escrito.hasta) }}
+  </select>
+  {{ m.motivo("motivo", escrito.motivo) }}
+  <button>Ver qué cambia</button>
+</form>
+{% else %}
+<p>Todavía no hay personajes registrados aquí. Se registran desde su ficha.</p>
+{% endif %}
+</section>
+{% endif %}
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block titulo %}Lo que no ve nadie{% endblock %}
+{% block contenido %}
+{% if entra %}<p><a href="/bovedas/{{ vault_id }}/personas?ambito={{ ambito_id }}">Personas de este ámbito</a></p>{% elif administra %}<p><a href="/administracion/bovedas">Administrar bóvedas</a></p>{% endif %}
+<h1>Lo que no ve nadie en {{ nombres.get(ambito_id, "este ámbito") }}</h1>
+<p>Lo que espera una decisión y no le sale a ninguna persona, en este ámbito y en los que cuelgan de él. Aquí solo se dice cuánto hay: administrar no abre lo que se cuenta en la bóveda.</p>
+{% for x, personas in suyos %}
+<section>
+<h2>{{ nombres.get(x.ambito_id, "Un ámbito de la bóveda") }}</h2>
+<p>{% if x.avisos %}{{ x.avisos|cuantos("aviso pendiente", "avisos pendientes") }}{% endif %}{% if x.avisos and x.documentos %} y {% endif %}{% if x.documentos %}{{ x.documentos|cuantos("documento sin clasificar", "documentos sin clasificar") }}{% endif %}.</p>
+<p class="advertencia">{{ x.aviso_es }}</p>
+{% if x.con_permisos %}
+<h3>Qué permiso conceder</h3>
+<p>La misma persona necesita estos: {% for p in hacen_falta %}<strong>{{ p|es }}</strong>{% if not loop.last %}, {% endif %}{% endfor %}. En una campaña o en una partida, además, tiene que <strong>pertenecer a ella</strong>. Los permisos que tenga en un ámbito que contiene a este valen también aquí, aunque no salgan en la lista. Quien solo administra no puede concedérselos a sí mismo.</p>
+{% if personas %}
+<div class="tabla"><table>
+  <caption>A quién concedérselo</caption>
+  <thead><tr><th scope="col">Nombre</th><th scope="col">Pertenece</th><th scope="col">Permisos en este ámbito</th><th scope="col">Órdenes</th></tr></thead>
+  <tbody>
+  {% for y in personas %}
+  <tr>
+    <th scope="row">{{ y.nombre }}{% if y.persona_id == yo %} <span class="cuenta">tú</span>{% endif %}</th>
+    <td data-titulo="Pertenece">{{ "Sí" if y.pertenece else "No" }}</td>
+    <td data-titulo="Permisos en este ámbito">{% for p in PERMISOS if p.value in y.permisos %}{{ p|es }}{% if not loop.last %}, {% endif %}{% else %}Ninguno{% endfor %}</td>
+    <td data-titulo="Órdenes"><a href="/administracion/accesos/{{ y.persona_id }}/{{ vault_id }}/{{ x.ambito_id }}" aria-label="Cambiar los permisos de {{ y.nombre }} en {{ nombres.get(x.ambito_id, "este ámbito") }}">Cambiar los permisos</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p>Nadie tiene acceso a la bóveda todavía: se da desde la <a href="/administracion/cuentas">cuenta</a> de cada persona.</p>
+{% endif %}
+{% endif %}
+</section>
+{% else %}
+<p>No hay nada pendiente que se quede sin nadie que lo vea.</p>
+{% endfor %}
+{% endblock %}

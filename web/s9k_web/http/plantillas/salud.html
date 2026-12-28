@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block titulo %}Estado{% endblock %}
+{% block contenido %}
+<h1>Estado del sistema</h1>
+<p class="ayuda">Es el estado al cargar la página: vuelve a cargarla para actualizarlo.</p>
+<dl>
+  <dt>Quien lee los documentos</dt>
+  <dd>{% if s.worker_vivo is none %}Este servidor no tiene acceso a la cola de procesamiento.
+  {% elif s.detenido == "parada" %}<span class="marca-matiz">Detenido</span> Se detuvo por una emergencia y no lee nada. {% if s.worker_vivo %}Al levantar la parada, {{ VUELVE_SOLA }}.{% else %}Además, no da señales desde el {{ s.ultima_senal|instante }}: aunque se levante la parada, hay que ponerlo en marcha en el servidor.{% endif +%}
+  {% elif s.detenido %}<span class="marca-matiz">Volviendo</span> Se ha levantado la parada: {{ VUELVE_SOLA }}.
+  {% elif s.ultima_senal is none %}<span class="marca-matiz">Todavía no ha arrancado</span> Nunca ha dado señales: hay que ponerlo en marcha en el servidor.
+  {% elif not s.worker_vivo %}<span class="marca-matiz">Parado</span> Sin señales desde el {{ s.ultima_senal|instante }}. Nada se lee hasta que vuelva a ponerse en marcha en el servidor.
+  {% else %}En marcha. Última señal, el {{ s.ultima_senal|instante }}; {{ "leyendo " ~ s.leyendo|cuantos("documento", "documentos") if s.leyendo else "sin nada a medio leer" }}.
+  {% endif %}
+  {% if paradas %}<br><strong>La cola está detenida</strong>: <a href="/administracion/cola">ver por qué</a>.{% elif pausas %}<br><strong>Toda la cola está en pausa</strong>: <a href="/administracion/cola">quitar la pausa</a>.{% endif %}</dd>
+  <dt>Última revisión de las carpetas</dt>
+  <dd>{% if s.ultima_pasada is none %}Ninguna todavía.{% else %}{{ s.ultima_pasada|instante }}{% if not s.avisos %}, sin avisos.{% endif %}{% endif %}
+  {% if s.avisos %}<ul>{% for x in s.avisos %}<li>{% if x.ruta %}<span class="ruta">{{ x.ruta }}</span>: {% endif %}{{ x.motivo|legible }}</li>{% endfor %}</ul>{% endif %}</dd>
+  <dt>Carpeta de las bóvedas</dt>
+  <dd>{% if s.carpetas is none %}Sin acceso desde este servidor.{% elif s.carpetas == "se_lee" %}Se puede leer.{% elif s.carpetas == "vacia" %}<span class="marca-matiz">Está vacía</span> No hay en ella ninguna bóveda. Si debería haberlas, no está montada.{% else %}<span class="marca-matiz">No se puede leer</span> No está montada o el servidor de ficheros no contesta.{% endif %}</dd>
+  <dt>Base de lo publicado</dt>
+  <dd>{% if s.publicado %}Contesta.{% else %}<span class="marca-matiz">No contesta</span> No se puede consultar ni publicar nada hasta que vuelva.{% endif %}</dd>
+  <dt>Modelos de IA en la red propia</dt>
+  <dd>{% if s.modelos %}<ul>{% for x in s.modelos %}<li><a href="/administracion/proveedores/{{ x.proveedor_id }}">{{ x.proveedor_id }}</a> ({{ x.modelo }}): {% if x.contesta %}contesta.{% else %}<span class="marca-matiz">No contesta</span> {{ x.error }}{% endif %}</li>{% endfor %}</ul>{% else %}No hay ninguno de Ollama activado.{% endif %}</dd>
+</dl>
+{% endblock %}

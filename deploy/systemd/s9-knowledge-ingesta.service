@@ -1,0 +1,44 @@
+# Lo escribe deploy/instalar.sh a partir de deploy/systemd/. No lo edites: cambia instalacion.env y vuelve a instalar.
+[Unit]
+Description=S9-Knowledge: ingesta de documentos
+Documentation=file:/opt/s9-knowledge/actual/deploy/README.md
+After=network-online.target docker.service @UNIDAD_MONTAJE@
+Wants=network-online.target @UNIDAD_MONTAJE@
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=s9knowledge
+Group=s9knowledge
+WorkingDirectory=/var/lib/s9-knowledge/producto
+EnvironmentFile=/etc/s9-knowledge/producto.env
+@COMPROBAR_MONTAJE@
+ExecStart=@INGESTA@
+
+# SIGTERM solo al proceso principal: termina el trabajo en curso. Si no le da tiempo, lo confirmado está guardado y el resto se retoma al arrancar.
+KillMode=mixed
+TimeoutStopSec=900
+Restart=on-failure
+RestartSec=60
+# También con el 7 (parada de emergencia): con la parada en pie cada arranque revisa las carpetas y vuelve a salir sin leer nada. En cuanto
+# alguien la levanta en la web, el siguiente ya trabaja, sin tocar el servidor.
+
+MemoryHigh=@INGESTA_MEMORIA_ALTA@
+MemoryMax=@INGESTA_MEMORIA_MAX@
+# Sin memoria cae primero el proceso que analiza con Stanza (se pone él mismo el máximo, `recursos._morir_con_el_padre`). El worker
+# sigue y aplaza ese trabajo; con el valor por defecto de systemd (stop) se pararía el servicio entero.
+OOMPolicy=continue
+OOMScoreAdjust=600
+Nice=10
+CPUWeight=50
+IOWeight=50
+
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

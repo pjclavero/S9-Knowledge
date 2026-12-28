@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Poner la contraseña{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<h1>Poner la contraseña</h1>
+<p>Con el código que te han dado. Vale una sola vez y durante un día.</p>
+{{ m.errores_de(errores) }}
+<form method="post" action="/codigo">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="nombre">Nombre</label>
+  <input id="nombre" name="nombre" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required>
+  <label for="codigo">Código</label>
+  <input id="codigo" name="codigo" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="100" required>
+  {{ m.clave_nueva("nueva") }}
+  <button>Poner la contraseña</button>
+</form>
+<p class="ayuda">Después tendrás que entrar con ella.</p>
+</div>
+{% endblock %}

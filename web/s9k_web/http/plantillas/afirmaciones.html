@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Afirmaciones de {{ f.preferred_label }} · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<p><a href="{{ boveda.enlace("/entidades/" ~ f.entity_id) }}">Ficha de {{ f.preferred_label }}</a></p>
+<h1>Afirmaciones de {{ f.preferred_label }} <span class="cuenta">({{ pagina.total }})</span></h1>
+<ul class="afirmaciones">{% for c in pagina.elementos %}{{ m.afirmacion(boveda, c, f.entity_id) }}{% endfor %}</ul>
+{% set ruta = "/entidades/" ~ f.entity_id ~ "/afirmaciones" %}
+{{ m.paginas(pagina.total, pagina.desde, pagina.limite, boveda.enlace(ruta, desde=[pagina.desde - pagina.limite, 0]|max), boveda.enlace(ruta, desde=pagina.desde + pagina.limite)) }}
+{% endblock %}

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% block titulo %}Avisos · {{ boveda.nombre }}{% endblock %}
+{% block contenido %}
+<h1>Avisos</h1>
+<p>Lo que espera que decidas tú u otra persona con tu mismo permiso. De lo que trae una fuente nueva, hasta entonces nada queda más a la vista.</p>
+{% if sin_clasificar %}
+<section>
+<h2>Documentos sin clasificar <span class="cuenta">({{ sin_clasificar|length }})</span></h2>
+<ul class="afirmaciones">
+  {% for d in sin_clasificar %}
+  <li class="afirmacion">
+    <p><strong><bdi>{{ d.titulo }}</bdi></strong>{% if boveda.nombre_ambito(d.ambito_id) %} <span class="cuenta">{{ boveda.nombre_ambito(d.ambito_id) }}</span>{% endif %}</p>
+    <p>{{ SIN_CLASIFICAR }}</p>
+    <p><a href="{{ boveda.enlace("/clasificar/documento/" ~ d.document_id, ambito=d.ambito_id) }}">Clasificarlo</a></p>
+  </li>
+  {% endfor %}
+</ul>
+</section>
+{% endif %}
+{% if esperas %}
+<section>
+<h2>Documentos con algo en espera <span class="cuenta">({{ esperas|length }})</span></h2>
+<ul class="afirmaciones">
+  {% for x in esperas %}
+  <li class="afirmacion">
+    <p><strong><bdi>{{ x.documento_es }}</bdi></strong>{% if boveda.nombre_ambito(x.ambito_id) %} <span class="cuenta">{{ boveda.nombre_ambito(x.ambito_id) }}</span>{% endif %}</p>
+    <p>{{ x.aviso_es }}</p>
+    <p class="datos">{% if x.texto_nuevo %}Texto nuevo: {{ x.texto_nuevo|length }}. {% endif %}{% if x.dice_ocultado %}Dice algo de lo ocultado: {{ x.dice_ocultado|length }}.{% endif %}</p>
+    <p><a href="{{ boveda.enlace("/avisos/" ~ x.aviso_id, ambito=x.ambito_id) }}">Decidir lo que espera</a></p>
+  </li>
+  {% endfor %}
+</ul>
+</section>
+{% endif %}
+{% for clase, titulo in (("nivel", "Fuentes con otro nivel"), ("contradiccion", "Fuentes que no coinciden"),
+                         ("sin_verlo", "Órdenes que cambiaron algo que quien las dio no ve"),
+                         ("cierre_copiado", "Cerrado o retirado con una orden que no lo nombraba")) %}
+{% set suyos = avisos|selectattr("clase", "equalto", clase)|list %}
+{% if suyos %}
+<section>
+<h2>{{ titulo }} <span class="cuenta">({{ suyos|length }})</span></h2>
+<ul class="afirmaciones">
+  {% for a in suyos %}
+  <li class="afirmacion">
+    <p>{{ a.copiado_es|capitalize if a.copiado_es else a.elemento.tipo|es }}: <bdi>{{ a.texto_es }}</bdi></p>
+    <p class="datos">{% if clase == "nivel" %}Publicado como «{{ a.nivel_publicado|es }}»; la fuente nueva es «{{ a.nivel_fuente|es }}».{% elif a.aparte %}Se cerró o se retiró otro igual, y este se sigue leyendo, «{{ a.nivel_fuente|es }}».{% elif clase == "sin_verlo" %}Cambió {{ a.afectados|length|cuantos("elemento", "elementos") }}. Antes de la orden, «{{ a.nivel_publicado|es }}»; después, «{{ a.nivel_fuente|es }}».{% elif clase == "cierre_copiado" %}Quién puede verlo, o que esté retirado, viene de una orden que no lo nombraba.{% else %}{% for x in a.fechas %}{{ "Una fuente dice " if loop.first else "; otra, " }}{{ x.tiempo|tiempo(boveda) }}{% endfor %}{% for x in a.lugares %}{{ "Una fuente lo sitúa en " if loop.first else "; otra, en " }}<bdi>{{ x.lugar }}</bdi>{% endfor %}.{% endif %}</p>
+    <p><a href="{{ boveda.enlace("/avisos/" ~ a.aviso_id, ambito=a.ambito_id) }}">{{ "Mirar" if clase in ("sin_verlo", "cierre_copiado") else "Decidir" }}</a></p>
+  </li>
+  {% endfor %}
+</ul>
+</section>
+{% endif %}
+{% endfor %}
+{% if not (avisos or esperas or sin_clasificar) %}<p>No hay nada que decidir en este ámbito.</p>{% endif %}
+{% endblock %}

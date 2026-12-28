@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block titulo %}Grafo de {{ centro.label }} · {{ boveda.nombre }}{% endblock %}
+{% block guiones %}<script src="/estaticos/grafo.js" defer></script>{% endblock %}
+{% macro nodo(id) %}<a href="{{ boveda.enlace("/entidades/" ~ id ~ "/grafo") }}"><bdi>{{ nombres[id] }}</bdi></a>{% endmacro %}
+{% block contenido %}
+<h1>Grafo de <bdi>{{ centro.label }}</bdi></h1>
+<p class="acciones"><a href="{{ boveda.enlace("/entidades/" ~ centro.entity_id) }}">Ver su ficha</a> <a href="{{ boveda.enlace("/grafo") }}">Empezar por otra</a></p>
+<p>Sus relaciones vigentes. Se piden hasta {{ limite }} entidades cada vez y nunca se enseñan más de {{ tope }} a la vez.</p>
+<section id="grafo" class="grafo" hidden aria-labelledby="dibujo" data-vecindad="{{ boveda.enlace("/entidades/" ~ centro.entity_id ~ "/vecindad", limite=limite) }}" data-tope="{{ tope }}" data-paso="{{ limite }}">
+  <h2 id="dibujo">Dibujo</h2>
+  <div class="mandos">
+    <button type="button" class="discreto" data-orden="acercar">Acercar</button>
+    <button type="button" class="discreto" data-orden="alejar">Alejar</button>
+    <button type="button" class="discreto" data-orden="encajar">Encajar</button>
+  </div>
+  <p class="estado" role="status"></p>
+  <div class="lienzo"></div>
+  <ul class="leyenda" aria-label="Qué es cada línea">
+    <li><svg viewBox="0 0 44 14" aria-hidden="true"><path d="M 2 7 H 42"/></svg>Lo afirma una fuente</li>
+    <li class="negada"><svg viewBox="0 0 44 14" aria-hidden="true"><path d="M 2 7 H 42"/><path class="aspa" d="M 17 2 L 27 12 M 17 12 L 27 2"/></svg>Lo niega: esa relación no se da</li>
+    <li class="matizada"><svg viewBox="0 0 44 14" aria-hidden="true"><path d="M 2 7 H 42"/></svg>No es un hecho sin más: un rumor, una hipótesis, un deseo</li>
+  </ul>
+  <p class="ayuda">Elige una entidad para ver sus relaciones y ampliarla. Con el teclado: tabulador para entrar en el dibujo, flechas para pasar de una a otra e Intro para elegir.</p>
+  <div class="panel" hidden></div>
+</section>
+<section aria-labelledby="tabla">
+<h2 id="tabla">En tabla</h2>
+{% if g.truncated %}<p id="recorte" class="pendiente">Hay más entidades relacionadas a tu vista de las que se enseñan aquí.
+{% if limite < tope %}<a href="{{ boveda.enlace("/entidades/" ~ centro.entity_id ~ "/grafo", limite=[limite * 2, tope]|min) }}">Enseñar más</a>{% else %}Están todas en <a href="{{ boveda.enlace("/entidades/" ~ centro.entity_id ~ "/afirmaciones") }}">sus afirmaciones</a>.{% endif %}</p>{% endif %}
+{% if g.edges %}
+<div class="tabla"><table id="relaciones">
+  <caption>Relaciones</caption>
+  <thead><tr><th scope="col">De</th><th scope="col">Relación</th><th scope="col">A</th><th scope="col">Matices</th><th scope="col">Afirmación</th></tr></thead>
+  <tbody>
+  {% for a in g.edges %}
+  <tr><td data-titulo="De">{{ nodo(a.source) }}</td><td data-titulo="Relación">{% if niega(a) %}<strong>no</strong> {% endif %}{{ a.predicate.label_es }}</td><td data-titulo="A">{{ nodo(a.target) }}</td>
+  <td data-titulo="Matices">{% for x in marcas[a.claim_id] %}<span class="marca-matiz">{{ x }}</span> {% endfor %}</td><td data-titulo="Afirmación"><a href="{{ boveda.enlace("/afirmaciones/" ~ a.claim_id) }}">Ver su cita</a></td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p>No tiene relaciones vigentes con otras entidades a tu vista. Sus atributos están en su ficha.</p>
+{% endif %}
+</section>
+{% endblock %}
