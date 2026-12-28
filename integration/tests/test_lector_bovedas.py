@@ -111,6 +111,21 @@ def test_cambio_renombrado_y_desaparicion_por_hash(arbol):
     assert _pasada_sin_escribir(raiz, lector)[0] == []                 # se señala una vez
 
 
+def test_el_fichero_que_se_leyo_solo_si_sigue_igual(arbol):
+    raiz, _, lector = arbol
+    lector.pasada()
+    lector.pasada()
+    suyo = lector.documentos(V1)["b.txt"]["source_hash"]
+    p = raiz / "Bóveda Uno" / "b.txt"
+    assert lector.fichero_leido(V1, "b.txt", suyo) == p
+    for ruta, h in (("b.txt", "sha256:" + "0" * 64), ("no-esta.txt", suyo), ("../Bóveda Uno/b.txt", suyo)):
+        assert lector.fichero_leido(V1, ruta, h) is None
+    _escribir(p, "El puerto abre al alba, y cierra tarde.")
+    assert lector.fichero_leido(V1, "b.txt", suyo) is None
+    p.unlink()
+    assert lector.fichero_leido(V1, "b.txt", suyo) is None
+
+
 def test_queda_dicho_cuando_acabo_la_ultima_pasada_y_que_no_pudo_mirar(arbol):
     raiz, _, lector = arbol
     assert lector.ultima_pasada() is None

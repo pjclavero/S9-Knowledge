@@ -204,6 +204,15 @@ class CitaView(Modelo):
     documento: DocumentoView
 
 
+class PaginaOriginal(Modelo):
+    """De dónde sale la imagen de una página. No se envía: lleva lo que el servidor necesita para dibujarla."""
+
+    vault_id: str
+    ruta: str
+    source_hash: str
+    pagina: int
+
+
 class DocumentoLeidoView(Modelo):
     """Lo que este lector puede leer de un documento: las citas de lo que ve, en orden. No dice si hay más texto."""
 

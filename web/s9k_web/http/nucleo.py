@@ -24,6 +24,7 @@ from ..consultas import Consultas
 from ..directorio import GESTION, AdministracionAccesos, DirectorioPersistente
 from ..errores import ErrorLectura, NoDisponible, NoEncontrado, PeticionInvalida, SesionNoValida, SinPermiso, SoloLectura
 from ..ordenes import ServicioOrdenes
+from ..paginas import Paginas
 from ..servicio import ServicioLectura
 from ..vistas import AccesoExcepcionalView, PerspectivaView
 from . import etiquetas
@@ -118,6 +119,8 @@ class Servicios:
     bovedas: Callable[[], Iterable[str]]
     #: Los que encarna una persona en una bóveda, con el ámbito de cada uno: véase `personajes_de`.
     personajes_de: Callable[[str, str], Iterable[tuple[str, str]]]
+    #: Para dibujar la página de una cita; sin ella, no se ofrece.
+    paginas: Paginas | None = None
 
 
 @dataclass(frozen=True)

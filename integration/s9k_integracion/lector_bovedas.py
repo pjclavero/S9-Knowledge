@@ -541,6 +541,23 @@ class LectorBovedas:
         with self._con() as c:
             return [dict(f) for f in c.execute("SELECT ruta, motivo FROM omitidos WHERE vault_id=? ORDER BY motivo, ruta", (vault_id,))]
 
+    def fichero_leido(self, vault_id: str, ruta: str, source_hash: str) -> Path | None:
+        """El fichero, si sigue siendo el que se leyó con ese contenido; `None` si ya no está o ha cambiado. No vuelve a calcular su hash:
+        compara tamaño y fecha con los del inventario."""
+        d = self.documentos(vault_id).get(ruta)
+        if d is None or d["estado"] != "vigente" or d["source_hash"] != source_hash:
+            return None
+        try:
+            directorio = self.bovedas()[0].get(vault_id)
+            if directorio is None:
+                return None
+            p = (self.raiz / directorio / ruta).resolve()
+            st = p.stat()
+        except OSError:
+            return None
+        mismo = self.raiz / directorio in p.parents and (st.st_size, st.st_mtime_ns) == (d["tamano"], d["mtime_ns"])
+        return p if mismo else None
+
     def hash_en_disco(self, vault_id: str, ruta: str) -> str | None:
         """El del fichero que hay ahora en esa ruta de la bóveda; `None` si no está o no se puede leer."""
         directorio = self.bovedas()[0].get(vault_id)

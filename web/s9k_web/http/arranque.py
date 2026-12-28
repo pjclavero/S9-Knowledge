@@ -22,6 +22,7 @@ from ..autenticacion import Autenticacion
 from ..base import Base, BaseNoUtilizable
 from ..directorio import AdministracionAccesos, DirectorioPersistente
 from ..ordenes import ServicioOrdenes
+from ..paginas import Paginas
 from ..servicio import ServicioLectura
 from ..trabajos import Trabajos
 from .aplicacion import crear_aplicacion
@@ -59,7 +60,8 @@ def construir(env: Mapping[str, str]) -> tuple[FastAPI, Callable[[], None]]:
                                     trabajos=Trabajos(cola, lector, escritor, proveedores.historial if proveedores is not None else None,
                                                       float(cfg.get("espera_s", 60))),
                                     origenes=AdministracionOrigenes(conexiones) if conexiones else None),
-            bovedas_de=directorio.bovedas_de, bovedas=lambda: lector.bovedas()[0], personajes_de=personajes_de(directorio)), ajustes)
+            bovedas_de=directorio.bovedas_de, bovedas=lambda: lector.bovedas()[0], personajes_de=personajes_de(directorio),
+            paginas=Paginas(lector)), ajustes)
     except BaseException:
         escritor.cerrar()
         raise
