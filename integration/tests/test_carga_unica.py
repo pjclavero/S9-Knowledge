@@ -108,7 +108,7 @@ def test_guarda_emergencia_ambigua_y_ordinaria(ollama, unica, tmp_path, monkeypa
         _pedir(ollama.url)
     assert unica == [60.0] and ollama.peticiones == []           # una sola espera
     unica.clear()
-    recursos.reiniciar_proceso()                                   # el tope de 20 min es por proceso
+    recursos.reiniciar_proceso()                                   # otro proceso, tras la parada anterior
     _guarda(tmp_path, monkeypatch, "DENEGADO motivos=prodguard")
     with pytest.raises(recursos.GuardaEnEspera, match="guarda_denegada_mas_de_20_min"):   # espera, no parada
         _pedir(ollama.url)

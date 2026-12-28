@@ -55,7 +55,7 @@ from .errores import (DestinoNoPermitido, EntradaDemasiadoLarga, EnvioNoPermitid
                       ProveedorNoDisponible)
 from .http_seguro import abrir_local, leer_acotado
 from .politica import PoliticaSalida
-from .recursos import RecursosInsuficientes, carga_pesada, parada_definitiva
+from .recursos import GuardaEnEspera, RecursosInsuficientes, carga_pesada, parada_definitiva
 from .uso import anotar_incidencia, en_curso, interrupcion
 from .vigilancia import PAUSA_S
 
@@ -304,8 +304,9 @@ class OllamaGenerativo:
                         raise ServidorLocalCaido(f"{exc.codigo}: tras {intentos} intento(s)"
                                                  f"{'; ' + motivo if motivo else ''}") from exc
                     continue
-                except (RecursosInsuficientes, EnvioNoPermitido):
-                    raise                 # sin coordinador o sin permiso no se pide nada: no es un fallo de la llamada
+                except (RecursosInsuficientes, EnvioNoPermitido, GuardaEnEspera):
+                    raise                 # sin coordinador, sin permiso o con la guarda denegando no se pide nada: no
+                                          # es un fallo de la llamada ni del fragmento
                 except ErrorIntegracion as exc:
                     return self._fallo(f"{exc.codigo}: {exc}", usage=Usage(calls=1, failures=1, queue_seconds=espera))
                 break

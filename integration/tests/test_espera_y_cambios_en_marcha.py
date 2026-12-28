@@ -220,6 +220,27 @@ def test_un_local_que_rechaza_la_credencial_es_error_de_configuracion_y_la_crede
     assert (len(ollama.peticiones), len(ollama.cabeceras_get)) == antes
 
 
+def test_con_la_guarda_denegando_no_se_releva_a_otro_local(ollama, tmp_path, monkeypatch):
+    """La denegación no es una caída ni un fallo del fragmento: sale tal cual y ningún otro modelo se usa por ella."""
+    from s9k_integracion import recursos
+    from s9k_integracion.politica import PoliticaSalida
+    from s9k_integracion.proveedores import construir_proveedores
+    from s9k_contrato.proveedores import ProviderConfig
+    guarda = tmp_path / "guarda.sh"
+    guarda.write_text("#!/bin/sh\nexit 1\n")
+    guarda.chmod(0o700)
+    monkeypatch.setenv("S9K_IA_GUARDA_CMD", str(guarda))
+    monkeypatch.setattr(recursos, "PAUSA_GUARDA_MAX_S", 0.0)
+    cfgs = [ProviderConfig(provider_id=pid, kind=kind, local=True, priority=n, capabilities=["generacion"], model="m",
+                           params={"num_ctx": 8192}) for n, (pid, kind) in enumerate((("loc-a", "ollama"), ("loc-b", "openai_compatible")))]
+    ps = construir_proveedores(cfgs, endpoints={"loc-a": ollama.url, "loc-b": ollama.url + "/v1"}, politica=PoliticaSalida())
+    assert len(ps.generation.opciones) == 2
+    ps.generation.opciones[0].modelo.pausa_sin_conexion_s = 1.0
+    with pytest.raises(recursos.GuardaEnEspera) as e:
+        ps.generation.generate(_publico())
+    assert es_pasajero(e.value) and ollama.peticiones == []
+
+
 def test_si_un_local_da_error_y_el_relevo_local_esta_caido_se_espera():
     from s9k_contrato.comun import ModelRef, Usage
     from s9k_contrato.proveedores import GenerationResult, ProviderConfig

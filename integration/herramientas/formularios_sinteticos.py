@@ -1940,7 +1940,7 @@ def admision_previa(plazo_s: float = ADMISION_PLAZO_S) -> str | None:
         motivos = bloqueos_actuales()
         return (f"la carga de OCR no se admite en {plazo_s:g} s; el coordinador dice: "
                 f"{'; '.join(motivos) or 'ningún bloqueo propio (¿guarda externa?)'}")
-    except (ParadaFinal, RecursosInsuficientes) as exc:
+    except (ParadaFinal, RecursosInsuficientes, recursos.GuardaEnEspera) as exc:
         return f"la carga de OCR no se admite: {exc}"
     return None
 
