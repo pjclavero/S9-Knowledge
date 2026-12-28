@@ -72,7 +72,8 @@ from .base import Base, motivo_valido
 from .directorio import GESTION, AdministracionAccesos
 from .errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
-                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, NoSePuedeSubir, OrdenNoAplicable, OtraParada, PeticionInvalida,
+                      FaltanPiezas, HayMasPorDecidir, NadaQueProcesar,
+                      NoDisponible, NoEncontrado, NoSePuedeCorregir, NoSePuedeSubir, OrdenNoAplicable, OtraParada, PeticionInvalida,
                       PudoSustituirse, RegresoCambiado, RevelacionNoAdmitida, SiguenRevelados, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia,
                       VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
@@ -1633,9 +1634,19 @@ class ServicioOrdenes(DesdeUnaVista):
         raiz = ambito_raiz(vault_id)
         if not self._es_del_sistema(persona_id):
             return self._orden(persona_id, vault_id, raiz, GESTION, accion, "cola", motivo=motivo, gestion=True)
-        if not t.lector.documentos(vault_id):
+        if not self._hay_boveda(t, vault_id):
             raise NoEncontrado
         return self._orden(persona_id, vault_id, raiz, None, accion, "cola", motivo=motivo)
+
+    @staticmethod
+    def _hay_boveda(t: Trabajos, vault_id: str) -> bool:
+        """Con documentos, en pausa o con su carpeta, aunque aún no se haya mirado: antes de empezar es cuando más falta hace pausarla."""
+        if t.lector.documentos(vault_id) or any(x.vault_id == vault_id for x in t.pausas(vault_id)):
+            return True
+        try:
+            return vault_id in t.lector.bovedas()[0]
+        except OSError as e:                                  # el montaje no contesta: no se sabe
+            raise NoDisponible from e
 
     @de_una_boveda
     def procesar_boveda(self, persona_id: str, vault_id: str, motivo: str) -> None:
@@ -1644,6 +1655,9 @@ class ServicioOrdenes(DesdeUnaVista):
             raise PeticionInvalida
         motivo = motivo_valido(motivo)
         with self._de_la_cola(persona_id, vault_id, "procesar_boveda", motivo) as cx:
+            # Solo a quien administra el sistema: a quien gestiona sin leer no se le dice si hay documentos.
+            if self._es_del_sistema(persona_id) and not any(x["estado"] == "vigente" for x in self._con_trabajos().lector.documentos(vault_id).values()):
+                raise NadaQueProcesar
             cx.solicitar()
             with _sin_detalles():
                 self._con_trabajos().control.procesar_boveda(vault_id)

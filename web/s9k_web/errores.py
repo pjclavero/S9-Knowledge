@@ -85,6 +85,11 @@ class OrdenNoAplicable(ErrorLectura):
     mensaje_es = "No se ha podido aplicar la orden. Comprueba que los datos siguen siendo actuales."
 
 
+class NadaQueProcesar(OrdenNoAplicable):
+    mensaje_es = ("No hay ningún documento de esa bóveda que procesar: todavía no se ha mirado su carpeta, o no tiene ninguno que se pueda leer. No se "
+                  "ha puesto nada en la cola. Lo que se encuentre al mirarla entrará solo.")
+
+
 class ConcesionPropia(OrdenNoAplicable):
     mensaje_es = ("No puedes concederte a ti mismo acceso a lo que se cuenta en la bóveda. Si lo necesitas para administrar, abre un acceso "
                   "excepcional: pide tu contraseña y un motivo, caduca y queda en el registro.")
