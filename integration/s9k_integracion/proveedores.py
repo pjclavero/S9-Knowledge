@@ -90,6 +90,12 @@ class ConjuntoProveedores:
     def para_funcion(self, funcion: Funcion | str) -> Any:
         return self.por_funcion.get(Funcion(funcion).value)
 
+    def liberar_modelos(self) -> None:
+        """Suelta los modelos que este conjunto tenga cargados en el proceso (hoy, los embeddings)."""
+        liberar = getattr(self.embeddings, "liberar", None)
+        if liberar is not None:
+            liberar()
+
     @property
     def externos_activos(self) -> bool:
         """¿Algún proveedor externo puede recibir datos en esta ejecución? (lo usa el lookup para filtrar)."""

@@ -4,6 +4,7 @@ Los permisos se leen de la base en cada consulta: retirar uno vale desde la sigu
 contrato es propio de cada bóveda y se deriva de la persona: dos bóvedas no comparten identificador."""
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
 import uuid
@@ -19,7 +20,7 @@ from s9k_integracion.escritor.estado import Registro
 from .acceso import Cuenta, Perspectiva, RegistroVerComo, Seleccion, Sujetos
 from .autenticacion import Autenticacion
 from .base import Base, motivo_valido
-from .errores import ConcesionPropia, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
+from .errores import ConcesionPropia, NoDisponible, NoEncontrado, OrdenNoAplicable, PeticionInvalida, SinPermiso
 from .proyeccion import avisos_vivos, documentos_por_clasificar, sin_clasificar_que_ningun_permiso_abre, sin_permiso_que_los_abra, vista_ambito
 from .textos import SIN_NADIE, SIN_NADIE_CERRADO, SIN_NADIE_CONCEDER, SIN_NADIE_DOCUMENTOS
 from .vista import DesdeUnaVista, de_lo_excepcional, de_una_boveda, interna, todas_declaradas
@@ -28,7 +29,7 @@ from .vistas import AccesoAmbitoView, AccesoBovedaView, AccesoExcepcionalView, S
 #: Lo que puede durar, como mucho, un acceso excepcional.
 EXCEPCIONAL_S = 4 * 3600
 #: Lo ordena quien administra el sistema y afecta a una bóveda: consta en los dos registros.
-DE_AMBOS = ("publicar_boveda", "dejar_de_publicar_boveda", "proveedores_autorizar_boveda", "proveedores_retirar_boveda")
+DE_AMBOS = ("preparar_boveda", "publicar_boveda", "dejar_de_publicar_boveda", "proveedores_autorizar_boveda", "proveedores_retirar_boveda")
 _VIGENTE = "revocada IS NULL AND caduca > ?"
 
 
@@ -377,6 +378,18 @@ class AdministracionAccesos(DesdeUnaVista):
             res.append(AccesoBovedaView(vault_id=v, ambitos=[AccesoAmbitoView(
                 ambito=a, permisos=sorted(p.value for p in x.permisos.get(a.ambito_id, ())), pertenece=a.ambito_id in x.pertenencias,
                 tope=x.topes.get(a.ambito_id)) for a in ambitos]))
+        return res
+
+    @de_una_boveda
+    def nombres_de_bovedas(self, actor: str, cuales: Iterable[str]) -> dict[str, str | None]:
+        """Cómo se llama cada una, para quien administra el sistema; `None`, si aún no se ha preparado ni publicado nada en ella. De la que no se
+        pueda leer ahora no dice nada."""
+        self._cuentas.exigir_sistema(actor)
+        res: dict[str, str | None] = {}
+        for v in cuales:
+            with contextlib.suppress(NoDisponible):
+                b = self._lectura.publicado(v, respaldo=True)
+                res[v] = None if b is None or b.nodo(M.AMBITO, ambito_raiz(v)) is None else vista_ambito(b, ambito_raiz(v)).nombre
         return res
 
     @de_una_boveda

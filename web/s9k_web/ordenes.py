@@ -22,9 +22,9 @@ from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Named
 from pydantic import ValidationError
 
 from s9k_contrato import CONTRACT_VERSION
-from s9k_contrato.comun import MENOS_RESTRICTIVO, ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento as T, comparar_restriccion
+from s9k_contrato.comun import MENOS_RESTRICTIVO, AmbitoRef, ElementoRef, Etiqueta, NivelAmbito, NivelVisibilidad, TipoElemento as T, comparar_restriccion
 from s9k_contrato.conocimiento import Claim
-from s9k_contrato.ids import ambito_raiz, derive_id, prefijo_de, sesion_id
+from s9k_contrato.ids import VAULT_ID_PATTERN, ambito_raiz, derive_id, prefijo_de, sesion_id
 from s9k_contrato.publicacion import (
     Correction,
     CorrectionOp,
@@ -86,7 +86,7 @@ from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DejaDeLeerView, DesaparecidoView, DeshacerView, ElementoVisible,
                      FragmentoView, GrupoView, IgualView,
                      CierreDescripcionView, IncidenciaView, LlegaView, RegistrarView, ReveladoAView, RevelarView, SesionView, SigueReveladoView, SigueSinVerseView,
-                     NombreLegibleView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaSinCitaView, PiezaView, ProcesarView,
+                     NombreLegibleView, OmitidoView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaSinCitaView, PiezaView, ProcesarView,
                      ProgresoBovedaView,
                      ProgresoDocumentoView, RegresoView, TrabajoView, ValeTambienView)
 
@@ -1486,6 +1486,17 @@ class ServicioOrdenes(DesdeUnaVista):
     def desaparecidos(self, persona_id: str, vault_id: str, ambito_id: str) -> list[DesaparecidoView]:
         return self._con_trabajos().desaparecidos(*self._perspectiva(persona_id, vault_id, ambito_id))
 
+    @de_una_boveda
+    def omitidos(self, persona_id: str, vault_id: str, ambito_id: str) -> list[OmitidoView]:
+        """Los ficheros que no se pueden leer: no llegan a la cola, y sin esto nadie sabría por qué faltan."""
+        return self._con_trabajos().omitidos(*self._perspectiva(persona_id, vault_id, ambito_id))
+
+    @del_sistema
+    def carpetas_omitidas(self, persona_id: str) -> list[OmitidoView]:
+        """Las carpetas que no pueden ser una bóveda, y por qué. Lanza `OSError` si el montaje no contesta."""
+        self._cuentas.exigir_sistema(persona_id)
+        return self._con_trabajos().carpetas_omitidas()
+
     def _de_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, accion: str, motivo: str, estados,
                     hacer: Callable[[_Contexto, TrabajoView], Any]) -> None:
         motivo, t = motivo_valido(motivo), self._con_trabajos()
@@ -1711,6 +1722,20 @@ class ServicioOrdenes(DesdeUnaVista):
                 t.resolver_regreso(vault_id, v, readmitir, cx.nombre, motivo)
 
     # ------------------------------------------------------------- campañas, partidas y cambio de ámbito
+    @de_una_boveda
+    def preparar_boveda(self, persona_id: str, vault_id: str, nombre: str, motivo: str) -> None:
+        """Le pone nombre, y si aún no se ha publicado nada en ella la deja lista para crear ámbitos y dar permisos antes de leer el primer
+        documento. No la lee nadie por esto: el acceso se da aparte. Solo quien administra el sistema."""
+        if not isinstance(vault_id, str) or not re.fullmatch(VAULT_ID_PATTERN, vault_id) or not isinstance(nombre, str) \
+                or not 0 < len(nombre.strip()) <= 200:
+            raise PeticionInvalida
+        motivo, raiz = motivo_valido(motivo), ambito_raiz(vault_id)
+        with self._orden(persona_id, vault_id, raiz, None, "preparar_boveda", raiz, motivo=motivo) as cx:
+            cx.solicitar()                                   # el nombre puede contar algo: al registro va solo el id
+            with _sin_detalles():
+                r = self._escritor.registrar_ambito(AmbitoRef(ambito_id=raiz, nivel=NivelAmbito.boveda), " ".join(nombre.split()), cx.nombre)
+            self._exigir(r)
+
     @de_una_boveda
     def crear_ambito(self, persona_id: str, vault_id: str, padre_id: str, nivel: str, nombre: str, motivo: str) -> AmbitoCreadoView:
         """Registra una campaña, una partida, una obra… dentro de `padre_id`, que tiene que administrar. Repetirla no crea

@@ -9,7 +9,7 @@
 <p>Este servidor no tiene acceso a la cola de procesamiento.</p>
 {% else %}
 {% set aqui = boveda.enlace("/procesamiento") %}
-<p>Solo salen los documentos que podrías leer enteros.</p>
+<p>Solo salen los documentos que podrías leer enteros. {{ VER_LO_SIN_CLASIFICAR }}</p>
 <p id="frescura" class="ayuda">Es el estado al cargar la página: vuelve a cargarla para actualizarlo.</p>
 <div id="vivo" data-en-marcha="{{ "si" if en_marcha else "no" }}" data-al-dia="{{ boveda.enlace("/procesamiento/al-dia", estado=cual, desde=desde or none) }}">
 {% if v.en_pausa %}<p class="advertencia" role="status">La cola está en pausa: nada nuevo se procesa hasta que se quite.</p>{% endif %}
@@ -74,6 +74,19 @@
 {% if boveda.dirige() %}
 {{ m.orden(boveda.enlace("/procesamiento/trabajos/" ~ t.progreso.job_id), csrf, "Decidir", [("cancelar", "Cancelarlo")] if t.progreso.state in sin_acabar else [("descartar", "No continuar"), ("reanudar", "Continuar con lo que falta")], "otro-" ~ loop.index) }}
 {% endif %}
+{% endfor %}
+</section>
+{% endif %}
+{% if omitidos %}
+<section>
+<h2>No se pueden leer <span class="cuenta">({{ omitidos|length }})</span></h2>
+<p>Están en la carpeta de la bóveda, pero no llegan a la cola. Se leen estos formatos: {{ formatos|join(", ") }}.</p>
+{% for motivo, xs in omitidos|groupby("motivo") %}
+<details class="orden">
+<summary>{{ motivo|legible }} <span class="cuenta">({{ xs|length }})</span></summary>
+<ul>{% for x in xs[:limite] %}<li class="ruta">{{ x.ruta }}</li>{% endfor %}</ul>
+{% if xs|length > limite %}<p>Y {{ (xs|length - limite)|cifra }} más.</p>{% endif %}
+</details>
 {% endfor %}
 </section>
 {% endif %}

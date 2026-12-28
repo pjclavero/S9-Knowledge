@@ -63,7 +63,12 @@ _PALABRAS = {k: v for v in ("contraseña", "bóveda", "ámbito", "sesión", "rev
 
 #: Los que, palabra por palabra, no dirían lo que pasó.
 _ENTEROS = {"proveedores_autorizar_boveda": "Autorizar que un proveedor externo reciba esta bóveda",
-            "proveedores_retirar_boveda": "Dejar de enviar esta bóveda a un proveedor externo"}
+            "proveedores_retirar_boveda": "Dejar de enviar esta bóveda a un proveedor externo",
+            "nombre_no_utf8": "El nombre tiene caracteres que no se entienden: cámbialo",
+            "entrada_ilegible": "No se ha podido leer: revisa sus permisos",
+            "carpeta_ilegible": "No se ha podido entrar en la carpeta: revisa sus permisos",
+            "nombre_de_boveda_invalido": "Con ese nombre no puede ser una bóveda: ponle alguna letra o cifra",
+            "id_de_boveda_repetido": "Otra carpeta da el mismo identificador: no se lee ninguna de las dos hasta que una cambie de nombre"}
 
 
 def legible(codigo: str) -> str:

@@ -54,7 +54,9 @@ from s9k_contrato.proveedores import Capability, FinishReason, GenerationRequest
 
 from . import http_seguro
 from .credenciales import AlmacenCredenciales, validar_credencial
-from .errores import ConfiguracionInvalida, CosteAgotado, DestinoNoPermitido, EnvioNoPermitido, ErrorIntegracion
+from .embeddings import ConfigEmbeddings
+from .errores import (ConfiguracionInvalida, CosteAgotado, DestinoNoPermitido, EnvioNoPermitido, ErrorIntegracion,
+                      ParadaFinal)
 from .externos import (MODELO_RE, OpenAICompatibleEmbeddings, limite_desde_proveedor, validar_url_base)
 from .generacion import exigir_modelo_local, exigir_nombre_local
 from .nativos import GENERATIVOS, protocolo_de
@@ -527,9 +529,11 @@ class AdministracionProveedores:
         return {f.value: d["seleccion"].get(f.value) or [c.provider_id for c in locales if CAPACIDAD[f] in c.capabilities]
                 for f in Funcion}
 
-    def _revalidador(self, d: dict, evaluacion: str) -> Callable[[PrivacyClass, ProviderConfig], str | None]:
+    def _revalidador(self, d: dict, evaluacion: str, del_despliegue: ProviderConfig | None = None,
+                     ) -> Callable[[PrivacyClass, ProviderConfig], str | None]:
         """Para cada envío de un conjunto ya construido: ¿sigue siendo el mismo proveedor, sigue elegido (un externo
-        quitado de una función que tenía no recibe nada más, ni en el trabajo en curso) y está permitido?"""
+        quitado de una función que tenía no recibe nada más, ni en el trabajo en curso) y está permitido?
+        `del_despliegue`: el modelo en proceso que no tiene ficha guardada (`_embeddings_del_despliegue`)."""
         construido = {p: _huella(f) for p, f in d["proveedores"].items()}
         elegido = self._seleccion(d)
 
@@ -539,6 +543,8 @@ class AdministracionProveedores:
         def revalidar(privacy: PrivacyClass, cfg: ProviderConfig) -> str | None:
             try:
                 actual = self._leer()
+                if del_despliegue is not None and cfg == del_despliegue:
+                    return self._politica(actual, evaluacion).motivo_rechazo(privacy, cfg)
                 ficha = actual["proveedores"].get(cfg.provider_id)
                 if ficha is None or _huella(ficha) != construido.get(cfg.provider_id):
                     return "proveedor_cambiado_hay_que_volver_a_construir"
@@ -550,21 +556,55 @@ class AdministracionProveedores:
                 return "configuracion_ilegible"
         return revalidar
 
+    def _embeddings_del_despliegue(self, d: dict, seleccion: dict[str, list[str]],
+                                   ) -> tuple[ConfigEmbeddings | None, ProviderConfig | None]:
+        """El modelo de embeddings que declara la instalación (`S9K_E5_DIR`, `S9K_E5_REVISION`), y el proveedor en
+        proceso que lo usa si nadie ha dado de alta ninguno. Aquí no se carga: solo se comprueba que está.
+
+        Declarado y ausente es una parada, no un aviso: sin él la búsqueda de duplicados se quedaría en la vía
+        textual sin que nadie lo supiera, y el fallo es de la instalación, igual para todos los documentos."""
+        ruta = os.environ.get("S9K_E5_DIR")
+        if not ruta:
+            return None, None
+        elegidos = [self._cfg(d["proveedores"][p]) for p in seleccion[Funcion.embeddings.value] if p in d["proveedores"]]
+        if elegidos and all(c.kind != ProviderKind.local_en_proceso for c in elegidos):
+            return None, None                                # una persona ha elegido otro servicio de embeddings
+        if not os.access(Path(ruta) / "modules.json", os.R_OK):
+            raise ParadaFinal("embeddings_no_disponibles: S9K_E5_DIR está definida, pero en ese directorio no hay un "
+                              "modelo de embeddings que este proceso pueda leer (falta modules.json)")
+        cfg = ConfigEmbeddings(ruta_local=ruta, revision=os.environ.get("S9K_E5_REVISION") or None, licencia="MIT",
+                               obligatorio=True)
+        if elegidos:
+            return cfg, None
+        pid = "st-local"
+        while pid in d["proveedores"]:
+            pid += "-e5"
+        return cfg, ProviderConfig(provider_id=pid, kind="local_en_proceso", local=True, capabilities=["embeddings"],
+                                   model=cfg.modelo)
+
     def construir(self, *, evaluacion: str, **opciones: Any) -> ConjuntoProveedores:
         """El `ProviderSet` de la configuración guardada, para `evaluacion` (B02.4, H1, H2) o
         `NO_ES_EVALUACION`. `opciones`: las de `construir_proveedores` que son
-        de la ejecución (embeddings, traza, presupuesto, respuestas…). Cada llamada queda en el historial de uso."""
+        de la ejecución (embeddings, traza, presupuesto, respuestas…). Cada llamada queda en el historial de uso.
+        Sin `embeddings`, los que declara la instalación (`S9K_E5_DIR`); se cargan al usarlos por primera vez."""
         d = self._leer()
         traza = opciones.pop("traza", None) or Traza()
         if traza.historial is None:
             traza.historial = self.historial
-        politica = replace(self._politica(d, evaluacion), revalidar=self._revalidador(d, evaluacion))
+        politica = self._politica(d, evaluacion)
         cfgs = [self._cfg(f) for f in d["proveedores"].values()]
         for c in cfgs:
             if c.enabled:
                 self._exigir_modelo_propio(c, d["proveedores"][c.provider_id]["base_url"])
         # Selección explícita para todas las funciones: un externo activo pero no elegido nunca entra por prioridad.
         seleccion = self._seleccion(d)
+        del_despliegue = None
+        if opciones.get("embeddings") is None:
+            opciones["embeddings"], del_despliegue = self._embeddings_del_despliegue(d, seleccion)
+            if del_despliegue is not None:
+                cfgs.append(del_despliegue)
+                seleccion[Funcion.embeddings.value] = [del_despliegue.provider_id]
+        politica = replace(politica, revalidar=self._revalidador(d, evaluacion, del_despliegue))
         return construir_proveedores(
             cfgs, endpoints={p: f["base_url"] for p, f in d["proveedores"].items() if f["base_url"]},
             politica=politica, seleccion=seleccion, credenciales=self.credenciales,

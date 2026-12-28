@@ -1,0 +1,34 @@
+# Lo escribe deploy/instalar.sh a partir de deploy/systemd/. No lo edites: cambia instalacion.env y vuelve a instalar.
+[Unit]
+Description=S9-Knowledge: web
+Documentation=file:/opt/s9-knowledge/actual/deploy/README.md
+After=network-online.target docker.service @UNIDAD_MONTAJE@
+Wants=network-online.target @UNIDAD_MONTAJE@
+StartLimitIntervalSec=0
+# Sin cuentas no arranca: antes hay que crear el primer administrador (deploy/README.md).
+ConditionPathExists=/var/lib/s9-knowledge/producto/web/cuentas.db
+
+[Service]
+Type=exec
+User=s9knowledge
+Group=s9knowledge
+WorkingDirectory=/var/lib/s9-knowledge/producto
+EnvironmentFile=/etc/s9-knowledge/producto.env
+ExecStart=/opt/s9-knowledge/actual/venv/bin/python -m s9k_web.http.arranque
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=15
+
+MemoryHigh=@WEB_MEMORIA_ALTA@
+MemoryMax=@WEB_MEMORIA_MAX@
+OOMScoreAdjust=100
+
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

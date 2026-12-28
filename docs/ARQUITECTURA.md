@@ -26,7 +26,7 @@ Nextcloud (bóveda según plantilla, solo lectura)              [B]
 
 | Capa | Componente | Equipo | Origen |
 |---|---|---|---|
-| Fuente | Montaje rclone de Nextcloud en lectura, detección de bóvedas y plantilla | B | Se conserva de la V3 |
+| Fuente | Montaje rclone de Nextcloud en lectura, detección de bóvedas y plantilla. La subida desde la web (DO-18) crea ficheros nuevos por WebDAV, con otra credencial, y nunca toca los existentes | B | Se conserva de la V3 |
 | Lectura | PDF, OCR (Tesseract), imagen y visión, normalización e ids/hashes | B | Se adapta de la V3 (`multimodal/`) |
 | Orquestación | Cola SQLite, worker, límites, progreso y checkpoints | B | Se conserva y se registra un handler nuevo |
 | Motor | Extracción, identidad, relaciones, atributos, eventos, tiempo, evidencia, castellano | A | **Nuevo**, sobre la arquitectura aprobada en B02.3 |

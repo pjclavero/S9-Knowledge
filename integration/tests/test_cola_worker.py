@@ -17,7 +17,7 @@ from s9k_integracion import recursos
 from s9k_integracion.administracion_proveedores import NO_ES_EVALUACION
 from s9k_integracion.errores import ConfiguracionInvalida
 from s9k_integracion.cola import Cola, ParadasSinVer
-from s9k_integracion.errores import ParadaFinal
+from s9k_integracion.errores import EsquemaIncompleto, ParadaFinal
 from s9k_integracion.worker import SALIDA_PARADA, Worker, hash_fichero
 
 TEXTO = ("Ana vive en Roma con su hermano.\n\nEl hermano de Ana trabaja en el puerto.\n\n"
@@ -284,6 +284,50 @@ def test_sin_ningun_texto_legible_el_trabajo_falla(entorno, monkeypatch):
     assert len([i for i in p.issues if i.code == "pagina_sin_texto"]) == 5
 
 
+class _RechazoDeclarado(Exception):
+    codigo = "FRAGMENTO_DISTINTO"
+
+
+class EscritorQueNoConfirma(EscritorDoble):
+    def __init__(self, estado):
+        super().__init__()
+        self.estado = estado
+
+    def publish(self, batch, chunks=None):
+        return super().publish(batch, chunks).model_copy(update={"state": self.estado, "confirmed_chunk_ids": [], "rejected": [
+            Rejection(object_id=batch.batch_id, code="FRAGMENTO_DISTINTO", message_es="Ana vive en Roma")]})
+
+
+@pytest.mark.parametrize("como, se_dice", [("recibo", True), ("excepción", True), ("en parte", False)])
+def test_el_trabajo_dice_por_que_el_escritor_no_publico_un_lote(entorno, como, se_dice):
+    """El código, sin el mensaje, que podría llevar algo del documento. De un lote publicado en parte, nada."""
+    raiz, cola, job, _, _ = entorno
+    esc = {"recibo": lambda: EscritorQueNoConfirma(PublicationState.rechazado),
+           "excepción": lambda: EscritorDoble(falla=_RechazoDeclarado("Ana vive en Roma")),
+           "en parte": lambda: EscritorQueNoConfirma(PublicationState.parcial)}[como]()
+    motor = MotorDoble()
+    _worker(raiz, cola, motor, esc).una_vuelta()
+    p = cola.progreso(job)
+    assert p.state == JobState.fallido and p.issues[0].code == "ningun_fragmento_confirmado"
+    dicho = [i.message_es for i in p.issues if i.code == "lote_rechazado"]
+    assert len(dicho) == (len(motor.llamadas) if se_dice else 0) and len(motor.llamadas) == esc.llamadas > 0      # uno por lote
+    assert not se_dice or dicho[0] == "fragmento 0: el escritor no ha publicado el lote (FRAGMENTO_DISTINTO)"
+    assert not any("Ana" in i.message_es or (not se_dice and "FRAGMENTO_DISTINTO" in i.message_es) for i in p.issues)
+
+
+def test_sin_esquema_en_neo4j_se_detiene_la_cola_y_no_se_gasta_mas_inferencia(entorno):
+    raiz, cola, job, reloj, doc = entorno
+    reloj[0] += 1                                            # el segundo, después
+    (doc.parent / "b.txt").write_text(TEXTO + "\n\nY vuelven.", encoding="utf-8")
+    otro = cola.encolar("boveda-a", "BovedaA", "notas/b.txt", hash_fichero(doc.parent / "b.txt"))
+    motor, esc = MotorDoble(), EscritorDoble(falla=EsquemaIncompleto("faltan en el servidor"))
+    assert _worker(raiz, cola, motor, esc).ejecutar(espera_s=0) == SALIDA_PARADA
+    assert (len(motor.llamadas), esc.llamadas) == (1, 1)
+    t = cola.trabajo(job)
+    assert t["estado"] == "parcial" and t["requiere_decision"] == 1 and cola.trabajo(otro)["estado"] == "pendiente"
+    assert "preparar_esquema" in cola.parada()["motivo"] and cola.reclamar("otro") is None
+
+
 def test_parada_durante_la_lectura_cierra_el_trabajo_y_detiene_la_cola(entorno, monkeypatch):
     """Revisión de ad2066d9 (2): una ParadaFinal en la lectura o el OCR cierra el trabajo como la del motor."""
     raiz, cola, job, _, _ = entorno
@@ -532,7 +576,7 @@ def test_un_error_interno_del_escritor_se_dice_como_tal_y_pide_decision(entorno,
     _worker(raiz, cola, MotorDoble(), Rechaza()).una_vuelta()
     t2 = cola.trabajo(j2)
     assert (t2["estado"], t2["requiere_decision"]) == ("fallido", 0)
-    assert cola.progreso(j2).issues[-1].code == "ningun_fragmento_confirmado"
+    assert {i.code for i in cola.progreso(j2).issues} == {"ningun_fragmento_confirmado", "lote_rechazado"}
 
 
 # ------------------------------------------------------------------ tercera revisión del escritor

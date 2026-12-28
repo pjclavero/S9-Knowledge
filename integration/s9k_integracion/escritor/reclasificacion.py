@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -44,7 +45,7 @@ from .estado import Registro
 from .fuentes import descartada
 from .identidad import orden_apoyo, props_afirmacion
 from .lectura import sostenida
-from .lote import PlanificadorLote
+from .lote import VERSION_ANTERIOR, PlanificadorLote
 from .niveles import (
     a_su_manera,
     aporte,
@@ -64,6 +65,8 @@ from .niveles import (
 from .ocultacion import SIN_TEXTO, expreso, libre
 from .resolucion import ANULADA, RECLASIFICADO
 from .revelaciones import revocar_concesion
+
+log = logging.getLogger(__name__)
 
 NO_RECLASIFICABLE = "RECLASIFICACION_NO_APLICABLE"
 #: Elementos que llevan la lista de citas que los respaldan.
@@ -167,7 +170,12 @@ def _releer(cx: Contexto, documentos: set[str]) -> None:
                                            N((b.nodo(M.FRAGMENTO, c.chunk_id) or d)["nivel"])}) for c in chunks]
         if lote.ambito:
             lote, _ = resolucion.traducir(b, lote, [*lote.ambito.cadena, lote.ambito.ambito_id])
-        PlanificadorLote(cx, lote, {c.chunk_id: c for c in chunks}).ejecutar()   # lo de una versión que ya no vale se rechaza solo
+        recibo = PlanificadorLote(cx, lote, {c.chunk_id: c for c in chunks}, sin_texto=True).ejecutar()
+        # Lo de una versión que ya no vale se rechaza solo. Cualquier otro rechazo dejaría sin decir lo que esa fuente decía.
+        if recibo.state == PublicationState.rechazado and (malos := [x for x in recibo.rejected if x.code != VERSION_ANTERIOR]):
+            log.error("no se puede volver a leer el lote guardado %s: %s en %s", lote.batch_id, malos[0].code, malos[0].object_id)
+            raise NoAplicable("CORRECCION_NO_APLICABLE", "no se puede recomponer cómo habría quedado todo sin esa orden: no se ha deshecho nada. "
+                                                         "El motivo está en el registro del servidor")
 
 
 def _guardado(r: Registro) -> tuple[KnowledgeBatch, list[SourceChunk]]:
@@ -518,7 +526,7 @@ def _reproducir(cx: Contexto, lote: KnowledgeBatch, chunks: list[SourceChunk], d
                                                     "session_id": None, "session_order": None}) for c in chunks}
     traducido, suyo = resolucion.traducir(cx.b, nuevo, [*destino.cadena, destino.ambito_id], creando=True)
     mapa.update(suyo)
-    r = PlanificadorLote(cx, traducido, trasladados).ejecutar()
+    r = PlanificadorLote(cx, traducido, trasladados, sin_texto=True).ejecutar()
     if r.state == PublicationState.rechazado:
         raise _no(f"no se puede publicar en el ámbito nuevo: {r.rejected[0].message_es}", r.rejected[0].object_id)
     inf.retenidos += sorted([x.object_id, x.code] for x in r.rejected)

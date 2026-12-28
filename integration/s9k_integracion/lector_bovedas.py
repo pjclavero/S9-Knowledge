@@ -516,6 +516,11 @@ class LectorBovedas:
         with self._con() as c:
             return {f["ruta"]: dict(f) for f in c.execute("SELECT * FROM documentos WHERE vault_id=?", (vault_id,))}
 
+    def omitidos(self, vault_id: str) -> list[dict]:
+        """Los ficheros y carpetas que la última pasada no pudo leer, con su motivo: `ruta` y `motivo`."""
+        with self._con() as c:
+            return [dict(f) for f in c.execute("SELECT ruta, motivo FROM omitidos WHERE vault_id=? ORDER BY motivo, ruta", (vault_id,))]
+
     def hash_en_disco(self, vault_id: str, ruta: str) -> str | None:
         """El del fichero que hay ahora en esa ruta de la bóveda; `None` si no está o no se puede leer."""
         directorio = self.bovedas()[0].get(vault_id)

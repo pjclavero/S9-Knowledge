@@ -220,6 +220,52 @@ def test_sale_de_cuarentena_con_nivel_firmado(esc):  # noqa: F811
     assert (traza["autor"], traza["destino_id"], traza["documento_id"]) == ("dirección", P1.ambito_id, l.doc)
 
 
+def _dice_que_teme(doc, **kw):
+    l = Lote(doc, doc=doc, **kw)
+    e = l.frase(f"Dora teme al mar, dice {doc}")
+    l.afirma(l.entidad("Dora", e), "teme", "al mar", e)
+    return l
+
+
+def test_un_documento_recien_llegado_se_mueve_y_se_vuelve_a_ingerir_igual(esc):  # noqa: F811
+    """Llega a la raíz sin clasificar, como todos, y su lote se guarda sin texto: moverlo no lo toma por otro texto. Ingerirlo sí lo compara."""
+    l = _dice_que_teme("nuevo", ambito=None, nivel=None)
+    publicar(esc, l)
+    mover(esc, l, P1, nivel=N.partida)
+    fragmento, = nodos(esc, M.FRAGMENTO, document_id=l.doc)
+    assert (fragmento["nivel"], fragmento["ambito_id"]) == ("partida", P1.ambito_id)
+    assert [r["ambito_id"] for r in nodos(esc, M.AFIRMACION, predicado_codigo="teme", estado="vigente")] == [P1.ambito_id]
+    antes = esc.almacen.volcado(V)
+    publicar(esc, _dice_que_teme("nuevo", ambito=P1, nivel="partida"))
+    assert esc.almacen.volcado(V) == antes
+    otro = Lote("nuevo", doc="nuevo", ambito=P1, nivel="partida")
+    otro.frase("Dora teme al río, dice nuevo", citada=False)
+    r = esc.publish(*otro.lote())
+    assert r.state == "rechazado" and {x.code for x in r.rejected} == {"FRAGMENTO_DISTINTO"} and esc.almacen.volcado(V) == antes
+
+
+@pytest.mark.parametrize("se_puede", [True, False])
+def test_al_deshacer_se_vuelve_a_leer_lo_que_llego_entre_medias_o_se_dice_que_no(se_puede, caplog):
+    """Si la fuente que esperaba no se puede volver a leer (aquí, porque su fragmento consta en otro sitio), no se deshace a medias."""
+    w = _escritor_en_memoria()
+    publicar(w, _dice_que_teme("uno", ambito=P1, nivel="partida"))
+    teme, = nodos(w, M.AFIRMACION, predicado_codigo="teme")
+    corregir(w, "retractar", [teme["id"]])
+    dos = _dice_que_teme("dos", ambito=P1, nivel="partida")
+    publicar(w, dos)
+    assert nodos(w, M.APOYO, document_id=dos.doc) == []
+    if not se_puede:
+        clave = (M.FRAGMENTO, V, dos.frases[0]["id"])
+        w.almacen.nodos[clave] = {**w.almacen.nodos[clave], "inicio": 7}
+    antes = w.almacen.volcado(V)
+    r = corregir(w, "deshacer", [teme["id"]], estado="publicado" if se_puede else "rechazado", undo_of=derive_id("cor", V, "retractar", "1"))
+    if se_puede:
+        assert len(nodos(w, M.APOYO, document_id=dos.doc, afirmacion_id=teme["id"])) == 1
+    else:
+        assert [x.code for x in r.rejected] == ["CORRECCION_NO_APLICABLE"] and w.almacen.volcado(V) == antes
+        assert "FRAGMENTO_DISTINTO" in caplog.text and "Dora" not in caplog.text and dos.doc not in str(r.rejected)
+
+
 @pytest.mark.parametrize("declarado,decidido", [("secreto", "partida"), ("partida", "secreto")])
 def test_el_nivel_nunca_se_abre_al_reclasificar(esc, declarado, decidido):  # noqa: F811
     l = traspapelado(declarado)

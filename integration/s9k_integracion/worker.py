@@ -35,14 +35,34 @@ latido en un hilo aparte y recuperación de huérfanos antes de cada reclamació
   autorizado para esa bóveda y el historial de uso la anota. Si el proveedor (local) no está disponible, el
   trabajo ESPERA (`Cola.aplazar`, `proveedor_no_disponible`) y, agotado el tope, falla pendiente de decisión:
   nunca se pasa a otro proveedor que no estuviera elegido, y menos a uno externo.
+
+Stanza y el modelo generativo NUNCA en el mismo proceso (orden del propietario del 20-12; corrección del 28-12):
+con `motor_spec` (lo pone `orden_worker`; también sin `fabrica_motor`), antes de la primera petición al modelo de un
+trabajo, un PROCESO HIJO (`python -m s9k_integracion.worker analizar`, reserva `stanza_coref` del coordinador si está
+configurado) analiza con `motor.analizar` los fragmentos pendientes en los MISMOS lotes que después recibe `process`,
+y guarda el análisis en `fases.Almacen` junto a las respuestas guardadas del trabajo (misma retención). Al morir el
+hijo, la memoria de Stanza vuelve de verdad. El worker carga el motor con `familia="llm"` y SIN `S9K_STANZA_DIR`, y
+cada lote va con `analisis_precalculado`: el proceso del worker no carga Stanza nunca. Lo analizado y guardado no se
+repite al reanudar. Durante el análisis siguen vivos el latido, la cancelación, la pausa, la parada y la guarda; si el
+hijo muere, el trabajo se aplaza con su incidencia (`analisis_interrumpido`) y lo analizado se conserva.
+
+Lotes: ventanas lingüísticas COMPLETAS (contiguas hasta `max_caracteres_ventana`), al menos `lote_fragmentos`
+fragmentos por lote; cada lote se publica y se confirma en cuanto termina. Valores por defecto = los de la medición
+con er9 (comprobación conjunta): fragmentos y ventana de 1200 caracteres (la ventana medida de la reserva de Stanza) y
+3072 tokens de salida.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import os
 import shutil
 import re
 import logging
+import subprocess
+import sys
+import tempfile
 import threading
 import traceback
 import time
@@ -54,10 +74,12 @@ from s9k_contrato.conocimiento import KnowledgeBatch
 from s9k_contrato.ejecucion import PLAZO_POR_TRABAJO_S, JobOperation, JobState, Stage
 from s9k_contrato.ids import config_id, derive_id, sha256_de
 from s9k_contrato.motor import EngineContext, EngineSettings
+from s9k_contrato.publicacion import PublicationState
 
 from .administracion_proveedores import NO_ES_EVALUACION
 from .cola import Cola
 from .errores import ConfiguracionInvalida, ErrorIntegracion, OrigenNoDisponible, ParadaFinal, es_pasajero
+from .errores import EsquemaIncompleto
 from .politica import EVALUACIONES
 from .uso import con_uso
 
@@ -70,6 +92,18 @@ log = logging.getLogger(__name__)
 CHUNKING_VERSION = "b-fragmentacion-2"
 #: Continuaciones encadenadas como mucho por plazo agotado (después, decisión humana).
 MAX_CONTINUACIONES = 20
+#: Valores de la medición con er9 (comprobación conjunta de B, INFORME_B02_4): fragmento y ventana lingüística de
+#: 1200 caracteres (la ventana con la que se midió la reserva `stanza_coref`) y 3072 tokens de salida.
+MAX_CARACTERES_MEDIDO = 1200
+VENTANA_MEDIDA = 1200
+MAX_SALIDA_MEDIDA = 3072
+MOTOR_POR_DEFECTO = "s9k_engine:crear_motor"
+#: Salidas del proceso hijo de análisis.
+HIJO_OK, HIJO_SIN_MOTOR, HIJO_CON_FALLOS, HIJO_PARADA = 0, 3, 4, 7
+#: Cada cuánto mira el worker latido, cancelación, pausa, parada y guarda mientras el hijo analiza o espera turno.
+INTERVALO_VIGIA_ANALISIS_S = 5.0
+#: Tope por defecto de la espera del turno de Stanza.
+ESPERA_ANALISIS_MAX_S = 1800.0
 
 
 def hash_fichero(ruta: Path) -> str:
@@ -134,9 +168,21 @@ class Worker:
     plazo_s: float = PLAZO_POR_TRABAJO_S
     latido_s: float = 30.0
     huerfanos_s: float = 300.0
+    #: Mínimo de fragmentos por lote; el lote se completa hasta cubrir ventanas lingüísticas enteras.
     lote_fragmentos: int = 1
     max_bytes: int = 512 * 1024 * 1024
-    max_caracteres: int = 4000
+    max_caracteres: int = MAX_CARACTERES_MEDIDO
+    #: Ventana lingüística del motor (la misma en el análisis del hijo y en la fase LLM).
+    max_caracteres_ventana: int = VENTANA_MEDIDA
+    max_salida_tokens: int = MAX_SALIDA_MEDIDA
+    #: `modulo:objeto` del motor. Con él (o sin `fabrica_motor`), análisis en proceso hijo y fase LLM sin Stanza.
+    motor_spec: str | None = None
+    python: str = sys.executable
+    #: Coordinador de recursos para la reserva del análisis (pruebas); None: el de `S9K_RECURSOS_DIR`.
+    coordinador: Any = None
+    #: Tope de la espera del turno de Stanza (modelo aún residente, enfriamientos, memoria); después, se aplaza con
+    #: el motivo del coordinador.
+    espera_analisis_max_s: float = ESPERA_ANALISIS_MAX_S
     #: Dónde se guarda la lectura OCR ya hecha para que una continuación no la repita (fuera de las bóvedas).
     dir_reanudacion: Path | None = None
     reloj: Callable[[], float] = time.monotonic
@@ -152,6 +198,7 @@ class Worker:
     _huella_cfg: str | None = field(default=None, init=False, repr=False)
     _ultima_limpieza: float | None = field(default=None, init=False, repr=False)
     _firmas: dict = field(default_factory=dict, init=False, repr=False)
+    _temporales: list = field(default_factory=list, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.evaluacion != NO_ES_EVALUACION and self.evaluacion not in EVALUACIONES:
@@ -163,7 +210,10 @@ class Worker:
     def conjunto(self) -> Any:
         if self.proveedores is None and self.administracion is not None:
             self._huella_cfg = self.administracion.huella_configuracion()
-            self.proveedores = self.administracion.construir(evaluacion=self.evaluacion)
+            conjunto = self.administracion.construir(evaluacion=self.evaluacion)
+            if self.motor_spec is not None or self.fabrica_motor is None:   # el motor real (con fase de Stanza)
+                comprobar_modelo_visible(conjunto)
+            self.proveedores = conjunto
         return self.proveedores
 
     def refrescar_conjunto(self) -> None:
@@ -212,19 +262,46 @@ class Worker:
                 avisos.append(entrada)
         incid_lote.clear()
 
+    def _recoger_rechazo(self, lote: list[Any], codigos: set[str], avisos: list[dict]) -> None:
+        """Por qué el escritor no ha publicado nada de un lote: sus códigos. Su mensaje no, que podría nombrar algo del documento."""
+        self._recoger(lote, [{"code": "lote_rechazado", "message_es": f"el escritor no ha publicado el lote ({c})"} for c in sorted(codigos)],
+                      avisos)
+
     def busqueda(self) -> Any:
         if self.lookup is None and self.crear_lookup is not None:
             self.lookup = self.crear_lookup(self.conjunto())
         return self.lookup
 
+    def fases_separadas(self) -> bool:
+        """Análisis de Stanza en un proceso hijo y fase LLM sin Stanza: con el motor por defecto o con `motor_spec`,
+        siempre que el motor ofrezca la fase de análisis (`analizar`). Un doble inyectado sin ella, como antes."""
+        if self.motor_spec is None and self.fabrica_motor is not None:
+            return False
+        return hasattr(self.motor(), "analizar")
+
     def motor(self) -> Any:
         if self._motor is None:
             if self.fabrica_motor is None:
-                from .comprobacion import cargar_motor      # carga pesada: recursos.carga_pesada
-                self._motor = cargar_motor()
+                self._motor = cargar_motor_llm(self.motor_spec or MOTOR_POR_DEFECTO, self.max_caracteres_ventana)
             else:
                 self._motor = self.fabrica_motor()
+            if (self.motor_spec is not None or self.fabrica_motor is None) and hasattr(self._motor, "analizar"):
+                motor, self._motor = self._motor, None
+                if getattr(motor, "analizador", None) is not None:
+                    raise ParadaFinal("exclusion_stanza_llm: el motor de la fase LLM del worker trae Stanza; "
+                                      "cárguese con cargar_motor_llm (familia llm, sin S9K_STANZA_DIR)")
+                comprobar_ventana(self.max_caracteres, self.max_caracteres_ventana)
+                ventana = getattr(getattr(motor, "config", None), "max_caracteres_ventana", None)
+                if ventana != self.max_caracteres_ventana:
+                    raise ParadaFinal(f"ventana_distinta: el motor trabaja con ventana {ventana} y el worker con "
+                                      f"{self.max_caracteres_ventana}; el análisis no casaría con la fase LLM")
+                self._motor = motor
         return self._motor
+
+    def linguistica(self) -> tuple[int, bool, str | None]:
+        """Ventana, correferencia y versión de conversión del análisis que acepta el motor de la fase LLM: un
+        análisis guardado con otra cosa no cuenta como hecho y se rehace."""
+        return _linguistica(self.motor())
 
     # ------------------------------------------------------------------ bucle
     def una_vuelta(self) -> str | None:
@@ -485,7 +562,183 @@ class Worker:
         codigo = getattr(exc, "codigo", None)
         return f"documento ilegible ({type(exc).__name__}{': ' + codigo if codigo else ''})"
 
+    # ------------------------------------------------------------------ fase 1 (Stanza) en un proceso hijo
+    def lotes(self, pendientes: list[Any]) -> list[list[Any]]:
+        """Lotes de ventanas lingüísticas COMPLETAS (las de `agrupar_ventanas` del motor: contiguas, mismo
+        documento, revisión, hash e idioma, hasta `max_caracteres_ventana`), con al menos `lote_fragmentos`
+        fragmentos. Un fragmento sin texto va solo."""
+        ventanas: list[list[Any]] = []
+        for c in pendientes:
+            v = ventanas[-1] if ventanas else None
+            if (c.text and v and v[-1].text and _contiguos(v[-1], c)
+                    and sum(len(x.text) for x in v) + len(c.text) <= self.max_caracteres_ventana):
+                v.append(c)
+            else:
+                ventanas.append([c])
+        lotes: list[list[Any]] = []
+        for v in ventanas:
+            if lotes and len(lotes[-1]) < max(1, self.lote_fragmentos):
+                lotes[-1].extend(v)
+            else:
+                lotes.append(list(v))
+        return lotes
+
+    def _dir_analisis(self, t: dict) -> tuple[Path, Path | None]:
+        """Directorio del almacén de análisis: el de las respuestas guardadas del trabajo (misma retención y
+        limpieza). Sin `dir_reanudacion`, uno temporal privado que se borra al terminar el trabajo."""
+        d = self._dir_respuestas(t)
+        if d is None:
+            tmp = Path(tempfile.mkdtemp(prefix="s9k-analisis-"))
+            return tmp, tmp
+        from .ocr import directorio_privado
+        for x in (Path(self.dir_reanudacion), d.parent.parent, d.parent, d):
+            directorio_privado(x)
+        return d, None
+
+    def _vigia_analisis(self, t: dict, latido: _Latido | None) -> str | None:
+        """Lo que obliga a abortar el análisis (o la espera de su turno): latido perdido, cancelación, parada,
+        pausa o guarda que deniega."""
+        if latido is not None and latido.perdido:
+            return "latido_perdido"
+        if self.cola.cancelacion_pedida(t["job_id"]):
+            return "cancelado"
+        if self.cola.parada() is not None:
+            return "parada"
+        if self.cola.en_pausa(t["vault_id"]):
+            return "pausa"
+        from .vigilancia import VARIABLE_GUARDA, consultar_guarda
+        r = consultar_guarda(os.environ.get(VARIABLE_GUARDA))
+        if r["configurada"] and not r["permitido"]:
+            return "guarda: " + str(r["motivo"])
+        return None
+
+    def _soltar_modelos_del_padre(self) -> None:
+        """Antes de CADA análisis (también tras un trabajo anterior): el worker suelta lo que tenga cargado (hoy, E5:
+        `liberar_modelos` del conjunto, que libera los pesos, hace gc y malloc_trim y devuelve su reserva) y la
+        reserva residente del modelo generativo. Mientras esta exista, el coordinador no admite Stanza (y el hijo
+        esperaría para siempre); la siguiente petición al modelo la vuelve a pedir (y espera el enfriamiento tras
+        Stanza). Un conjunto (o doble) sin `liberar_modelos` no suelta nada; el conjunto no se construye aquí."""
+        liberar = getattr(self.proveedores, "liberar_modelos", None)
+        if liberar is not None:
+            liberar()
+        from .recursos import soltar_residente
+        soltar_residente("llm")
+
+    def _ejecutar_hijo(self, orden: list[str], vigia: Callable[[], str | None]) -> int:
+        """Ejecuta el análisis en un hijo; con coordinador, bajo una reserva `stanza_coref` (esperando su turno sin
+        dejar de vigilar, como mucho `espera_analisis_max_s`: después, el vigía recibe `espera_agotada` con el motivo
+        del coordinador). El hijo muere si muere el worker; si el vigía da un motivo, se le termina."""
+        from .recursos import SALIDA_ABORTADA_POR_VIGIA, TIPOS, _esperar_vigilando, _morir_con_el_padre
+        self._soltar_modelos_del_padre()
+        if self.coordinador is None and not os.environ.get("S9K_RECURSOS_DIR"):
+            hijo = subprocess.Popen(orden, stdin=subprocess.DEVNULL, preexec_fn=_morir_con_el_padre)
+            try:
+                return _esperar_vigilando(hijo, vigia, INTERVALO_VIGIA_ANALISIS_S, 10.0)
+            finally:
+                if hijo.poll() is None:
+                    hijo.kill()
+                    hijo.wait()
+        heredada = os.environ.get("S9K_RESERVA_TIPO")
+        if heredada in TIPOS and (TIPOS[heredada].usa_llm or TIPOS[heredada].usa_stanza):
+            raise ParadaFinal(f"exclusion_stanza_llm: el worker se lanzó con la reserva {heredada}; se lanza sin "
+                              "`recursos ejecutar` (toma sus reservas por fase)")
+        from .recursos import desde_entorno
+        coord = self.coordinador if self.coordinador is not None else desde_entorno()
+        ticket = coord.solicitar("stanza_coref", etiqueta="worker: análisis lingüístico")
+        hijo = None
+        desde = time.monotonic()
+        try:
+            while not coord.intentar(ticket):        # p. ej. el modelo sigue residente: se espera, no conviven
+                if vigia():
+                    return SALIDA_ABORTADA_POR_VIGIA
+                if time.monotonic() - desde >= self.espera_analisis_max_s:
+                    vigia("espera_agotada: " + motivo_espera(coord))
+                    return SALIDA_ABORTADA_POR_VIGIA
+                time.sleep(INTERVALO_VIGIA_ANALISIS_S)
+            entorno = dict(os.environ, S9K_RESERVA_TICKET=str(ticket), S9K_RESERVA_TIPO="stanza_coref",
+                           S9K_RECURSOS_DIR=str(coord.directorio))
+            entorno.setdefault("S9K_VENTANA_MAX", str(TIPOS["stanza_coref"].ventana_max))
+            hijo = subprocess.Popen(orden, env=entorno, stdin=subprocess.DEVNULL, preexec_fn=_morir_con_el_padre)
+            coord.anadir_proceso(ticket, hijo.pid)
+            return _esperar_vigilando(hijo, vigia, INTERVALO_VIGIA_ANALISIS_S, 10.0)
+        finally:
+            if hijo is not None and hijo.poll() is None:
+                hijo.kill()
+                hijo.wait()
+            coord.liberar(ticket)
+
+    def _analizar_en_hijo(self, t: dict, latido: _Latido | None, lotes: list[list[Any]],
+                          extra: list[dict]) -> Callable[[list[Any]], Any] | JobState:
+        """Fase 1 del trabajo: los lotes sin análisis guardado y vigente se analizan en un proceso hijo. Devuelve con
+        qué leer el análisis de cada lote al llegar a él (no todos a la vez) o el estado con que termina el trabajo
+        si el análisis no se pudo hacer."""
+        from .fases import Almacen
+        from .recursos import SALIDA_ABORTADA_POR_VIGIA
+        base, temporal = self._dir_analisis(t)
+        if temporal is not None:
+            self._temporales.append(temporal)
+        almacen = Almacen(base)
+        os.chmod(almacen.raiz / "analisis", 0o700)
+        vent, coref, conversion = self.linguistica()
+
+        def leer(g: list[Any]) -> Any:
+            return analisis_vigente(almacen, g, vent, coref, conversion)
+
+        faltan = [g for g in lotes if leer(g) is None]
+        if faltan:
+            self.cola.anotar(t["job_id"], t["bloqueado_por"], etapa=Stage.extrayendo.value)
+            entrada = almacen.raiz / "analisis" / f"entrada-{os.getpid()}.jsonl"
+            fd = os.open(entrada, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # fragmentos por fichero privado
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                for g in faltan:
+                    f.write(json.dumps([c.model_dump(mode="json") for c in g], ensure_ascii=False) + "\n")
+            motivo: list[str] = []
+
+            def vigia(dado: str | None = None) -> str | None:
+                m = dado or self._vigia_analisis(t, latido)
+                if m:
+                    motivo.append(m)
+                return m
+            orden = [self.python, "-m", "s9k_integracion.worker", "analizar", "--entrada", str(entrada),
+                     "--almacen", str(almacen.raiz), "--motor", self.motor_spec or MOTOR_POR_DEFECTO,
+                     "--ventana", str(self.max_caracteres_ventana)]
+            try:
+                rc = self._ejecutar_hijo(orden, vigia)
+            finally:
+                entrada.unlink(missing_ok=True)
+            if rc == SALIDA_ABORTADA_POR_VIGIA:
+                m = motivo[-1] if motivo else "vigia"
+                if m == "latido_perdido":
+                    return JobState.ejecutando           # ya no es nuestro: quien lo tenga lo cerrará
+                if m == "cancelado":
+                    return self._terminar(t, JobState.cancelado, "cancelado", "cancelado a petición")
+                if m in ("parada", "pausa"):
+                    self.cola.ceder(t["job_id"], t["bloqueado_por"])
+                    return JobState.pendiente
+                if m.startswith("espera_agotada"):
+                    return self._aplazar(t, "analisis_sin_turno", f"sin turno para el análisis lingüístico tras "
+                                         f"{self.espera_analisis_max_s:.0f} s ({m[:240]})", extra)
+                return self._aplazar(t, "analisis_en_espera", f"análisis lingüístico detenido ({m[:120]}); "
+                                     "lo analizado se conserva", extra)
+            if rc == HIJO_PARADA:
+                raise ParadaFinal("parada definitiva en el proceso de análisis lingüístico")
+            if rc == HIJO_SIN_MOTOR:
+                return self._aplazar(t, "analisis_sin_motor", "el proceso de análisis no tiene motor con Stanza "
+                                     "(¿S9K_STANZA_DIR?) o no obtuvo su reserva; lo analizado se conserva", extra)
+            if rc not in (HIJO_OK, HIJO_CON_FALLOS):
+                return self._aplazar(t, "analisis_interrumpido",
+                                     f"el proceso de análisis lingüístico terminó con salida {rc}; lo analizado se "
+                                     "conserva y se reanuda", extra)
+        return leer
+
     def procesar(self, t: dict, latido: _Latido | None = None) -> JobState:
+        try:
+            return self._procesar(t, latido)
+        finally:
+            while self._temporales:
+                shutil.rmtree(self._temporales.pop(), ignore_errors=True)
+
+    def _procesar(self, t: dict, latido: _Latido | None = None) -> JobState:
         from .comprobacion import NUM_CTX, contexto_de_ambito, ejecutar
         from .documentos import leer_fuente
         from .fragmentacion import fragmentar
@@ -550,13 +803,32 @@ class Worker:
         pendientes = [c for c in chunks if c.chunk_id not in hechos]
         todos = {c.chunk_id: c for c in chunks}
         fallidos: set[str] = set()
+        leer_analisis: Callable[[list[Any]], Any] | None = None
+        try:
+            separadas = bool(pendientes) and self.fases_separadas()     # carga el motor de la fase LLM (sin Stanza)
+            lotes = (self.lotes(pendientes) if separadas else
+                     [pendientes[i:i + self.lote_fragmentos] for i in range(0, len(pendientes), self.lote_fragmentos)])
+            if separadas and lotes:
+                r = self._analizar_en_hijo(t, latido, lotes, no_leidas + avisos)
+                if isinstance(r, JobState):
+                    return r
+                leer_analisis = r
+                # El plazo es de la fase LLM: el análisis y las esperas de turno no se lo comen.
+                inicio = self.reloj()
+        except ParadaFinal as exc:
+            self._detener(t, exc)
+            raise
+        except Exception as exc:  # noqa: BLE001 - motor no disponible o fallo al preparar el análisis
+            if es_pasajero(exc):
+                return self._tras_proveedor_caido(t, latido, avisos)
+            return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
         # Contadores ACUMULADOS (de este trabajo y, en una continuación, de los anteriores): el cierre se decide
         # sobre todo lo hecho, no sobre lo de esta ejecución.
         previos = json.loads(t.get("contadores_json") or "{}")
         cont = {k: int(previos.get(k, 0)) for k in ("entities_extracted", "entities_written", "claims_extracted",
                                                      "claims_written")}
         try:
-            for i in range(0, len(pendientes), self.lote_fragmentos):
+            for i, grupo in enumerate(lotes):
                 if latido is not None and latido.perdido:
                     return JobState.ejecutando          # ya no es nuestro: quien lo tenga lo cerrará
                 if self.cola.cancelacion_pedida(job):
@@ -569,7 +841,16 @@ class Worker:
                     return JobState.pendiente
                 if i and self.reloj() - inicio >= self.plazo_s:     # al menos un lote por ejecución
                     return self._continuar(t, document_id, version, n_al_empezar, avisos)
-                ids = {c.chunk_id for c in pendientes[i:i + self.lote_fragmentos]}
+                ids = {c.chunk_id for c in grupo}
+                # Se lee al llegar al lote (no todos a la vez), con los fragmentos con que se analizó.
+                pre = leer_analisis(grupo) if leer_analisis is not None else None
+                if separadas and pre is None:
+                    # Sin análisis guardado no se procesa: el worker nunca carga Stanza para suplirlo.
+                    fallidos |= ids
+                    avisos.append({"code": "analisis_ausente", "severidad": "error",
+                                   "message_es": f"fragmento {min(c.sequence for c in grupo)}: sin análisis "
+                                                 "lingüístico guardado; se reintentará"})
+                    continue
                 batch: KnowledgeBatch | None = None
                 recibo = None
                 for _ in range(MAX_CAMBIOS_DE_CLASIFICACION):
@@ -584,7 +865,8 @@ class Worker:
                                             deadline_seconds=max(1.0, self.plazo_s - (self.reloj() - inicio)),
                                             providers=self.conjunto(), lookup=self.busqueda(), ambito=ambito_lote,
                                             nivel_lote=nivel_lote,
-                                            settings=EngineSettings(max_context_tokens=NUM_CTX, max_output_tokens=2048))
+                                            settings=EngineSettings(max_context_tokens=NUM_CTX,
+                                                                   max_output_tokens=self.max_salida_tokens))
                     except Exception as exc:  # noqa: BLE001
                         return self._fallo_de_codigo(t, exc, document_id, version, no_leidas + avisos)
                     previo = {k: v for k, v in todos.items() if k not in ids}
@@ -594,7 +876,7 @@ class Worker:
                                      interrumpir=lambda: self._dejar_de_esperar(job, vault, latido),
                                      respuestas=self._respuestas(t, *vigente),
                                      incidencias=incid_lote):
-                            res = ejecutar(self.motor(), lote, ctx, contexto_previo=previo)
+                            res = ejecutar(self.motor(), lote, ctx, analisis_precalculado=pre, contexto_previo=previo)
                     except Exception as exc:  # noqa: BLE001 - ParadaFinal no es Exception: sigue su camino
                         self._recoger(lote, incid_lote, avisos)
                         if es_pasajero(exc):             # proveedor caído: se espera; lo confirmado se queda
@@ -615,11 +897,15 @@ class Worker:
                         if getattr(self.escritor, "admite_vigente", False) and None not in vigente:
                             extra["vigente"] = vigente
                         recibo = self.escritor.publish(batch, {c.chunk_id: c for c in lote}, **extra)
+                    except EsquemaIncompleto as exc:         # tampoco se publicaría ningún otro: no se gasta más inferencia
+                        raise ParadaFinal("esquema_incompleto: a Neo4j le faltan restricciones o índices del escritor "
+                                          "(python -m s9k_integracion.escritor.preparar_esquema)") from exc
                     except Exception as exc:  # noqa: BLE001
                         if es_pasajero(exc):             # lo confirmado se queda; el resto, más tarde
                             return self._aplazar(t, "escritor_no_disponible", "el escritor no está disponible", avisos)
                         if not self.rechazo_declarado(exc):  # un fallo del código, no del contenido
                             return self._error_interno(t, exc, document_id, version, no_leidas + avisos)
+                        self._recoger_rechazo(lote, {str(exc.codigo)}, avisos)                 # type: ignore[attr-defined]
                         break                            # rechazo declarado del escritor (con su código)
                     if CLASIFICACION_CAMBIADA not in {str(x.code) for x in recibo.rejected}:
                         break
@@ -634,6 +920,8 @@ class Worker:
                     continue
                 cont["entities_extracted"] += len(batch.entities)
                 cont["claims_extracted"] += len(batch.claims)
+                if recibo.state == PublicationState.rechazado:   # de lo publicado en parte no se dice: contaría lo que alguien retiró
+                    self._recoger_rechazo(lote, {str(x.code) for x in recibo.rejected}, avisos)
                 confirmados = set(recibo.confirmed_chunk_ids) & set(batch.chunk_ids_processed)
                 self.cola.confirmar_fragmentos(job, vault, document_id, t["source_hash"], version, sorted(confirmados))
                 fallidos |= ids - confirmados
@@ -707,3 +995,171 @@ class Worker:
                           revision=int(t.get("revision") or 1))
         return self._terminar(t, JobState.parcial, "plazo_agotado",
                               "plazo del trabajo agotado: lo pendiente sigue en una continuación", extra=avisos)
+
+
+# ------------------------------------------------------------------ motor sin Stanza y proceso hijo de análisis
+def _contiguos(a: Any, b: Any) -> bool:
+    """Como `stanza_adapter.contiguos` del motor (sin importarlo: el worker no importa Stanza)."""
+    return (a.document_id == b.document_id and a.document_revision == b.document_revision
+            and a.source_hash == b.source_hash and a.language == b.language
+            and a.sequence + 1 == b.sequence and a.char_end == b.char_start)
+
+
+def _linguistica(motor: Any) -> tuple[int, bool, str | None]:
+    """Ventana y correferencia del motor y la versión de conversión de su análisis (la del motor de A ya importado;
+    sin importar nada: un doble no la tiene)."""
+    from .comprobacion import _config_linguistica
+    ventana, coref = _config_linguistica(motor)
+    adaptador = sys.modules.get("s9k_engine.stanza_adapter")
+    return ventana, coref, getattr(adaptador, "VERSION_CONVERSION", None)
+
+
+def analisis_vigente(almacen: Any, lote: list[Any], ventana: int, coref: bool, conversion: str | None) -> Any:
+    """El análisis guardado del lote si es COMPATIBLE con la configuración y la versión actuales (lo mismo que
+    comprueba `AnalisisPrecalculado.compatible` del motor); si no, None: se rehace en vez de dejar el lote pendiente."""
+    doc = almacen.analisis(lote, ventana, coref)
+    if doc is None:
+        return None
+    conf = doc.get("configuracion")
+    if conf is not None and conf != {"correferencia": coref, "max_caracteres_ventana": ventana}:
+        return None
+    if conversion is not None and (doc.get("motor") or {}).get("version_conversion") != conversion:
+        return None
+    return doc
+
+
+def comprobar_ventana(max_caracteres: int, ventana: int) -> None:
+    """Ni el fragmento ni la ventana pueden superar la ventana con que se midió la reserva de Stanza."""
+    from .recursos import TIPOS
+    tope = TIPOS["stanza_coref"].ventana_max
+    for nombre, valor in (("max_caracteres", max_caracteres), ("max_caracteres_ventana", ventana)):
+        if int(valor) > tope:
+            raise ConfiguracionInvalida(f"{nombre}={valor} supera la ventana medida de la reserva de Stanza ({tope})")
+
+
+def _conexiones_ollama(conjunto: Any) -> list[Any]:
+    """Conexiones a Ollama de los proveedores generativos del conjunto (directos o envueltos con sus opciones)."""
+    out: list[Any] = []
+    for p in (getattr(conjunto, "generation", None), getattr(conjunto, "verification", None),
+              *(getattr(conjunto, "por_funcion", None) or {}).values()):
+        if p is None:
+            continue
+        for o in getattr(p, "opciones", None) or [getattr(p, "opcion", None) or p]:
+            c = getattr(getattr(o, "modelo", o), "conexion", None)
+            if c is not None and getattr(c, "base_url", None) and all(c is not x for x in out):
+                out.append(c)
+    return out
+
+
+def comprobar_modelo_visible(conjunto: Any) -> None:
+    """Con coordinador, este tiene que VER residente el modelo del producto para no admitir Stanza a la vez: misma
+    URL (`S9K_OLLAMA_URL`) y el modelo entre los del producto (`S9K_MODELOS_PRODUCTO`), salvo que cualquier modelo
+    bloquee (`S9K_BLOQUEAN_STANZA=cualquiera`). Y sin `keep_alive` negativo: un modelo que no vence nunca dejaría a
+    Stanza sin turno. Si no, ConfiguracionInvalida: no se empieza."""
+    if not os.environ.get("S9K_RECURSOS_DIR"):
+        return
+    from .recursos import Coordinador
+    url = (os.environ.get("S9K_OLLAMA_URL") or "").rstrip("/")
+    productos = (tuple(x.strip() for x in os.environ["S9K_MODELOS_PRODUCTO"].split(",") if x.strip())
+                 if os.environ.get("S9K_MODELOS_PRODUCTO")
+                 else Coordinador.__dataclass_fields__["modelos_producto"].default)
+    cualquiera = os.environ.get("S9K_BLOQUEAN_STANZA") == "cualquiera"
+    for c in _conexiones_ollama(conjunto):
+        if not url:
+            raise ConfiguracionInvalida("S9K_OLLAMA_URL no está definida: el coordinador no vería el modelo residente "
+                                        "y admitiría Stanza a la vez")
+        if str(c.base_url).rstrip("/") != url:
+            raise ConfiguracionInvalida("el proveedor activo usa otro servidor de modelos que S9K_OLLAMA_URL: el "
+                                        "coordinador no vería su modelo residente")
+        if not cualquiera and c.model not in productos:
+            raise ConfiguracionInvalida(f"el modelo {c.model} no está en S9K_MODELOS_PRODUCTO: el coordinador no lo "
+                                        "vería residente")
+        if str(c.keep_alive or "").strip().startswith("-"):
+            raise ConfiguracionInvalida(f"keep_alive {c.keep_alive} para {c.model}: el modelo no vencería nunca y "
+                                        "Stanza no tendría turno")
+
+
+def motivo_espera(coord: Any) -> str:
+    """Por qué el coordinador no da turno a Stanza (sin rutas ni direcciones)."""
+    partes: list[str] = []
+    try:
+        m = coord.motivo_llm()
+        if m:
+            partes.append(m)
+        est = coord.estado()
+        vivas = sorted({r["tipo"] for r in est["reservas"]})
+        if vivas:
+            partes.append("reservas vivas: " + ", ".join(vivas))
+        partes += [str(b) for b in (est.get("vigilancia") or {}).get("bloqueos") or []]
+        partes.append(f"memoria disponible {est['memoria_disponible_mib']} MiB")
+    except Exception as exc:  # noqa: BLE001
+        partes.append(f"estado del coordinador desconocido: {type(exc).__name__}")
+    return "; ".join(partes)[:300]
+
+
+def cargar_motor_llm(especificacion: str, ventana: int) -> Any:
+    """Motor de la fase LLM: familia `llm` (exclusión con Stanza en `recursos`) y sin `S9K_STANZA_DIR`, para que
+    no pueda construir el analizador aunque quisiera. La variable vuelve al entorno para el hijo de análisis."""
+    from .comprobacion import cargar_motor
+    guardado = os.environ.pop("S9K_STANZA_DIR", None)
+    try:
+        try:
+            return cargar_motor(especificacion, familia="llm", max_caracteres_ventana=ventana)
+        except TypeError:
+            # Un doble sin la opción y SIN fase de análisis (el camino de antes). Un motor con fases que no la acepte
+            # no sirve: `Worker.motor` comprueba la ventana tras cargarlo y para si no coincide.
+            return cargar_motor(especificacion, familia="llm")
+    finally:
+        if guardado is not None:
+            os.environ["S9K_STANZA_DIR"] = guardado
+
+
+def _main_analisis(argv: list[str] | None = None) -> int:
+    """Proceso hijo: `python -m s9k_integracion.worker analizar --entrada F --almacen D --motor M --ventana N`.
+    Carga el motor CON Stanza (familia `stanza`, por `recursos.carga_pesada`), analiza cada lote que no esté ya
+    guardado y lo guarda en el almacén. No hace ninguna petición al modelo generativo."""
+    ap = argparse.ArgumentParser(prog="s9k_integracion.worker")
+    sub = ap.add_subparsers(dest="orden", required=True)
+    an = sub.add_parser("analizar")
+    an.add_argument("--entrada", type=Path, required=True)
+    an.add_argument("--almacen", type=Path, required=True)
+    an.add_argument("--motor", default=MOTOR_POR_DEFECTO)
+    an.add_argument("--ventana", type=int, default=VENTANA_MEDIDA)
+    a = ap.parse_args(argv)
+    from s9k_contrato.fuente import SourceChunk
+
+    from .comprobacion import cargar_motor
+    from .fases import Almacen
+    lotes = [[SourceChunk.model_validate(x) for x in json.loads(linea)]
+             for linea in a.entrada.read_text(encoding="utf-8").splitlines() if linea.strip()]
+    try:
+        motor = cargar_motor(a.motor, familia="stanza", max_caracteres_ventana=a.ventana)
+        if getattr(motor, "analizador", None) is None:
+            log.error("análisis lingüístico: el motor no tiene analizador (¿S9K_STANZA_DIR?)")
+            return HIJO_SIN_MOTOR
+        ventana, coref, conversion = _linguistica(motor)
+        if ventana != a.ventana:
+            log.error("análisis lingüístico: el motor no tomó la ventana pedida")
+            return HIJO_SIN_MOTOR
+        almacen = Almacen(a.almacen)
+        codigo = HIJO_OK
+        for lote in lotes:
+            if analisis_vigente(almacen, lote, ventana, coref, conversion) is not None:
+                continue
+            try:
+                doc = motor.analizar(lote)
+            except Exception as exc:  # noqa: BLE001 - ese lote queda sin análisis: el worker no lo procesa
+                log.error("análisis de un lote: %s", type(exc).__name__)
+                codigo = HIJO_CON_FALLOS
+                continue
+            almacen.guardar(lote, ventana, coref, doc)
+        return codigo
+    except ParadaFinal:
+        return HIJO_PARADA
+    except Exception as exc:  # noqa: BLE001 - sin motor o sin reserva: el worker aplaza con esta salida
+        log.error("análisis lingüístico: %s", type(exc).__name__)
+        return HIJO_SIN_MOTOR
+
+
+if __name__ == "__main__":
+    sys.exit(_main_analisis())

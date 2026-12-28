@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "comun.html" as m %}
+{% set titulo = "Cambiar el nombre de la bóveda" if actual else "Preparar la bóveda" %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block contenido %}
+<div class="estrecho">
+<p><a href="/administracion/bovedas">Administrar bóvedas</a></p>
+<h1>{{ titulo }} <span class="ruta">{{ vault_id }}</span></h1>
+{% if actual %}
+<p>Ahora se llama <bdi>{{ actual }}</bdi>. Cambia el nombre que se lee en la web; la carpeta y su contenido siguen igual.</p>
+{% else %}
+<p>Hazlo antes de procesar sus documentos: ponle nombre y podrás dar acceso y permisos en ella. Así quien la dirija verá qué se está leyendo, qué ha fallado y por qué, y lo que quede por clasificar.</p>
+<p>Prepararla no la abre a nadie ni empieza a leer nada.</p>
+{% endif %}
+{{ m.errores_de(errores) }}
+<form method="post" action="/administracion/bovedas/{{ vault_id }}/nombre">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="nombre">Nombre</label>
+  <input id="nombre" name="nombre" maxlength="200" required value="{{ escrito }}">
+  {{ m.motivo("motivo", motivo) }}
+  <button>{{ "Cambiar el nombre" if actual else "Prepararla" }}</button>
+</form>
+</div>
+{% endblock %}

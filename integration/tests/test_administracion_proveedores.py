@@ -12,10 +12,11 @@ from s9k_integracion.administracion_proveedores import (AVISO_OLLAMA, AVISO_PASA
                                                         AdministracionProveedores)
 from s9k_integracion.credenciales import ENV_CLAVE_MAESTRA
 from s9k_integracion.errores import (ConfiguracionInvalida, CosteAgotado, CredencialNoDisponible, DestinoNoPermitido, EnvioNoPermitido,
-                                     ErrorIntegracion)
+                                     ErrorIntegracion, ParadaFinal)
 from s9k_integracion.politica import VARIABLE_EVALUACION
 
 from boveda_prueba import BOVEDA, en_boveda  # noqa: F401
+from conftest import SentenceTransformerSimulado
 
 #: Los envíos a externos de este módulo llevan material de una bóveda declarada y autorizada.
 pytestmark = pytest.mark.usefixtures("en_boveda")
@@ -306,3 +307,72 @@ def test_direcciones_en_el_alta(adm, red_estricta):
     for i, (nombre, perfil) in enumerate(PERFILES.items()):
         if perfil["base_url"]:
             assert not _externo(adm, perfil["base_url"], f"p{i}", **perfil["params"])["enabled"], nombre
+
+
+# ------------------------------------------------------------------ embeddings que declara la instalación
+@pytest.fixture
+def e5(tmp_path, monkeypatch):
+    """`S9K_E5_DIR` con un modelo simulado; devuelve las cargas hechas (rutas)."""
+    import sentence_transformers
+
+    cargas = []
+
+    def cargar(ruta, **kw):
+        cargas.append(ruta)
+        return SentenceTransformerSimulado()
+    d = tmp_path / "e5"
+    d.mkdir()
+    (d / "modules.json").write_text("[]")
+    monkeypatch.setenv("S9K_E5_DIR", str(d))
+    monkeypatch.setenv("S9K_E5_REVISION", "rev-de-prueba")
+    monkeypatch.setattr(sentence_transformers, "SentenceTransformer", cargar)
+    return cargas
+
+
+def test_los_embeddings_de_la_instalacion_se_cargan_al_usarlos(adm, ollama, e5):
+    _local(adm, ollama.url)
+    ps = adm.construir(evaluacion=NO)
+    assert ps.embeddings is not None and e5 == []        # construir no carga nada
+    v = ps.embeddings.embed(["un nombre"], R)            # y la configuración guardada no lo rechaza por no tener ficha
+    assert v.dimension == 64 and v.model.digest == "rev-de-prueba"
+    recurso = ps.embeddings.recurso("x")
+    assert (recurso.license, recurso.revision, recurso.model) == ("MIT", "rev-de-prueba", "intfloat/multilingual-e5-small")
+    assert len(e5) == 1
+    ps.liberar_modelos()
+    ps.liberar_modelos()                                 # sin modelo cargado no hace nada
+    ps.embeddings.embed(["otro"], R)
+    assert len(e5) == 2
+
+
+def test_quien_elige_otros_embeddings_no_recibe_los_de_la_instalacion(adm, ollama, e5):
+    _local(adm, ollama.url)
+    adm.alta(YO, {"provider_id": "propios", "kind": "openai_compatible", "local": True, "capabilities": ["embeddings"],
+                  "model": "modelo-e", "params": {"timeout_s": 5}}, base_url=ollama.url)
+    adm.activar(YO, "propios", True)
+    assert adm.construir(evaluacion=NO).embeddings.proveedor.provider_id == "propios"
+    adm.activar(YO, "propios", False)
+    adm.alta(YO, {"provider_id": "st-local", "kind": "local_en_proceso", "local": True, "capabilities": ["embeddings"],
+                  "model": "intfloat/multilingual-e5-small", "params": {}})
+    # Dado de alta y apagado: no se confunde con el de la instalación; encendido, usa sus pesos.
+    assert adm.construir(evaluacion=NO).embeddings.proveedor.provider_id == "st-local-e5"
+    adm.activar(YO, "st-local", True)
+    ps = adm.construir(evaluacion=NO)
+    assert ps.embeddings.proveedor.provider_id == "st-local" and ps.embeddings.embed(["x"], P).dimension == 64
+
+
+def test_embeddings_declarados_que_no_cargan_paran_con_su_motivo(adm, ollama, e5, monkeypatch, tmp_path):
+    import sentence_transformers
+
+    _local(adm, ollama.url)
+    ps = adm.construir(evaluacion=NO)
+    (tmp_path / "e5" / "modules.json").unlink()
+    with pytest.raises(ParadaFinal, match="embeddings_no_disponibles.*modules.json") as e:
+        adm.construir(evaluacion=NO)
+    assert str(tmp_path) not in str(e.value)             # el motivo se ve en la web: sin rutas
+
+    def roto(ruta, **kw):
+        raise ValueError(f"pesos dañados en {ruta}")
+    monkeypatch.setattr(sentence_transformers, "SentenceTransformer", roto)
+    with pytest.raises(ParadaFinal, match="embeddings_no_disponibles.*ValueError") as e:
+        ps.embeddings.vectores(["x"])
+    assert str(tmp_path) not in str(e.value)

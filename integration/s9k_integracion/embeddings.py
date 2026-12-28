@@ -9,10 +9,13 @@ pública de la biblioteca (`SentenceTransformer.encode`), sin reimplementar nada
   modelo) y normalización L2;
 - sin truncamiento silencioso: si un texto supera `max_seq_length` tokens del
   propio tokenizador del modelo, se rechaza (`EntradaDemasiadoLarga`);
-- registra dimensión, revisión y límite de entrada (`ModelResource`).
+- registra dimensión, revisión y límite de entrada (`ModelResource`);
+- `liberar()` devuelve la memoria del modelo (un proceso largo, antes de que otro cargue Stanza).
 """
 from __future__ import annotations
 
+import ctypes
+import gc
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -28,7 +31,7 @@ from s9k_contrato.proveedores import (
 )
 
 from .errores import EntradaDemasiadoLarga, EnvioNoPermitido, ProveedorNoDisponible
-from .recursos import carga_pesada
+from .recursos import carga_pesada, parada_definitiva, soltar_residente
 
 
 @dataclass
@@ -42,6 +45,9 @@ class ConfigEmbeddings:
     lote: int = 16
     hilos: int | None = None
     licencia: str | None = None
+    #: Lo exige la instalación: si no carga, parada con su motivo. Un error corriente lo recogería el motor como
+    #: «búsqueda no disponible» y cada documento acabaría sin entidades nuevas por un fallo que no es suyo.
+    obligatorio: bool = False
 
 
 def _fabrica_por_defecto(cfg: ConfigEmbeddings) -> Any:
@@ -77,10 +83,29 @@ class EmbeddingsLocales:
                 t0 = time.monotonic()
                 try:
                     self._modelo = self.fabrica(self.config)
-                except OSError as exc:
+                except Exception as exc:
+                    if self.config.obligatorio:
+                        raise parada_definitiva(
+                            f"embeddings_no_disponibles: el modelo {self.config.modelo} de S9K_E5_DIR no carga "
+                            f"({type(exc).__name__})") from exc
+                    if not isinstance(exc, OSError):
+                        raise
                     raise ProveedorNoDisponible(f"modelo de embeddings no disponible localmente: {type(exc).__name__}") from exc
                 self.carga_s = time.monotonic() - t0
         return self._modelo
+
+    def liberar(self) -> None:
+        """Suelta el modelo y la reserva que se tomó para él; el siguiente uso lo carga otra vez. Queda residente
+        la biblioteca (torch), no los pesos."""
+        if self._modelo is not None:
+            self._modelo = None
+            self._carga_informada = False
+            gc.collect()
+            try:
+                ctypes.CDLL("libc.so.6").malloc_trim(0)      # devolver al sistema el montículo libre (glibc)
+            except (OSError, AttributeError):
+                pass
+        soltar_residente("embeddings")
 
     @property
     def dimension(self) -> int:
@@ -111,13 +136,20 @@ class EmbeddingsLocales:
                         model=self.config.modelo, digest=self.config.revision, context_tokens=self.max_tokens)
 
     # -------------------------------------------------------------- operación
-    def _comprobar_longitud(self, textos: list[str]) -> None:
+    def _tokens(self, texto: str) -> int:
         tok = getattr(self.modelo, "tokenizer", None)
         if tok is None:
             raise ProveedorNoDisponible("el modelo no expone tokenizador: no se puede garantizar que no trunca")
+        return len(tok(texto, add_special_tokens=True, truncation=False)["input_ids"])
+
+    def cabe(self, texto: str) -> bool:
+        """¿Entra entero, con su prefijo, en el límite del modelo?"""
+        return self._tokens(self.config.prefijo + texto) <= self.max_tokens
+
+    def _comprobar_longitud(self, textos: list[str]) -> None:
         limite = self.max_tokens
         for i, t in enumerate(textos):
-            n = len(tok(t, add_special_tokens=True, truncation=False)["input_ids"])
+            n = self._tokens(t)
             if n > limite:
                 raise EntradaDemasiadoLarga(f"texto {i}: {n} tokens > {limite}; no se trunca en silencio")
 

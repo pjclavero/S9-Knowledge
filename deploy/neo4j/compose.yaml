@@ -1,0 +1,29 @@
+# Neo4j para una instalación nueva. Si ya hay uno, no hace falta: se pone su dirección en instalacion.env.
+#
+# Antes de arrancarlo, crea el fichero de acceso (una línea: «neo4j/» y la contraseña) con un editor, nunca en la línea de órdenes:
+#   install -m 0600 /dev/null /etc/s9-knowledge/neo4j-inicial   # y edítalo
+#   docker compose -f deploy/neo4j/compose.yaml up -d
+# La contraseña sola, sin «neo4j/», va en el fichero de NEO4J_CLAVE_FICHERO.
+name: s9-knowledge
+services:
+  neo4j:
+    image: neo4j:5.26.34
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7687:7687"          # solo esta máquina; la consola web de Neo4j no se publica
+    environment:
+      NEO4J_AUTH_FILE: /run/secrets/neo4j_auth
+      NEO4J_dbms_usage__report_enabled: "false"     # sin datos de uso a terceros
+      NEO4J_server_memory_heap_initial__size: 640m
+      NEO4J_server_memory_heap_max__size: 640m
+      NEO4J_server_memory_pagecache_size: 256m
+    mem_limit: 1280m
+    secrets:
+      - neo4j_auth
+    volumes:
+      - datos:/data
+secrets:
+  neo4j_auth:
+    file: /etc/s9-knowledge/neo4j-inicial
+volumes:
+  datos:

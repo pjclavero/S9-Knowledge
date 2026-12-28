@@ -133,6 +133,26 @@ def test_reserva_del_coordinador_y_exclusion_stanza_llm(coordinador, monkeypatch
             pytest.fail("no debe empezar")
 
 
+def test_los_embeddings_cargados_antes_no_dejan_al_proceso_esperandose_a_si_mismo(coordinador):
+    """Sin vigilancia solo cabe una reserva pesada: la de la fase LLM sustituye a la de los embeddings, que cubre."""
+    coordinador.vigilancia = SimpleNamespace(evaluar=lambda estado, ahora: ([], {"vigilada": False}),
+                                             enfriamiento_s=lambda vigilada: 0.0)
+    with carga_pesada("embeddings", "modelo"):
+        pass
+    assert _reservas(coordinador) == ["sentence_transformers"]
+    with carga_pesada("llm", "petición"), carga_pesada("embeddings", "búsqueda"):
+        assert _reservas(coordinador) == ["fase_llm"]
+    recursos.soltar_residente("embeddings")             # no es suya: la de la fase LLM sigue
+    assert _reservas(coordinador) == ["fase_llm"]
+
+
+def test_soltar_los_embeddings_deja_sitio_a_stanza(coordinador):
+    with carga_pesada("embeddings", "modelo"):
+        pass
+    recursos.soltar_residente("embeddings")
+    assert _reservas(coordinador) == []
+
+
 def test_sin_coordinador_no_se_carga_nada(monkeypatch):
     for v in ("S9K_RESERVA_TIPO", "S9K_RESERVA_TICKET", "S9K_RECURSOS_DIR", "S9K_IA_GUARDA_CMD"):
         monkeypatch.delenv(v, raising=False)

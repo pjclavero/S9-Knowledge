@@ -20,7 +20,7 @@ from s9k_integracion.lector_bovedas import DESPLAZADO, LectorBovedas
 from .instantanea import Instantanea
 from .proyeccion import Proyeccion
 from .textos import LEVANTAR_PARADA, REGRESO_DISTINTO, REGRESO_IGUAL
-from .vistas import (DesaparecidoView, IncidenciaView, ParadasView, ParadaView, PausaView, ProgresoBovedaView, ProgresoDocumentoView,
+from .vistas import (DesaparecidoView, IncidenciaView, OmitidoView, ParadasView, ParadaView, PausaView, ProgresoBovedaView, ProgresoDocumentoView,
                      RegresoView, TrabajoView)
 
 #: Más de las que caben: se piden todas y se corta después de filtrar, o faltarían tantas como hay ocultas.
@@ -108,6 +108,14 @@ class Trabajos:
             if d["estado"] == "desaparecido" and self._visible(b, p, ruta, d["document_id"])[0]:
                 res.append(DesaparecidoView(ruta=ruta, document_id=d["document_id"]))
         return sorted(res, key=lambda v: (v.ruta, v.document_id))
+
+    def omitidos(self, b: Instantanea, p: Proyeccion) -> list[OmitidoView]:
+        """Lo que no se puede leer de su carpeta. Su nombre puede contar algo: el mismo filtro que la cola."""
+        return [OmitidoView(**x) for x in self.lector.omitidos(b.vault_id) if self._visible(b, p, x["ruta"])[0]]
+
+    def carpetas_omitidas(self) -> list[OmitidoView]:
+        """Las carpetas que no pueden ser una bóveda. Lanza `OSError` si el montaje no contesta."""
+        return [OmitidoView(ruta=x.ruta, motivo=x.motivo) for x in self.lector.bovedas()[1]]
 
     def regresos(self, b: Instantanea, p: Proyeccion) -> list[RegresoView]:
         """Dados de baja que han vuelto. Lo que traen aún no lo ha clasificado nadie: el mismo filtro que la cola."""

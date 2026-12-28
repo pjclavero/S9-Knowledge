@@ -7,6 +7,13 @@
 {% if not disponible %}
 <p>Este servidor no tiene acceso a la cola de procesamiento.</p>
 {% else %}
+{% if sin_preparar %}
+<section class="aviso">
+<h2>Bóvedas sin preparar</h2>
+<p>Mientras no se preparen, nadie puede ver qué documentos suyos se están leyendo ni por qué falla alguno.</p>
+<ul>{% for v in sin_preparar %}<li><a class="ruta" href="/administracion/bovedas/{{ v }}/nombre">{{ v }}</a></li>{% endfor %}</ul>
+</section>
+{% endif %}
 {% if paradas %}
 <section class="error" role="alert">
 <h2>La cola está detenida</h2>

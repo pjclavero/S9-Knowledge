@@ -128,6 +128,10 @@ class RecursosInsuficientes(ConfiguracionInvalida):
     codigo = "recursos_insuficientes"
 
 
+class EsquemaIncompleto(RuntimeError):
+    """A Neo4j le faltan restricciones o índices del escritor: sin ellos no hay garantía de unicidad y no se escribe nada."""
+
+
 class ParadaFinal(BaseException):
     """Modo de carga única: parada definitiva sin reintentos (lo completado queda guardado).
 

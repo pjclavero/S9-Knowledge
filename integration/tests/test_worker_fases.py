@@ -1,0 +1,258 @@
+"""Worker en dos fases: el análisis de Stanza va en un proceso hijo (con su reserva) y el proceso del worker, que
+hace la fase LLM, no carga Stanza nunca; el análisis guardado y vigente se reutiliza al reanudar (28-12). Y lo que
+pidió la revisión: plazo de la fase LLM, coordinador que ve el modelo, espera con tope, ventana y E5 suelto."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from s9k_contrato.ejecucion import JobState
+
+from s9k_integracion import orden_worker, recursos
+from s9k_integracion.administracion_proveedores import NO_ES_EVALUACION
+from s9k_integracion.errores import ConfiguracionInvalida, ParadaFinal
+from s9k_integracion.recursos import Coordinador
+from s9k_integracion.worker import Worker, comprobar_modelo_visible, hash_fichero
+
+from test_cola_worker import TEXTO, EscritorDoble, MotorDoble, Muerte, entorno  # noqa: F401 - fixture
+
+ESPEC = "test_worker_fases:crear_motor"
+
+
+def _anotar(clave: str, valor) -> None:
+    """Registro entre procesos (`S9K_DOBLE_REGISTRO`): lo que hizo cada motor y en qué proceso."""
+    ruta = os.environ.get("S9K_DOBLE_REGISTRO")
+    if not ruta:
+        return
+    p = Path(ruta)
+    d = json.loads(p.read_text()) if p.exists() else {}
+    d.setdefault(clave, []).append(valor)
+    p.write_text(json.dumps(d))
+
+
+def _registro(tmp_path) -> dict:
+    r = tmp_path / "registro.json"
+    return json.loads(r.read_text()) if r.exists() else {}
+
+
+class MotorConFases:
+    """Doble con la API de fases de A: con `S9K_STANZA_DIR` construye su «Stanza» (y anota su pid); `process` exige
+    el análisis precalculado y no tener Stanza; carga E5 si el conjunto lo trae."""
+    name, version = "doble-fases-worker", "0"
+
+    def __init__(self, max_caracteres_ventana: int = 1200) -> None:
+        self.config = types.SimpleNamespace(max_caracteres_ventana=max_caracteres_ventana, correferencia=True)
+        self.analizador = object() if os.environ.get("S9K_STANZA_DIR") else None
+        if self.analizador is not None:
+            _anotar("pid_con_stanza", os.getpid())
+
+    def analizar(self, chunks):
+        assert self.analizador is not None
+        _anotar("analizados", len(chunks))
+        d = os.environ.get("S9K_RECURSOS_DIR")
+        if d:      # reservas vivas cuando el hijo ya analiza: la suya y, si las hubiera, las del padre
+            _anotar("sucesos", ["analisis", sorted(r["tipo"] for r in Coordinador(Path(d)).estado()["reservas"])])
+        return {"configuracion": {"correferencia": True, "max_caracteres_ventana": self.config.max_caracteres_ventana},
+                "fragmentos": {c.chunk_id: {} for c in chunks}}
+
+    def process(self, chunks, ctx, analisis_precalculado=None):
+        assert self.analizador is None and analisis_precalculado is not None
+        assert {c.chunk_id for c in chunks} <= set(analisis_precalculado["fragmentos"])
+        _anotar("lotes", [c.chunk_id for c in chunks])
+        _anotar("plazos", ctx.deadline_seconds)
+        e5 = getattr(ctx.providers, "embeddings", None)
+        if e5 is not None:
+            e5.cargar()                    # como la búsqueda de candidatas: E5 queda cargado en el worker
+        return MotorDoble().process(chunks, ctx)
+
+
+def crear_motor(**opciones):
+    return MotorConFases(**opciones)
+
+
+def crear_motor_otra_ventana(**_):
+    return MotorConFases(max_caracteres_ventana=2000)          # no toma la ventana que se le pide
+
+
+class E5Doble:
+    """E5 de prueba: se carga por `carga_pesada` (reserva residente) y se suelta como `EmbeddingsLocales.liberar`."""
+
+    def __init__(self) -> None:
+        self.cargado = False
+
+    def cargar(self) -> None:
+        if not self.cargado:
+            with recursos.carga_pesada("embeddings", "E5 de prueba"):
+                self.cargado = True
+            _anotar("sucesos", ["e5_cargado"])
+
+    def liberar(self) -> None:
+        if self.cargado:
+            self.cargado = False
+            _anotar("sucesos", ["e5_liberado"])
+        recursos.soltar_residente("embeddings")
+
+
+class ConjuntoDoble:
+    def __init__(self) -> None:
+        self.embeddings = E5Doble()
+
+    def liberar_modelos(self) -> None:
+        self.embeddings.liberar()
+
+
+def _preparar(tmp_path, monkeypatch, **coord) -> Coordinador:
+    """Como en producción: el worker NO va bajo `recursos ejecutar` y toma sus reservas por fase."""
+    monkeypatch.setenv("S9K_DOBLE_REGISTRO", str(tmp_path / "registro.json"))
+    monkeypatch.setenv("S9K_STANZA_DIR", str(tmp_path))            # para el hijo; el worker la retira al cargar
+    for v in ("S9K_RESERVA_TIPO", "S9K_RESERVA_TICKET"):
+        monkeypatch.delenv(v, raising=False)
+    c = Coordinador(tmp_path / "recursos", capacidad_mib=10**6, memoria=lambda: 10**6, rss=lambda pids: 0, **coord)
+    monkeypatch.setenv("S9K_RECURSOS_DIR", str(c.directorio))
+    recursos.usar_coordinador(c)
+    pruebas = Path(__file__).parent
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(pruebas), str(pruebas.parent),
+                                                      os.environ.get("PYTHONPATH", "")]))
+    return c
+
+
+def _worker(raiz, cola, escritor, coord, tmp_path, **kw):
+    kw.setdefault("motor_spec", ESPEC)
+    return Worker(cola=cola, raiz=raiz, escritor=escritor, crear_lookup=escritor.crear_lookup, latido_s=3600,
+                  max_caracteres=60, lote_fragmentos=10, evaluacion=NO_ES_EVALUACION, coordinador=coord,
+                  dir_reanudacion=tmp_path / "estado" / "reanudacion", python=sys.executable, **kw)
+
+
+def test_el_worker_no_carga_stanza_y_reanuda_sin_reanalizar(entorno, tmp_path, monkeypatch):
+    raiz, cola, job, reloj, _ = entorno
+    coord = _preparar(tmp_path, monkeypatch)
+    escritor = EscritorDoble(morir=(1, "antes"))
+    with pytest.raises(Muerte):                                    # muere tras el análisis, al publicar
+        _worker(raiz, cola, escritor, coord, tmp_path, worker_id="w1").una_vuelta()
+    reg = _registro(tmp_path)
+    assert reg["pid_con_stanza"] and os.getpid() not in reg["pid_con_stanza"]     # Stanza solo en el hijo
+    assert os.environ["S9K_STANZA_DIR"] == str(tmp_path)
+    n_analizados = sum(reg["analizados"])
+    assert n_analizados >= 3 and len(reg["lotes"]) == 1            # lotes de ventanas completas, no uno por fragmento
+    reloj[0] += 10_000                                             # huérfano: otro worker lo retoma
+    escritor.morir = None
+    assert _worker(raiz, cola, escritor, coord, tmp_path, worker_id="w2").ejecutar(espera_s=0) == 0
+    reg = _registro(tmp_path)
+    assert len(reg["pid_con_stanza"]) == 1 and sum(reg["analizados"]) == n_analizados   # no se reanaliza
+    assert cola.progreso(job).state == JobState.completo_sin_hechos
+    assert sorted(reg["lotes"][-1]) == sorted(escritor.publicados)  # todo el documento, publicado y confirmado
+
+
+def test_un_analisis_guardado_incompatible_se_rehace(entorno, tmp_path, monkeypatch):
+    """M1: guardado con otra configuración no cuenta como hecho: se analiza otra vez (no queda pendiente)."""
+    raiz, cola, job, reloj, _ = entorno
+    coord = _preparar(tmp_path, monkeypatch)
+    escritor = EscritorDoble(morir=(1, "antes"))
+    with pytest.raises(Muerte):
+        _worker(raiz, cola, escritor, coord, tmp_path, worker_id="w1").una_vuelta()
+    guardados = list((tmp_path / "estado" / "reanudacion").rglob("analisis/*.json"))
+    assert guardados
+    for f in guardados:
+        d = json.loads(f.read_text())
+        d["configuracion"]["max_caracteres_ventana"] = 999
+        f.write_text(json.dumps(d))
+    reloj[0] += 10_000
+    escritor.morir = None
+    assert _worker(raiz, cola, escritor, coord, tmp_path, worker_id="w2").ejecutar(espera_s=0) == 0
+    assert len(_registro(tmp_path)["pid_con_stanza"]) == 2       # el hijo volvió a analizar
+    assert cola.progreso(job).state == JobState.completo_sin_hechos
+
+
+def test_segundo_trabajo_seguido_el_hijo_arranca_con_e5_suelto_y_sin_reservas_del_padre(entorno, tmp_path,
+                                                                                         monkeypatch):
+    raiz, cola, _, _, _ = entorno
+    otro = raiz / "BovedaA" / "notas" / "b.txt"
+    otro.write_text(TEXTO.replace("Ana", "Eva"), encoding="utf-8")
+    cola.encolar("boveda-a", "BovedaA", "notas/b.txt", hash_fichero(otro))
+    coord = _preparar(tmp_path, monkeypatch)
+    escritor = EscritorDoble()
+    assert _worker(raiz, cola, escritor, coord, tmp_path, proveedores=ConjuntoDoble()).ejecutar(espera_s=0) == 0
+    sucesos = _registro(tmp_path)["sucesos"]
+    # El primer trabajo carga E5; antes del análisis del segundo, el worker lo suelta. El hijo solo ve su reserva.
+    assert [x[0] for x in sucesos] == ["analisis", "e5_cargado", "e5_liberado", "analisis", "e5_cargado"]
+    assert [x[1] for x in sucesos if x[0] == "analisis"] == [["stanza_coref"], ["stanza_coref"]]
+    assert all(t["estado"] == "completo_sin_hechos" for t in cola.trabajos())
+
+
+def test_el_plazo_de_la_fase_llm_cuenta_desde_el_fin_del_analisis(entorno, tmp_path, monkeypatch):
+    """A1: un análisis (o una espera de turno) más largo que el plazo no deja al primer lote con 1 s."""
+    raiz, cola, job, _, _ = entorno
+    coord = _preparar(tmp_path, monkeypatch)
+    ahora = [0.0]
+
+    def analisis_largo(self, t, latido, lotes, extra):
+        ahora[0] += 1000.0
+        return lambda g: {"fragmentos": {c.chunk_id: {} for c in g}}
+    monkeypatch.setattr(Worker, "_analizar_en_hijo", analisis_largo)
+    w = _worker(raiz, cola, EscritorDoble(), coord, tmp_path, plazo_s=100.0, reloj=lambda: ahora[0])
+    assert w.ejecutar(espera_s=0) == 0
+    assert _registro(tmp_path)["plazos"] == [100.0]
+    assert cola.progreso(job).state == JobState.completo_sin_hechos
+
+
+def test_sin_turno_para_stanza_se_aplaza_con_el_motivo_del_coordinador(entorno, tmp_path, monkeypatch):
+    """A3: con el modelo del producto residente, la espera tiene tope; el trabajo se aplaza diciendo por qué."""
+    raiz, cola, job, _, _ = entorno
+    coord = _preparar(tmp_path, monkeypatch, ollama=lambda: [{"name": "qwen2.5:7b"}])
+    _worker(raiz, cola, EscritorDoble(), coord, tmp_path, espera_analisis_max_s=0.0).una_vuelta()
+    t = cola.trabajo(job)
+    inc = json.dumps(json.loads(t["incidencias_json"]), ensure_ascii=False)
+    assert t["estado"] == "pendiente" and "analisis_sin_turno" in inc and "modelo_generativo_cargado" in inc
+    assert "pid_con_stanza" not in _registro(tmp_path)              # Stanza no llegó a cargarse
+
+
+def _conjunto(url, modelo="qwen2.5:7b", keep_alive="5m"):
+    con = types.SimpleNamespace(base_url=url, model=modelo, keep_alive=keep_alive)
+    opcion = types.SimpleNamespace(modelo=types.SimpleNamespace(conexion=con))
+    return types.SimpleNamespace(generation=types.SimpleNamespace(opciones=[opcion]), verification=None, por_funcion={})
+
+
+@pytest.mark.parametrize("entorno_ollama, conjunto, motivo", [
+    (None, _conjunto("http://modelos.invalid:11434"), "S9K_OLLAMA_URL"),
+    ("http://otro.invalid:11434", _conjunto("http://modelos.invalid:11434"), "otro servidor"),
+    ("http://modelos.invalid:11434", _conjunto("http://modelos.invalid:11434", modelo="otro:1b"), "S9K_MODELOS_PRODUCTO"),
+    ("http://modelos.invalid:11434", _conjunto("http://modelos.invalid:11434", keep_alive="-1"), "keep_alive"),
+    ("http://modelos.invalid:11434/", _conjunto("http://modelos.invalid:11434"), None),
+])
+def test_el_coordinador_tiene_que_ver_el_modelo_del_producto(tmp_path, monkeypatch, entorno_ollama, conjunto, motivo):
+    """A2 (y A3, keep_alive): si el coordinador no vería a Qwen residente, no se empieza."""
+    monkeypatch.setenv("S9K_RECURSOS_DIR", str(tmp_path))
+    for v in ("S9K_MODELOS_PRODUCTO", "S9K_BLOQUEAN_STANZA", "S9K_OLLAMA_URL"):
+        monkeypatch.delenv(v, raising=False)
+    if entorno_ollama:
+        monkeypatch.setenv("S9K_OLLAMA_URL", entorno_ollama)
+    if motivo is None:
+        comprobar_modelo_visible(conjunto)
+    else:
+        with pytest.raises(ConfiguracionInvalida, match=motivo):
+            comprobar_modelo_visible(conjunto)
+
+
+@pytest.mark.parametrize("cambio", [{"max_caracteres": 4000}, {"max_caracteres_ventana": 2000}])
+def test_una_ventana_mayor_que_la_reserva_se_rechaza_al_arrancar(tmp_path, cambio):
+    """A4: ni el fragmento ni la ventana por encima de la ventana medida de la reserva de Stanza."""
+    (tmp_path / "montaje").mkdir()
+    f = tmp_path / "worker.json"
+    f.write_text(json.dumps({"raiz": str(tmp_path / "montaje"), "estado": str(tmp_path / "estado"),
+                             "evaluacion": NO_ES_EVALUACION, **cambio}), encoding="utf-8")
+    with pytest.raises(ConfiguracionInvalida, match="ventana medida"):
+        orden_worker.leer_config(f)
+
+
+def test_un_motor_que_no_toma_la_ventana_para_en_vez_de_seguir(entorno, tmp_path, monkeypatch):
+    """A4: tras cargar se comprueba la ventana del motor; si no es la del worker, parada (el análisis no casaría)."""
+    raiz, cola, _, _, _ = entorno
+    coord = _preparar(tmp_path, monkeypatch)
+    w = _worker(raiz, cola, EscritorDoble(), coord, tmp_path, motor_spec="test_worker_fases:crear_motor_otra_ventana")
+    with pytest.raises(ParadaFinal, match="ventana_distinta"):
+        w.motor()
