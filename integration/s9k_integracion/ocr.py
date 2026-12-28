@@ -1118,7 +1118,11 @@ MARCAS_LEIDAS = "xX×"
 #: v3: la etiqueta pegada a la tira se conserva (o la tira no entra); un recuadro con tinta en el hueco manda sobre
 #: lo leído encima, y el separador exige confianza.
 #: v4: en el hueco entre dos trozos bastan los lados de un recuadro, con tinta o sin ella.
-LECTURA_RECUADROS = "recuadros-v4"
+LECTURA_RECUADROS = "recuadros-v5"
+#: Versión de los campos de un formulario escaneado (entra en la clave con formularios): v1, lo que va desde la
+#: primera casilla vista de una línea no da campos (`LineaOcr.antes_de_casillas`); v2, la línea unida guarda su
+#: texto intacto y la señal `valor_unido`, y una dudosa con lectura aparte de recuadro no cuenta como casilla.
+CAMPOS_DE_FORMULARIO = "campos-v2"
 #: Tiempo COMÚN de una página para leer tiras de recuadros y comprobar marcas (s), dentro del plazo de la página:
 #: agotado, se para, se avisa y la página es provisional (no se reanuda como definitiva).
 RECUADROS_PLAZO_S = 60.0
@@ -1839,8 +1843,10 @@ def _se_puede_unir(e: LineaOcr, v: LineaOcr, otras: Sequence[LineaOcr]) -> bool:
 def unir_etiqueta_valor(lineas: Sequence[LineaOcr]) -> tuple[list[LineaOcr], int]:
     """Une «Etiqueta:» con la línea que tiene a su derecha en la MISMA fila (solapan en altura más de la mitad) cuando
     Tesseract las ha separado y `_se_puede_unir` lo permite (sin medianil, valor que no es otra etiqueta y estructura
-    de formulario en la zona). La línea unida conserva la caja de las dos y la confianza media ponderada. Una línea
-    que no acaba en «:», sin vecina en su fila o en duda no se toca."""
+    de formulario en la zona). La línea unida conserva la caja de las dos, la confianza media ponderada y el texto
+    INTACTO de las dos; queda señalada (`valor_unido`): el ruido de los extremos del valor se quita solo al sacar el
+    campo (`estructura.casillas_y_campos`). Una línea que no acaba en «:», sin vecina en su fila o en duda no se
+    toca."""
     out = list(lineas)
     unidas = 0
     i = 0
@@ -1863,13 +1869,16 @@ def unir_etiqueta_valor(lineas: Sequence[LineaOcr]) -> tuple[list[LineaOcr], int
             i += 1
             continue
         v = out[mejor]
+        antes = e.antes_de_casillas
+        if antes is None and v.antes_de_casillas is not None:
+            antes = f"{e.texto.rstrip()} {v.antes_de_casillas}"
         x0, y0 = min(e.caja.x, v.caja.x), min(e.caja.y, v.caja.y)
         x1, y1 = max(e.caja.x + e.caja.w, v.caja.x + v.caja.w), max(e.caja.y + e.caja.h, v.caja.y + v.caja.h)
         n = e.palabras + v.palabras
         nueva = LineaOcr(f"{e.texto.rstrip()} {v.texto.strip()}",
                          round((e.confianza * e.palabras + v.confianza * v.palabras) / n, 4) if n else e.confianza,
                          Caja(x0, y0, x1 - x0, y1 - y0), n, e.parrafo, e.lectura,
-                         tuple(e.casillas_pos) + tuple(v.casillas_pos))
+                         tuple(e.casillas_pos) + tuple(v.casillas_pos), antes_de_casillas=antes, valor_unido=True)
         out[i] = nueva
         del out[mejor]
         unidas += 1
@@ -1993,8 +2002,16 @@ class LineaOcr:
     #: etiqueta por posición, `casillas_por_posicion`). Vacío = sin casillas o sin posiciones (solo texto).
     casillas_pos: tuple = ()
     #: Solo lecturas aparte de recuadros cuya línea (la de su etiqueta) se descartó por confianza o por no tener
-    #: letras: tramo propio y señalado (`PaginaOcr.recuadros_sin_su_linea`); no se une con ninguna etiqueta.
+    #: letras, con las palabras con letras de esa línea: tramo propio y señalado (`PaginaOcr.recuadros_sin_su_linea`);
+    #: no se une con ninguna etiqueta.
     sin_su_linea: bool = False
+    #: Con casillas vistas en la línea (escritas o dudosas): lo leído claramente ANTES de la primera (a más de
+    #: `ETIQUETA_HUECO_MAX` anchos de casilla, sin ninguna palabra en ese hueco; si no, ""), lo único que puede dar
+    #: un campo `etiqueta: valor` (`estructura.casillas_y_campos`). None = línea sin casillas vistas.
+    antes_de_casillas: str | None = None
+    #: La línea es «Etiqueta:» unida con su valor (`unir_etiqueta_valor`): al sacar el campo, el valor pierde el
+    #: ruido de sus extremos (`estructura.sin_ruido_en_los_bordes`); el texto de la línea queda intacto.
+    valor_unido: bool = False
 
 
 @dataclass
@@ -2063,7 +2080,7 @@ class PaginaOcr:
     def de_json(cls, d: dict) -> "PaginaOcr":
         lineas = [LineaOcr(x["texto"], x["confianza"], Caja(**x["caja"]), x["palabras"], tuple(x["parrafo"]),
                            x.get("lectura"), tuple(tuple(c) for c in x.get("casillas_pos") or ()),
-                           bool(x.get("sin_su_linea")))
+                           bool(x.get("sin_su_linea")), x.get("antes_de_casillas"), bool(x.get("valor_unido")))
                   for x in d.pop("lineas", [])]
         return cls(lineas=lineas, **{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
@@ -2176,16 +2193,38 @@ def lineas_de_tsv(tsv: str, *, region: Caja = PAGINA_ENTERA, confianza_minima: f
         if leidas and ((not any(c.isalnum() for c in texto) and clave not in con_casilla) or conf < confianza_minima):
             descartadas += 1
             # Lo leído aparte en recuadros (aceptado con su propia prueba) no se pierde porque la línea de su
-            # etiqueta sea ilegible: queda como tramo propio, sin la etiqueta ni el resto de la línea, y señalado.
+            # etiqueta sea ilegible: queda como tramo propio y señalado, con las palabras con letras de su línea
+            # (desde recuadros-v5: un texto, aunque dudoso, no se pierde por llevar un recuadro leído).
             propias = [p for p in pal if p[4] == "t" and p[5] == "recuadro"]
             if any(c.isalnum() for p in propias for c in p[0]):
-                lineas.append(_linea_de_palabras(propias, clave, (), sin_su_linea=True))
+                conservar = [p for p in pal if p[4] == "t" and (p[5] == "recuadro" or any(c.isalpha() for c in p[0]))]
+                lineas.append(_linea_de_palabras(conservar, clave, (), sin_su_linea=True))
             continue
-        lineas.append(_linea_de_palabras(pal, clave, pos))
+        lineas.append(_linea_de_palabras(pal, clave, pos, antes=_antes_de_casillas(grupos[clave])))
     return lineas, descartadas, ancho, alto
 
 
-def _linea_de_palabras(pal: Sequence[tuple], clave: tuple, pos: tuple, sin_su_linea: bool = False) -> LineaOcr:
+def _antes_de_casillas(grupo: Sequence[tuple]) -> str | None:
+    """Ver `LineaOcr.antes_de_casillas`: de las entradas de una línea (`lineas_de_tsv`), None si no hay casillas
+    vistas (`c` escrita, `d` dudosa sin lectura aparte de recuadro dentro); si las hay, el texto de las palabras
+    que acaban a más de `ETIQUETA_HUECO_MAX` anchos de casilla antes de la primera, o "" si alguna palabra cae en ese hueco (no se sabe si es la etiqueta de
+    la casilla o el final de un valor: mejor perder el campo que inventarlo) o si la línea acaba en una casilla (las
+    etiquetas van delante de sus casillas, «Sí [X] No [ ]», y lo de antes puede ser la de la primera)."""
+    leido = [p[2] for p in grupo if p[4] == "t" and p[5] == "recuadro"]
+    # Una dudosa cuyo contenido entró por la lectura aparte de recuadros («Piso: [3]») no es una casilla.
+    cas = [p[2] for p in grupo if p[4] == "c" or (p[4] == "d" and not any(_toca(r, p[2]) for r in leido))]
+    if not cas:
+        return None
+    primera = min(cas, key=lambda c: c.x)
+    limite = primera.x - ETIQUETA_HUECO_MAX * primera.w
+    antes = [p for p in grupo if p[4] == "t" and p[2].x < primera.x]
+    if any(p[2].x + p[2].w > limite for p in antes) or max(grupo, key=lambda p: p[2].x)[2] in cas:
+        return ""
+    return " ".join(p[0] for p in sorted(antes, key=lambda p: p[2].x))
+
+
+def _linea_de_palabras(pal: Sequence[tuple], clave: tuple, pos: tuple, sin_su_linea: bool = False,
+                       antes: str | None = None) -> LineaOcr:
     """La línea de `lineas_de_tsv` con estas entradas (`(texto, confianza, caja, leída, tipo, …)`), su caja y la
     confianza media de las leídas."""
     leidas = [p for p in pal if p[3]]
@@ -2196,7 +2235,7 @@ def _linea_de_palabras(pal: Sequence[tuple], clave: tuple, pos: tuple, sin_su_li
     y1 = max(p[2].y + p[2].h for p in pal)
     caja = Caja(x0, y0, max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)).recortada() or Caja(x0, y0, 1e-6, 1e-6)
     return LineaOcr(" ".join(p[0] for p in pal), round(conf, 4), caja, len(leidas), clave[:3], casillas_pos=pos,
-                    sin_su_linea=sin_su_linea)
+                    sin_su_linea=sin_su_linea, antes_de_casillas=antes)
 
 
 def casillas_por_posicion(grupo: Sequence[tuple]) -> tuple:
@@ -2349,7 +2388,7 @@ class ConfigOcr:
         # Sin formularios ni lectura de recuadros, la clave de siempre; aun así, una página guardada con el formato
         # anterior (sin los recuadros mirados, `_formato_sin_recuadros`) se relee una vez. Con ellos, el detector y la
         # versión de la lectura de recuadros entran en la clave.
-        return "|".join(base + ([DETECTOR_FORMULARIOS] if self.formularios else [])
+        return "|".join(base + ([DETECTOR_FORMULARIOS, CAMPOS_DE_FORMULARIO] if self.formularios else [])
                         + ([LECTURA_RECUADROS] if self.lee_recuadros else []))
 
 
@@ -3047,6 +3086,36 @@ class TopesRelectura:
         return max(0, min(self.dpi, int(self.lado_maximo_px / max(w, h)), int((self.pixeles_max / (w * h)) ** 0.5)))
 
 
+#: Una línea con letras de la lectura original tiene equivalente en la relectura si las líneas con letras de esta
+#: cubren al menos esta fracción de su caja (sumando, sobre la página). Provisional, sin medir.
+RELECTURA_EQUIVALENTE_MIN = 0.5
+#: Versión de la elección entre lectura original y relectura (entra en la clave de la relectura guardada): v2, la
+#: relectura no gana una zona si deja sin equivalente una línea con una palabra de la original. Cuando el veto cambia
+#: la elección (`vetada` en la zona), la versión entra también en la del texto (`documentos._versiones_texto`).
+ELECCION_RELECTURA = "eleccion-v2"
+
+
+def _clave_relectura(topes: "TopesRelectura") -> str:
+    return f"{ELECCION_RELECTURA}|{topes!r}"
+
+
+#: Una palabra: al menos tres letras seguidas. Solo una línea con una palabra veta la relectura (una mancha con una
+#: letra suelta, «a», «l |», no).
+_PALABRA_QUE_PROTEGE = re.compile(r"[^\W\d_]{3,}")
+
+
+def _sin_equivalente(vieja: Sequence[LineaOcr], otra: Sequence[LineaOcr]) -> tuple[int, int]:
+    """Líneas con letras de `vieja` (la lectura original de una zona) que ninguna línea con letras de `otra` (la
+    relectura) cubre en `RELECTURA_EQUIVALENTE_MIN` de su caja: texto que la relectura perdería. Devuelve
+    `(las que vetan, las demás)`: veta la que tiene una palabra (`_PALABRA_QUE_PROTEGE`), sin mirar su confianza (la
+    línea que se protege puede ser poco fiable); las demás (una letra suelta, una mancha) solo se cuentan."""
+    cajas = [y.caja for y in otra if any(c.isalpha() for c in y.texto)]
+    perdidas = [x for x in vieja if any(c.isalpha() for c in x.texto)
+                and sum(_solape(x.caja, c) for c in cajas) < RELECTURA_EQUIVALENTE_MIN]
+    vetan = sum(1 for x in perdidas if _PALABRA_QUE_PROTEGE.search(x.texto))
+    return vetan, len(perdidas) - vetan
+
+
 def _media(lineas: Sequence[LineaOcr]) -> tuple[float | None, int]:
     n = sum(x.palabras for x in lineas)
     return (round(sum(x.confianza * x.palabras for x in lineas) / n, 4) if n else None), n
@@ -3077,7 +3146,8 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
                             ) -> tuple[dict[int, PaginaOcr], dict[int, dict]]:
     """Relee a más resolución solo las páginas o zonas (regiones) cuya calidad pide `releer_mayor_resolucion`.
 
-    Por zona se queda con UNA lectura completa (la original o la relectura), nunca mezcla líneas de dos. Cada
+    Por zona se queda con UNA lectura completa (la original o la relectura), nunca mezcla líneas de dos; la
+    relectura no gana si deja sin equivalente una línea con letras de la original (`_sin_equivalente`). Cada
     línea conserva su caja sobre la página y su procedencia (`lectura`: `ocr@300ppp`, `relectura@400ppp`).
     Devuelve las páginas (las no releídas, sin tocar) y un informe por página con lo intentado y lo elegido.
     Con `reanudacion`, una relectura ya hecha con los mismos topes no se repite: se recupera con su informe."""
@@ -3089,7 +3159,7 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
         previa = previas.get(t.pagina)
         if previa is None or previa.diagnostico is not None:
             continue
-        guardada = reanudacion.cargar_relectura(t.pagina, repr(topes)) if reanudacion else None
+        guardada = reanudacion.cargar_relectura(t.pagina, _clave_relectura(topes)) if reanudacion else None
         if guardada is not None:
             out[t.pagina], informe[t.pagina] = guardada
             releidas += 1                          # cuenta para el tope: al continuar no se releen otras
@@ -3136,11 +3206,20 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
             j = malas.index(i)
             otra = [x for x in nueva.lineas if x.parrafo[0] == j] if nueva.diagnostico is None else []
             (mv, pv), (mo, po) = _media(vieja), _media(otra)
-            gana = (mo is not None and (mv is None or mo >= mv + topes.mejora_minima)
-                    and po >= topes.palabras_minimas * pv)
-            fila["zonas"].append({"region": i, "confianza_original": mv, "palabras_original": pv,
-                                  "confianza_relectura": mo, "palabras_relectura": po,
-                                  "elegida": "relectura" if gana else "original"})
+            # Ni pierde una línea con letras de la original (sin equivalente por solape de cajas).
+            sin_equivalente, sin_equivalente_sin_veto = _sin_equivalente(vieja, otra)
+            habria_ganado = (mo is not None and (mv is None or mo >= mv + topes.mejora_minima)
+                             and po >= topes.palabras_minimas * pv)
+            gana = habria_ganado and not sin_equivalente
+            zona = {"region": i, "confianza_original": mv, "palabras_original": pv,
+                    "confianza_relectura": mo, "palabras_relectura": po,
+                    "lineas_sin_equivalente": sin_equivalente,
+                    "lineas_sin_equivalente_sin_veto": sin_equivalente_sin_veto,
+                    "elegida": "relectura" if gana else "original"}
+            if habria_ganado and not gana:
+                # El veto cambió la elección: el texto es otro que con la elección anterior (`_versiones_texto`).
+                zona["vetada"] = True
+            fila["zonas"].append(zona)
             lineas += _con_lectura(otra, f"relectura@{dpi}ppp", i) if gana else vieja
             # Los contadores de formularios, los de la lectura elegida en esa zona.
             nuevas = nueva.contadores_zona
@@ -3161,5 +3240,5 @@ def releer_mayor_resolucion(motor: "MotorOcr", pdf: Path, trabajos: Iterable[Tra
             if con_zonas:
                 contadores_de_zonas(out[t.pagina], zonas_cont)
         if reanudacion is not None:
-            reanudacion.guardar_relectura(t.pagina, repr(topes), out[t.pagina], fila)
+            reanudacion.guardar_relectura(t.pagina, _clave_relectura(topes), out[t.pagina], fila)
     return out, informe

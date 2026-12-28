@@ -91,3 +91,50 @@ def test_cada_etiqueta_tras_una_raya_abre_su_campo_sin_horas_rutas_ni_prosa():
     assert campos_de_linea("Nota: dijo lo siguiente: que no | y él respondió: vale") == [
         ("Nota", "dijo lo siguiente: que no | y él respondió: vale")]
     assert campos_de_linea("Nombre: Lucía") == [("Nombre", "Lucía")] and campos_de_linea("a las 10:30") == []
+
+
+def test_un_campo_exige_forma_de_etiqueta_y_no_sale_de_la_prosa():
+    """Prosa con «:» no es un campo: la etiqueta es corta, no abre un diálogo ni una cita y empieza por mayúscula o
+    cifra, y un párrafo de prosa no da campos. Ante la duda se pierde el campo, nunca el texto. Sin vocabulario."""
+    from s9k_integracion.estructura import campos_de_linea, casillas_y_campos
+    from s9k_integracion.ocr import LineaOcr
+    from s9k_integracion.paginas_pdf import Caja
+
+    fichas = {"Fecha de nacimiento: 3/5/1990": ("Fecha de nacimiento", "3/5/1990"),
+              "Lugar y fecha de expedición: Soria, 2020": ("Lugar y fecha de expedición", "Soria, 2020"),
+              "Número de la Seguridad Social: 28/1234": ("Número de la Seguridad Social", "28/1234"),
+              "2º apellido: Gil": ("2º apellido", "Gil"), "DNI: 12345678Z": ("DNI", "12345678Z"),
+              "¿Tiene hijos?: Sí": ("¿Tiene hijos?", "Sí"), "Ingredientes: harina, huevos": ("Ingredientes",
+                                                                                         "harina, huevos")}
+    assert {t: campos_de_linea(t) for t in fichas} == {t: [c] for t, c in fichas.items()}
+    prosa = ["La tarde caía despacio en el puerto y dijo: ven",          # una frase: más de seis palabras
+             "sin decir nada: a los demás", "y él respondió: vale",       # sigue una frase (minúscula)
+             "tres cosas: pan, vino y sal",                               # enumeración dentro de una frase
+             "—Ven aquí: dijo él", "«Mira: allí»", "“Calla: ya vienen”",  # diálogo o cita
+             "dijo:", "a las 10:30", "Salió a las 10:30 en punto",        # «dijo:» suelto y horas
+             "Apellidos: | sin decir nada: | Ana"]                        # una etiqueta sin forma tras la raya
+    # La etiqueta sin forma no da campo (y «Ana» se queda sin campo, no sin texto).
+    assert [campos_de_linea(t) for t in prosa] == [[]] * 10 + [[("Apellidos", None)]]
+
+    def linea(texto, y, parrafo):
+        return LineaOcr(texto, 0.9, Caja(0.1, y, 0.8, 0.02), len(texto.split()), parrafo)
+    # Un párrafo de prosa (tres líneas, menos de la mitad con forma de campo): ningún campo, el texto se queda.
+    relato = [linea("Juan dijo: ven", 0.1, (1, 1, 1)), linea("y luego se fue sin mirar atrás", 0.12, (1, 1, 1)),
+              linea("nadie supo qué pasó aquella noche", 0.14, (1, 1, 1))]
+    lineas, campos = casillas_y_campos(relato, 1)
+    assert campos == [] and [x.texto for x in lineas] == [x.texto for x in relato]
+    # Una ficha en un solo párrafo (con una línea sin forma) sigue dando sus campos; y la misma línea de prosa en
+    # su propio párrafo, también (no hay párrafo de prosa).
+    ficha = [linea("Nombre: Ana", 0.1, (1, 1, 2)), linea("Apellidos: Gil Soto", 0.12, (1, 1, 2)),
+             linea("Domicilio: Calle Mayor 3", 0.14, (1, 1, 2)), linea("segundo piso", 0.16, (1, 1, 2))]
+    assert [c["etiqueta"] for c in casillas_y_campos(ficha, 1)[1]] == ["Nombre", "Apellidos", "Domicilio"]
+    assert [c["etiqueta"] for c in casillas_y_campos(relato[:1], 1)[1]] == ["Juan dijo"]
+    # Una etiqueta unida con su valor (prueba geométrica) da su campo aunque esté en un párrafo de prosa; una
+    # lectura de recuadros conservada sin su línea no da campos.
+    from dataclasses import replace
+    unida = replace(linea("Nota: dijo que vendría", 0.16, (1, 1, 1)), valor_unido=True)
+    mas = [linea("y nadie volvió a verlo", 0.18, (1, 1, 1)), linea("en aquel pueblo del sur", 0.2, (1, 1, 1))]
+    assert [c["etiqueta"] for c in casillas_y_campos([*relato, *mas, unida], 1)[1]] == ["Nota"]
+    suelta = replace(linea("Piso: 3", 0.2, (1, 1, 3)), sin_su_linea=True)
+    lineas, campos = casillas_y_campos([suelta], 1)
+    assert campos == [] and lineas[0].texto == "Piso: 3"

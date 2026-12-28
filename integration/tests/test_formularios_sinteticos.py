@@ -854,13 +854,19 @@ def test_recuadros_con_contenido_se_leen_aparte_y_solo_entra_lo_seguro(tmp_path,
     nuevo, _ = tsv_con_recuadros(derecha, [(uno, "7", 0.95)])
     assert [x.texto for x in lineas_de_tsv(nuevo)[0]] == ["7 Conforme"]
     # Una lectura aceptada no se pierde porque la línea de su etiqueta sea ilegible (confianza media por debajo del
-    # suelo): queda como tramo propio, señalado y sin la etiqueta; no se une con ninguna «Etiqueta:».
+    # suelo): queda como tramo propio y señalado, con las palabras con letras de su línea (no se pierde texto); no
+    # se une con ninguna «Etiqueta:».
     borrosa = _tsv([(1, 5, 68, 40, 25, 20, "Fcna"), (1, 100, 62, 94, 40, 15, "Ena"), (2, 5, 150, 40, 25, 95, "Firma")],
                    ancho=600, alto=200)
     assert [x.texto for x in lineas_de_tsv(borrosa, confianza_minima=0.6)[0]] == ["Firma"]
     nuevo, _ = tsv_con_recuadros(borrosa, [(dia, "12", 0.94)])
     lineas, descartadas, *_ = lineas_de_tsv(nuevo, confianza_minima=0.6)
-    assert [(x.texto, x.sin_su_linea, x.palabras) for x in lineas] == [("12", True, 1), ("Firma", False, 1)]
+    assert [(x.texto, x.sin_su_linea, x.palabras) for x in lineas] == [("Fcna 12", True, 2), ("Firma", False, 1)]
+    # Las palabras sin letras de la línea descartada («~;») no vuelven.
+    ruido = _tsv([(1, 5, 68, 40, 25, 20, "Fcna"), (1, 50, 68, 20, 25, 20, "~;"), (1, 100, 62, 94, 40, 15, "Ena"),
+                  (2, 5, 150, 40, 25, 95, "Firma")], ancho=600, alto=200)
+    nuevo_ruido, _ = tsv_con_recuadros(ruido, [(dia, "12", 0.94)])
+    assert [x.texto for x in lineas_de_tsv(nuevo_ruido, confianza_minima=0.6)[0]] == ["Fcna 12", "Firma"]
     assert descartadas == 1
     assert ocr.PaginaOcr(1, lineas).recuadros_sin_su_linea == 1
     ficha = [_l("Nombre:", 0.1, 0.1, 0.1), _l("12", 0.45, 0.1), _l("Localidad:", 0.1, 0.13, 0.12),
@@ -1136,6 +1142,75 @@ def test_unir_etiqueta_y_valor_de_la_misma_fila():
                                       "ninguna"]
     assert out[0].caja.x == 0.1 and abs(out[0].caja.x + out[0].caja.w - 0.70) < 1e-9
     assert out[0].palabras == 4 and abs(out[0].confianza - (0.9 + 0.8 * 3) / 4) < 1e-3
+
+
+def test_una_linea_con_casillas_no_da_campos_y_el_valor_unido_sale_sin_ruido():
+    """Encender no debe inventar campos: una línea con casillas vistas (escritas o dudosas) no da campos desde la
+    primera casilla, ni el título del grupo; un campo con valor claramente antes de ellas se queda, y si no se sabe
+    dónde acaba, se pierde. Apagada, como siempre. El valor unido a su etiqueta sale sin el ruido de sus extremos
+    al sacar el campo; el texto de la línea, intacto."""
+    from s9k_integracion import ocr
+    from s9k_integracion.estructura import casillas_y_campos, sin_ruido_en_los_bordes
+    from s9k_integracion.ocr import CasillaDibujada
+
+    def cas(x, marcada):
+        regla = "sin_tinta" if marcada is False else "tinta_marcada"
+        return CasillaDibujada(Caja(x / 1400, 200 / 500, LADO / 1400, LADO / 500), marcada,
+                               0.0 if marcada is False else 0.3, 0, regla)
+
+    def campos(palabras, casillas):
+        lineas, *_ = lineas_de_tsv(_tsv([(1, x, 205, w, 32, 95, t) for x, w, t in palabras]), casillas=casillas)
+        return lineas, [(c["tipo"], c["etiqueta"], c.get("valor", c.get("marcada")))
+                        for c in casillas_y_campos(lineas, 1)[1]]
+    # Las casillas de «Estado civil» dudosas (no se escriben): la línea no es «Estado civil: Soltero Casado».
+    grupo = [(100, 80, "Estado"), (185, 70, "civil:"), (360, 110, "Soltero"), (620, 100, "Casado")]
+    dudosas = [cas(300, None), cas(560, None)]
+    assert campos(grupo, dudosas)[1] == []
+    # Apagada (sin casillas): la línea de siempre, con el campo de siempre.
+    lineas, apagada = campos(grupo, [])
+    assert all(x.antes_de_casillas is None for x in lineas) and apagada == [
+        ("campo", "Estado civil", "Soltero Casado")]
+    # Un título solo, lejos de las casillas («Avisos:   [?] Correo»): tampoco es un campo.
+    assert campos([(100, 110, "Avisos:"), (460, 100, "Correo")], [cas(400, None)])[1] == []
+    # «Fecha: 3 de mayo» lejos de «[ ] Urgente»: se queda; con «mayo» al lado de la casilla no se sabe: se pierde.
+    fecha = [(100, 70, "Fecha:"), (180, 15, "3"), (200, 25, "de"), (230, 60, "mayo")]
+    assert campos([*fecha, (960, 120, "Urgente")], [cas(900, False)])[1] == [
+        ("campo", "Fecha", "3 de mayo"), ("casilla", "Urgente", False)]
+    assert [c for c in campos([*fecha, (390, 120, "Urgente")], [cas(330, False)])[1] if c[0] == "campo"] == []
+    # Con las etiquetas delante de sus casillas («… Urgente [ ]») lo de antes puede ser la primera: tampoco.
+    assert [c for c in campos([*fecha, (640, 120, "Urgente")], [cas(900, False)])[1] if c[0] == "campo"] == []
+    # «Piso: [3]»: la dudosa cuyo contenido entró por la lectura aparte de recuadros no es una casilla.
+    tsv = _tsv([(1, 100, 205, 70, 32, 95, "Piso:"), (1, 650, 205, 20, 32, 95, "3")])
+    tsv = tsv.replace("\t1\t1\t650\t", f"\t1\t{ocr.PALABRA_DE_RECUADRO}\t650\t")
+    lineas, *_ = lineas_de_tsv(tsv, casillas=[cas(640, None)])
+    assert lineas[0].antes_de_casillas is None
+    assert [c["etiqueta"] for c in casillas_y_campos(lineas, 1)[1] if c["tipo"] == "campo"] == ["Piso"]
+    # El ruido de los extremos del valor; un signo que es parte del valor, una cifra con su signo o una casilla
+    # se quedan.
+    quitar = sin_ruido_en_los_bordes
+    assert [quitar(x) for x in ("+ | Camino Viejo 50", "266 759 889 *", "| . 7 .", "—")] == [
+        "Camino Viejo 50", "266 759 889", "7", ""]
+    assert [quitar(x) for x in ("+34 600 111 222", "50 %", "(s/n)", "-5", "[ ] Soltero")] == [
+        "+34 600 111 222", "50 %", "(s/n)", "-5", "[ ] Soltero"]
+    assert [quitar(x) for x in ("- 5 °C", "< 10", "+ 34 600 111 222", "( 91 ) 555")] == [
+        "- 5 °C", "< 10", "+ 34 600 111 222", "( 91 ) 555"]
+    # Unida: el texto intacto y el valor limpio solo en el campo; «Observaciones: —», sin valor y sin perder texto.
+    out, _ = unir_etiqueta_valor([_l("Nombre:", 0.1, 0.10, 0.1), _l("+ | Lucía Ferrer Soto *", 0.45, 0.101, 0.25),
+                                  _l("Localidad:", 0.1, 0.20, 0.12), _l("Robledo", 0.45, 0.25),
+                                  _l("Observaciones:", 0.1, 0.30, 0.15), _l("—", 0.45, 0.301, 0.02)])
+    assert [x.texto for x in out][0::2] == ["Nombre: + | Lucía Ferrer Soto *", "Robledo"] and out[0].valor_unido
+    unidos = [(c["etiqueta"], c["valor"]) for c in casillas_y_campos(out, 1)[1]]
+    assert ("Nombre", "Lucía Ferrer Soto") in unidos and ("Observaciones", None) in unidos
+    assert "Observaciones: —" in [x.texto for x in out]
+    # Apagada (sin unir) el valor no se limpia: «Observaciones: —» sigue igual.
+    assert [(c["etiqueta"], c["valor"]) for c in casillas_y_campos([_l("Observaciones: —", 0.1, 0.30)], 1)[1]] == [
+        ("Observaciones", "—")]
+    # «Estado civil:» leído aparte y «[ ] Soltero [X] Casado» a su derecha: las dos casillas siguen intactas.
+    out, _ = unir_etiqueta_valor([_l("Estado civil:", 0.1, 0.10, 0.15), _l("[ ] Soltero [X] Casado", 0.45, 0.101),
+                                  _l("Localidad:", 0.1, 0.20, 0.12), _l("Robledo", 0.45, 0.25)])
+    assert out[0].texto == "Estado civil: [ ] Soltero [X] Casado"
+    assert [(c["etiqueta"], c["marcada"]) for c in casillas_y_campos(out, 1)[1] if c["tipo"] == "casilla"] == [
+        ("Soltero", False), ("Casado", True)]
 
 
 def test_la_busqueda_de_casillas_tiene_plazo_tope_y_reduce_sin_perder_posiciones(monkeypatch):
@@ -1579,8 +1654,9 @@ def test_la_medicion_guarda_tras_cada_caso_reparte_corta_por_plazo_y_no_da_verde
 def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacion_por_caso(monkeypatch, tmp_path):
     """El reparto cubre todos los casos una vez, no depende del orden de entrada y equilibra el coste estimado (el
     caso más caro empieza la parte 1; ninguna parte supera a otra en más que el caso más caro). Al medir, la lectura
-    con relectura usa la carpeta de reanudación de su caso y su configuración; la de sin formularios, ninguna; y el
-    tiempo de «con relectura» incluye la primera lectura completa."""
+    con relectura usa la carpeta de reanudación de su caso y su configuración; las dos sin formularios (sin relectura
+    y, solo como información, con relectura como el producto de hoy) comparten otra suya; y el tiempo de «con
+    relectura» incluye la primera lectura completa."""
     todos = fs.casos(7)
     for n in (1, 3, 8):
         partes = [fs.reparto(todos, (i, n)) for i in range(1, n + 1)]
@@ -1617,19 +1693,24 @@ def test_reparto_por_coste_determinista_para_cualquier_n_y_carpeta_de_reanudacio
             self.config = ConfigOcr(formularios=formularios)
     pdfs = [c for c in todos if c.formato == "pdf"][:2]
     filas = [fs.medir_caso(c, Motor(True), 7, Motor(False)) for c in pdfs]
-    (a1, a2, a_rev, a3), b1 = usadas[:4], usadas[4]
+    (a1, a2, a_rev, a3, a4), b1 = usadas[:5], usadas[5]
     assert a1[2] is not None and a1[2] == a2[2] == a_rev[2] and a1[1] and not a1[2] == b1[2]   # propia del caso
     assert (a1[3], a2[3], a_rev[3]) == (True, False, False)                     # sin, con y con revisión
-    assert (a3[1], a3[2], a3[3]) == (False, None, True)                          # sin formularios: sin carpeta
+    assert (a3[1], a3[3], a4[1], a4[3]) == (False, True, False, False)          # sin formularios: sin y con relectura
+    assert a3[2] is not None and a3[2] == a4[2] != a1[2]
     seg = filas[0]["segundos"]
     assert (seg["sin_relectura"], seg["con_relectura"], seg["con_relectura_revision"], seg["sin_formularios"]) == \
         (10, 20, 20, 10)
     assert "ganancia_revision" in filas[0] and "con_relectura_revision" in filas[0]
-    assert revisiones[:4] == [None, False, True, None]                           # solo la tercera relee revisión
-    assert "sin_formularios" in filas[0]
+    assert revisiones[:5] == [None, False, True, None, False]                    # solo la tercera relee revisión
+    assert "sin_formularios" in filas[0] and "sin_formularios_producto" in filas[0]
     comp = fs.comparacion_sin_formularios([{"caso": c.nombre, "degradacion": "limpio", **f}
                                           for c, f in zip(pdfs, filas)])
     assert comp["casos"] == 2 and comp["sin_formularios"]["paginas"] == 2
+    # La apagada como el producto, solo información: aparte, con lo que compara cada cifra.
+    assert comp["informativo"]["casos"] == 2 and set(comp["nuevos_al_encender"]) == {"producto", "misma_lectura"}
+    assert comp["informativo"]["nuevos_al_encender_frente_al_producto_apagado"]["errores"] == 0
+    assert set(comp["lecturas_comparadas"]) == {"producto", "misma_lectura", "frente_al_producto_apagado"}
 
 
 def test_la_medicion_no_gasta_su_tiempo_esperando_recursos(tmp_path, monkeypatch):
