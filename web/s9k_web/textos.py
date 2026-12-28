@@ -132,6 +132,8 @@ REVELADO_SIGUE = ("Lo que una persona reveló sigue concedido hasta que se revoq
                   "documento y lo que concedió la regla automática de las sesiones y solo se apoya en ellas.")
 SIN_CLASIFICAR = ("Está sin clasificar: hasta que se clasifique, quien juega no leerá ninguna de sus citas, ni siquiera reveladas, ni lo que solo se "
                   "apoya en ellas, salvo que alguien se lo revele. Dejarlo en «Secreto» lo cierra entero: después, sus citas se leen solo si se revelan.")
+VER_LO_SIN_CLASIFICAR = "Lo recién leído está sin clasificar: para verlo hacen falta, en la raíz de la bóveda, los permisos «Dirigir», «Clasificar», «Ver lo " \
+    "secreto», «Ver lo futuro» y «Ver la referencia»."
 NOTAS_AJENAS = "Las notas personales de otras personas no se ven aquí: puede haberlas. No se pierden; cada una sigue viendo las suyas."
 FUSION_APARTE = "No se fundirían las entidades que se indican: quien ve solo una sabría que es la otra. Quedaría dicho que son la misma, y lo " \
     "vería solo quien dirige o ya lo sabe por alguna fuente. Para fundirlas de todos modos hay que confirmar aparte que se revela."

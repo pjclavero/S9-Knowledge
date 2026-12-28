@@ -73,9 +73,9 @@ class Navegador:
     def ver(self, ruta: str) -> Respuesta:
         return self.pedir("GET", ruta)
 
-    def enviar(self, ruta: str, datos: dict[str, str], **cabeceras: str) -> Respuesta:
+    def enviar(self, ruta: str, datos: dict[str, str | list[str]], **cabeceras: str) -> Respuesta:
         cs = {"content-type": "application/x-www-form-urlencoded", "origin": ORIGEN, **{k.replace("_", "-"): v for k, v in cabeceras.items()}}
-        return self.pedir("POST", ruta, urlencode(datos).encode("ascii"), cs)
+        return self.pedir("POST", ruta, urlencode(datos, doseq=True).encode("ascii"), cs)
 
     def csrf(self, ruta: str = "/cuenta") -> str:
         """El token que lleva un formulario de esa página."""
