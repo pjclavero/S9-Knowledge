@@ -35,6 +35,7 @@ Durante H1 esta clase no toca Neo4j: B06 la adaptará al grafo canónico.
 """
 from __future__ import annotations
 
+import logging
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
@@ -46,6 +47,8 @@ from s9k_contrato.motor import AlcanceConsulta, EntityCandidate, RetrievalRoute
 from .recursos import carga_pesada
 from .errores import AislamientoBoveda, ErrorIntegracion
 from .politica import admite
+
+log = logging.getLogger(__name__)
 
 
 _SIN_CLASIFICAR = frozenset({None, NivelVisibilidad.pendiente_clasificacion, NivelVisibilidad.denegado})
@@ -118,6 +121,11 @@ def texto_de_candidato(c: EntityCandidate) -> str:
     if c.description_es:
         partes.append(f"descripción: {c.description_es}")
     return "; ".join(partes)
+
+
+def texto_breve(nombre: str, tipo: str | None = None) -> str:
+    """Lo que identifica a una entidad cuando su texto completo no cabe en el modelo: nombre y tipo."""
+    return f"nombre: {nombre}" + (f"; tipo: {tipo}" if tipo else "")
 
 
 def texto_de_perfil(p: Any) -> str:
@@ -200,11 +208,23 @@ class BusquedaCandidatos:
 
         return torch.tensor(self.embeddings.embed(textos, privacidad).vectors, dtype=torch.float32)
 
+    def _que_quepa(self, texto: str, breve: str) -> str:
+        """Un modelo en proceso rechaza lo que no le cabe. Una ficha o una cita largas no pueden dejar sin búsqueda
+        a toda la bóveda: esa entidad se compara por su nombre y su tipo, y consta en el registro."""
+        cabe = getattr(self.embeddings, "cabe", None)
+        if cabe is None or cabe(texto):
+            return texto
+        log.warning("embeddings: un texto de %d caracteres no cabe en el modelo; se compara por nombre y tipo", len(texto))
+        return breve
+
     def _vectores(self, part: _Particion):
         if part.vectores is None and part.orden:
             part.sin_vector = set()
             if hasattr(self.embeddings, "vectores"):        # en proceso: no sale nada; una sola codificación
-                part.vectores = self.embeddings.vectores([part.textos[i] for i in part.orden])
+                part.vectores = self.embeddings.vectores([
+                    self._que_quepa(part.textos[i], texto_breve(part.candidatos[i].preferred_label,
+                                                                part.candidatos[i].entity_type.label_es))
+                    for i in part.orden])
                 return part.vectores
             import torch
 
@@ -274,6 +294,9 @@ class BusquedaCandidatos:
                 from sentence_transformers import util          # importa torch: carga pesada
 
             corpus = self._vectores(part)[permitidas]          # el corpus se acota ANTES de buscar
+            nombre = next((n for n in nombres if n and n.strip()), None)
+            if nombre:
+                consulta_semantica = self._que_quepa(consulta_semantica, texto_breve(nombre))
             q = self._codificar([consulta_semantica], privacidad or PrivacyClass.reservado)
             hits = util.semantic_search(q, corpus, top_k=min(len(permitidas), limit + len(vistos)))[0]
             for h in hits:

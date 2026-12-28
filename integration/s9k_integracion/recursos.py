@@ -681,6 +681,11 @@ def _tomar(familia: str, que: str) -> str | None:
             _PROCESO["usos"][tipo] = _PROCESO["usos"].get(tipo, 0) + 1
         if tipo in _PROCESO["propias"]:
             return None if familia in RESIDENTES else tipo
+        for f in RESIDENTES - {familia}:
+            # La que se pide ya cubre a otra propia (`fase_llm` a los embeddings): se cambia una por otra. Con las
+            # dos, sin vigilancia solo cabe una pesada y el proceso se esperaría a sí mismo para siempre.
+            if tipo in CUBREN[f]:
+                soltar_residente(f)
         try:
             c = _coordinador(que)
             t = c.solicitar(tipo, etiqueta=que)
@@ -698,6 +703,16 @@ def _tomar(familia: str, que: str) -> str | None:
             atexit.register(_liberar_al_salir, c, t)
             return None
         return tipo
+
+
+def soltar_residente(familia: str) -> None:
+    """Devuelve la reserva que `carga_pesada` tomó para una familia residente, cuando el proceso ya ha soltado el
+    modelo o pasa a cubrirla otra reserva. Las heredadas y las registradas son de quien las tomó."""
+    with _CERROJO_CARGA:
+        propia = _PROCESO["propias"].pop(TIPO_DE_FAMILIA[familia], None)
+    if propia is not None:
+        c, t = propia
+        c.liberar(t)
 
 
 def _liberar_al_salir(c: Coordinador, t: int) -> None:
