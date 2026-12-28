@@ -67,6 +67,11 @@ _ENTEROS = {"proveedores_autorizar_boveda": "Autorizar que un proveedor externo 
             "nombre_no_utf8": "El nombre tiene caracteres que no se entienden: cámbialo",
             "entrada_ilegible": "No se ha podido leer: revisa sus permisos",
             "carpeta_ilegible": "No se ha podido entrar en la carpeta: revisa sus permisos",
+            "raiz_no_disponible": "La carpeta de las bóvedas no contesta",
+            "raiz_vacia_posible_montaje_caido": "La carpeta de las bóvedas está vacía: puede que no esté montada",
+            "boveda_vacia_posible_montaje_caido": "Su carpeta está vacía: puede que no esté montada",
+            "boveda_desaparecida_posible_montaje_caido": "Su carpeta ya no está: puede que no esté montada",
+            "boveda_ilegible": "No se ha podido leer su carpeta",
             "nombre_de_boveda_invalido": "Con ese nombre no puede ser una bóveda: ponle alguna letra o cifra",
             "id_de_boveda_repetido": "Otra carpeta da el mismo identificador: no se lee ninguna de las dos hasta que una cambie de nombre"}
 

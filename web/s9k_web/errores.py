@@ -239,8 +239,47 @@ class AplicadaEnParte(OrdenNoAplicable):
         self.aplicadas, self.pendientes, self.sin_confirmar = aplicadas, pendientes, sin_confirmar
 
 
+class NoSePuedeSubir(OrdenNoAplicable):
+    """No se ha añadido el documento. El motivo, por su código; de la conexión y del servidor no se cuenta nada a quien no los administra."""
+
+    MOTIVOS = {
+        "ya_existe": "Ya hay algo con ese nombre en la carpeta de la bóveda, y no se sobrescribe. Ponle otro nombre al fichero.",
+        "nombre_no_valido": "El nombre del fichero no sirve. Quítale barras y signos como : * ? \" < > |, y que no empiece por un punto.",
+        "formato_no_admitido": "Ese formato no se lee.",
+        "vacio": "Elige un fichero que no esté vacío.",
+        "demasiado_grande": "El fichero es demasiado grande.",
+        "sin_conexion": "Ninguna conexión que admita subidas llega a esta bóveda. Díselo a quien administra el sistema.",
+        "varias_conexiones": "Hay más de una conexión con esta bóveda y no se sabe por cuál subirlo. Díselo a quien administra el sistema.",
+        "sin_mirar": "Alguna de las conexiones que admiten subidas no contesta, o no tiene credencial, y podría ser la de esta bóveda. "
+                     "Díselo a quien administra el sistema.",
+        "sin_sitio": "En este servidor no queda sitio para recibirlo. Díselo a quien administra el sistema.",
+        "sin_espacio": "En el servidor de los documentos no queda sitio.",
+        "sin_permiso": "La cuenta de la conexión no puede escribir en esa carpeta. Díselo a quien administra el sistema.",
+    }
+
+    def __init__(self, codigo: str) -> None:
+        super().__init__(codigo)
+        self.codigos = [codigo]
+        self.mensaje_es = "No se ha subido. " + self.MOTIVOS.get(codigo, "El servidor de los documentos no ha respondido o no lo admite.")
+
+
 class SinConfirmar(ErrorLectura):
     """Algo falló cuando la orden ya se estaba ejecutando y no se ha podido comprobar si quedó hecha."""
 
     estado = 503
     mensaje_es = "No se sabe si la orden se ha aplicado. Vuelve a cargar y míralo antes de repetirla."
+
+
+class PudoSustituirse(SinConfirmar):
+    mensaje_es = ("El servidor de los documentos ha contestado como si ya hubiera un fichero con ese nombre y lo hubiera sustituido. No lo repitas: "
+                  "míralo en Nextcloud. Si se sustituyó, en los detalles del fichero, en «Versiones», se puede restaurar la anterior.")
+
+
+class SubidaEnMarcha(ErrorLectura):
+    estado = 503
+    mensaje_es = "Ya se está subiendo otro documento, y va de uno en uno. No se ha subido nada: vuelve a intentarlo cuando acabe."
+
+
+class DemasiadoLento(ErrorLectura):
+    estado = 408
+    mensaje_es = "El fichero ha tardado demasiado en llegar. No se ha subido nada."

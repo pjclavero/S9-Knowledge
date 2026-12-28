@@ -84,7 +84,16 @@ def registrar(app: FastAPI, web: Web) -> None:
     @app.get(BASE + "/cita/{evidence_id}", response_model=None)
     def cita(request: Request, vault_id: str, evidence_id: str) -> Response:
         b = Boveda(web, request, vault_id)
-        return web.pagina(request, "cita.html", boveda=b, x=b.q.cita(evidence_id))
+        x, paginas = b.q.cita(evidence_id), web.s.paginas
+        return web.pagina(request, "cita.html", boveda=b, x=x, hay_imagen=paginas is not None and paginas.hay(b.q.pagina_de_la_cita(evidence_id)))
+
+    @app.get(BASE + "/cita/{evidence_id}/pagina", response_model=None)
+    def pagina_de_la_cita(request: Request, vault_id: str, evidence_id: str) -> Response:
+        """La imagen de su página del original. Quien no puede verla entera recibe lo mismo que si no existiera."""
+        x = Boveda(web, request, vault_id).q.pagina_de_la_cita(evidence_id)
+        if x is None or web.s.paginas is None:
+            raise NoEncontrado
+        return Response(web.s.paginas.imagen(x), media_type="image/jpeg")
 
     @app.get(BASE + "/buscar", response_model=None)
     def buscar(request: Request, vault_id: str) -> Response:

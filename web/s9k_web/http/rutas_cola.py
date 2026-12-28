@@ -3,6 +3,9 @@
 Cada persona ve solo los trabajos de los documentos que podría leer enteros: lo decide el servicio, y las cuentas son de eso."""
 from __future__ import annotations
 
+import re
+import shutil
+import tempfile
 from typing import Any
 
 from fastapi import FastAPI
@@ -11,12 +14,13 @@ from starlette.responses import Response
 
 from s9k_contrato.ejecucion import JobState
 from s9k_integracion.lector_bovedas import EXTENSIONES
+from s9k_integracion.origenes import MAX_SUBIDA
 
-from ..errores import NoEncontrado, OrdenNoAplicable, PeticionInvalida, SiguenRevelados, SinPermiso
+from ..errores import NoEncontrado, NoSePuedeSubir, OrdenNoAplicable, PeticionInvalida, SiguenRevelados, SinPermiso
 from .nucleo import LIMITE, Boveda, Web, entero, falta_motivo, formulario, ir, periodo
 
 BASE = "/bovedas/{vault_id}"
-COLA, REGISTRO = "/administracion/cola", "/administracion/registro"
+COLA, REGISTRO, SALUD = "/administracion/cola", "/administracion/registro", "/administracion/estado"
 #: Lo que se puede hacer según cómo está. Lo vuelve a comprobar cada orden.
 ACABADOS_A_MEDIAS = (JobState.parcial.value, JobState.fallido.value)
 SIN_ACABAR = (JobState.pendiente.value, JobState.ejecutando.value)
@@ -24,6 +28,18 @@ SIN_EMPEZAR = ("sin_trabajo", JobState.cancelado.value)
 DE_TRABAJO = {"reanudar": ("reanudar_trabajo", "trabajo_reanudado"), "descartar": ("descartar_trabajo", "trabajo_descartado"),
               "cancelar": ("cancelar_trabajo", "trabajo_cancelado")}
 REGISTRO_CORTO, REGISTRO_LARGO = 100, 500
+#: La única que recibe un fichero.
+SUBIDAS = re.compile("/bovedas/([^/]+)/procesamiento/subir")
+#: Lo que tiene que quedar en el disco después de recibirlo: en el mismo está la base de cuentas.
+SITIO_LIBRE = 2**30
+
+
+def exigir_subidas(web: Web, request: Request, vault_id: str) -> None:
+    """Quien no podría subir nada no llega a enviarlo, y si no cabe aquí tampoco."""
+    if not Boveda(web, request, vault_id).de_la_cola("admite_subidas", vault_id):
+        raise NoSePuedeSubir("sin_conexion")
+    if shutil.disk_usage(tempfile.gettempdir()).free < MAX_SUBIDA + SITIO_LIBRE:
+        raise NoSePuedeSubir("sin_sitio")
 
 
 def registrar(app: FastAPI, web: Web) -> None:
@@ -39,6 +55,10 @@ def registrar(app: FastAPI, web: Web) -> None:
             pausas = b.de_la_cola("pausas", b.id)
         except (SinPermiso, NoEncontrado):                    # solo quien puede ponerlas
             pausas = None
+        try:
+            sube = b.de_la_cola("admite_subidas", b.id)
+        except (SinPermiso, NoEncontrado):                    # solo quien dirige la bóveda entera
+            sube = False
         cual, desde = request.query_params.get("estado", ""), entero(request, "desde")
         docs = sorted((d for d in v.por_documento if cual in ("", d.estado)), key=lambda d: (not d.requiere_decision, d.estado not in SIN_ACABAR, d.ruta))
         suyos = {d.job_id for d in v.por_documento}
@@ -48,7 +68,7 @@ def registrar(app: FastAPI, web: Web) -> None:
         en_marcha = any(x in vivos for x in (*(d.estado for d in v.por_documento), *(t.progreso.state for t in otros)))
         return web.pagina(request, "procesamiento.html", estado, boveda=b, disponible=True, en_marcha=en_marcha, v=v, docs=docs[desde:desde + LIMITE], total=len(docs), desde=desde,
                           limite=LIMITE, cual=cual, otros=otros, desaparecidos=idos, regresos=vueltos, omitidos=omitidos,
-                          formatos=sorted(EXTENSIONES), pausas=pausas, errores=errores or [],
+                          formatos=sorted(EXTENSIONES), pausas=pausas, sube=sube, maximo_mb=MAX_SUBIDA // 2**20, errores=errores or [],
                           a_medias=ACABADOS_A_MEDIAS, sin_acabar=SIN_ACABAR, sin_empezar=SIN_EMPEZAR, mirar=mirar)
 
     @app.get(BASE + "/procesamiento", response_model=None)
@@ -74,6 +94,21 @@ def registrar(app: FastAPI, web: Web) -> None:
         if isinstance(aviso, Response):
             return aviso
         return ir(b.enlace("/procesamiento", aviso=aviso))
+
+    @app.post(BASE + "/procesamiento/subir", response_model=None)
+    def subir(request: Request, vault_id: str) -> Response:
+        """El fichero ya está aquí, en un temporal, y el permiso, mirado (`exigir_subidas`); la orden lo vuelve a comprobar."""
+        b, x = Boveda(web, request, vault_id), formulario(request).fichero
+
+        def hacer(motivo: str) -> str:
+            if x is None or not x.filename:
+                raise NoSePuedeSubir("vacio")
+            b.de_la_cola("subir_documento", b.id, x.filename, x.file, x.size or 0, motivo)
+            return "documento_subido"
+        try:
+            return ordenar(request, b, hacer)
+        finally:
+            formulario(request).cerrar()
 
     @app.post(BASE + "/procesamiento", response_model=None)
     def de_la_boveda(request: Request, vault_id: str) -> Response:
@@ -167,6 +202,15 @@ def registrar(app: FastAPI, web: Web) -> None:
         yo = web.exigir_persona(request)
         web.s.cuentas.exigir_sistema(yo)
         return yo
+
+    @app.get(SALUD, response_model=None)
+    def salud(request: Request) -> Response:
+        yo, o = quien(request), web.ordenes_del_panel()
+        try:
+            paradas, pausas = o.paradas(yo), [p for p in o.pausas(yo) if p.vault_id is None]
+        except OrdenNoAplicable:                              # este servidor no tiene cola
+            paradas, pausas = None, []
+        return web.pagina(request, "salud.html", s=o.salud(yo), paradas=paradas, pausas=pausas)
 
     @app.get(COLA, response_model=None)
     def cola(request: Request) -> Response:

@@ -1,6 +1,7 @@
 """Lector de bóvedas sobre un árbol temporal de solo lectura (nunca las bóvedas reales)."""
 from __future__ import annotations
 
+import io
 import os
 import stat
 import time
@@ -109,6 +110,48 @@ def test_cambio_renombrado_y_desaparicion_por_hash(arbol):
     inv = lector.documentos(V1)
     assert inv["notas/a.md"]["estado"] == "desaparecido"                # señalado, no borrado
     assert _pasada_sin_escribir(raiz, lector)[0] == []                 # se señala una vez
+
+
+def test_se_copia_el_fichero_que_se_leyo_solo_si_sigue_igual(arbol):
+    raiz, _, lector = arbol
+    lector.pasada()
+    lector.pasada()
+    suyo = lector.documentos(V1)["b.txt"]["source_hash"]
+    p = raiz / "Bóveda Uno" / "b.txt"
+    texto = p.read_bytes()
+
+    def copia(ruta="b.txt", h=suyo, maximo=10_000):
+        destino = io.BytesIO()
+        try:
+            return destino.getvalue() if lector.copiar_leido(V1, ruta, h, destino, maximo) else None
+        except OSError:
+            return None
+    assert copia() == texto and copia(maximo=len(texto) - 1) is None
+    for ruta, h in (("b.txt", "sha256:" + "0" * 64), ("no-esta.txt", suyo), ("../Bóveda Uno/b.txt", suyo)):
+        assert copia(ruta, h) is None
+    fuera = raiz.parent / "fuera.txt"                          # el mismo tamaño y la misma fecha, pero por un enlace
+    fuera.write_bytes(b"x" * len(texto))
+    st = p.stat()
+    os.utime(fuera, ns=(st.st_atime_ns, st.st_mtime_ns))
+    p.unlink()
+    p.symlink_to(fuera)
+    assert copia() is None
+    p.unlink()
+    assert copia() is None
+    _escribir(p, "El puerto abre al alba, y cierra tarde.")
+    assert copia() is None and lector.leido(V1, "b.txt", suyo)  # la entrada no cambia hasta la siguiente pasada
+
+
+def test_queda_dicho_cuando_acabo_la_ultima_pasada_y_que_no_pudo_mirar(arbol):
+    raiz, _, lector = arbol
+    assert lector.ultima_pasada() is None
+    lector.reloj = lambda: VIEJO + 1000
+    lector.pasada()
+    assert lector.ultima_pasada() == {"acabada": VIEJO + 1000, "avisos": []}
+    raiz.rename(raiz.with_name("sin-montar"))
+    lector.pasada()
+    raiz.with_name("sin-montar").rename(raiz)
+    assert lector.ultima_pasada()["avisos"] == [{"vault_id": "", "motivo": "raiz_no_disponible"}]
 
 
 def test_el_inventario_no_puede_vivir_en_el_origen(tmp_path):

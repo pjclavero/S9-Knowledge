@@ -42,13 +42,15 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import sqlite3
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Protocol
+from typing import BinaryIO, Callable, Iterable, Iterator, Protocol
 
 from s9k_contrato.ids import VAULT_ID_PATTERN, derive_id
 
@@ -92,6 +94,11 @@ CREATE TABLE IF NOT EXISTS omitidos (
     ruta TEXT NOT NULL,
     motivo TEXT NOT NULL,
     PRIMARY KEY (vault_id, ruta, motivo)
+);
+CREATE TABLE IF NOT EXISTS ultima_pasada (
+    uno INTEGER PRIMARY KEY CHECK (uno = 1),
+    acabada REAL NOT NULL,
+    avisos_json TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS documentos_id ON documentos (vault_id, document_id);
 CREATE TABLE IF NOT EXISTS observados (
@@ -266,6 +273,20 @@ class LectorBovedas:
 
     # ------------------------------------------------------------------ pasada
     def pasada(self) -> list[Suceso]:
+        """Una pasada, que deja dicho cuándo acabó y con qué avisos (`ultima_pasada`)."""
+        sucesos = self._pasada()
+        avisos = [{"vault_id": s.vault_id, "motivo": s.motivo} for s in sucesos if s.tipo == "aviso"]
+        with self._con() as c:
+            c.execute("INSERT OR REPLACE INTO ultima_pasada VALUES (1,?,?)", (self.reloj(), json.dumps(avisos)))
+        return sucesos
+
+    def ultima_pasada(self) -> dict | None:
+        """`acabada` (segundos desde 1970) y `avisos` (`vault_id` y `motivo`); `None` si aún no ha habido ninguna."""
+        with self._con() as c:
+            f = c.execute("SELECT acabada, avisos_json FROM ultima_pasada").fetchone()
+        return None if f is None else {"acabada": f["acabada"], "avisos": json.loads(f["avisos_json"])}
+
+    def _pasada(self) -> list[Suceso]:
         ahora = self.reloj()
         try:
             bovedas, sucesos = self.bovedas()
@@ -520,6 +541,39 @@ class LectorBovedas:
         """Los ficheros y carpetas que la última pasada no pudo leer, con su motivo: `ruta` y `motivo`."""
         with self._con() as c:
             return [dict(f) for f in c.execute("SELECT ruta, motivo FROM omitidos WHERE vault_id=? ORDER BY motivo, ruta", (vault_id,))]
+
+    def leido(self, vault_id: str, ruta: str, source_hash: str) -> dict | None:
+        """Su entrada del inventario, si lo último que se leyó de él fue ese contenido. No mira el disco."""
+        d = self.documentos(vault_id).get(ruta)
+        return d if d is not None and d["estado"] == "vigente" and d["source_hash"] == source_hash else None
+
+    def copiar_leido(self, vault_id: str, ruta: str, source_hash: str, destino: BinaryIO, maximo: int) -> bool:
+        """Copia el fichero si sigue siendo el que se leyó con ese contenido. Se abre UNA vez, sin seguir enlaces en ningún tramo, y se
+        comprueba lo que se ha abierto (tamaño y fecha, los del inventario), antes y después de copiarlo. No vuelve a calcular su hash."""
+        d, directorio = self.leido(vault_id, ruta, source_hash), self.bovedas()[0].get(vault_id)
+        tramos = ruta.split("/")
+        if d is None or directorio is None or d["tamano"] > maximo or {"", ".", ".."} & set(tramos):
+            return False
+
+        def el_mismo(fd: int) -> bool:
+            st = os.fstat(fd)
+            return stat.S_ISREG(st.st_mode) and (st.st_size, st.st_mtime_ns) == (d["tamano"], d["mtime_ns"])
+        fd = os.open(self.raiz, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for i, tramo in enumerate([directorio, *tramos]):
+                ultimo = i == len(tramos)
+                siguiente = os.open(tramo, os.O_RDONLY | os.O_NOFOLLOW | (os.O_NONBLOCK if ultimo else os.O_DIRECTORY), dir_fd=fd)
+                os.close(fd)
+                fd = siguiente
+            if not el_mismo(fd):
+                return False
+            quedan = d["tamano"]
+            while quedan and (trozo := os.read(fd, min(quedan, 1 << 20))):
+                destino.write(trozo)
+                quedan -= len(trozo)
+            return not quedan and el_mismo(fd)
+        finally:
+            os.close(fd)
 
     def hash_en_disco(self, vault_id: str, ruta: str) -> str | None:
         """El del fichero que hay ahora en esa ruta de la bóveda; `None` si no está o no se puede leer."""

@@ -5,7 +5,7 @@
 fastapi==0.168.4             # (MIT)
 uvicorn==0.58.0              # (BSD-3-Clause) sin extras: h11 y asyncio
 Jinja2==3.1.6                # (BSD-3-Clause)
-# python-multipart está autorizada y no se usa: los formularios no llevan ficheros y los lee la biblioteca estándar.
+python-multipart==0.0.37     # (Apache-2.0) solo para subir un documento; los demás formularios los lee la biblioteca estándar
 # Transitivas:
 starlette==1.11.2            # (BSD-3-Clause) fastapi
 annotated-doc==0.0.7         # (MIT) fastapi

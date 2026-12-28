@@ -1,7 +1,8 @@
 # Integración (Equipo B): funciones que llama la web
 
 Funciones de `s9k_integracion` pensadas para la web de administración. Todas trabajan sobre el estado local de la
-ingesta (cola e inventario en SQLite, fuera de las bóvedas); ninguna escribe en las bóvedas ni en Nextcloud. Las
+ingesta (cola e inventario en SQLite, fuera de las bóvedas); ninguna escribe en las bóvedas, salvo
+`AdministracionOrigenes.subir`, que añade un documento nuevo por Nextcloud donde se haya admitido. Las
 decisiones de una persona llevan siempre `autor` y `motivo` y quedan en el registro de decisiones de la cola
 (`Cola.registro_decisiones()`), en la misma transacción que las aplica.
 
@@ -113,23 +114,27 @@ mal formado no entra.
 
 ## Conexión a Nextcloud (`origenes.AdministracionOrigenes`)
 
-`AdministracionOrigenes(directorio)`; el directorio es del despliegue (0700, fuera del repositorio). Todo es **solo
-lectura**: el cliente solo hace `PROPFIND` con profundidad 1, sin redirecciones ni proxies. Por defecto, solo hacia la
+`AdministracionOrigenes(directorio)`; el directorio es del despliegue (0700, fuera del repositorio). Una conexión es
+de **solo lectura** mientras no se diga lo contrario (`admitir_subidas`): el cliente solo hace `PROPFIND` con profundidad 1 y,
+si las admite, `PUT` de un fichero nuevo (`subir`), sin redirecciones ni proxies. Por defecto, solo hacia la
 red propia (http o https). Un servidor en Internet se admite si es https (el certificado se valida contra su nombre al
 conectar) y quien administra lo confirma expresamente en el alta (`confirmar_publica` = el nombre de la conexión);
 entonces solo se conecta a direcciones públicas. http, solo en la red propia. Nunca al enlace local ni a los servicios
-de metadatos. No modifica Nextcloud ni el montaje. La ingesta sigue leyendo del montaje (`lector_bovedas`) y la conexión
+de metadatos. No sobrescribe, borra, mueve ni crea carpetas en Nextcloud, y no toca el montaje. La ingesta sigue leyendo del montaje (`lector_bovedas`) y la conexión
 real se hace en B08.
 
 | Función | Para qué |
 | --- | --- |
 | `alta(actor, *, nombre, url_webdav, usuario, raiz="", timeout_s=30.0, confirmar_publica=None) -> dict` | sin credencial; la dirección no puede llevar usuario ni clave; `confirmar_publica=nombre` para un servidor en Internet (solo https) |
 | `guardar_credencial(actor, nombre, valor) -> dict` / `borrar_credencial(actor, nombre)` | cifrada y ligada a la dirección; solo vuelve `existe` y `pista` |
-| `listar() -> list[dict]` / `ver(nombre) -> dict` | `url_webdav`, `usuario`, `raiz`, `solo_lectura`, `publica`, `credencial`, `ultima_prueba`, `avisos` (http sin cifrar o servidor en Internet) |
+| `listar() -> list[dict]` / `ver(nombre) -> dict` | `url_webdav`, `usuario`, `raiz`, `admite_subidas`, `publica`, `credencial`, `ultima_prueba`, `avisos` (http sin cifrar o servidor en Internet) |
 | `probar(actor, nombre) -> dict` | `ok`, `error` (código: `sin_credencial`, `autenticacion_rechazada`, `sin_permiso`, `raiz_no_encontrada`, `origen_no_disponible`, `respuesta_no_valida`…), `carpetas`, `momento` |
 | `listar_bovedas(nombre) -> dict` | `bovedas` (`vault_id` que les dará el lector y `carpeta`) y `descartadas` (`carpeta`, `motivo`) |
 | `baja(actor, nombre) -> None` | quita la conexión y su credencial; no toca el servidor ni lo ingerido |
 | `auditoria(limite=100) -> list[dict]` | cambios y pruebas, el más reciente primero, sin secretos |
+| `admitir_subidas(actor, nombre, admite)` | Si por esa conexión se pueden añadir documentos. Apagado al darla de alta |
+| `admite_subidas()` | Si alguna las admite, sin conectar con nadie |
+| `subir(actor, vault_id, nombre, fichero, tamano)` | Añade el documento por la única conexión que las admita y tenga esa bóveda. `SubidaRechazada` (con su código): no se ha subido. `SubidaSinConfirmar`: no se sabe; si es `SubidaPudoSustituir`, el servidor contestó como si hubiera guardado encima de otro. Si alguna conexión que las admite no se puede mirar, no sube por ninguna. Límite: con un servidor que no haga caso de `If-None-Match`, algo que aparezca con ese nombre entre el listado previo y el envío se sustituiría |
 
 ## Incidencias y métricas (`cola.Cola`, `control_worker.ControlWorker`)
 

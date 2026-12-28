@@ -2212,7 +2212,7 @@ def test_si_se_ofrece_otra_descripcion_que_se_llama_igual_no_se_cambia_sin_verla
 def test_ninguna_orden_de_una_boveda_se_da_sin_decir_desde_donde_ni_desde_una_vista_de_solo_lectura(w):
     """Recorre todas: una nueva tiene que declarar de cuáles es, y las que no son de una bóveda son estas y ninguna más."""
     otras = {ServicioOrdenes: dict.fromkeys(("metricas", "paradas", "levantar_parada", "proveedores", "origenes",
-                                               "carpetas_omitidas"), "sistema"),
+                                               "carpetas_omitidas", "salud"), "sistema"),
              AdministracionAccesos: {"exigir": "interna", "personajes_de": "interna", "quien_juega": "interna",
                                      **dict.fromkeys(("excepcionales", "revocar_excepcional"), "excepcional")},
              Autenticacion: declaradas(Autenticacion)}
@@ -3432,7 +3432,8 @@ def test_una_boveda_se_prepara_antes_de_leer_nada_y_entonces_se_dan_permisos_y_s
         w.fichero(f"../{nueva}/{f}")
     w.pasadas()
     t = w.cola.reclamar("prueba")
-    w.cola.terminar(t["job_id"], t["bloqueado_por"], JobState.fallido, incidencias=[{"code": "respuesta_no_valida", "message_es": "no contestó", "retryable": False}])
+    w.cola.terminar(t["job_id"], t["bloqueado_por"], JobState.fallido,
+                    incidencias=[{"code": "respuesta_no_valida", "message_es": "no contestó", "retryable": False}])
     assert o.progreso_boveda(d, nueva, raiz).por_estado == {"fallido": 1}
     assert [(x.ruta, x.mensaje_es) for x in o.incidencias(d, nueva, raiz)] == [("uno.md", "no contestó")]
     assert [(x.ruta, x.motivo) for x in o.omitidos(d, nueva, raiz)] == [("plano.dwg", "formato_no_soportado")]

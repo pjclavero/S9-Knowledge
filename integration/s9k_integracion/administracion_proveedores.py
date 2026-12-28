@@ -650,6 +650,19 @@ class AdministracionProveedores:
                               coste_eur=r["coste_eur"], pared_s=0.0)
         return r
 
+    def modelos_locales(self) -> list[dict[str, Any]]:
+        """Los Ollama activados, para preguntarles con `modelo_contesta`. Sin conectar con ninguno."""
+        return [{"proveedor_id": pid, "modelo": cfg.model} for pid, f in sorted(self._leer()["proveedores"].items())
+                for cfg in [self._cfg(f)] if cfg.enabled and cfg.local and cfg.kind == ProviderKind.ollama]
+
+    def modelo_contesta(self, proveedor_id: str) -> dict[str, Any]:
+        """Si contesta ese Ollama y tiene su modelo. No lo carga ni anota nada; a uno externo no se le pregunta."""
+        if proveedor_id not in {x["proveedor_id"] for x in self.modelos_locales()}:
+            raise ConfiguracionInvalida("no es un modelo local activado")
+        f = self._leer()["proveedores"][proveedor_id]
+        r = self._probar_ollama(self._cfg(f), f["base_url"])
+        return {"contesta": bool(r.get("ok")), "error": r.get("error")}
+
     # ------------------------------------------------------------------ historial de uso
     def uso(self, **filtros: Any) -> list[dict[str, Any]]:
         """Últimas llamadas (`HistorialUso.consultar`: vault_id, proveedor_id, quien, desde, hasta, limite)."""

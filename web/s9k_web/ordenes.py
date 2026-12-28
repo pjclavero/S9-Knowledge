@@ -17,7 +17,8 @@ import sqlite3
 import uuid
 from dataclasses import replace
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
+from functools import partial
+from typing import Any, BinaryIO, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from pydantic import ValidationError
 
@@ -47,7 +48,7 @@ from s9k_contrato.publicacion import (
 from s9k_contrato.web import ContextoLector, Permiso
 from s9k_integracion.administracion_proveedores import AdministracionProveedores
 from s9k_integracion.cola import ParadasSinVer
-from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro
+from s9k_integracion.errores import ErrorIntegracion, RegresoCambiado as RegresoYaEsOtro, SubidaPudoSustituir, SubidaRechazada, SubidaSinConfirmar
 from s9k_integracion.escritor import EscritorCanonico, catalogo, fuentes, modelo as M
 from s9k_integracion.escritor.alcance import (A_ALGUIEN, DE_FORMA_DIRECTA, Alcance, abiertas_sin_cita, con_todo_lo_suyo, dejan_de_leer, denegado_por,
                                               planificar_correccion, siguen_revelados, siguen_sin_verse, vale_tambien)
@@ -71,11 +72,12 @@ from .base import Base, motivo_valido
 from .directorio import GESTION, AdministracionAccesos
 from .errores import (AbiertasSinCita, AbiertoEnOtroAmbito, AbrirUnoAUno, AmbitoNoDisponible, AmbitoYaRegistrado, AplicadaEnParte, CierreSinVer,
                       ClasificacionCambiada, DeshacerAntesOtra, DeshacerSinVer, DocumentoMasReservado, ErrorLectura, FaltaDecidir, NoSePuedeDeshacer,
-                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, OrdenNoAplicable, OtraParada, PeticionInvalida,
-                      RegresoCambiado, RevelacionNoAdmitida, SiguenRevelados, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia,
+                      FaltanPiezas, HayMasPorDecidir, NoDisponible, NoEncontrado, NoSePuedeCorregir, NoSePuedeSubir, OrdenNoAplicable, OtraParada, PeticionInvalida,
+                      PudoSustituirse, RegresoCambiado, RevelacionNoAdmitida, SiguenRevelados, SinConfirmar, SinDestinatarios, SinPermiso, SoloVistaPrevia,
                       VistaCambiada)
 from .instantanea import ETIQUETAS, Instantanea, Registro
 from .proyeccion import DE_LO_QUE_PASO, NO_COINCIDEN, Proyeccion, es_deshacible, vista_ambito
+from .salud import Sondas
 from .servicio import ServicioLectura
 from .trabajos import CANCELABLES, REANUDABLES, Trabajos
 from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIGNAR_DIRECCION,
@@ -85,10 +87,11 @@ from .textos import (AL_REGISTRAR_MIEMBRO, AL_REGISTRAR_SESION, AL_REVELAR, ASIG
 from .vista import DesdeUnaVista, de_una_boveda, del_sistema, todas_declaradas
 from .vistas import (AlcanceView, AmbitoCreadoView, AmbitoView, CambiosView, DejaDeLeerView, DesaparecidoView, DeshacerView, ElementoVisible,
                      FragmentoView, GrupoView, IgualView,
-                     CierreDescripcionView, IncidenciaView, LlegaView, RegistrarView, ReveladoAView, RevelarView, SesionView, SigueReveladoView, SigueSinVerseView,
+                     CierreDescripcionView, IncidenciaView, LlegaView, ModeloSaludView,
+                     RegistrarView, ReveladoAView, RevelarView, SesionView, SigueReveladoView, SigueSinVerseView,
                      NombreLegibleView, OmitidoView, ParadasView, PausaView, PiezaCerradaView, PiezaConNombreView, PiezaSinCitaView, PiezaView, ProcesarView,
                      ProgresoBovedaView,
-                     ProgresoDocumentoView, RegresoView, TrabajoView, ValeTambienView)
+                     ProgresoDocumentoView, RegresoView, SaludView, TrabajoView, ValeTambienView)
 
 _CON_AMBITO = frozenset({T.nombre, T.alias, T.descripcion, T.evento})
 _NOMBRES = frozenset({T.nombre, T.alias})
@@ -112,9 +115,9 @@ CONSULTAS_PROVEEDORES = frozenset({"listar", "ver", "ajustes", "auditoria", "cos
 CAMBIOS_PROVEEDORES = frozenset({
     "alta", "editar", "baja", "permitir_externos", "activar", "guardar_credencial", "borrar_credencial", "aceptar_privado",
     "retirar_privado", "autorizar_en_evaluacion", "retirar_de_evaluacion", "seleccionar", "probar"})
-#: Las de `AdministracionOrigenes` (Nextcloud, solo lectura). `probar` y `listar_bovedas` se conectan.
+#: Las de `AdministracionOrigenes` (Nextcloud). Subir un documento no es de ellas: va con `subir_documento`. `probar` y `listar_bovedas` se conectan.
 CONSULTAS_ORIGENES = frozenset({"listar", "ver", "auditoria", "listar_bovedas"})
-CAMBIOS_ORIGENES = frozenset({"alta", "guardar_credencial", "borrar_credencial", "baja", "probar"})
+CAMBIOS_ORIGENES = frozenset({"alta", "guardar_credencial", "borrar_credencial", "baja", "probar", "admitir_subidas"})
 
 
 #: Lo que tiene nivel propio y se enseña al cerrar un documento. Los fragmentos se enseñan por sus citas.
@@ -308,7 +311,7 @@ class ServicioOrdenes(DesdeUnaVista):
                  reloj: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self._lectura, self._escritor, self._b, self._reloj = lectura, escritor, base, reloj
         self._trabajos, self._proveedores, self._origenes, self._cuentas = trabajos, proveedores, origenes, Autenticacion(base)
-        self._accesos = AdministracionAccesos(base, lectura)
+        self._accesos, self._sondas = AdministracionAccesos(base, lectura), Sondas()
 
     # ------------------------------------------------------------- camino común
     def _autorizar(self, persona_id: str, vault_id: str, ambito_id: str, permiso: Permiso | frozenset[Permiso]) -> _Contexto:
@@ -368,6 +371,9 @@ class ServicioOrdenes(DesdeUnaVista):
             cerrar("rechazada", codigos=getattr(e, "codigos", []),
                    **({"aplicadas": len(e.aplicadas), "pendientes": len(e.pendientes), "sin_confirmar": len(e.sin_confirmar)}
                       if isinstance(e, AplicadaEnParte) else {}))
+            raise
+        except SinConfirmar as e:
+            cerrar("sin_confirmar", codigos=[type(e).__name__])
             raise
         except ErrorLectura as e:
             if cx is not None and cx.solicitada:
@@ -1497,6 +1503,21 @@ class ServicioOrdenes(DesdeUnaVista):
         self._cuentas.exigir_sistema(persona_id)
         return self._con_trabajos().carpetas_omitidas()
 
+    @del_sistema
+    def salud(self, persona_id: str) -> SaludView:
+        """Si funciona cada parte, para quien administra el sistema. Pregunta a los modelos locales qué tienen, sin cargar ninguno. La que no
+        contesta a tiempo cuenta como que no contesta."""
+        self._cuentas.exigir_sistema(persona_id)
+        nada = {"worker_vivo": None, "ultima_senal": None, "leyendo": None, "ultima_pasada": None, "avisos": []}
+        ps = [] if self._proveedores is None else self._proveedores.modelos_locales()
+        tarde = {"contesta": False, "error": "No ha contestado a tiempo."}
+        r = self._sondas.preguntar({
+            "publicado": self._lectura.contesta, **({"carpetas": self._trabajos.carpetas} if self._trabajos is not None else {}),
+            **{f"modelo {x['proveedor_id']}": partial(self._proveedores.modelo_contesta, x["proveedor_id"]) for x in ps}})
+        return SaludView(**(nada if self._trabajos is None else self._trabajos.salud()), publicado=bool(r["publicado"]),
+                         carpetas=(r["carpetas"] or "no_se_lee") if "carpetas" in r else None,
+                         modelos=[ModeloSaludView(**x, **(r[f"modelo {x['proveedor_id']}"] or tarde)) for x in ps])
+
     def _de_trabajo(self, persona_id: str, vault_id: str, ambito_id: str, job_id: str, accion: str, motivo: str, estados,
                     hacer: Callable[[_Contexto, TrabajoView], Any]) -> None:
         motivo, t = motivo_valido(motivo), self._con_trabajos()
@@ -1626,6 +1647,36 @@ class ServicioOrdenes(DesdeUnaVista):
             cx.solicitar()
             with _sin_detalles():
                 self._con_trabajos().control.procesar_boveda(vault_id)
+
+    @de_una_boveda
+    def admite_subidas(self, persona_id: str, vault_id: str) -> bool:
+        """Si se ofrece `subir_documento`, a quien podría darla. Sin conectar con el servidor."""
+        self._autorizar(persona_id, vault_id, ambito_raiz(vault_id), Permiso.dirigir)
+        try:
+            return self._origenes is not None and self._origenes.admite_subidas()
+        except ErrorIntegracion:                              # las conexiones no se pueden leer: lo dice su pantalla
+            return False
+
+    @de_una_boveda
+    def subir_documento(self, persona_id: str, vault_id: str, nombre: str, fichero: BinaryIO, tamano: int, motivo: str) -> None:
+        """Lo añade a la carpeta de la bóveda en Nextcloud, sin sobrescribir nada. Entra como cualquier otro: lo encuentra el lector y queda sin
+        clasificar. Quien dirige la bóveda entera, y solo por una conexión que las admita. El nombre no va al registro.
+        LÍMITE: si ya hay algo con ese nombre se le dice, aunque en la web no lo vea; sin decirlo no sabría qué cambiar."""
+        motivo, raiz = motivo_valido(motivo), ambito_raiz(vault_id)
+        with self._orden(persona_id, vault_id, raiz, Permiso.dirigir, "subir_documento", None, motivo=motivo) as cx:
+            if self._origenes is None:
+                raise NoSePuedeSubir("sin_conexion")
+            cx.solicitar()
+            try:
+                self._origenes.subir(persona_id, vault_id, nombre, fichero, tamano)
+            except SubidaRechazada as e:
+                raise NoSePuedeSubir(e.codigo) from None
+            except SubidaPudoSustituir:
+                raise PudoSustituirse from None
+            except SubidaSinConfirmar:                        # `_orden` lo anota y lo dice así
+                raise
+            except ErrorIntegracion as e:                      # antes de enviar nada
+                raise NoSePuedeSubir(e.codigo) from None
 
     @de_una_boveda
     def pausar(self, persona_id: str, motivo: str, vault_id: str | None = None) -> bool:
