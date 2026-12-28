@@ -2758,6 +2758,13 @@ MUTACIONES = [
     ('WF16', 'la guarda en la fase LLM gasta reintentos', 'worker.py',
      '        if exc is not None and es_espera_del_entorno(exc):', '        if False:',
      'tests/test_worker_fases.py::test_guarda_denegando_con_ollama_y_busqueda_reales_el_trabajo_espera_entero'),
+    # Arranque con una parada en pie y sin E5 (VM110).
+    ('WF17', 'con la parada en pie se construyen los proveedores al arrancar', 'orden_worker.py',
+     '    if administracion is not None and cola.parada() is None:', '    if administracion is not None:',
+     'tests/test_worker_fases.py::test_con_la_parada_en_pie_no_se_tocan_proveedores_y_se_siguen_revisando_carpetas'),
+    ('WF18', 'sin E5 al arrancar sale con traza', 'orden_worker.py',
+     '            if not str(exc).startswith("embeddings_no_disponibles"):', '            if True:',
+     'tests/test_worker_fases.py::test_sin_e5_al_arrancar_sale_con_codigo_2_y_su_motivo'),
 ]
 
 

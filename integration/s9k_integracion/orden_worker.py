@@ -165,13 +165,21 @@ def _construir(cfg: dict[str, Any], escritor: Any):
     worker = Worker(cola=cola, raiz=Path(cfg["raiz"]), escritor=escritor, crear_lookup=crear_lookup,
                     evaluacion=cfg["evaluacion"], fabrica_motor=fabrica, motor_spec=motor, administracion=administracion,
                     worker_id=str(cfg.get("worker_id", "worker")), dir_reanudacion=estado / "reanudacion-ocr", **kw)
-    if administracion is not None:
-        # Al arrancar: sin proveedor activo, o con uno que el coordinador no vería, código 2 con su motivo (sin traza).
+    # Con una parada en pie no se toca ningún proveedor (ni Ollama ni E5): el ciclo revisa las carpetas y sale con 7,
+    # y un proveedor mal puesto no tapa la parada con un 2. Los proveedores se comprueban al levantarla.
+    if administracion is not None and cola.parada() is None:
+        # Al arrancar: sin proveedor activo, con uno que el coordinador no vería o sin el E5 que declara la
+        # instalación, código 2 con su motivo (sin traza).
         try:
             worker.conjunto()
         except ProveedorNoDisponible as exc:
             raise ConfiguracionInvalida(f"sin proveedor activo: {exc}; actívese uno en la administración de "
                                         "proveedores: el servicio vuelve a intentarlo solo cada minuto") from None
+        except ParadaFinal as exc:
+            if not str(exc).startswith("embeddings_no_disponibles"):
+                raise
+            raise ConfiguracionInvalida(f"{exc}; corríjase S9K_E5_DIR en la instalación: el servicio vuelve a "
+                                        "intentarlo solo cada minuto") from None
     return lector, worker
 
 

@@ -23,6 +23,7 @@ from s9k_integracion.worker import (EN_ESPERA_GUARDA, ProveedoresInvalidos, Work
 
 from test_cola_worker import TEXTO, EscritorDoble, MotorDoble, Muerte, entorno  # noqa: F401 - fixture
 from test_administracion_proveedores import adm  # noqa: F401 - fixture
+from test_orden_worker import _main as main_orden, cfg  # noqa: F401 - fixture
 
 ESPEC = "test_worker_fases:crear_motor"
 
@@ -468,3 +469,36 @@ def test_guarda_denegando_con_ollama_y_busqueda_reales_el_trabajo_espera_entero(
     t = cola.trabajo(job)
     assert t["estado"] == "completo_sin_hechos" and int(t["reintentos"]) == 0 and cola.progreso(job).chunks_failed == 0
     assert ollama.peticiones == []
+
+
+# ------------------------------------------------------------------ arranque con una parada en pie (VM110, 28-12)
+def test_con_la_parada_en_pie_no_se_tocan_proveedores_y_se_siguen_revisando_carpetas(cfg, tmp_path, capsys,
+                                                                                      monkeypatch):
+    """Con la cola detenida, el arranque no construye proveedores (ni pregunta a Ollama cada minuto) y un proveedor
+    mal puesto no tapa la parada con un 2: sale con 7. La revisión de carpetas sigue haciéndose."""
+    from s9k_integracion.administracion_proveedores import AdministracionProveedores
+    from s9k_integracion.cola import Cola
+    llamadas = []
+
+    def construir(self, **_):
+        llamadas.append(1)
+        raise ProveedorNoDisponible("no hay proveedor de generación disponible")
+    monkeypatch.setattr(AdministracionProveedores, "construir", construir)
+    c = {**cfg, "proveedores": str(tmp_path / "proveedores")}
+    (tmp_path / "estado").mkdir(exist_ok=True)
+    cola = Cola(tmp_path / "estado" / "cola.db")
+    cola.detener(None, "otro-worker", "guarda_emergencia: prueba")
+    for _ in range(2):
+        recursos.reiniciar_proceso()
+        rc, r = main_orden(tmp_path, c, capsys=capsys)
+        assert rc == 7 and "cola detenida" in r["parada"]
+    assert llamadas == []
+    assert len(cola.trabajos()) == 1                     # el documento estable entró en la cola: se revisaron carpetas
+
+
+def test_sin_e5_al_arrancar_sale_con_codigo_2_y_su_motivo(cfg, tmp_path, capsys, monkeypatch):
+    """El E5 que declara la instalación (`S9K_E5_DIR`) y no está: código 2 con su motivo, no una traza."""
+    monkeypatch.setenv("S9K_E5_DIR", str(tmp_path / "sin-e5"))          # sin modules.json
+    rc, r = main_orden(tmp_path, {**cfg, "proveedores": str(tmp_path / "proveedores")}, capsys=capsys)
+    assert rc == 2 and "embeddings_no_disponibles" in r["error"] and "S9K_E5_DIR" in r["error"]
+    assert recursos._PROCESO["parada"] is None
