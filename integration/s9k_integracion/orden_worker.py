@@ -11,9 +11,15 @@ Configuración (JSON, por fichero; nunca secretos, que viven en el almacén cifr
      "worker_id": "worker-1", "estable_s": 120, "espera_s": 60, "plazo_s": 7200, "latido_s": 30,
      "huerfanos_s": 300, "max_bytes": 536870912, "max_caracteres": 4000}
 
+Opcionales con el valor medido con er9 por defecto: `max_caracteres` 1200, `max_caracteres_ventana` 1200,
+`max_salida_tokens` 3072 y `lote_fragmentos` 1 (cada lote cubre ventanas completas y se publica al terminar);
+`retener_intermedios_s`, `caducidad_intermedios_s` y `limpieza_cada_s`, la retención de los intermedios. El worker NO
+se lanza bajo `recursos ejecutar`: con `S9K_RECURSOS_DIR` toma él sus reservas por fase (Stanza en un proceso hijo con
+`stanza_coref`; el modelo con `fase_llm`), y nunca las dos a la vez.
+
 `evaluacion` es obligatoria (B02.4, H1, H2 o no-es-evaluacion). `motor` es `modulo:objeto` y se carga con
-`comprobacion.cargar_motor` (por `recursos.carga_pesada`: lánzala bajo `python -m s9k_integracion.recursos
-ejecutar --tipo … -- …`); `proveedores`, el directorio de la administración de proveedores. El escritor no se
+`worker.cargar_motor_llm` (por `recursos.carga_pesada`, familia `llm` y sin Stanza; el análisis de Stanza lo hace un
+proceso hijo del worker); `proveedores`, el directorio de la administración de proveedores. El escritor no se
 elige por configuración (un fichero no decide qué código se importa): es el de B06, `s9k_integracion.escritor`
 (`crear_escritor(**escritor_opciones)`), o el que se inyecte al llamar a `main`/`ejecutar_orden`. Del escritor salen
 también la búsqueda sobre lo PUBLICADO para el motor (`escritor.crear_lookup(proveedores)`, obligatoria: sin ella el
@@ -48,7 +54,9 @@ from .politica import EVALUACIONES
 
 SALIDA_OK, SALIDA_INCOMPLETA, SALIDA_CONFIG, SALIDA_DEPENDENCIA, SALIDA_PARADA = 0, 1, 2, 3, 7
 CAMPOS = {"raiz", "estado", "evaluacion", "motor", "proveedores", "worker_id", "estable_s", "espera_s",
-          "plazo_s", "latido_s", "huerfanos_s", "max_bytes", "max_caracteres", "escritor_opciones"}
+          "plazo_s", "latido_s", "huerfanos_s", "max_bytes", "max_caracteres", "escritor_opciones",
+          "lote_fragmentos", "max_caracteres_ventana", "max_salida_tokens", "retener_intermedios_s",
+          "caducidad_intermedios_s", "limpieza_cada_s"}
 OBLIGATORIOS = {"raiz", "estado", "evaluacion"}
 _SECRETO = re.compile(r"(clave|secret|token|passw|contrase|api[_-]?key|credencial|bearer|auth)", re.IGNORECASE)
 INCOMPLETOS = {"parcial", "fallido"}
@@ -129,16 +137,17 @@ def _construir(cfg: dict[str, Any], escritor: Any):
     if cfg.get("proveedores"):
         from .administracion_proveedores import AdministracionProveedores
         administracion = AdministracionProveedores(cfg["proveedores"])
-    motor = cfg.get("motor")
-    fabrica = None
-    if motor:
-        from .comprobacion import cargar_motor
-        fabrica = lambda: cargar_motor(motor)  # noqa: E731 - perezoso: la carga pasa por carga_pesada
+    from .worker import MOTOR_POR_DEFECTO, VENTANA_MEDIDA, cargar_motor_llm
+    motor = cfg.get("motor") or MOTOR_POR_DEFECTO
+    ventana = int(cfg.get("max_caracteres_ventana", VENTANA_MEDIDA))
+    # Perezoso y SIN Stanza: el worker es la fase LLM; el análisis de Stanza va en su proceso hijo.
+    fabrica = lambda: cargar_motor_llm(motor, ventana)  # noqa: E731
     kw = {k: float(cfg[k]) for k in ("plazo_s", "latido_s", "huerfanos_s", "retener_intermedios_s",
                                      "caducidad_intermedios_s", "limpieza_cada_s") if k in cfg}
-    kw.update({k: int(cfg[k]) for k in ("max_bytes", "max_caracteres") if k in cfg})
+    kw.update({k: int(cfg[k]) for k in ("max_bytes", "max_caracteres", "lote_fragmentos", "max_caracteres_ventana",
+                                        "max_salida_tokens") if k in cfg})
     worker = Worker(cola=cola, raiz=Path(cfg["raiz"]), escritor=escritor, crear_lookup=crear_lookup,
-                    evaluacion=cfg["evaluacion"], fabrica_motor=fabrica, administracion=administracion,
+                    evaluacion=cfg["evaluacion"], fabrica_motor=fabrica, motor_spec=motor, administracion=administracion,
                     worker_id=str(cfg.get("worker_id", "worker")), dir_reanudacion=estado / "reanudacion-ocr", **kw)
     return lector, worker
 
