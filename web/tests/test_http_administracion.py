@@ -68,6 +68,33 @@ def test_el_procesamiento_ensena_el_avance_y_dice_si_algo_se_mueve(w):
     assert vivo() == "si"
 
 
+def test_el_estado_dice_que_se_ha_parado_y_desde_cuando(w, monkeypatch):
+    app, ruta = montar(w), "/administracion/estado"
+    raiz = dentro(app, "raíz")
+    lee = lambda: " ".join(a_la_vista(raiz.ver(ruta).texto).split())  # noqa: E731
+
+    def hace_una_hora() -> None:
+        with w.lector._con() as c:
+            c.execute("UPDATE ultima_pasada SET acabada = acabada - 3600")
+    assert "Nunca ha dado señales" in lee() and dentro(app, "general").ver(ruta).estado == 403
+    w.fichero("largo.txt")
+    w.pasadas()
+    assert "En marcha." in lee() and "sin nada a medio leer" in lee() and "Se puede leer." in lee() and " Contesta." in lee()
+    hace_una_hora()
+    assert "Sin señales desde" in lee() and "En marcha." not in lee()
+    w.cola.reclamar("prueba")                                 # mientras lee uno largo no hay pasadas
+    assert "En marcha." in lee() and "leyendo 1 documento" in lee()
+    w.origen.parent.rename(w.origen.parent.with_name("sin-montar"))
+    w.lector.pasada()
+    assert "No se puede leer" in lee() and "La carpeta de las bóvedas no contesta" in lee()
+
+    def caido(*_):
+        raise RuntimeError("no hay conexión con nada")
+    monkeypatch.setattr(w.mundo.almacen, "leer_con", caido)
+    monkeypatch.setattr(w.proveedores, "modelos_locales", lambda: [{"proveedor_id": "casa", "modelo": "m", "contesta": False, "error": "no responde"}])
+    assert "No contesta No se puede consultar" in lee() and "casa (m): No contesta no responde" in lee() and "con nada" not in lee()
+
+
 def test_la_pagina_que_se_actualiza_sola_no_alarga_la_sesion(w):
     app = montar(w)
     con_la_cola_en_marcha(w)

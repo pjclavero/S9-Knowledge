@@ -122,6 +122,7 @@ from .vistas import (
     ParejaView,
     ParticipanteView,
     OrdenQueDeniegaView,
+    PaginaOriginal,
     PiezaSinCitaView,
     PiezaView,
     PropuestaRevelacionView,
@@ -1344,6 +1345,22 @@ class Proyeccion:
                 r["texto"] if etiqueta == M.DESCRIPCION else texto, self.nivel_visto(etiqueta, r), espera,
                 bool(r.get("hereda_de") or r.get("cautela_de")), hecho.vista.model_dump_json() if hecho is not None else None])
         return res
+
+    def lee_entero(self, documento_id: str) -> bool:
+        """¿Puede ver sus páginas tal como están? En ellas está todo: lo de los fragmentos que no ve, y lo que aún nadie ha clasificado o no se
+        llegó a leer. Hace falta ver el documento, lo sin clasificar de su ámbito y cada fragmento y cita, también de otras versiones."""
+        d = self._b.nodo(M.DOCUMENTO, documento_id)
+        return d is not None and self._ve(M.DOCUMENTO, documento_id) and self.sin_clasificar_visible(self._b.vault_id, d["ambito_id"]) and all(
+            self._por_su_nivel(e, r) for e in (M.FRAGMENTO, M.EVIDENCIA) for r in self._b.buscar(e, "document_id", [documento_id]))
+
+    def pagina_de(self, evidence_id: str) -> PaginaOriginal | None:
+        """La de una cita, si puede verla entera."""
+        i = self.documento_de(evidence_id)
+        if i is None or not self.lee_entero(i):
+            return None
+        e, d = self._b.nodo(M.EVIDENCIA, evidence_id), self._b.nodo(M.DOCUMENTO, i)
+        return None if e.get("pagina") is None or not d.get("ruta") else PaginaOriginal(
+            vault_id=self._b.vault_id, ruta=d["ruta"], source_hash=e["source_hash"], pagina=e["pagina"])
 
     def sin_clasificar_visible(self, vault_id: str, ambito_id: str) -> bool:
         """¿Vería algo sin clasificar de ese ámbito? Decide la regla única (cuarentena sin niveles conocidos)."""

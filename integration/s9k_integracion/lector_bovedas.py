@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -92,6 +93,11 @@ CREATE TABLE IF NOT EXISTS omitidos (
     ruta TEXT NOT NULL,
     motivo TEXT NOT NULL,
     PRIMARY KEY (vault_id, ruta, motivo)
+);
+CREATE TABLE IF NOT EXISTS ultima_pasada (
+    uno INTEGER PRIMARY KEY CHECK (uno = 1),
+    acabada REAL NOT NULL,
+    avisos_json TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS documentos_id ON documentos (vault_id, document_id);
 CREATE TABLE IF NOT EXISTS observados (
@@ -266,6 +272,20 @@ class LectorBovedas:
 
     # ------------------------------------------------------------------ pasada
     def pasada(self) -> list[Suceso]:
+        """Una pasada, que deja dicho cuándo acabó y con qué avisos (`ultima_pasada`)."""
+        sucesos = self._pasada()
+        avisos = [{"vault_id": s.vault_id, "motivo": s.motivo} for s in sucesos if s.tipo == "aviso"]
+        with self._con() as c:
+            c.execute("INSERT OR REPLACE INTO ultima_pasada VALUES (1,?,?)", (self.reloj(), json.dumps(avisos)))
+        return sucesos
+
+    def ultima_pasada(self) -> dict | None:
+        """`acabada` (segundos desde 1970) y `avisos` (`vault_id` y `motivo`); `None` si aún no ha habido ninguna."""
+        with self._con() as c:
+            f = c.execute("SELECT acabada, avisos_json FROM ultima_pasada").fetchone()
+        return None if f is None else {"acabada": f["acabada"], "avisos": json.loads(f["avisos_json"])}
+
+    def _pasada(self) -> list[Suceso]:
         ahora = self.reloj()
         try:
             bovedas, sucesos = self.bovedas()
@@ -520,6 +540,23 @@ class LectorBovedas:
         """Los ficheros y carpetas que la última pasada no pudo leer, con su motivo: `ruta` y `motivo`."""
         with self._con() as c:
             return [dict(f) for f in c.execute("SELECT ruta, motivo FROM omitidos WHERE vault_id=? ORDER BY motivo, ruta", (vault_id,))]
+
+    def fichero_leido(self, vault_id: str, ruta: str, source_hash: str) -> Path | None:
+        """El fichero, si sigue siendo el que se leyó con ese contenido; `None` si ya no está o ha cambiado. No vuelve a calcular su hash:
+        compara tamaño y fecha con los del inventario."""
+        d = self.documentos(vault_id).get(ruta)
+        if d is None or d["estado"] != "vigente" or d["source_hash"] != source_hash:
+            return None
+        try:
+            directorio = self.bovedas()[0].get(vault_id)
+            if directorio is None:
+                return None
+            p = (self.raiz / directorio / ruta).resolve()
+            st = p.stat()
+        except OSError:
+            return None
+        mismo = self.raiz / directorio in p.parents and (st.st_size, st.st_mtime_ns) == (d["tamano"], d["mtime_ns"])
+        return p if mismo else None
 
     def hash_en_disco(self, vault_id: str, ruta: str) -> str | None:
         """El del fichero que hay ahora en esa ruta de la bóveda; `None` si no está o no se puede leer."""

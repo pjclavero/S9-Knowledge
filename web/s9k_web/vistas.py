@@ -204,6 +204,15 @@ class CitaView(Modelo):
     documento: DocumentoView
 
 
+class PaginaOriginal(Modelo):
+    """De dónde sale la imagen de una página. No se envía: lleva lo que el servidor necesita para dibujarla."""
+
+    vault_id: str
+    ruta: str
+    source_hash: str
+    pagina: int
+
+
 class DocumentoLeidoView(Modelo):
     """Lo que este lector puede leer de un documento: las citas de lo que ve, en orden. No dice si hay más texto."""
 
@@ -475,6 +484,26 @@ class ParadaView(Modelo):
     motivo: str
     job_id: ObjId | None = None
     desde: float
+
+
+class ModeloSaludView(Modelo):
+    proveedor_id: str
+    modelo: str
+    contesta: bool
+    error: str | None = None
+
+
+class SaludView(Modelo):
+    """Si funciona cada parte de la instalación, sin nada de ninguna bóveda. Lo que no se sabe va a `None`."""
+
+    worker_vivo: bool | None = Field(description="Ha dado señales hace poco: una pasada, o el latido de lo que está leyendo.")
+    ultima_senal: float | None
+    leyendo: int | None = Field(description="Trabajos en marcha.")
+    ultima_pasada: float | None
+    avisos: list[OmitidoView] = Field(description="Lo que la última pasada no pudo mirar; `ruta`, la bóveda, o vacía si es todo.")
+    carpetas: bool | None = Field(description="Se puede leer la carpeta de las bóvedas.")
+    publicado: bool = Field(description="Contesta la base de lo publicado.")
+    modelos: list[ModeloSaludView]
 
 
 class ParadasView(Modelo):

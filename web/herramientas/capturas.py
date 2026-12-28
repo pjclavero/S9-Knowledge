@@ -208,6 +208,7 @@ def lecturas(w: Puesto) -> list[Pagina]:
         Pagina("con-su-personaje", "jugador", entidad, f"{DE_P1}&personaje={ANA}"),
         Pagina("procesamiento", "general", B + "/procesamiento"), Pagina("incidencias", "general", B + "/incidencias"),
         Pagina("registro-ambito", "administradora", B + "/registro"), Pagina("registro", "raíz", "/administracion/registro"),
+        Pagina("estado", "raíz", "/administracion/estado"),
         Pagina("cola", "raíz", "/administracion/cola"), Pagina("consumo", "raíz", "/administracion/uso", "?dias="),
         Pagina("consumo-por-boveda", "raíz", "/administracion/uso", "?dias=&por=vault_id"),
         Pagina("proveedores", "raíz", "/administracion/proveedores"), Pagina("proveedor-propio", "raíz", "/administracion/proveedores/{proveedor_id}"),
@@ -475,8 +476,9 @@ def retratar(chrome: Chrome, direccion: str, p: Pagina, ruta: str, modo: str, os
 
 # ------------------------------------------------------------- principal
 def sin_retratar(app, ps: list[Pagina]) -> set[str]:
-    """Una pantalla nueva sin su imagen es un fallo. La vecindad no es una página: la pide el dibujo del grafo; ni «al día»: la pide el procesamiento."""
-    return set(rutas(app, "GET")) - {p.ruta for p in ps} - {B + "/entidades/{entity_id}/vecindad", B + "/procesamiento/al-dia"}
+    """Una pantalla nueva sin su imagen es un fallo. La vecindad no es una página: la pide el dibujo del grafo; ni «al día»: la pide el procesamiento;
+    ni la imagen de una página: la enseña la cita, y aquí no hay ningún PDF."""
+    return set(rutas(app, "GET")) - {p.ruta for p in ps} - {B + "/entidades/{entity_id}/vecindad", B + "/procesamiento/al-dia", B + "/cita/{evidence_id}/pagina"}
 
 
 def main(carpeta: str) -> int:

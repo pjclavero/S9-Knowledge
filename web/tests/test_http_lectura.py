@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import sqlite3
+import subprocess
 from enum import StrEnum
 from pathlib import Path
 
@@ -17,6 +19,8 @@ from mundo import ANA, BRUNO, P1_, P2_, R, SOMBRA, TREGUA, V, Lote, Mundo, deriv
 from ocultaciones import reservado_por_una_frase
 from puesto import CLAVE, Puesto
 from s9k_contrato import comun, conocimiento, ejecucion, publicacion
+from s9k_integracion.escritor import modelo as M
+from s9k_web import paginas
 from s9k_web.http import etiquetas
 from s9k_web.http.aplicacion import CABECERAS
 from s9k_web.http.rutas_boveda import EN_SU_TIPO
@@ -26,6 +30,10 @@ NUNCA = {p: derive_id(p, V, "nunca existió") for p in ("ent", "clm", "amb", "do
 NUNCA["aviso"] = "0" * 40                                      # el de un aviso no lleva prefijo: es una huella del escritor
 #: Órdenes y gestión. Se responde lo mismo exista o no lo pedido: 403 a quien no tiene el permiso, 404 a quien lo tiene en otro ámbito.
 DE_ORDEN = ("/clasificar/", "/corregir/", "/revelar/", "/personajes/", "}/ambito", "/fragmentos", "/avisos", "/deshacer", "/personas")
+
+
+#: No hay imagen de lo que no es un PDF, y aquí ninguno lo es: ni para quien ve la cita. Tiene su propia prueba.
+SIN_IMAGEN = "/bovedas/{vault_id}/cita/{evidence_id}/pagina"
 
 
 def trozo(doc: str) -> str:
@@ -100,7 +108,8 @@ def con(ruta: str, w, cual: int = 0, **otros: str) -> str:
 
 def lecturas(app, w) -> list[tuple[str, str]]:
     """(quién, dirección) de todas las páginas, con algo que ver en ellas."""
-    return [("raíz" if r.startswith("/administracion") else "administradora" if r.endswith("/registro") else "general", con(r, w)) for r in rutas(app, "GET")]
+    return [("raíz" if r.startswith("/administracion") else "administradora" if r.endswith("/registro") else "general", con(r, w))
+            for r in rutas(app, "GET") if r != SIN_IMAGEN]
 
 
 def foto(w) -> tuple:
@@ -149,7 +158,7 @@ def test_lo_oculto_y_lo_inexistente_dan_la_misma_respuesta_en_todas_las_rutas(ap
             assert jugador.ver(con(ruta, w)) == oculto, ruta
             oculto, inexistente = (directora.ver(con(ruta, w, i, vault_id=V) + f"?ambito={P1_}") for i in (1, 2))
             assert oculto == inexistente and oculto.estado == 404, ruta
-        assert general.ver(con(ruta, w, 1)).estado == 200, f"control: {ruta} existe"
+        assert general.ver(con(ruta, w, 1)).estado == (404 if ruta == SIN_IMAGEN else 200), f"control: {ruta} existe"
         probadas += 1
     assert probadas >= 14
     # Sin haber entrado, los dos llevan a la entrada; y sin administrar, da igual que la cuenta exista.
@@ -163,6 +172,55 @@ def test_lo_oculto_y_lo_inexistente_dan_la_misma_respuesta_en_todas_las_rutas(ap
     administradora = dentro(app, "administradora")             # en una sola sesión: la ficha de los formularios es de cada una
     una, otra = (administradora.ver(f"/administracion/accesos/{i}") for i in (w["ajena"], "no-existe"))
     assert una == otra and una.estado == 404
+
+
+def test_la_pagina_del_original_solo_la_ve_quien_puede_ver_todo_lo_que_hay_en_ella(w, monkeypatch):
+    """En la imagen sale lo que ninguna vista enseñaría: lo sin clasificar, y lo de los fragmentos que no se ven."""
+    l = Lote("hoja", doc="hoja")
+    l.ruta = "notas/hoja.pdf"
+    una, otra = l.frase("Ana tiene un plano del puerto"), l.frase("El plano está roto")
+    l.afirma(l.referir(ANA), "tiene", "un plano", una, clave="plano")
+    l.afirma(ANA, "guarda", "un plano roto", otra, clave="roto")
+    w.mundo.lote(l)
+    w.fichero(l.ruta, "un pdf")
+    w.pasadas()
+
+    def cambia(etiqueta: str, ident: str, **campos) -> None:
+        nodos = w.mundo.almacen.nodos
+        nodos[(etiqueta, V, ident)] = {**nodos[(etiqueta, V, ident)], **campos}
+        nodos[(M.BOVEDA, V, V)]["revision"] += 1
+        w.lectura.publicado(V)
+    cambia(M.EVIDENCIA, una, pagina=3)
+    with w.lector._con() as c:
+        c.execute("UPDATE documentos SET source_hash=? WHERE ruta=?", (w.mundo.almacen.nodos[(M.EVIDENCIA, V, una)]["source_hash"], l.ruta))
+    pedidas = []
+    monkeypatch.setattr(paginas, "dibujar", lambda pdf, pagina: pedidas.append((pdf.name, pagina)) or b"imagen")
+    monkeypatch.setattr(paginas.shutil, "which", lambda programa: programa)
+    app, cita = montar(w), f"/bovedas/{V}/cita/{una}"
+    g, j = dentro(app, "general"), dentro(app, "jugador")
+    r = g.ver(f"{cita}/pagina")
+    assert (r.estado, r.cuerpo, r.cabecera("content-type"), pedidas) == (200, b"imagen", "image/jpeg", [("hoja.pdf", 3)])
+    assert f'src="{cita}/pagina"' in g.ver(cita).texto
+    p = j.ver(cita)                                            # ve la cita, y ni la imagen ni que la haya
+    assert p.estado == 200 and "original" not in p.texto and j.ver(f"{cita}/pagina") == j.ver(f"/bovedas/{V}/cita/{NUNCA['evd']}/pagina")
+    trozo_de_la_otra = w.mundo.almacen.nodos[(M.EVIDENCIA, V, otra)]["chunk_id"]
+    antes = w.mundo.almacen.nodos[(M.FRAGMENTO, V, trozo_de_la_otra)]["nivel"]
+    cambia(M.FRAGMENTO, trozo_de_la_otra, nivel="denegado")
+    assert g.ver(cita).estado == 200 and "original" not in g.ver(cita).texto and g.ver(f"{cita}/pagina").estado == 404
+    cambia(M.FRAGMENTO, trozo_de_la_otra, nivel=antes)
+    assert g.ver(f"{cita}/pagina").estado == 200
+    w.fichero(l.ruta, "otro contenido")                        # el fichero ya no es el que se leyó
+    assert g.ver(f"{cita}/pagina").estado == 404 and "original" not in g.ver(cita).texto and len(pedidas) == 2
+
+
+@pytest.mark.skipif(shutil.which("pdftoppm") is None, reason="sin pdftoppm en esta máquina")
+def test_una_pagina_se_dibuja_de_verdad(tmp_path):
+    p = tmp_path / "hoja.pdf"
+    p.write_bytes(b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+                  b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+    assert paginas.dibujar(p, 1).startswith(b"\xff\xd8\xff")
+    with pytest.raises((OSError, subprocess.SubprocessError)):
+        paginas.dibujar(p, 2)
 
 
 def test_con_la_sesion_abierta_y_el_acceso_retirado_todo_contesta_como_si_la_boveda_no_existiera(app, w):
