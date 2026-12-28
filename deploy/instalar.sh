@@ -223,13 +223,8 @@ FIN
     if [[ -n ${par#*=} ]]; then printf '%s\n' "$par"; fi
   done
 }
-RAIZ=${C[BOVEDAS_RAIZ]} DIR_ESTADO=$ESTADO NEO4J_BASE=${C[NEO4J_BASE]} "$PY" - > "$ETC/worker.json.nuevo" <<'FIN'
-import json, os
-e = os.environ
-json.dump({"raiz": e["RAIZ"], "estado": e["DIR_ESTADO"] + "/ingesta", "evaluacion": "no-es-evaluacion", "motor": "s9k_engine:crear_motor",
-           "proveedores": e["DIR_ESTADO"] + "/proveedores", "escritor_opciones": {"base": e["NEO4J_BASE"]} if e["NEO4J_BASE"] else {},
-           "worker_id": "worker-1"}, __import__("sys").stdout, ensure_ascii=False, indent=1)
-FIN
+RAIZ=${C[BOVEDAS_RAIZ]} ESTADO=$ESTADO NEO4J_BASE=${C[NEO4J_BASE]} "$PY" "$RELEASE/deploy/config_worker.py" "$ETC/worker.json" > "$ETC/worker.json.nuevo" \
+  || error "no se ha podido preparar worker.json"
 entorno "$RELEASE" "$ETC/worker.json.nuevo" > "$ETC/producto.env.nuevo"
 chown "root:$USUARIO" "$ETC"/{worker.json,producto.env}.nuevo && chmod 0640 "$ETC"/{worker.json,producto.env}.nuevo
 

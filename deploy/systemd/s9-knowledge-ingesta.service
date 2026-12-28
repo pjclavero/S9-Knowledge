@@ -25,6 +25,9 @@ RestartPreventExitStatus=7
 
 MemoryHigh=@INGESTA_MEMORIA_ALTA@
 MemoryMax=@INGESTA_MEMORIA_MAX@
+# Sin memoria cae primero el proceso que analiza con Stanza (se pone él mismo el máximo, `recursos._morir_con_el_padre`). El worker
+# sigue y aplaza ese trabajo; con el valor por defecto de systemd (stop) se pararía el servicio entero.
+OOMPolicy=continue
 OOMScoreAdjust=600
 Nice=10
 CPUWeight=50

@@ -759,7 +759,13 @@ def carga_pesada(familia: str, que: str, *, vigente: bool = False, intervalo_s: 
 
 
 def _morir_con_el_padre() -> None:
-    """El hijo recibe SIGKILL si el envoltorio muere: la memoria no queda ocupada sin reserva."""
+    """El hijo recibe SIGKILL si el envoltorio muere: la memoria no queda ocupada sin reserva. Y si a la máquina o al
+    servicio les falta memoria, el sistema lo elige a él antes que a quien lo lanzó, que puede aplazar el trabajo."""
+    try:
+        with open("/proc/self/oom_score_adj", "w") as f:     # subirlo no necesita privilegios
+            f.write("1000")
+    except OSError:
+        pass
     try:
         ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG
     except OSError:

@@ -14,6 +14,8 @@ import urllib.request
 from pathlib import Path
 
 FALLOS: list[str] = []
+#: El contexto con el que trabaja el motor (`comprobacion.NUM_CTX`): Ollama tiene que cargar el modelo con el mismo.
+NUM_CTX = 8192
 
 
 def mira(nombre):
@@ -31,6 +33,33 @@ def mira(nombre):
 def abrir(url: str):
     from s9k_integracion import http_seguro
     return http_seguro.abrir_local(urllib.request.Request(url), timeout=10)
+
+
+def proveedor_en_uso(adm, env) -> tuple[str, list[str]]:
+    """Con qué se genera (qué, dónde y con qué ajustes) y lo que no cuadra con la instalación: el reparto de recursos vigila
+    S9K_OLLAMA_URL y S9K_MODELOS_PRODUCTO para que Stanza no empiece con el modelo cargado; si se usa otro, vigila el que no es."""
+    generan = {p["provider_id"]: p for p in adm.listar() if p["enabled"] and "generacion" in p["capabilities"]}
+    elegidos = adm.ajustes()["seleccion"].get("entidades")
+    if not elegidos:                                          # sin elección expresa, los locales por prioridad
+        elegidos = sorted((i for i, p in generan.items() if p["local"]), key=lambda i: (generan[i]["priority"], i))
+    p = next((generan[i] for i in elegidos if i in generan), None)
+    assert p is not None, "ninguno activo que genere: actívalo en la web"
+    params, ollama = p["params"], p["kind"] == "ollama"
+    concurrencia, plazo = params.get("concurrency", 1), params.get("timeout_s", 600 if ollama else 180)
+    dice = f"{p['provider_id']}: {p['model']} en {p['base_url']}"
+    if not ollama:
+        return f"{dice}; timeout_s {plazo}; no es Ollama: S9K_OLLAMA_URL no se usa para generar", []
+    ajustes = (f"num_ctx {params['num_ctx']}, keep_alive {params.get('keep_alive', 'el del servidor')}, timeout_s {plazo}, "
+               f"concurrencia {concurrencia}")
+    mal = []
+    if p["base_url"].rstrip("/") != env["S9K_OLLAMA_URL"].rstrip("/"):
+        mal.append(f"no coincide con S9K_OLLAMA_URL ({env['S9K_OLLAMA_URL']})")
+    if p["model"] not in env["S9K_MODELOS_PRODUCTO"].split(","):
+        mal.append(f"no coincide con el modelo de la instalación ({env['S9K_MODELOS_PRODUCTO']})")
+    raros = [t for t, si in ((f"num_ctx distinto de {NUM_CTX}", params["num_ctx"] != NUM_CTX), ("timeout_s menor de 900", plazo < 900),
+                             ("concurrencia distinta de 1", concurrencia != 1), ("keep_alive distinto de 5m", params.get("keep_alive") != "5m")) if si]
+    aviso = f"; AVISO, no son los ajustes medidos: {', '.join(raros)}" if raros else ""
+    return f"{dice}{'' if mal else ' (el de la instalación)'}; {ajustes}{aviso}", mal
 
 
 def main() -> int:
@@ -112,9 +141,14 @@ def main() -> int:
         material_de_clave()
         if previa and not (Path(cfg["proveedores"]) / "proveedores.json").exists():
             return "la clave vale; se dará de alta el de Ollama"
-        activos = [p for p in AdministracionProveedores(cfg["proveedores"]).listar() if p["enabled"]]
-        assert any("generacion" in p["capabilities"] for p in activos), "ninguno activo que genere: actívalo en la web"
-        return f"{len(activos)} activos"
+        dice, mal = proveedor_en_uso(AdministracionProveedores(cfg["proveedores"]), env)
+        # Antes de instalar no impide seguir: el proveedor se cambia en la web, y puede que haga falta esta versión para eso.
+        arreglo = "cambia el proveedor en la web, o instalacion.env y vuelve a instalar"
+        if not mal:
+            return dice
+        dice = f"{dice}. {'; '.join(mal)}: {arreglo}"
+        assert previa, dice
+        return f"AVISO, {dice}"
 
     @mira("recursos")
     def _():
