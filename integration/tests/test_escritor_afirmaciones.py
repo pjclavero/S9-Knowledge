@@ -881,8 +881,9 @@ def test_cerrar_lo_que_ya_cerraba_su_documento_vale_para_la_otra(que, llega):
 @pytest.mark.parametrize("que", ["el hecho", "la entidad"])
 def test_abrir_o_devolver_lo_que_cerro_su_documento_no_toca_a_la_otra(que, cerrada, ordenes, consta):
     """Ni la cierra ni, si alguien las había cerrado por su nombre, la rebaja. `consta`: si se guardó lo que decía la fuente de esas citas. Si nadie
-    las había cerrado, lo de Uma se dice después de la orden: con su fuente ya, seguiría en «grupo», y ordenarlo sería confirmarlo."""
-    w, zoe, uma = _escritor_en_memoria(), ent("Zoe"), ent("Uma")
+    las había cerrado, lo de Uma se dice después de la orden: con su fuente ya, seguiría en «grupo», y ordenarlo sería confirmarlo. El hecho, a
+    un nivel que se compare con el de ellas, que son del grupo: si no, lo cambia la fusión (la prueba siguiente)."""
+    w, zoe, uma, suyo = _escritor_en_memoria(), ent("Zoe"), ent("Uma"), "personaje" if que == "el hecho" else "secreto"
     tres(w)
     uno = del_grupo(w, "Zoe", "uno")
     del_grupo(w, "Uma", "dos" if cerrada else "calla", guarda=cerrada)
@@ -891,8 +892,8 @@ def test_abrir_o_devolver_lo_que_cerro_su_documento_no_toca_a_la_otra(que, cerra
         r = nodo(w, M.ENTIDAD, uma) if que == "la entidad" else nodos(w, M.AFIRMACION, sujeto_id=uma)[0]
         return {k: r.get(k) for k in ("nivel", "nivel_humano", "estado", "copia_de")}
     for x in (zoe, uma) if cerrada else ():                  # las dos, como en `fundidos`
-        corregir(w, "cambiar_visibilidad", [x if que == "la entidad" else nodos(w, M.AFIRMACION, sujeto_id=x)[0]["id"]], {"nivel": "secreto"}, n=x)
-    antes = {"nivel": "secreto" if cerrada else "grupo", "nivel_humano": cerrada, "estado": "vigente", "copia_de": None}
+        corregir(w, "cambiar_visibilidad", [x if que == "la entidad" else nodos(w, M.AFIRMACION, sujeto_id=x)[0]["id"]], {"nivel": suyo}, n=x)
+    antes = {"nivel": suyo if cerrada else "grupo", "nivel_humano": cerrada, "estado": "vigente", "copia_de": None}
     assert not (cerrada or que == "la entidad") or otra() == antes
     corregir(w, "fusionar", [uma], {"superviviente": zoe, "revela_identidad": True})
     corregir(w, "cambiar_visibilidad", [uno.doc], {"nivel": "secreto"}, n="el documento")
@@ -907,6 +908,26 @@ def test_abrir_o_devolver_lo_que_cerro_su_documento_no_toca_a_la_otra(que, cerra
         del_grupo(w, "Uma", "dos")
     corregir(w, "deshacer", [uma], undo_of=derive_id("cor", V, "fusionar", "1"), n="separa")
     assert otra() == antes and avisos_de_copia(w) == []
+
+
+def test_si_la_fusion_cambio_el_nivel_de_un_hecho_y_alguien_lo_decide_despues_eso_se_deshace_antes():
+    """Secreto, y de dos que son del grupo: no se compara, y al fundirlas queda sin clasificar. Quien lo clasifica decide sobre lo que hizo la
+    fusión, y separarlas no se lleva por delante su orden sin decirlo: como cualquier otra, se deshace primero la última."""
+    w, zoe, uma = _escritor_en_memoria(), ent("Zoe"), ent("Uma")
+    tres(w)
+    for nombre, doc in (("Zoe", "uno"), ("Uma", "dos")):
+        del_grupo(w, nombre, doc)
+        corregir(w, "cambiar_visibilidad", [nodos(w, M.AFIRMACION, sujeto_id=ent(nombre))[0]["id"]], {"nivel": "secreto"}, n=nombre)
+    corregir(w, "fusionar", [uma], {"superviviente": zoe, "revela_identidad": True})
+    hecho, = nodos(w, M.AFIRMACION, estado="vigente")
+    assert hecho["nivel"] == "pendiente_clasificacion"
+    corregir(w, "cambiar_visibilidad", [hecho["id"]], {"nivel": "grupo"}, n="clasifica")
+    funde, clasifica = (derive_id("cor", V, *x) for x in (("fusionar", "1"), ("cambiar_visibilidad", "clasifica")))
+    r = corregir(w, "deshacer", [uma], undo_of=funde, n="antes de tiempo", estado="rechazado")
+    assert [(x.code, x.object_id) for x in r.rejected] == [("CORRECCION_NO_APLICABLE", hecho["id"])]
+    corregir(w, "deshacer", [hecho["id"]], undo_of=clasifica, n="lo último")
+    corregir(w, "deshacer", [uma], undo_of=funde, n="separa")
+    assert [nodos(w, M.AFIRMACION, sujeto_id=i)[0]["nivel"] for i in (zoe, uma)] == ["secreto", "secreto"]
 
 
 def test_confirmar_el_nivel_que_ya_tiene_un_hecho_vale_para_el_otro():
